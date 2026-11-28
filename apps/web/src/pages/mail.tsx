@@ -531,6 +531,8 @@ export function MailPage() {
     ? Math.max(publicSettings.data.mailRefreshMs || 30000, 5000)
     : false
   const isPlainInboxView = mailView === "folder" && folder === "Inbox" && query.trim() === ""
+  // 批量菜单按当前文件夹切换「移入/移出」语义；外部视图用远端文件夹名。
+  const currentBulkFolder = mailView === "external" ? externalFolder : folder
   React.useEffect(() => {
     if (externalImapEnabled) return
     setSelectedExternalAccountId("")
@@ -2796,6 +2798,7 @@ export function MailPage() {
   ) : isMobile || displayMode === "compact" ? (
     <CompactMailView
       title={viewTitle}
+      currentFolder={currentBulkFolder}
       icon={
         mailView === "label" && selectedLabel ? (
           <Badge variant="outline" className="gap-1.5 rounded-lg font-normal">
@@ -2943,7 +2946,11 @@ export function MailPage() {
                   />
                 </Button>
                 {selectedCountOnPage > 0 && canOrganizeSelectedMailbox && (
-                  <BulkActionMenu pending={bulkPending} onAction={runBulkAction} />
+                  <BulkActionMenu
+                    pending={bulkPending}
+                    onAction={runBulkAction}
+                    currentFolder={currentBulkFolder}
+                  />
                 )}
                 {canOrganizeSelectedMailbox && (
                   <Button
@@ -4361,16 +4368,30 @@ function datetimeLocalToISO(value: string) {
   return Number.isNaN(date.getTime()) ? "" : date.toISOString()
 }
 
-type BulkAction = "read" | "unread" | "star" | "unstar" | "archive" | "trash" | "spam" | "delete"
+type BulkAction =
+  | "read"
+  | "unread"
+  | "star"
+  | "unstar"
+  | "archive"
+  | "trash"
+  | "spam"
+  | "untrash"
+  | "notspam"
+  | "delete"
 
 function BulkActionMenu({
   pending,
   onAction,
+  currentFolder,
 }: {
   pending: boolean
   onAction: (action: BulkAction) => void
+  currentFolder: string
 }) {
   useUiLanguage()
+  const inTrash = isTrashFolder(currentFolder)
+  const inSpam = isSpamFolder(currentFolder)
 
   return (
     <DropdownMenu>
@@ -4389,11 +4410,11 @@ function BulkActionMenu({
           {uiText("取消星标")}
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => onAction("archive")}>{uiText("归档")}</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => onAction("trash")}>
-          {uiText("移入回收站")}
+        <DropdownMenuItem onSelect={() => onAction(inTrash ? "untrash" : "trash")}>
+          {inTrash ? uiText("移出回收站") : uiText("移入回收站")}
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => onAction("spam")}>
-          {uiText("移入垃圾邮件")}
+        <DropdownMenuItem onSelect={() => onAction(inSpam ? "notspam" : "spam")}>
+          {inSpam ? uiText("移出垃圾邮件") : uiText("移入垃圾邮件")}
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => onAction("delete")} className="text-destructive">
           {uiText("删除")}
@@ -4937,6 +4958,7 @@ function MailPagination({
 function CompactMailView({
   title,
   icon,
+  currentFolder,
   messages,
   pageItemCount,
   total,
@@ -4985,6 +5007,7 @@ function CompactMailView({
 }: {
   title: string
   icon?: React.ReactNode
+  currentFolder: string
   messages: MailMessage[]
   pageItemCount: number
   total?: number
@@ -5093,7 +5116,13 @@ function CompactMailView({
               <span className="hidden text-sm text-muted-foreground min-[380px]:inline">
                 {uiText("已选 {0} 封", [selectedIds.length])}
               </span>
-              {canOrganize && <BulkActionMenu pending={bulkPending} onAction={onBulkAction} />}
+              {canOrganize && (
+                <BulkActionMenu
+                  pending={bulkPending}
+                  onAction={onBulkAction}
+                  currentFolder={currentFolder}
+                />
+              )}
             </>
           ) : (
             <div className="text-sm text-muted-foreground">

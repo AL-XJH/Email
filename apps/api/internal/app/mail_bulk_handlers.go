@@ -241,6 +241,10 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 		folder = "Trash"
 	case "spam":
 		folder = "Spam"
+	case "untrash", "notspam":
+		// 批量菜单在回收站/垃圾邮件里显示「移出…」，和单封的 untrash/notspam
+		// 落到同一个目标：收件箱（外部账号会解析成镜像收件箱）。
+		folder = "Inbox"
 	default:
 		badRequest(w, errors.New("invalid bulk action"))
 		return
