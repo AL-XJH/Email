@@ -203,5 +203,42 @@
 9. 拦截与白名单两个表单共用 `blockedMailboxId`（P2，多邮箱用户会写错邮箱）。
 10. 空 `maildirRoot` 保存后停收信但 `/readyz` 仍绿（P2）。
 11. 取消队列项不清 `mime_base64`；定时发送无幂等键；`errDeliveryUnknown` 重试不二次确认（P2）。
-12. Telegram 设置文案写 1300 字、后端实际 200 字（P2 文案）。
+12. Telegram 设置文案写 1300 字、后端实际 200 字（P2 文案）→ `.182` 改为 200 字。
+
+## 2026-11-29 本轮进展（.180–.183，模块 3/6/8）
+
+- 生产从 `.179` 连发到 `.183`，每版 `healthy` + readyz 200 + web 200；回滚点 `.env.bak-before-{180,181,182,183}` 与 `/data/lanqin.db.before-{180,181,182,183}`。
+- 子代理只读审计模块 8（移动端/右键/键盘）与模块 6（设置页），结论由主线程复核。
+
+### .180 文件夹计数去重 + 会话数与线程接口同口径（commit aef891d，digest `sha256:8621dcec09f2edc169088f2a0a3df3890ab00e957b9040db42fe07fbb735fd53`）
+
+- 根因：`loadMailFolderCounts`/`loadFolderBreakdown` 的 `ec` 子查询按映射行计数。同一封本地行被两条映射引用（Gmail INBOX+所有邮件，或同步去重复用已有行）时 `mc-ec` 会多扣甚至为负；`respondMailMessageListInternal` 的 `threadCount` 无条件数全部 messages，本地会话混入导入件时行上「会话 N 封」比 `/thread` 多。
+- 修：`ec` 改成 `SELECT DISTINCT m.id,m.folder_id,m.is_read[,m.size_bytes]` 再分组；threadCount 按视图取口径（本地排除导入件 / 外部视图只数同账号副本）。
+- 证据：`TestFolderCountsDeduplicateRepeatedExternalMappings`、`TestMessageListThreadCountMatchesThreadEndpoint`。全量 `go test -parallel 2 ./...` rc=0（`/tmp/go-test-181.log`）。
+
+### .181 规则与入站控制不再把导入件搬出镜像文件夹（commit 04f6ada，digest `sha256:79d77d7a134334f7dd9175739288e5dc9a7f1b3ba7e2fa3a7a26bf78bef10271`）
+
+- 根因：`applyRuleActions` 的 archive/trash/move 与 `moveAllowedMessageToInbox`/`moveBlockedMessageToSpam` 直接 `ensureFolder` 建普通文件夹并搬过去。外部列表按 `folder_id` 过滤 → 邮件从外部视图消失，映射还在、同步不会重导。
+- 修：新增 `externalIMAPMoveTargetForMessage`（角色→该账号镜像文件夹；解析不到就原位不动），三处动作统一走它。
+- 证据：`TestRuleFolderMoveKeepsExternalImportInMirrorFolder`、`TestRuleFolderMoveStillMovesLocalMessages`、`TestInboundControlsMoveMappedMessagesIntoMirrorFolders`。生产容器二进制含该函数（grep 3 处）。
+- 未验证：没有在真实 Gmail/QQ 账号上触发一次规则搬信；白名单把镜像垃圾邮件里的信拉回镜像收件箱只由单测覆盖。
+
+### .182 触屏「更多操作」入口（commit a762d6d，digest `sha256:e738089a5d32f648c9201ebd26d8d19a8456069e69c817707fc9a0bf6c0e73e2`）
+
+- 根因：单封邮件的操作菜单只有右键一条路，触屏/窄屏没有入口，「移动到文件夹」在手机上完全不可达。
+- 修：`MessageRow`/`CompactMessageRow` 增加常显「更多操作」按钮（密度行在日期右侧、紧凑行在星标旁），打开同一个上下文菜单；走 `openMessageActionsMenu` 不改变选中项（选中会把列表换成详情，菜单立刻被滚动关闭）。顺带：`runMessageContextAction` 去掉「兜底 = 删除」（未知 action 不再静默确认删除）；隐藏复选框/星标加 `focus-visible:opacity-100`；设置页拦截/白名单拆成两个邮箱作用域；Telegram 说明 1300→200 字。
+- 证据：新增 `apps/web/scripts/mail-mobile-actions-regression.cjs`（390×844、mock API）：在 `.181` 镜像上红（找不到「更多操作」），在 `.182` 构建上绿（点开菜单→移动到 Receipts 发出一次 move）。`pnpm run check` 全绿。生产 `mail-TIfKTzgA.js` 含「更多操作」。
+
+### .183 管理端邮箱部分更新 + 删邮箱/用户遗留清理（commit 待填，digest 待填）
+
+- 根因：`handleUpdateMailbox` 覆盖式更新，省略 `quotaMb`/`status` 会被写回 1024/active；`deleteMailboxWithFiles` 只删 `mailboxes`，`mail_signatures/mail_rules/blocked_senders/allowed_senders`（`mailbox_id` 裸 TEXT 无外键）全部遗留；`purgeUserMailData` 不清 `system_settings` 的 `userPreference:<id>:` / `forwardAddress:<id>:` 键与头像文件。
+- 修：部分更新（指针字段，省略即保留；显式空 displayName 仍 400）；删邮箱事务内清四张表；删用户事务内清两类偏好键、提交后删头像。
+- 证据：`TestAdminUpdateMailboxKeepsOmittedFields`、`TestDeleteMailboxRemovesOwnedSettingsRows`、`TestPurgeUserRemovesPreferencesAndAvatar`。
+
+### 仍未做 / resume（下一轮）
+
+1. 模块 8 剩余：右键菜单键盘不可操作（Shift+F10 打开后菜单定位到左上角、无 roving focus/Arrow 键、按钮不是 `menuitem`）；标签排序只有拖拽（触屏/键盘无替代）；移动端侧栏菜单渲染在 Sheet portal 之外，Android 长按可能可见但点不动（需真机）。
+2. 模块 6 剩余：`maildirRoot` 存空串后停同步但 `/readyz` storage 仍 ready（`health.go:104-123` 空 root 直接 return nil）；建议保存时 stat+写探测，readyz 是否 503 需产品决定。
+3. `applyRuleToExistingMessages` 不排除 Trash/Spam（archive/move 会把回收站里的信搬出来）——行为变更，需产品决定。
+4. 设计级：membership 建模、移出回收站还原原文件夹、远端移动成功但本地 maildir 失败的补偿，均未动。
 

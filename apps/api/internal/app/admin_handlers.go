@@ -429,6 +429,13 @@ func (a *App) deleteMailboxWithFiles(ctx context.Context, mailboxID string) erro
 		return err
 	}
 	defer tx.Rollback()
+	// 这几张表的 mailbox_id 是裸 TEXT、没有外键，删邮箱不会带走它们。留着的话
+	// 用户仍能在设置页看到并「管理」指向已删邮箱的签名/规则/拦截条目。
+	for _, table := range []string{"mail_signatures", "mail_rules", "blocked_senders", "allowed_senders"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE mailbox_id=?`, mailboxID); err != nil {
+			return err
+		}
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM mailboxes WHERE id=?`, mailboxID)
 	if err != nil {
 		return err
@@ -515,8 +522,20 @@ func (a *App) purgeUserMailData(ctx context.Context, userID string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id=?`, userID); err != nil {
 		return err
 	}
+	// 偏好与转发验证状态挂在 system_settings 的 `<前缀><userID>:` 键上，用户删了
+	// 也不会被外键带走；不清理会一直留在库里（换同名 id 时会复活）。
+	keyColumn := keyColumnSQL(databaseDriverSQLite)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM system_settings WHERE `+keyColumn+` LIKE ? OR `+keyColumn+` LIKE ?`,
+		"userPreference:"+userID+":%", forwardAddressSettingPrefix+userID+":%"); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if path := a.avatarPath(userID); path != "" {
+		if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
+			a.log.Warn("failed to remove purged avatar", "path", path, "error", rmErr)
+		}
 	}
 	for _, item := range artifacts {
 		if item.rawPath != "" {
@@ -764,36 +783,50 @@ func (a *App) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	// 部分更新：只改请求里出现的字段。以前省略 quotaMb/status 会被写回 1024/active，
+	// 省略 userId 直接 400——「只改显示名」会把停用邮箱重新启用、把配额重置。
 	var req struct {
-		DisplayName string `json:"displayName"`
-		QuotaMB     int    `json:"quotaMb"`
-		Status      string `json:"status"`
-		UserID      string `json:"userId"`
+		DisplayName *string `json:"displayName"`
+		QuotaMB     *int    `json:"quotaMb"`
+		Status      *string `json:"status"`
+		UserID      *string `json:"userId"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		badRequest(w, err)
 		return
 	}
-	displayName := strings.TrimSpace(req.DisplayName)
-	if displayName == "" {
-		badRequest(w, errors.New("displayName is required"))
+	existingMailbox, checkErr := a.mailboxByID(r.Context(), id)
+	if checkErr != nil {
+		respondError(w, 404, "mailbox not found")
 		return
 	}
-	if req.QuotaMB <= 0 {
-		req.QuotaMB = 1024
+	displayName := existingMailbox.DisplayName
+	if req.DisplayName != nil {
+		displayName = strings.TrimSpace(*req.DisplayName)
+		if displayName == "" {
+			badRequest(w, errors.New("displayName is required"))
+			return
+		}
 	}
-	status := strings.TrimSpace(req.Status)
-	if status == "" {
-		status = "active"
+	quotaMB := existingMailbox.QuotaMB
+	if req.QuotaMB != nil && *req.QuotaMB > 0 {
+		quotaMB = *req.QuotaMB
 	}
-	if status != "active" && status != "disabled" {
-		badRequest(w, errors.New("invalid status"))
-		return
+	status := existingMailbox.Status
+	if req.Status != nil {
+		status = strings.TrimSpace(*req.Status)
+		if status != "active" && status != "disabled" {
+			badRequest(w, errors.New("invalid status"))
+			return
+		}
 	}
-	userID := strings.TrimSpace(req.UserID)
-	if userID == "" {
-		badRequest(w, errors.New("userId is required"))
-		return
+	userID := existingMailbox.UserID
+	if req.UserID != nil {
+		userID = strings.TrimSpace(*req.UserID)
+		if userID == "" {
+			badRequest(w, errors.New("userId is required"))
+			return
+		}
 	}
 	var disabled int
 	if err := a.db.QueryRowContext(r.Context(), `SELECT disabled FROM users WHERE id=?`, userID).Scan(&disabled); err != nil {
@@ -806,11 +839,6 @@ func (a *App) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 	}
 	if intBool(disabled) {
 		badRequest(w, errors.New("owner user is disabled"))
-		return
-	}
-	existingMailbox, checkErr := a.mailboxByID(r.Context(), id)
-	if checkErr != nil {
-		respondError(w, 404, "mailbox not found")
 		return
 	}
 	if !a.adminTargetGuard(w, r, existingMailbox.UserID) {
@@ -834,7 +862,7 @@ func (a *App) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 	// 不换的话前主人还能用这个地址继续发信、读信。
 	stamp := a.now().UTC().Format(time.RFC3339Nano)
 	query := `UPDATE mailboxes SET user_id=?,display_name=?,quota_mb=?,status=?,updated_at=? WHERE id=?`
-	args := []any{userID, displayName, req.QuotaMB, status, stamp, id}
+	args := []any{userID, displayName, quotaMB, status, stamp, id}
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to update mailbox")
@@ -850,7 +878,7 @@ func (a *App) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		query = `UPDATE mailboxes SET user_id=?,display_name=?,quota_mb=?,status=?,password_hash=?,updated_at=? WHERE id=?`
-		args = []any{userID, displayName, req.QuotaMB, status, ownerHash, stamp, id}
+		args = []any{userID, displayName, quotaMB, status, ownerHash, stamp, id}
 	}
 	res, err := tx.ExecContext(r.Context(), query, args...)
 	if err != nil {
