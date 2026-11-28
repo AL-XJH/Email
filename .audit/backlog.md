@@ -360,3 +360,53 @@
 - 读取：`mailboxReadAccessWithID` 要求 `owner_user_id=当前邮箱主人`、`revoked_at/left_at IS NULL`、未过期、邮箱与域名 active；`scope=custom` 时线程列表用 `mailShareVisibilitySQL` 逐条过滤文件夹/标签/星标，单封用 `mailboxShareCanReadMessage`，标签列表还会剔除未共享标签。
 - 写入：所有改状态接口走 `loadMessageForRequest`，SQL 要求 `mb.user_id=当前用户`，共享接收人只能读。
 - 边界（产品语义，未改）：外部镜像文件夹不进入 `/mail/folders`（`NOT EXISTS external_imap_folder_states`），共享对话框无法勾选；外部导入件的附件在常规附件接口一律 404（`external>0`），共享接收人也拿不到——安全侧默认拒绝。
+
+
+## 2026-11-29 本轮进展（.194–.196，模块 1/2/7/3 子代理只读审计后修复）
+
+- 生产从 `.193` 连发到 `.196`，每版 `healthy` + readyz 四项 ready + web 200；回滚点 `.env.bak-before-{194,195,196}` 与 `/data/lanqin.db.before-{194,195,196}`。
+- 三个只读子代理分别审了「外部文件夹管理」「列表/统计/搜索性能」「设置页与规则」，结论逐条由主线程复核；只有能写出红/绿对照或有生产数据的才落代码。
+- `.194` 前端跑了 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化 profile.tsx）；三版后端都跑 `gofmt -l .` + `go vet ./...` + 全量 `go test -parallel 2 ./...`（日志 `/tmp/full194c.log`、`full195.log`、`full196c.log`，末版 rc=0）。
+
+### .194 重连清墓碑、禁隐藏收件箱、访问地址留空、SQLite 连接级 PRAGMA（commit ab1b588，digest `sha256:7766593a49aa23261e247cb887c9c7ec30da373f5a66b25c6e4fc0a96ae1c0bd`）
+
+- 根因①（P1，数据消失）：换服务器/换账号/切存储模式走 `deleteExternalIMAPLocalData`，逐封 `deleteMessage` 会给每封已导入邮件写远端 UID 墓碑；随后 `external_imap_folder_states` 清空、last_uid 归零，重扫时墓碑把每一封都按「用户删过」跳过 → 邮箱被清空、同步状态仍 `ok`。旧代码全仓没有清墓碑的地方。
+- 根因②（P1）：隐藏文件夹不是「只隐藏」——`syncExternalIMAPAccount` 对 hidden 直接 continue，隐藏收件箱后新邮件不再入库；前端文案还写「关掉只是隐藏，不会删邮件」。
+- 根因③（P1）：`publicBaseUrl` 留空保存会把空串落库，`crossSiteRequestGuard` 之后对所有带 Origin 的写请求（含 `/api/auth/login`）403，且 DB 值启动覆盖 env 不自愈。
+- 根因④（P0 级隐患，实测复现）：PRAGMA 只在 `configureSQLite` 的启动连接上执行；池因驱动错误重开连接时 foreign_keys/cache 全回默认。全量测试里出现过一次 `TestDomainCollectionSQLiteContract` 「外键没拦住删除」。探针确认裸路径 DSN 下 `foreign_keys=0`。
+- 修：清理路径同时删 `external_imap_deleted_messages` 与 `external_imap_folder_snapshots`；隐藏接口拒绝 inbox 角色（INBOX/inbox/收件箱）并把上限收到 500，前端禁用收件箱开关并改写说明；publicBaseUrl 留空按「不修改」处理 + `allowedCORSOrigin` 在 base 为空时回退 `publicHostname`；PRAGMA 写进 DSN（`sqliteDSN`），每条新连接都带。
+- 证据：`TestExternalIMAPReconnectCleanupClearsTombstonesAndSnapshot`（旧码红：`left 3 tombstones`；新码绿）、`TestHidingInboxFolderIsRejected`（旧码红 200；新码 400×3）、`TestClearingPublicBaseURLKeepsExistingOrigin`、`TestCrossSiteGuardFallsBackToPublicHostnameWhenBaseURLEmpty`、`TestSQLiteDSNAppliesPragmasToEveryConnection`（探针证明裸 DSN `foreign_keys=0`）。
+- 生产实测：临时会话（用后即删）POST hidden-folders `INBOX/inbox/收件箱` → 400「收件箱不能隐藏…」，`external_imap_hidden_folders` 行数 3→3 未变；三个外部账号随后两轮同步均 `ok`（Outlook 的 xoauth2 错误已自行恢复）。
+
+### .195 列表会话数与统计口径统一（commit b1fbba6，digest `sha256:03d5ad534e3aed53f582eb7496a720b24ad638af1483776d6a88839075682c8d`）
+
+- 根因①：OpenAPI 列表 `threadCount` 是无条件 `COUNT(*) ... thread_id=m.thread_id`：`thread_id=''` 的行会把整箱无会话邮件算成「会话 N 封」，还混入外部导入件。现在复用 `localThreadCountSQL`（空归零 + 排除导入件）。
+- 根因②：OpenAPI 搜索 LIKE 回退未 `escapeLike`，1–2 字符查询 `q=%` 命中全库。
+- 根因③：不带 mailboxId 的 `/me/stats` 对 LEFT JOIN 产生的 `m.*=NULL` 行 `NOT EXISTS` 恒真，每个空邮箱白算 1 封，与 `/me/stats/summary` 的 `COUNT(m.id)` 对不上。
+- 根因④：`/thread` 与 `/threads` 锚点查询只有 `(mailbox_id,thread_id)` 两列索引，ORDER BY 逼计划器按 mailbox 单列整箱扫（6000 封实测 0.488ms→0.015ms，/threads 41ms→1.1ms）。
+- 证据：`TestOpenAPIMessageListThreadCountMatchesWebmailRule`（旧码红：空 thread_id 报 1）、`TestMailStatsMultiMailboxIgnoresEmptyMailboxPlaceholder`（旧码红：多算 1）、`TestPerformanceIndexesCoverHotMailboxQueries/conversation_detail`。生产 `.195`：索引存在，`EXPLAIN QUERY PLAN` 为 `SEARCH ... USING COVERING INDEX idx_messages_mailbox_thread_received_id`。
+
+### .196 FTS 索引纳入 Cc/Bcc（commit ce3a3a4，digest `sha256:54ef3cf25ca4ecbfd7f7c15b5128bca21e3d64b2dbc18dc0295ed6431ab6cc69`）
+
+- 根因：FTS 列集没有 cc_addrs/bcc_addrs，而 ≥3 字查询全走 FTS → 按抄送地址搜索永远不命中；webmail LIKE 有 cc/bcc，两条路结果不一致。三处列常量各自为政（webmail 有 recipient_addr，OpenAPI 连 cc 都没有）。
+- 修：统一 `messageSearchColumnList`；启动时若旧 `messages_fts` 定义不含 cc_addrs 就 DROP 重建并 rebuild；触发器先 DROP 再按新列集重建；`install/materialize.go` 的 `knownTriggers` 同步（恢复校验逐条比对触发器 SQL，漏改会让所有备份恢复 `restore_verification_failed`——本轮全量测试先红了 20 条，已修）。
+- 证据：`TestMessageSearchFindsCCRecipient`（HTTP 搜索抄送地址命中）、`TestEnsureMessageSearchFTSUpgradesLegacyColumnSet`（旧列集 → 重建后含 cc/bcc 且 MATCH 命中）。生产 `.196`：`messages_fts` 定义含 cc/bcc、`COUNT(messages_fts)=197=COUNT(messages)`、`integrity-check` 通过、subject token 的 FTS 命中数 == LIKE 命中数（1==1）。
+- 未验证/观察：生产 `cc_addrs` 实际值只有 `[]`(2) 与字符串 `null`(195)，没有真实抄送，所以这是预防式修复；`cc_addrs='null'` 属历史编码残留（前端 JSON.parse 为 null，不影响显示），未做数据清洗。
+
+### 子代理审计发现但本轮未落代码（按生产可达性分级）
+
+1. 规则 `forward` 对首同步的历史外部邮件也生效（Telegram 有 60 分钟年龄门，forward 没有）。生产 `mail_rules` 里 forward 规则 0 条 → 暂不可达，未改；真要修就复用 `TelegramNotifyMaxAgeMinutes` 同口径。
+2. 规则动作目标写 `Sent`/`Drafts` 会被 `ruleTargetFolder` 静默改成 `Archive`（写 `已发送` 则会新建同名自定义文件夹）。生产无此类规则，未改。
+3. `detachMailboxOwnerArtifactsTx`（邮箱换主人）不清 `mail_signatures/mail_rules/blocked_senders/allowed_senders`，旧主人残留规则行；运行时按新主人 user_id 取规则，不会触发。单用户实例不可达，未改。
+4. `reservedMailboxPrefixes` 只在自助申请路径校验，`admin.settings.update` 可清空它并打开自助申请 → 委派管理员可给自己开 `postmaster@`。当前只有单一超管，不可达，未改。
+5. `/mail/external-accounts/{id}/folders` 对停用账号 404，而设置页照常渲染「文件夹显示」按钮（写接口只查归属，放行）。生产无停用账号，未改。
+6. 外部视图读路径不校验 mailbox/domain 是否 active（`externalIMAPAccountForMailRequest` 只查 user_id + enabled），管理员停用邮箱后主人仍能读、worker 仍同步。需要停用邮箱才可达，未改。
+7. 外部「所有邮件」计数按 `folder_id` 过滤，跨文件夹去重后计数≤列表；生产 Gmail/QQ 都把「所有邮件」隐藏了，不可见，未改。
+8. `maildirRoot` 保存无校验：空串会停 maildir 同步而 `/readyz` storage 仍 ready；写错成另一个可读目录同一后果。建议保存时 stat + 写探测，readyz 是否 503 需产品决定。
+9. `maildirScanSeconds`/`externalImapSyncSeconds` 保存后要重启才生效且无上限；`{"twoFactorEnabled":null}` 会被当成「已提交」从而把安全开关写成 false（部分更新只认 key 是否存在）。
+10. 全量测试偶发：`TestDomainCollectionSQLiteContract` 在 `.194` 之前的树上跑出过一次「外键没拦住删除」，复跑不复现；`.194` 的 DSN PRAGMA 修掉了这类连接级丢失的根因，仍未 100% 证明就是它。
+
+### 下一轮 resume
+
+- 先做 1（forward 年龄门）与 8/9（设置校验 + null 语义）：都是小改动，需先把「空 maildirRoot 是否合法」「forward 只对新到邮件」定成明确规则。
+- 模块 9 设计级（membership / 移出回收站还原原文件夹 / 远端成功本地失败补偿）仍不碰。
