@@ -341,9 +341,15 @@
 - 修：传入 `searching`/`filtered`，分别给「当前搜索没有匹配的邮件」「当前筛选条件下没有邮件」；外部视图同样区分搜索。
 - 证据：`apps/web/scripts/mail-empty-state-regression.cjs` 在 `.191` 镜像上红 2/2（文案「收件箱暂时为空」），新构建绿 2/2。生产 `mail-By_gKrOF.js` 含「当前搜索没有匹配的邮件」。
 
+### .193 外部附件下载路径校验 + Range（commit ffbd766，digest `sha256:6479da906cb8a24da3cca3e5ca2c256b3a1cacd01cdb31479c3130ccb06309df`）
+
+- 根因：`handleExternalIMAPAttachment` 本地模式直接 `os.ReadFile(storage_path)` / `os.ReadFile(raw_path)`，没有 `pathIsUnderRoot`——常规附件接口有，外部导入件这边漏了；DB 路径写脏就是任意文件读取。`attachmentInputsForMessage` / `...Raw`（maildir 重写、规则转发拿原附件）同样直接读 `attachments.storage_path`。另外两处 `os.ReadFile` 把整份附件读进内存，前端 Range 无效。
+- 修：四处路径都先过 `pathIsUnderRoot(DataDir/attachments, …)` / `pathIsUnderRoot(MaildirRoot, …)`；外部附件与 raw 改走 `http.ServeContent`（Range + 不整份读内存）。
+- 证据：`TestExternalIMAPAttachmentRejectsPathOutsideAttachmentsDir`、`TestExternalIMAPRawDownloadRejectsPathOutsideMaildirRoot`、`TestExternalIMAPAttachmentSupportsRange`、`TestExternalIMAPRawDownloadSupportsRange`、`TestAttachmentInputsRejectPathOutsideAttachmentsRoot`；全量 `go test -parallel 2 ./...` rc=0（`golog/full193b.log`）。生产只读核对：51 个附件 storage_path 全在 `/data/attachments/`、196 封 raw_path 全在 `/var/mail/vhosts/`，守卫不会误伤历史数据。生产临时会话实测（已删 session）：1,062,341 字节的外部附件 `Range: bytes=0-9` → **206 / 10 字节**；`raw` 同样 206 / 10 字节。
+
 ### 仍未做 / resume（下一轮）
 
-1. 复核 `.191` 后生产 `m.is_read <> em.is_read` 是否归零（04:42 CST 同步后）。
+1. ~~复核 `.191` 后生产 `m.is_read <> em.is_read` 是否归零~~ → 已复核：04:42 CST 首轮同步后 **0 行**，三个账号 sync_runs 均 `ok`。
 2. `maildirRoot` 保存无校验：空串会停掉 maildir 同步但 `/readyz` storage 仍 ready（`health.go:109` 空值直接 return nil）；管理端存储卡会显示 `configured=false`。是否让 readyz 503 需产品决定；可先加保存时 stat + 写探测。
 3. `applyRuleToExistingMessages` 不排除 Trash/Spam（archive/move 会把回收站里的信搬出来）——行为变更，需产品决定。
 4. 设计级：membership 建模、移出回收站还原原文件夹、远端移动成功但本地 maildir 失败的补偿。
