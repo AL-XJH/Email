@@ -20,6 +20,7 @@ func (a *App) buildStoredMessageMIME(ctx context.Context, msg storedMessage, att
 	}
 	m := MIMEMessage{From: msg.From, FromName: msg.FromName, To: msg.To, CC: msg.CC, BCC: msg.BCC,
 		Subject: msg.Subject, Text: msg.BodyText, HTML: msg.BodyHTML, MessageID: msg.MessageID,
+		InReplyTo: msg.InReplyTo, References: msg.References, ReplyTo: msg.ReplyTo,
 		Date: messageDate(msg), Attachments: attachments}
 	if strings.EqualFold(folder, "Drafts") || strings.EqualFold(folder, "Sent") {
 		return buildPrivateMIME(m)
@@ -48,6 +49,13 @@ func (a *App) rewriteMessageMaildir(ctx context.Context, messageID string) error
 	msg, err := a.storedMessageByID(ctx, messageID)
 	if err != nil {
 		return err
+	}
+	// 线程头与 Reply-To 单独取，且允许失败：storedMessageByID 也会被原生备份
+	// 拿冻结库（可能是 .177 之前的旧 schema）调用，把新列塞进公共 SELECT 会让
+	// 旧库上的草稿重建直接判无效。缺列时只是不写这三个头，不影响其余字段。
+	var replyTo, inReplyTo, references string
+	if err := a.db.QueryRowContext(ctx, `SELECT COALESCE(reply_to,''),COALESCE(in_reply_to,''),COALESCE(msg_references,'') FROM messages WHERE id=?`, messageID).Scan(&replyTo, &inReplyTo, &references); err == nil {
+		msg.ReplyTo, msg.InReplyTo, msg.References = replyTo, inReplyTo, references
 	}
 	attachments, err := a.attachmentInputsForMessageRaw(ctx, messageID)
 	if err != nil {

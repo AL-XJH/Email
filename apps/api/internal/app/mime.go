@@ -52,6 +52,7 @@ type MIMEMessage struct {
 	MessageID   string
 	InReplyTo   string
 	References  string
+	ReplyTo     string
 	Date        time.Time
 	Attachments []AttachmentInput
 }
@@ -69,6 +70,7 @@ func BuildMIME(m MIMEMessage) ([]byte, error) {
 		fmt.Fprintf(&buf, "%s: %s\r\n", k, v)
 	}
 	writeHeader("From", formatAddressHeader(m.FromName, m.From))
+	writeHeader("Reply-To", m.ReplyTo)
 	writeHeader("To", strings.Join(m.To, ", "))
 	writeHeader("Cc", strings.Join(m.CC, ", "))
 	if len(m.To) == 0 && len(m.CC) == 0 && len(m.BCC) > 0 {
