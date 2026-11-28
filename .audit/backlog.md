@@ -410,3 +410,44 @@
 
 - 先做 1（forward 年龄门）与 8/9（设置校验 + null 语义）：都是小改动，需先把「空 maildirRoot 是否合法」「forward 只对新到邮件」定成明确规则。
 - 模块 9 设计级（membership / 移出回收站还原原文件夹 / 远端成功本地失败补偿）仍不碰。
+
+## 2026-11-29 本轮进展（.197–.198，设置/转发/投递链）
+
+- 生产从 `.196` 连发到 `.198`，每版 `healthy` + readyz 200 + web 200；三个外部账号 `ok`，同步游标 `ok`。
+- `.197`/`.198` 后端都跑 `gofmt -l .`（空）+ `go vet ./...` + 全量 `go test -parallel 2 ./...`（`golog/full197b.log`、`full198b.log`，rc=0）；两版都没有前端改动，未跑 `pnpm check`。
+- 子代理只读审计了「发信队列/投递 worker」与「设置页前后端契约」，结论由主线程逐条读代码复核；只有能写红/绿对照的才落代码。
+
+### .197 JSON null 语义 + maildirRoot 校验 + 转发年龄门 + 取消清 payload（commit c4a6dc9，digest `sha256:29186db66a71a3694e952e64a62d06c7fb52e699936d657fc9b16f37e1ba44d4`）
+
+- 根因①：`systemSettingsUpdate.UnmarshalJSON` 只记 key 是否存在，`{"twoFactorEnabled":null}` 落成 Go 零值 → 安全开关被静默写成 false、`maildirRoot` 被清空。修：显式 `null` 按「没提交」处理。
+- 根因②：`maildirRoot` 存空串或不可写目录后 maildir 同步静默停摆，而 `/readyz` 的 storage 在空值分支直接 `return nil` 照样绿。修：提交该字段时，已有目录不许清空；换成新目录要先 `stat` + 写探测。
+- 根因③：规则 `forward` 没有年龄门（Telegram 推送有）：外部 IMAP 首同步/补扫的历史邮件会被整批转发到外部地址。修：`ruleDeliveryTooOld` 与推送共用 `LANQIN_TELEGRAM_NOTIFY_MAX_AGE_MINUTES`，0 = 不限；`telegramNotificationTooOld` 改为委托同一函数。
+- 根因④：webmail「取消发送」只改状态，`mime_base64`（整封含附件）留到 30 天清理窗口。修：取消时一并清 `mime_base64`/lease（取消不可再重试，安全）。
+- 证据：`TestSettingsNullValuesAreTreatedAsOmitted`、`TestSettingsRejectsUnusableMaildirRoot`、`TestRuleForwardSkipsBackfilledOldMail`（旧邮件 0 条队列、新邮件 1 条、阈值 0 时旧邮件也转发）、`TestCancelSendQueueClearsStoredPayload`；旧码四个用例全红。
+- **中途踩坑**：第一版把「maildirRoot 为空」无条件拒绝，打红 18 条用 `systemSettingsPayload` 整表提交（root 为空）的既有测试；改为「只挡把已有目录改坏」后全绿。生产 `maildirRoot=/var/mail/vhosts`、`smtpHost=127.0.0.1`，两轮保存都不会触发新校验。
+
+### .198 空 Sent-ID 不再串回执 + 结果未知不许重试 + 禁止清空中继/写错投递根（commit 20c05fb，digest `sha256:cee0ce640d77dafd49ad1202822e4a76efa8b48ba56762146b697e43648dd250`）
+
+- 根因①（越权泄漏，当前库 0 行故未发生）：转发/转发验证入队的行 `sent_message_id=''`；`applyDeliveryStatus`/`deliveryEvents` 按空串查 `delivery_events` 会把库里所有同类行的收件地址与 MTA 拒收原因混进这条状态。修：没有 Sent-ID 直接不查（`open_api_handlers.go`、`open_api_extended.go`）。
+- 根因②：`errDeliveryUnknown`（正文写完、没读到最终 250）的失败行可被 webmail「重试」、OpenAPI retry 与 SMTP 同 Message-ID 重投再次发出 → 重复邮件。修：`sendQueueFailureOutcomeUnknown` 统一判定，两个 retry 入口 409，`smtpResubmitNeedsRequeue` 对这类行返回「不需要重投」。
+- 根因③：设置页可把 `smtpHost` 清空 → `enqueueSend` 直接返回，webmail/OpenAPI 仍 201 并留 Sent 副本，外域邮件永远发不出去。修：已有中继不许清空（纯本地投递走 `LANQIN_SMTP_HOST`）。原方案是在 `sendMailWithSource` 直接 400，打红 18 条把外域地址当常规收件人的测试，改为设置面拦截。
+- 根因④：`maildirRoot` 只验「存在且可写」，`/tmp`、`/data` 都能存进去；Postfix 仍投旧根、API 改扫新根 → 新邮件全部不入库。修：换新目录时要求能找到至少一台现有邮箱的 `<domain>/<localpart>/Maildir`。
+- 证据：`TestDeliveryStatusIgnoresEmptySentMessageID`、`TestRetrySendQueueRejectsUnknownDeliveryOutcome`、`TestSettingsRejectsClearingSMTPHost`、`TestSettingsRejectsUnusableMaildirRoot`（新增「可写但非投递树」分支）；旧码四个用例全红（201/200/200/200）。生产二进制 marker：`delivery outcome unknown`×3、`看起来不是邮件实际落盘的根目录`×1、`清空后外域邮件无法投递`×1。
+- 未验证：没有在生产真实保存一次设置去验证 400 文案（任一误判都会把生产 `maildirRoot`/`smtpHost` 写坏，风险大于收益）；两条守卫由单测与红绿对照覆盖。
+
+### 只读审计发现但本轮未落代码（下一轮按此顺序）
+
+1. Webmail 发件箱/投递状态只显示整封 `delivered`：部分收件人被 5xx 拒收时 `delivery_events(status=rejected)` 已入库，但只有 OpenAPI 暴露（`applyDeliveryStatus`），webmail 没有任何入口看到「哪个地址被拒」。修法：`SendQueueEntry`/`/mail/send-queue` 带上 rejected 收件人，前端在队列行显示。
+2. 本地投递失败（收件人配额满）对发件人完全不可见：`local_delivery_jobs` 重试 8 次后置 `failed`，只有 superadmin 诊断页能看到，无 DSN/通知。属产品语义，需决定是否生成退信。
+3. 永久失败（5xx）的队列行不清 `mime_base64`，整封附件 base64 留 30 天并进备份；清理前必须先给 retry 加「payload 已清理」守卫，否则重试会发空信。
+4. `sendMailWithSource` 吞掉 `messageByID` 错误（`msg, _ :=`）：入队后若请求 ctx 被取消，webmail 可能 201+null、OpenAPI 解引用 nil panic；信已发出，客户端重发会重复。
+5. `enqueueSend` 重入队只看 `err` 不看 `RowsAffected`（读-改-写之间被 worker claim 时，新载荷没落库但返回成功）。
+6. 队列角标 `activeCount` 把终态 `failed` 也算进去；队列页标题 `total` 永远 N/N（`mail.tsx`）。
+7. `maildirScanSeconds`/`externalImapSyncSeconds` 保存后要重启才生效，UI 无提示，maildir 健康卡还把配置值当运行值显示（自相矛盾）。
+8. `linuxDoRegistrationEnabled` 可在 SSO 关闭时保存为 true，之后完全空转；`twoFactorEnabled` 全局关闭时用户侧仍显示「启用 2FA」按钮（点开 400），PublicSettings 缺该字段。
+9. `publicHostname` 双写：设置页只改 DB，Postfix `myhostname` 来自 `.env` 启动时生成，两边会长期不一致。
+10. 设计级（未动）：membership 建模、移出回收站还原原文件夹、远端移动成功但本地 maildir 失败的补偿。
+
+### 下一轮 resume
+
+- 先做第 1 条（webmail 展示每个收件人的拒收状态）与第 3 条（清理前给 retry 加 payload 守卫），都是可回归的小改动；第 2 条要产品决定是否发退信。
