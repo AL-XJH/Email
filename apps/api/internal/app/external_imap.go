@@ -392,6 +392,13 @@ func (a *App) handleUpdateExternalIMAPAccount(w http.ResponseWriter, r *http.Req
 func (a *App) handleDeleteExternalIMAPAccount(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	accountID := chi.URLParam(r, "id")
+	// 必须先校验归属再清数据：deleteExternalIMAPLocalData 会无条件清掉该
+	// account_id 的映射与 UID 游标，先清后校验会让越权请求把别人的外部账号
+	// 数据破坏掉，最后只回一个 404。
+	if _, err := a.externalIMAPAccountForUser(r.Context(), user.ID, accountID); err != nil {
+		respondError(w, http.StatusNotFound, "external account not found")
+		return
+	}
 	// 先清掉这个账号导入到本地的邮件和「External …」文件夹。
 	// 只删账号行的话，external_imap_messages 级联删除后这些邮件就失去了
 	// 「属于外部账号」的标记，整批历史外部邮件会突然出现在主邮箱列表里。
@@ -3598,7 +3605,7 @@ func (a *App) deleteExternalIMAPLocalData(ctx context.Context, accountID, userID
 	// 映射行必须一起清：只删 messages 会留下指向已消失邮件的孤儿映射，
 	// 之后同步会认为这些 UID 已经导入而永远跳过（列表空白），删账号时也会
 	// 反复在旧引用上失败。
-	if _, err := a.db.ExecContext(ctx, `DELETE FROM external_imap_messages WHERE account_id=?`, accountID); err != nil {
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM external_imap_messages WHERE account_id=? AND EXISTS (SELECT 1 FROM external_imap_accounts ea WHERE ea.id=? AND ea.user_id=?)`, accountID, accountID, userID); err != nil {
 		a.log.Warn("failed to clear external imap message mappings", "account", accountID, "error", err)
 		if deleteErr == nil {
 			deleteErr = err
@@ -3631,7 +3638,7 @@ func (a *App) deleteExternalIMAPLocalData(ctx context.Context, accountID, userID
 	}
 	// UID 游标必须一起清：换服务器/换账号后如果沿用旧 last_uid，
 	// 新服务器 UID 更低的所有邮件都会被永久跳过。
-	if _, err := a.db.ExecContext(ctx, `DELETE FROM external_imap_folder_states WHERE account_id=?`, accountID); err != nil {
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM external_imap_folder_states WHERE account_id=? AND EXISTS (SELECT 1 FROM external_imap_accounts ea WHERE ea.id=? AND ea.user_id=?)`, accountID, accountID, userID); err != nil {
 		a.log.Warn("failed to clear external imap folder state", "account", accountID, "error", err)
 		if deleteErr == nil {
 			deleteErr = err
