@@ -1767,6 +1767,7 @@ export function MailPage() {
             result.updated,
             result.failed.length,
           ]),
+          description: result.error || undefined,
         })
       } else {
         toast({ title: uiMessage("已处理 {0} 封邮件", [ids.length]) })

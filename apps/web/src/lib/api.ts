@@ -997,7 +997,7 @@ export const api = {
       body: JSON.stringify({ read }),
     }),
   bulkMessageAction: (ids: string[], action: BulkMessageAction, externalAccountId?: string) =>
-    request<{ ok: boolean; updated: number; missing: string[]; failed: string[] }>(
+    request<{ ok: boolean; updated: number; missing: string[]; failed: string[]; error?: string }>(
       "/api/mail/messages/bulk",
       {
         method: "POST",

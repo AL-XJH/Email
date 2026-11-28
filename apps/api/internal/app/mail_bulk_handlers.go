@@ -15,6 +15,11 @@ const (
 	bulkMessageMaxIDs = 200
 )
 
+// errExternalMirrorFolderRequired：外部导入件只能在该账号的镜像文件夹之间移动。
+// 搬到普通文件夹后外部视图按 folder_id 过滤会立刻看不到这封信，而同步又不会
+// 重导（映射还在），等于静默丢信。
+var errExternalMirrorFolderRequired = errors.New("外部邮箱邮件只能移到该账号的镜像文件夹")
+
 // isTrashFolderName 判断文件夹是不是回收站。本地系统文件夹叫 Trash，外部账号
 // 的镜像文件夹叫「外部 · Gmail · 已删除邮件」/「外部 · QQ邮箱 · Deleted Messages」。
 // 「再删一次即彻底删除」依赖这个判断；以前只跟字面量 Trash 比，在外部回收站里
@@ -331,55 +336,55 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 外部账号视图的批量「移入垃圾邮件/回收站」同样要落到镜像文件夹，
-	// 否则邮件会掉进外部列表看不见的普通系统文件夹。
-	mirrorFolder := ""
-	externalMapped := map[string]bool{}
-	if strings.TrimSpace(req.ExternalAccountID) != "" && folder != "" {
-		if mirror, ok := a.externalIMAPMirrorFolderNameForRole(r.Context(), req.ExternalAccountID, folder); ok {
-			mirrorFolder = mirror
-			marks := make([]string, 0, len(ids))
-			args := []any{req.ExternalAccountID}
-			for _, id := range ids {
-				marks = append(marks, "?")
-				args = append(args, id)
-			}
-			rows, err := a.db.QueryContext(r.Context(), `SELECT local_message_id FROM external_imap_messages WHERE account_id=? AND local_message_id IN (`+strings.Join(marks, ",")+`)`, args...)
-			if err == nil {
-				for rows.Next() {
-					var id string
-					if rows.Scan(&id) == nil {
-						externalMapped[id] = true
-					}
-				}
-				rows.Close()
-			}
-		}
-	}
-	// 外部映射件的移动/删除先把远端批量做完（每账号/源文件夹一条连接），
+	// 外部映射件的移动/删除先把远端批量做完（每账号/镜像文件夹一条连接），
 	// 本地循环里就只挪 maildir，不然 200 封会开 200 次 IMAP。
-	remoteFailed := map[string]error{}
-	batchDeleted := map[string]bool{}
-	folderIDs := map[string]string{}
-	if action == "delete" && len(ids) > 0 {
+	// 映射按 local_message_id→account_id 记下来：一封导入件该去哪由它自己所属
+	// 账号的镜像文件夹决定，不能拿普通文件夹名兜底（Gmail/QQ 没有 Archive，
+	// 搬进普通 Archive 后外部视图按 folder_id 过滤就再也看不到这封信）。
+	externalAccounts := map[string]string{}
+	if len(ids) > 0 {
 		marks := make([]string, 0, len(ids))
-		args := make([]any, 0, len(ids))
+		args := make([]any, 0, len(ids)+1)
 		for _, id := range ids {
 			marks = append(marks, "?")
 			args = append(args, id)
 		}
-		rows, err := a.db.QueryContext(r.Context(), `SELECT DISTINCT local_message_id FROM external_imap_messages WHERE local_message_id IN (`+strings.Join(marks, ",")+`)`, args...)
+		query := `SELECT DISTINCT local_message_id,account_id FROM external_imap_messages WHERE local_message_id IN (` + strings.Join(marks, ",") + `)`
+		if accountID := strings.TrimSpace(req.ExternalAccountID); accountID != "" {
+			query += ` AND account_id=?`
+			args = append(args, accountID)
+		}
+		rows, err := a.db.QueryContext(r.Context(), query, args...)
 		if err == nil {
 			for rows.Next() {
-				var id string
-				if rows.Scan(&id) == nil {
-					externalMapped[id] = true
+				var id, accountID string
+				if rows.Scan(&id, &accountID) == nil {
+					externalAccounts[id] = accountID
 				}
 			}
 			rows.Close()
 		}
+	}
+	mirrorForAccount := map[string]string{}
+	mirrorFolderFor := func(accountID string) string {
+		if mirror, ok := mirrorForAccount[accountID]; ok {
+			return mirror
+		}
+		mirror := ""
+		if folder != "" {
+			if name, ok := a.externalIMAPMirrorFolderNameForRole(r.Context(), accountID, folder); ok {
+				mirror = name
+			}
+		}
+		mirrorForAccount[accountID] = mirror
+		return mirror
+	}
+	remoteFailed := map[string]error{}
+	batchDeleted := map[string]bool{}
+	folderIDs := map[string]string{}
+	if action == "delete" && len(externalAccounts) > 0 {
 		var trashMessages []*MailMessage
-		for id := range externalMapped {
+		for id := range externalAccounts {
 			if msg := owned[id]; msg != nil && isTrashFolderName(msg.Folder) {
 				trashMessages = append(trashMessages, msg)
 			}
@@ -395,23 +400,35 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if mirrorFolder != "" && len(externalMapped) > 0 && action != "delete" {
-		byMailbox := map[string][]*MailMessage{}
-		for id := range externalMapped {
-			if msg := owned[id]; msg != nil {
-				byMailbox[msg.MailboxID] = append(byMailbox[msg.MailboxID], msg)
+	if folder != "" && action != "delete" && len(externalAccounts) > 0 {
+		groups := map[string][]*MailMessage{}
+		groupMirror := map[string]string{}
+		for id := range externalAccounts {
+			msg := owned[id]
+			if msg == nil {
+				continue
 			}
+			mirror := mirrorFolderFor(externalAccounts[id])
+			if mirror == "" {
+				// 解析不到镜像：循环里逐条报错，原位不动。
+				continue
+			}
+			key := msg.MailboxID + "\x00" + mirror
+			groups[key] = append(groups[key], msg)
+			groupMirror[key] = mirror
 		}
-		for mailboxID, list := range byMailbox {
-			targetID, err := a.ensureFolder(r.Context(), mailboxID, mirrorFolder)
+		for key, list := range groups {
+			mailboxID := strings.SplitN(key, "\x00", 2)[0]
+			mirror := groupMirror[key]
+			targetID, err := a.ensureFolder(r.Context(), mailboxID, mirror)
 			if err != nil {
 				for _, msg := range list {
 					remoteFailed[msg.ID] = err
 				}
 				continue
 			}
-			folderIDs[mailboxID] = targetID
-			for id, itemErr := range a.externalIMAPMoveManyOnServer(r.Context(), list, targetID, mirrorFolder) {
+			folderIDs[key] = targetID
+			for id, itemErr := range a.externalIMAPMoveManyOnServer(r.Context(), list, targetID, mirror) {
 				remoteFailed[id] = itemErr
 			}
 		}
@@ -419,6 +436,7 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 	updated := 0
 	missing := make([]string, 0)
 	failed := make([]string, 0)
+	mirrorBlocked := 0
 	for _, id := range ids {
 		msg := owned[id]
 		if msg == nil {
@@ -439,7 +457,7 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 			itemErr = a.applyMessageStar(r.Context(), msg, false)
 		case "delete":
 			if batchDeleted[msg.ID] {
-				itemErr = a.applyMessageDeleteLocalWithTwins(r.Context(), msg, externalMapped[msg.ID])
+				itemErr = a.applyMessageDeleteLocalWithTwins(r.Context(), msg, externalAccounts[msg.ID] != "")
 			} else {
 				itemErr = a.applyMessageDelete(r.Context(), msg)
 			}
@@ -449,14 +467,23 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			targetFolder := normalizedFolder
-			if mirrorFolder != "" && externalMapped[msg.ID] {
-				targetFolder = mirrorFolder
+			if accountID, mapped := externalAccounts[msg.ID]; mapped {
+				mirror := mirrorFolderFor(accountID)
+				if mirror == "" {
+					// 这个账号没有该角色的镜像文件夹（Gmail/QQ 都没有 Archive）：
+					// 搬进普通文件夹等于让邮件从外部视图消失，原位不动并报错。
+					itemErr = errExternalMirrorFolderRequired
+					mirrorBlocked++
+					break
+				}
+				targetFolder = mirror
 			}
-			folderID, ok := folderIDs[msg.MailboxID]
+			folderKey := msg.MailboxID + "\x00" + targetFolder
+			folderID, ok := folderIDs[folderKey]
 			if !ok {
 				folderID, itemErr = a.ensureFolder(r.Context(), msg.MailboxID, targetFolder)
 				if itemErr == nil {
-					folderIDs[msg.MailboxID] = folderID
+					folderIDs[folderKey] = folderID
 				}
 			}
 			if itemErr == nil {
@@ -469,11 +496,16 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 		}
 		updated++
 	}
+	reason := ""
+	if mirrorBlocked > 0 && mirrorBlocked == len(failed) {
+		reason = errExternalMirrorFolderRequired.Error()
+	}
 	respondJSON(w, http.StatusOK, map[string]any{
 		"ok":      len(failed) == 0,
 		"updated": updated,
 		"missing": missing,
 		"failed":  failed,
+		"error":   reason,
 	})
 }
 
