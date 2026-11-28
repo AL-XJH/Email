@@ -2096,7 +2096,22 @@ func (a *App) syncExternalIMAPAccountFolder(ctx context.Context, accountID, fold
 	if err != nil {
 		status = "failed"
 	}
-	return a.finishExternalIMAPRun(ctx, run, status, err)
+	return a.finishExternalIMAPRun(ctx, run, status, externalIMAPRunFailureReason(status, failed, err))
+}
+
+// externalIMAPRunFailureReason 保证 partial 一定带原因。
+//
+// 单封导入失败时 syncExternalIMAPFolder 只返回失败计数、不返回 error（它不能
+// 因为一封坏信就中断整个文件夹）。手工「同步此文件夹」以前直接把 nil 写进
+// run.error，界面只显示「部分成功」，用户没有任何线索可查。
+func externalIMAPRunFailureReason(status string, failed int, err error) error {
+	if err != nil {
+		return err
+	}
+	if status == "partial" && failed > 0 {
+		return fmt.Errorf("%d 封邮件导入失败，详见日志", failed)
+	}
+	return nil
 }
 
 // externalIMAPDeletedUIDs 返回某文件夹在指定 UIDVALIDITY 下被本地删掉的 UID。
