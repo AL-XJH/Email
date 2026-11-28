@@ -131,3 +131,15 @@
 2. 模块 1 剩余：新建 OAuth 账号时用户填 A、授权 B 仍会回退到 B 建号（不同邮箱会静默建第二个账号），是否强一致需产品决定。
 3. 模块 3/5/6/8（邮件列表、写信/队列、设置页、移动端菜单）本轮未动。
 4. 设计级：membership 建模、移出回收站还原原文件夹、远端移动成功但本地 maildir 失败的补偿，均未动。
+
+### .173 部分成功的同步写明失败封数（commit c7f84ab，digest `sha256:ca14db95fe52bd0433c92cbaff5747326be90597c02721beac36a0eb1d2cdb90`）
+
+- 现场证据：生产 `external_imap_sync_runs` 里 QQ 在 17:29–18:05 CST 连续 9 轮 `partial`、每轮 `failed=2`、`error` 为空，Gmail 09:02Z 一轮 `partial failed=1` 同样为空。这些行早于 `.153`（诊断文案是 a920406 才加的），但手工「同步此文件夹」走的 `syncExternalIMAPAccountFolder` 到今天仍会在「单封失败、文件夹整体没报错」时把 `nil` 写进 `run.error`：界面只显示「部分成功」，没有任何线索。
+- 修：新增 `externalIMAPRunFailureReason(status, failed, err)`，`partial` 且 `failed>0` 时固定给出「N 封邮件导入失败，详见日志」；文件夹级错误优先原样透出。
+- 证据：`TestExternalIMAPRunFailureReasonForPartialFolderSync`（5 个分支：partial+失败、partial 无失败、ok、folder error、folder error 优先）。生产容器内 `grep -ac 封邮件导入失败 /usr/local/bin/lanqin-api` = 1，证明新代码在跑的二进制里（同命令查 `尝试次数过多` 也命中，顺带坐实 `.171`）。
+- **未验证**：没有在真实账号上人为制造「单封导入失败」去看 UI 文案（那需要构造坏信或改远端）；该分支只有单测覆盖。
+
+### 本轮观察（未改）
+
+- `partial` 期间的失败邮件不会重试：`syncExternalIMAPFolder` 对单封取信/解析/入库失败一律 `lastUID = item.UID` 前进（不能一封坏信卡死整个文件夹），所以那几封会永久留在远端、本地看不到；`.153` 修好 QQ 头部解析后 QQ 已恢复 `ok`，但 17:29–18:05 期间最多十几封可能漏收，无远端比对手段就此作罢（不拿真实账号做 destructive 验证）。
+- QQ 20:29 CST 一轮整账号 `failed`（`use of closed network connection`），下一轮自动恢复 `ok`；属瞬时连接断开，未处理。
