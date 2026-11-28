@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/mail"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -1162,20 +1163,35 @@ func (a *App) handleExternalIMAPAttachment(w http.ResponseWriter, r *http.Reques
 		}
 		if partID != "raw" {
 			var filename, contentType, path string
-			var size int64
-			if err := a.db.QueryRowContext(r.Context(), `SELECT att.filename,att.content_type,att.storage_path,att.size_bytes
+			if err := a.db.QueryRowContext(r.Context(), `SELECT att.filename,att.content_type,att.storage_path
 				FROM attachments att JOIN external_imap_messages em ON em.local_message_id=att.message_id
-				WHERE att.id=? AND em.account_id=? AND em.local_message_id=?`, partID, account.ID, messageID).Scan(&filename, &contentType, &path, &size); err != nil {
+				WHERE att.id=? AND em.account_id=? AND em.local_message_id=?`, partID, account.ID, messageID).Scan(&filename, &contentType, &path); err != nil {
 				respondError(w, http.StatusNotFound, "attachment not found")
 				return
 			}
-			data, err := os.ReadFile(path)
+			// 数据库里的路径必须先证明落在附件目录里再打开：写脏一行就是任意
+			// 文件读取。常规附件接口一直有这道检查，外部导入件这边漏了。
+			if ok, err := pathIsUnderRoot(filepath.Join(a.config().DataDir, "attachments"), path); err != nil || !ok {
+				respondError(w, http.StatusNotFound, "attachment not found")
+				return
+			}
+			f, err := os.Open(path)
 			if err != nil {
 				respondError(w, http.StatusNotFound, "attachment file missing")
 				return
 			}
-			writeAttachmentHeaders(w, contentType, filename, size)
-			_, _ = w.Write(data)
+			defer f.Close()
+			info, err := f.Stat()
+			if err != nil {
+				respondError(w, http.StatusNotFound, "attachment file missing")
+				return
+			}
+			w.Header().Set("Content-Type", safeAttachmentContentType(contentType))
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
+			// ServeContent 支持 Range：大附件能续传、音视频能拖动，也不会
+			// 像 os.ReadFile 那样把整份文件读进内存。
+			http.ServeContent(w, r, filename, info.ModTime(), f)
 			return
 		}
 		var rawPath, subject string
@@ -1185,13 +1201,25 @@ func (a *App) handleExternalIMAPAttachment(w http.ResponseWriter, r *http.Reques
 			respondError(w, http.StatusNotFound, "message not found")
 			return
 		}
-		raw, err := os.ReadFile(rawPath)
+		if ok, err := a.pathIsUnderMaildirRoot(rawPath); err != nil || !ok {
+			respondError(w, http.StatusNotFound, "message not found")
+			return
+		}
+		f, err := os.Open(rawPath)
 		if err != nil {
 			respondError(w, http.StatusNotFound, "message not found")
 			return
 		}
-		writeAttachmentHeaders(w, "message/rfc822", safeExternalEMLFilename(subject), int64(len(raw)))
-		_, _ = w.Write(raw)
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			respondError(w, http.StatusNotFound, "message not found")
+			return
+		}
+		w.Header().Set("Content-Type", "message/rfc822")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Disposition", attachmentDisposition(safeExternalEMLFilename(subject)))
+		http.ServeContent(w, r, safeExternalEMLFilename(subject), info.ModTime(), f)
 		return
 	}
 	folder, uid, ok := decodeExternalRemoteID(w, chi.URLParam(r, "remoteId"))

@@ -519,6 +519,9 @@ func (a *App) attachmentInputsForMessage(ctx context.Context, messageID string) 
 		if err := rows.Scan(&filename, &contentType, &storagePath); err != nil {
 			return nil, err
 		}
+		if ok, err := pathIsUnderRoot(filepath.Join(a.config().DataDir, "attachments"), storagePath); err != nil || !ok {
+			return nil, fmt.Errorf("attachment %q path outside attachments root", filename)
+		}
 		data, err := os.ReadFile(storagePath)
 		if err != nil {
 			return nil, err
@@ -542,6 +545,9 @@ func (a *App) attachmentInputsForMessageRaw(ctx context.Context, messageID strin
 		var filename, contentType, storagePath string
 		if err := rows.Scan(&filename, &contentType, &storagePath); err != nil {
 			return nil, err
+		}
+		if ok, err := pathIsUnderRoot(filepath.Join(a.config().DataDir, "attachments"), storagePath); err != nil || !ok {
+			return nil, fmt.Errorf("attachment %q path outside attachments root", filename)
 		}
 		data, err := os.ReadFile(storagePath)
 		if err != nil {
