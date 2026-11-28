@@ -13,8 +13,8 @@ func TestExternalIMAPFolderRoleForGmailChineseNames(t *testing.T) {
 		"[Gmail]/已发邮件":  "Sent",
 		"[Gmail]/草稿":    "Drafts",
 		"[Gmail]/存档":    "Archive",
-		"垃圾邮件":         "Spam",
-		"草稿箱":          "Drafts",
+		"垃圾邮件":          "Spam",
+		"草稿箱":           "Drafts",
 	}
 	for name, want := range cases {
 		if got := normalizeExternalIMAPFolderName(externalIMAPStripFolderPrefix(name)); got != want {

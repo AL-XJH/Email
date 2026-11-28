@@ -15,6 +15,31 @@ const (
 	bulkMessageMaxIDs = 200
 )
 
+// isTrashFolderName 判断文件夹是不是回收站。本地系统文件夹叫 Trash，外部账号
+// 的镜像文件夹叫「外部 · Gmail · 已删除邮件」/「外部 · QQ邮箱 · Deleted Messages」。
+// 「再删一次即彻底删除」依赖这个判断；以前只跟字面量 Trash 比，在外部回收站里
+// 点删除会落到「移进回收站」分支 —— 目标就是当前文件夹，整条链变成无声空操作。
+func isTrashFolderName(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	if role := externalIMAPSystemRole(name); role == "Trash" {
+		return true
+	}
+	// 镜像名固定是「外部 · <账号> · <显示名>」，只认最后一段，避免把用户自建的
+	// 「已删除的账单」这类自定义文件夹误判成回收站。
+	idx := strings.LastIndex(name, "·")
+	if idx < 0 {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(name[idx+len("·"):])) {
+	case "trash", "deleted", "deleted messages", "deleted items", "bin", "已删除", "已删除邮件", "回收站":
+		return true
+	}
+	return false
+}
+
 // 单封与批量操作共用同一套动作实现，避免两处逻辑走偏。
 func (a *App) applyMessageRead(ctx context.Context, msg *MailMessage, read bool) error {
 	if err := a.updateMessageMaildirFlags(ctx, msg.ID, &read, nil); err != nil {
@@ -124,7 +149,7 @@ func (a *App) applyMessageDeleteOne(ctx context.Context, msg *MailMessage) error
 		a.log.Warn("failed to load external imap mapping for delete", "message", msg.ID, "error", mapErr)
 	} else if len(mappings) > 0 {
 		accountID := mappings[0].AccountID
-		if strings.EqualFold(msg.Folder, "Trash") {
+		if isTrashFolderName(msg.Folder) {
 			if err := a.externalIMAPDeleteOnServer(ctx, msg); err != nil {
 				return err
 			}
@@ -144,7 +169,7 @@ func (a *App) applyMessageDeleteOne(ctx context.Context, msg *MailMessage) error
 // applyMessageDeleteLocal 只动本地：Trash 里的彻底删文件+记墓碑，否则移进
 // 本地 Trash。远端操作由调用方先做（单封逐条、批量按文件夹合并）。
 func (a *App) applyMessageDeleteLocal(ctx context.Context, msg *MailMessage) error {
-	if strings.EqualFold(msg.Folder, "Trash") {
+	if isTrashFolderName(msg.Folder) {
 		// 文件删不掉就不能删库里的行：否则下一轮 maildir 同步会把文件
 		// 当成新邮件重新导入，「清空垃圾箱」5 秒后自己撤销。
 		if err := a.deleteMessageMaildirFile(ctx, msg.ID); err != nil {
@@ -301,7 +326,7 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 		}
 		var trashMessages []*MailMessage
 		for id := range externalMapped {
-			if msg := owned[id]; msg != nil && strings.EqualFold(msg.Folder, "Trash") {
+			if msg := owned[id]; msg != nil && isTrashFolderName(msg.Folder) {
 				trashMessages = append(trashMessages, msg)
 			}
 		}

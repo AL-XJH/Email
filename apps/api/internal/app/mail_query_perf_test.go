@@ -130,7 +130,7 @@ func drainFolders(tb testing.TB, a *App, ctx context.Context, query, mailboxID s
 	defer rows.Close()
 	for rows.Next() {
 		var (
-			id, name, role                             string
+			id, name, role                                         string
 			unread, total, sortOrder, uidValidity, uidNext, modSeq int
 		)
 		if err := rows.Scan(&id, &name, &role, &unread, &total, &sortOrder, &uidValidity, &uidNext, &modSeq); err != nil {
@@ -253,8 +253,9 @@ func BenchmarkMessageListCountVariants(b *testing.B) {
 }
 
 // 端到端热点：四个用户实际会打的接口。用 profile 决定改什么，而不是猜。
-//   go test ./internal/app -run '^$' -bench BenchmarkHotEndpoints -benchtime 20x -cpuprofile /tmp/hot.prof
-//   go tool pprof -top -nodecount=40 /tmp/hot.prof
+//
+//	go test ./internal/app -run '^$' -bench BenchmarkHotEndpoints -benchtime 20x -cpuprofile /tmp/hot.prof
+//	go tool pprof -top -nodecount=40 /tmp/hot.prof
 func benchUser(tb testing.TB, a *App) *User {
 	var uid string
 	if err := a.db.QueryRow(`SELECT user_id FROM mailboxes ORDER BY created_at LIMIT 1`).Scan(&uid); err != nil {
