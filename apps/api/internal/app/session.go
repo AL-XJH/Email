@@ -107,6 +107,10 @@ const (
 	// the full MIME body in mime_base64, so keeping them forever would retain the
 	// text and attachments of every delivered message.
 	sendQueueRetention = 30 * 24 * time.Hour
+	// externalIMAPSyncRunRetention bounds the per-folder sync history. A healthy
+	// account writes one row per folder per 5-minute cycle (~288 rows/day), and the
+	// only reader (the account detail view) takes the newest 20.
+	externalIMAPSyncRunRetention = 30 * 24 * time.Hour
 )
 
 // sessionCleanupWorker prunes rows that no code path removes.
@@ -146,5 +150,9 @@ func (a *App) cleanupExpiredRows(ctx context.Context) {
 	queueCutoff := now.Add(-sendQueueRetention).Format(time.RFC3339Nano)
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM send_queue WHERE updated_at<? AND status IN ('delivered','failed','canceled')`, queueCutoff); err != nil {
 		a.log.Warn("failed to prune terminal send queue rows", "error", err)
+	}
+	runCutoff := now.Add(-externalIMAPSyncRunRetention).Format(time.RFC3339Nano)
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM external_imap_sync_runs WHERE started_at<?`, runCutoff); err != nil {
+		a.log.Warn("failed to prune external imap sync runs", "error", err)
 	}
 }
