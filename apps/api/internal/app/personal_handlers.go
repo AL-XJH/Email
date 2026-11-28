@@ -1186,8 +1186,14 @@ func (a *App) senderAllowed(ctx context.Context, userID, mailboxID, from string)
 	return allowed > 0
 }
 
+// 白名单/黑名单在入站时也会搬邮件。外部导入件必须落到该账号的镜像收件箱/垃圾邮件，
+// 否则搬进普通 Inbox/Spam 后外部视图就看不到这封信了。
 func (a *App) moveAllowedMessageToInbox(ctx context.Context, messageID, mailboxID string) {
-	inboxID, err := a.ensureFolder(ctx, mailboxID, "Inbox")
+	target, ok := a.externalIMAPMoveTargetForMessage(ctx, mailboxID, messageID, "Inbox")
+	if !ok {
+		return
+	}
+	inboxID, err := a.ensureFolder(ctx, mailboxID, target)
 	if err != nil {
 		return
 	}
@@ -1195,7 +1201,11 @@ func (a *App) moveAllowedMessageToInbox(ctx context.Context, messageID, mailboxI
 }
 
 func (a *App) moveBlockedMessageToSpam(ctx context.Context, messageID, mailboxID string) {
-	spamID, err := a.ensureFolder(ctx, mailboxID, "Spam")
+	target, ok := a.externalIMAPMoveTargetForMessage(ctx, mailboxID, messageID, "Spam")
+	if !ok {
+		return
+	}
+	spamID, err := a.ensureFolder(ctx, mailboxID, target)
 	if err != nil {
 		return
 	}
@@ -1552,34 +1562,36 @@ func parseRuleDateValue(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// applyRuleFolderMove 按规则把邮件挪到目标文件夹。外部导入件只允许留在该账号的
+// 镜像文件夹：规则以前直接建普通 Archive/自定义文件夹并搬过去，邮件随即从外部
+// 视图消失（列表按 folder_id 过滤），映射还在、同步也不会重导。不允许时保留原位。
+func (a *App) applyRuleFolderMove(ctx context.Context, mailboxID, messageID, desired string) error {
+	target, ok := a.externalIMAPMoveTargetForMessage(ctx, mailboxID, messageID, desired)
+	if !ok {
+		return nil
+	}
+	folderID, err := a.ensureFolder(ctx, mailboxID, target)
+	if err != nil {
+		return err
+	}
+	return a.moveMessageMaildir(ctx, messageID, folderID)
+}
+
 func (a *App) applyRuleActions(ctx context.Context, mailboxID, messageID, ruleID string, actions []MailRuleAction, allowExternalDelivery bool) error {
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	normalizedActions := normalizeRuleActions(actions, "")
 	for _, action := range normalizedActions {
 		switch action.Type {
 		case "archive":
-			folderID, err := a.ensureFolder(ctx, mailboxID, "Archive")
-			if err != nil {
-				return err
-			}
-			if err := a.moveMessageMaildir(ctx, messageID, folderID); err != nil {
+			if err := a.applyRuleFolderMove(ctx, mailboxID, messageID, "Archive"); err != nil {
 				return err
 			}
 		case "trash":
-			folderID, err := a.ensureFolder(ctx, mailboxID, "Trash")
-			if err != nil {
-				return err
-			}
-			if err := a.moveMessageMaildir(ctx, messageID, folderID); err != nil {
+			if err := a.applyRuleFolderMove(ctx, mailboxID, messageID, "Trash"); err != nil {
 				return err
 			}
 		case "move":
-			target := ruleTargetFolder(action.Value)
-			folderID, err := a.ensureFolder(ctx, mailboxID, target)
-			if err != nil {
-				return err
-			}
-			if err := a.moveMessageMaildir(ctx, messageID, folderID); err != nil {
+			if err := a.applyRuleFolderMove(ctx, mailboxID, messageID, ruleTargetFolder(action.Value)); err != nil {
 				return err
 			}
 		case "star":

@@ -1842,6 +1842,33 @@ func (a *App) externalIMAPFolderIsMirror(ctx context.Context, mailboxID, account
 	return err == nil && count > 0
 }
 
+// externalIMAPMoveTargetForMessage 给内部流程（收信规则、白名单/黑名单）算一个
+// 可用的目标文件夹名。外部导入件只能落在同一账号的镜像文件夹里：外部列表按
+// folder_id 过滤，搬进普通本地文件夹后邮件会从外部视图消失，而映射还在、同步
+// 也不会重新导入（与 handleMove 的 .179 校验同一口径）。
+// 返回 ok=false 表示这封邮件不该被搬动，调用方保持原位。
+func (a *App) externalIMAPMoveTargetForMessage(ctx context.Context, mailboxID, messageID, desired string) (string, bool) {
+	mappings, err := a.externalIMAPMappingsForMessage(ctx, messageID)
+	if err != nil {
+		return "", false
+	}
+	if len(mappings) == 0 {
+		return desired, true
+	}
+	accountID := strings.TrimSpace(mappings[0].AccountID)
+	if accountID == "" {
+		return desired, true
+	}
+	if a.externalIMAPFolderIsMirror(ctx, mailboxID, accountID, desired) {
+		return desired, true
+	}
+	if mirror, ok := a.externalIMAPMirrorFolderNameForRole(ctx, accountID, desired); ok &&
+		a.externalIMAPFolderIsMirror(ctx, mailboxID, accountID, mirror) {
+		return mirror, true
+	}
+	return "", false
+}
+
 // externalIMAPExcludedFolderIDs 返回该账号镜像出来的回收站与垃圾邮件本地文件夹
 // id。「所有邮件」要像 Gmail 一样排除这两类；镜像文件夹名形如
 // 「外部 · Gmail · 已删除邮件」，只按系统名 Trash/Spam 过滤不够。
