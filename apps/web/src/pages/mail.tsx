@@ -660,6 +660,7 @@ export function MailPage() {
       externalFolder,
       debouncedQuery,
       messagePageSize,
+      mailFilter,
     ],
     queryFn: ({ pageParam }) =>
       api.externalMessages(
@@ -667,13 +668,18 @@ export function MailPage() {
         externalFolder,
         typeof pageParam === "string" ? pageParam : "",
         debouncedQuery,
-        messagePageSize
+        messagePageSize,
+        mailFilter
       ),
     initialPageParam: "",
     placeholderData: (previous, previousQuery) => {
       if (!previous || !previousQuery) return previous
       const key = previousQuery.queryKey
-      return key[1] === selectedExternalAccountId && key[2] === externalFolder
+      return key[1] === selectedExternalAccountId &&
+        key[2] === externalFolder &&
+        key[3] === debouncedQuery &&
+        key[4] === messagePageSize &&
+        key[5] === mailFilter
         ? previous
         : undefined
     },
@@ -1448,6 +1454,7 @@ export function MailPage() {
                 externalFolder,
                 debouncedQuery,
                 messagePageSize,
+                mailFilter,
               ]
             : [
                 "messages",
@@ -1466,7 +1473,8 @@ export function MailPage() {
                 externalFolder,
                 "",
                 debouncedQuery,
-                messagePageSize
+                messagePageSize,
+                mailFilter
               )
             : mailView === "starred"
               ? await api.starredMessages(
@@ -3389,7 +3397,15 @@ export function MailPage() {
         onAction={runMessageContextAction}
         onMoveToFolder={(message, folderName) => {
           closeMessageContextMenu()
-          move.mutate({ id: message.id, folder: folderName })
+          move.mutate({
+            id: message.id,
+            folder: folderName,
+            // 外部视图右键移动必须带账号，后端才会把 Spam/Trash/Archive 解析成
+            // 该账号的镜像文件夹；漏了会落到普通文件夹并从外部视图消失。
+            externalAccountId:
+              message.externalAccountId ||
+              (mailView === "external" ? selectedExternalAccountId || "" : undefined),
+          })
         }}
         onToggleLabel={(message, label) => {
           const active = (message.labels || []).some((item) => item.id === label.id)

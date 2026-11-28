@@ -803,9 +803,10 @@ export const api = {
       `/api/me/external-imap-accounts/${id}/folder-order`,
       { method: "POST", body: JSON.stringify({ folders }) }
     ),
-  externalMessages: (id: string, folder: string, cursor = "", q = "", limit = 30) => {
+  externalMessages: (id: string, folder: string, cursor = "", q = "", limit = 30, filter = "") => {
     const params = new URLSearchParams({ folder, cursor, q })
     params.set("limit", String(limit))
+    if (filter) params.set("filter", filter)
     return request<ListResponse<MailMessage>>(
       `/api/mail/external-accounts/${id}/messages?${params.toString()}`
     )
