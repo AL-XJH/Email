@@ -1954,7 +1954,9 @@ func (a *App) handleCancelSendQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
-	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,last_error='',updated_at=? WHERE id=? AND status IN (?,?) AND EXISTS (SELECT 1 FROM mailboxes mb WHERE mb.id=send_queue.mailbox_id AND mb.user_id=?)`,
+	// 取消后这封信不会再投递：把 mime_base64 一起清掉。以前只改状态，带 30 MB
+	// 附件的整封 base64 会躺到 30 天清理窗口，既占库也进备份。
+	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,last_error='',mime_base64='',lease_owner='',lease_token='',lease_until=NULL,updated_at=? WHERE id=? AND status IN (?,?) AND EXISTS (SELECT 1 FROM mailboxes mb WHERE mb.id=send_queue.mailbox_id AND mb.user_id=?)`,
 		sendQueueStatusCanceled, now, id, sendQueueStatusQueued, sendQueueStatusFailed, user.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to cancel send queue item")

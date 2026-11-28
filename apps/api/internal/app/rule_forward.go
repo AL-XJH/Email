@@ -421,6 +421,17 @@ func (a *App) ruleForwardAddressesVerified(ctx context.Context, userID string, r
 	return true, nil
 }
 
+// ruleDeliveryTooOld 判断这封信是否「补同步进来的旧邮件」。阈值与 Telegram
+// 推送共用 LANQIN_TELEGRAM_NOTIFY_MAX_AGE_MINUTES（0 = 不限制）；时间解析不出来
+// 时按新邮件处理，宁可多发一封也不吞掉。
+func (a *App) ruleDeliveryTooOld(receivedAt time.Time) bool {
+	maxAge := a.config().TelegramNotifyMaxAgeMinutes
+	if maxAge <= 0 || receivedAt.IsZero() {
+		return false
+	}
+	return a.now().Sub(receivedAt) > time.Duration(maxAge)*time.Minute
+}
+
 func (a *App) enqueueRuleForward(ctx context.Context, mailboxID, messageID, ruleID string, recipients []string) error {
 	mb, err := a.mailboxByID(ctx, mailboxID)
 	if err != nil || mb.Status != "active" {
@@ -458,6 +469,12 @@ func (a *App) enqueueRuleForward(ctx context.Context, mailboxID, messageID, rule
 	stored, err := a.storedMessageByID(ctx, messageID)
 	if err != nil {
 		return err
+	}
+	// 转发与 Telegram 推送同口径：只转发「新到的信」。外部 IMAP 首同步 /
+	// Maildir 补扫会把几周前的旧邮件整批导进来，转发规则一开就会把这些历史信
+	// 全部发到外部地址（推送侧早有年龄门，转发以前没有）。
+	if a.ruleDeliveryTooOld(stored.ReceivedAt) {
+		return nil
 	}
 	// 去重键必须用本地 message id：两封不同邮件复用同一个 RFC Message-ID 时，
 	// 用 header 里的 ID 会让第二封的转发直接被判成重复而丢掉。

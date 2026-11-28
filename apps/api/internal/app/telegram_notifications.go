@@ -347,15 +347,7 @@ func (a *App) telegramConfiguredForUser(ctx context.Context, userID string) (boo
 // telegramNotificationTooOld 判断这封信是不是「补同步进来的旧邮件」。
 // 0 表示不限制；时间解析不出来时按新邮件处理，宁可多推一条也不吞掉。
 func (a *App) telegramNotificationTooOld(receivedAt string) bool {
-	maxAge := a.config().TelegramNotifyMaxAgeMinutes
-	if maxAge <= 0 {
-		return false
-	}
-	received := parseTime(receivedAt)
-	if received.IsZero() {
-		return false
-	}
-	return a.now().Sub(received) > time.Duration(maxAge)*time.Minute
+	return a.ruleDeliveryTooOld(parseTime(receivedAt))
 }
 
 func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID, messageID, ruleID string, force bool) error {

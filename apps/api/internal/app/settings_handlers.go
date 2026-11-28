@@ -1,12 +1,15 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -110,7 +113,13 @@ func (u *systemSettingsUpdate) UnmarshalJSON(data []byte) error {
 	}
 	*u = systemSettingsUpdate(decoded)
 	u.present = make(map[string]bool, len(raw))
-	for key := range raw {
+	for key, value := range raw {
+		// 显式 null 当作「没提交」：JSON null 落到 Go 零值会把 twoFactorEnabled
+		// 这类安全开关静默写成 false、把 maildirRoot 清空。
+		// 客户端要表示「关掉」必须发 false / ""，不要发 null。
+		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			continue
+		}
 		u.present[key] = true
 	}
 	return nil
@@ -344,6 +353,26 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	next.MaildirRoot = strings.TrimSpace(req.MaildirRoot)
+	// maildirRoot 决定新邮件落到哪、扫描器读哪：存成空串或不可写目录时同步会
+	// 静默停摆（网页看不到新信、IMAP 也没有），而 /readyz 的 storage 检查在空值
+	// 分支直接 return nil，健康检查照样全绿。只在客户端真的提交这个字段时校验，
+	// 避免连带挡掉其它字段的部分更新。
+	if req.has("maildirRoot") {
+		current := strings.TrimSpace(a.config().MaildirRoot)
+		// 已有目录不能被清空：同步会停摆而健康检查仍绿。当前本来就为空时允许
+		// 保持为空（测试/无 maildir 部署），只挡「把能用的目录改坏」。
+		if next.MaildirRoot == "" {
+			if current != "" {
+				badRequest(w, errors.New("maildirRoot 不能为空：新邮件投递与本地索引都依赖该目录"))
+				return
+			}
+		} else if next.MaildirRoot != current {
+			if err := validateMaildirRoot(next.MaildirRoot); err != nil {
+				badRequest(w, err)
+				return
+			}
+		}
+	}
 	if req.MaildirScanSeconds <= 0 {
 		req.MaildirScanSeconds = defaultMaildirScanSeconds
 	}
@@ -449,6 +478,21 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	}
 	a.setConfig(next)
 	respondJSON(w, http.StatusOK, a.systemSettingsSnapshot())
+}
+
+// validateMaildirRoot 在保存设置前确认目标目录可用：存在、是目录、可写。
+func validateMaildirRoot(root string) error {
+	info, err := os.Stat(root)
+	if err != nil {
+		return fmt.Errorf("maildirRoot 不可用（%s）：请先创建该目录", root)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("maildirRoot 必须是目录：%s", root)
+	}
+	if err := checkDirectoryWritable(root); err != nil {
+		return fmt.Errorf("maildirRoot 不可写：%s", root)
+	}
+	return nil
 }
 
 func (a *App) handleTestSMTP(w http.ResponseWriter, r *http.Request) {
