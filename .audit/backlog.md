@@ -229,11 +229,12 @@
 - 修：`MessageRow`/`CompactMessageRow` 增加常显「更多操作」按钮（密度行在日期右侧、紧凑行在星标旁），打开同一个上下文菜单；走 `openMessageActionsMenu` 不改变选中项（选中会把列表换成详情，菜单立刻被滚动关闭）。顺带：`runMessageContextAction` 去掉「兜底 = 删除」（未知 action 不再静默确认删除）；隐藏复选框/星标加 `focus-visible:opacity-100`；设置页拦截/白名单拆成两个邮箱作用域；Telegram 说明 1300→200 字。
 - 证据：新增 `apps/web/scripts/mail-mobile-actions-regression.cjs`（390×844、mock API）：在 `.181` 镜像上红（找不到「更多操作」），在 `.182` 构建上绿（点开菜单→移动到 Receipts 发出一次 move）。`pnpm run check` 全绿。生产 `mail-TIfKTzgA.js` 含「更多操作」。
 
-### .183 管理端邮箱部分更新 + 删邮箱/用户遗留清理（commit 待填，digest 待填）
+### .183 管理端邮箱部分更新 + 删邮箱/用户遗留清理（commit e08fcb6，digest `sha256:8c58cd3cd378fc5142a04f33aa322c0c69fe2aa4d1bb14c829646154535471e8`）
 
 - 根因：`handleUpdateMailbox` 覆盖式更新，省略 `quotaMb`/`status` 会被写回 1024/active；`deleteMailboxWithFiles` 只删 `mailboxes`，`mail_signatures/mail_rules/blocked_senders/allowed_senders`（`mailbox_id` 裸 TEXT 无外键）全部遗留；`purgeUserMailData` 不清 `system_settings` 的 `userPreference:<id>:` / `forwardAddress:<id>:` 键与头像文件。
 - 修：部分更新（指针字段，省略即保留；显式空 displayName 仍 400）；删邮箱事务内清四张表；删用户事务内清两类偏好键、提交后删头像。
-- 证据：`TestAdminUpdateMailboxKeepsOmittedFields`、`TestDeleteMailboxRemovesOwnedSettingsRows`、`TestPurgeUserRemovesPreferencesAndAvatar`。
+- 证据：`TestAdminUpdateMailboxKeepsOmittedFields`、`TestDeleteMailboxRemovesOwnedSettingsRows`、`TestPurgeUserRemovesPreferencesAndAvatar`。生产二进制含新日志串 `failed to remove purged avatar`。
+- 生产只读核对（.183 上线后）：`external_imap_messages` 里有 1 组「同一 local_message_id 两条映射」，0 封映射件落在非镜像文件夹，1 个 thread 同时含导入件与本地件——`.180` 修的两个口径在生产数据上都是真实存在的（量小，未造成明显现象）。
 
 ### 仍未做 / resume（下一轮）
 
