@@ -112,6 +112,58 @@ func TestDueExternalIMAPAccountsSkipsDisabledUsersAndReauth(t *testing.T) {
 	}
 }
 
+// 自助改密必须解除 Linux.do 绑定：否则攻击者绑定的第三方身份在改密后仍能登录。
+func TestSelfPasswordChangeRevokesLinkedSSO(t *testing.T) {
+	a := newTestApp(t)
+	ts := httptest.NewServer(a.Router())
+	defer ts.Close()
+	admin := &testClient{t: t, server: ts}
+	if code := admin.do("POST", "/api/auth/login", map[string]string{"email": "admin@lanqin.local", "password": "ChangeMe123!"}, nil); code != http.StatusOK {
+		t.Fatalf("admin login code=%d", code)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if code := admin.do("POST", "/api/admin/users", map[string]any{
+		"email": "sso@lanqin.local", "displayName": "SSO", "password": "Password123!", "role": "user",
+	}, &created); code != http.StatusCreated && code != http.StatusOK {
+		t.Fatalf("create user code=%d", code)
+	}
+	now := a.now().UTC().Format("2006-01-02T15:04:05Z07:00")
+	if _, err := a.db.Exec(`INSERT INTO oauth_identities(provider,subject,user_id,username,created_at,updated_at) VALUES(?,?,?,?,?,?)`,
+		"linuxdo", "subject-1", created.ID, "attacker", now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO oauth_login_states(token_hash,purpose,user_id,expires_at,created_at) VALUES(?,?,?,?,?)`,
+		"state-hash", "login", created.ID, now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	victim := &testClient{t: t, server: ts}
+	if code := victim.do("POST", "/api/auth/login", map[string]string{"email": "sso@lanqin.local", "password": "Password123!"}, nil); code != http.StatusOK {
+		t.Fatalf("victim login code=%d", code)
+	}
+	if code := victim.do("POST", "/api/me/password", map[string]string{
+		"currentPassword": "Password123!", "newPassword": "Replacement123!",
+	}, nil); code != http.StatusOK {
+		t.Fatalf("change password code=%d", code)
+	}
+	var identities, states int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM oauth_identities WHERE user_id=?`, created.ID).Scan(&identities); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM oauth_login_states WHERE user_id=?`, created.ID).Scan(&states); err != nil {
+		t.Fatal(err)
+	}
+	if identities != 0 || states != 0 {
+		t.Fatalf("identities=%d loginStates=%d after password change, want 0/0", identities, states)
+	}
+	// 当前会话保留，用户不会被踢出正在操作的页面。
+	if code := victim.do("GET", "/api/me", nil, nil); code != http.StatusOK {
+		t.Fatalf("current session after password change code=%d, want 200", code)
+	}
+}
+
 // 停用用户必须是 containment：旧会话和 90 天 API token 不能在重新启用后复活。
 func TestDisablingUserRevokesSessionsAndTokens(t *testing.T) {
 	a := newTestApp(t)

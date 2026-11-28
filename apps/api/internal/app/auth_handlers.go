@@ -567,6 +567,17 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to revoke API tokens")
 		return
 	}
+	// Linux.do 是绕过密码的第二条登录通道。改密后保留绑定等于给攻击者留门：
+	// 攻击者只要在受害期间绑过自己的第三方身份，改密也踢不掉他。与管理员重置
+	// 保持一致，自助改密也解除绑定，让用户重新授权一次。
+	if _, err := tx.ExecContext(r.Context(), `DELETE FROM oauth_identities WHERE user_id=?`, user.ID); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to revoke linked identities")
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `DELETE FROM oauth_login_states WHERE user_id=?`, user.ID); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to revoke login states")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to save password")
 		return
