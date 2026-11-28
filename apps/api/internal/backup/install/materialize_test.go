@@ -817,7 +817,20 @@ func TestSourceRootMappingIsLexicalAndPlatformIndependent(t *testing.T) {
 			t.Fatalf("unsafe mapping: %s", name)
 		}
 	}
-	if normalizedSQL(knownTriggers["messages_fts_au"]) == normalizedSQL(strings.ReplaceAll(knownTriggers["messages_fts_au"], "UPDATE OF subject,from_addr,from_name,to_addrs,recipient_addr,snippet,body_text", "UPDATE OF raw_path")) {
+	// 受影响列必须从实际定义里取：写死列清单会在搜索列集变更后悄悄失效。
+	au := knownTriggers["messages_fts_au"]
+	const updateMarker = " AFTER UPDATE OF "
+	start := strings.Index(au, updateMarker)
+	if start < 0 {
+		t.Fatal("messages_fts_au does not declare affected columns")
+	}
+	rest := au[start+len(updateMarker):]
+	end := strings.Index(rest, " ON messages")
+	if end < 0 {
+		t.Fatalf("messages_fts_au column list is unterminated: %q", au)
+	}
+	columns := rest[:end]
+	if normalizedSQL(au) == normalizedSQL(strings.Replace(au, columns, "raw_path", 1)) {
 		t.Fatal("trigger normalization obscures affected columns")
 	}
 }

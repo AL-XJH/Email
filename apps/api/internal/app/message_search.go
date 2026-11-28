@@ -7,11 +7,18 @@ import (
 	"unicode/utf8"
 )
 
+// Search columns are shared by the FTS query and the LIKE fallback. They used to
+// diverge: the fallback matched cc/bcc while FTS did not, so a normal-length
+// query never found a Cc recipient (only 1–2 character queries fell back and
+// could). Keep every consumer on one list.
 const (
-	webmailSearchColumns = "subject from_addr from_name to_addrs recipient_addr snippet body_text"
-	openAPISearchColumns = "subject from_addr from_name to_addrs snippet body_text"
-	adminSearchColumns   = "subject from_addr from_name to_addrs recipient_addr snippet body_text"
+	messageSearchColumnList = "subject from_addr from_name to_addrs cc_addrs bcc_addrs recipient_addr snippet body_text"
+	webmailSearchColumns    = messageSearchColumnList
+	openAPISearchColumns    = messageSearchColumnList
+	adminSearchColumns      = messageSearchColumnList
 )
+
+const messageFTSTableColumns = "subject, from_addr, from_name, to_addrs, cc_addrs, bcc_addrs, recipient_addr, snippet, body_text"
 
 func (a *App) ensureMessageSearchFTS(ctx context.Context) error {
 	tx, err := a.db.BeginTx(ctx, nil)
@@ -25,6 +32,20 @@ func (a *App) ensureMessageSearchFTS(ctx context.Context) error {
 		return err
 	}
 	created := exists == 0
+	if !created {
+		// 旧索引只有 to_addrs 之前那几个列：不换表的话按 Cc/Bcc 搜索永远命中不了。
+		// FTS5 的列集不能 ALTER，只能丢表重建再 rebuild。
+		var schemaSQL string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(sql,'') FROM sqlite_master WHERE type='table' AND name='messages_fts'`).Scan(&schemaSQL); err != nil {
+			return err
+		}
+		if !strings.Contains(schemaSQL, "cc_addrs") {
+			if _, err := tx.ExecContext(ctx, `DROP TABLE messages_fts`); err != nil {
+				return fmt.Errorf("drop legacy message search index: %w", err)
+			}
+			created = true
+		}
+	}
 	var triggerCount int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='messages_fts_ai'`).Scan(&triggerCount); err != nil {
 		return err
@@ -34,7 +55,7 @@ func (a *App) ensureMessageSearchFTS(ctx context.Context) error {
 	needsRebuild := created || triggerCount == 0
 	if created {
 		_, err := tx.ExecContext(ctx, `CREATE VIRTUAL TABLE messages_fts USING fts5(
-			subject, from_addr, from_name, to_addrs, recipient_addr, snippet, body_text,
+			`+messageFTSTableColumns+`,
 			content='messages', content_rowid='rowid', tokenize='trigram'
 		)`)
 		if err != nil {
@@ -46,20 +67,28 @@ func (a *App) ensureMessageSearchFTS(ctx context.Context) error {
 		}
 	}
 
+	// 触发器引用的列集必须跟新表一致，IF NOT EXISTS 不会替换旧定义。
+	// 改动这里必须同步 internal/backup/install/materialize.go 的 knownTriggers：
+	// 恢复校验逐条比对触发器 SQL，漏改会让所有备份恢复报 restore_verification_failed。
+	for _, name := range []string{"messages_fts_ai", "messages_fts_ad", "messages_fts_au"} {
+		if _, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS `+name); err != nil {
+			return fmt.Errorf("drop message search trigger %s: %w", name, err)
+		}
+	}
 	triggers := []string{
 		`CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN
-			INSERT INTO messages_fts(rowid,subject,from_addr,from_name,to_addrs,recipient_addr,snippet,body_text)
-			VALUES(new.rowid,new.subject,new.from_addr,new.from_name,new.to_addrs,new.recipient_addr,new.snippet,new.body_text);
+			INSERT INTO messages_fts(rowid,subject,from_addr,from_name,to_addrs,cc_addrs,bcc_addrs,recipient_addr,snippet,body_text)
+			VALUES(new.rowid,new.subject,new.from_addr,new.from_name,new.to_addrs,new.cc_addrs,new.bcc_addrs,new.recipient_addr,new.snippet,new.body_text);
 		END`,
 		`CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN
-			INSERT INTO messages_fts(messages_fts,rowid,subject,from_addr,from_name,to_addrs,recipient_addr,snippet,body_text)
-			VALUES('delete',old.rowid,old.subject,old.from_addr,old.from_name,old.to_addrs,old.recipient_addr,old.snippet,old.body_text);
+			INSERT INTO messages_fts(messages_fts,rowid,subject,from_addr,from_name,to_addrs,cc_addrs,bcc_addrs,recipient_addr,snippet,body_text)
+			VALUES('delete',old.rowid,old.subject,old.from_addr,old.from_name,old.to_addrs,old.cc_addrs,old.bcc_addrs,old.recipient_addr,old.snippet,old.body_text);
 		END`,
-		`CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF subject,from_addr,from_name,to_addrs,recipient_addr,snippet,body_text ON messages BEGIN
-			INSERT INTO messages_fts(messages_fts,rowid,subject,from_addr,from_name,to_addrs,recipient_addr,snippet,body_text)
-			VALUES('delete',old.rowid,old.subject,old.from_addr,old.from_name,old.to_addrs,old.recipient_addr,old.snippet,old.body_text);
-			INSERT INTO messages_fts(rowid,subject,from_addr,from_name,to_addrs,recipient_addr,snippet,body_text)
-			VALUES(new.rowid,new.subject,new.from_addr,new.from_name,new.to_addrs,new.recipient_addr,new.snippet,new.body_text);
+		`CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF subject,from_addr,from_name,to_addrs,cc_addrs,bcc_addrs,recipient_addr,snippet,body_text ON messages BEGIN
+			INSERT INTO messages_fts(messages_fts,rowid,subject,from_addr,from_name,to_addrs,cc_addrs,bcc_addrs,recipient_addr,snippet,body_text)
+			VALUES('delete',old.rowid,old.subject,old.from_addr,old.from_name,old.to_addrs,old.cc_addrs,old.bcc_addrs,old.recipient_addr,old.snippet,old.body_text);
+			INSERT INTO messages_fts(rowid,subject,from_addr,from_name,to_addrs,cc_addrs,bcc_addrs,recipient_addr,snippet,body_text)
+			VALUES(new.rowid,new.subject,new.from_addr,new.from_name,new.to_addrs,new.cc_addrs,new.bcc_addrs,new.recipient_addr,new.snippet,new.body_text);
 		END`,
 	}
 	for _, stmt := range triggers {
