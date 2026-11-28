@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -349,6 +350,21 @@ func (a *App) allowedCORSOrigin(origin string) bool {
 	}
 	if origin == a.config().PublicBaseURL {
 		return true
+	}
+	// 历史配置（或手改 .env）里的 publicBaseUrl 可能带结尾斜杠，而浏览器
+	// Origin 永远只有 scheme://host。按源地址比较，避免把管理员锁在门外。
+	if base := strings.TrimSpace(a.config().PublicBaseURL); base != "" {
+		if parsedBase, err := url.Parse(base); err == nil && parsedBase.Host != "" {
+			if parsedOrigin, err := url.Parse(origin); err == nil &&
+				parsedOrigin.Host != "" &&
+				(parsedOrigin.Path == "" || parsedOrigin.Path == "/") &&
+				parsedOrigin.RawQuery == "" &&
+				parsedOrigin.Fragment == "" &&
+				strings.EqualFold(parsedOrigin.Scheme, parsedBase.Scheme) &&
+				strings.EqualFold(parsedOrigin.Host, parsedBase.Host) {
+				return true
+			}
+		}
 	}
 	// The localhost allowance is a development affordance: a page on the user's
 	// own machine would otherwise be unable to talk to the API. In production it

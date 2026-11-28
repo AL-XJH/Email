@@ -298,6 +298,13 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 			badRequest(w, errors.New("publicBaseUrl 必须是 https 地址（明文 http 需同时开启 allowInsecureHttp）"))
 			return
 		}
+		// 浏览器发来的 Origin 只有 scheme://host，永远不带结尾斜杠或路径。
+		// CSRF 守卫按源地址比较，保存成 .../ 会让之后所有写请求 403。
+		if parsed.RawQuery != "" || parsed.Fragment != "" || strings.Trim(parsed.Path, "/") != "" {
+			badRequest(w, errors.New("publicBaseUrl 只接受源地址，不能带路径、查询参数或结尾斜杠"))
+			return
+		}
+		next.PublicBaseURL = parsed.Scheme + "://" + parsed.Host
 	}
 	next.SiteTitle = strings.TrimSpace(req.SiteTitle)
 	if next.SiteTitle == "" {
