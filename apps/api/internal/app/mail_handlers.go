@@ -1917,6 +1917,15 @@ func (a *App) handleRetrySendQueue(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusConflict, "上次投递结果未知（服务器可能已收下），重试可能造成重复投递；请先向收件人确认")
 		return
 	}
+	var payloadLen int
+	if err := a.db.QueryRowContext(r.Context(), `SELECT LENGTH(COALESCE(mime_base64,'')) FROM send_queue WHERE id=?`, id).Scan(&payloadLen); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load send queue item")
+		return
+	}
+	if payloadLen == 0 {
+		respondError(w, http.StatusConflict, "原始报文已清理，无法重试；请重新发送这封邮件")
+		return
+	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL WHERE id=? AND status=? AND EXISTS (SELECT 1 FROM mailboxes mb WHERE mb.id=send_queue.mailbox_id AND mb.user_id=?)`,
 		sendQueueStatusQueued, now, now, id, sendQueueStatusFailed, user.ID)

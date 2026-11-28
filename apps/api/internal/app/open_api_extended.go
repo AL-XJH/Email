@@ -298,6 +298,15 @@ func (a *App) handleOpenAPIRetrySend(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusConflict, "delivery outcome unknown (server may have accepted); retrying could send a duplicate")
 		return
 	}
+	var payloadLen int
+	if err := a.db.QueryRowContext(r.Context(), `SELECT LENGTH(COALESCE(mime_base64,'')) FROM send_queue WHERE id=?`, item.ID).Scan(&payloadLen); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load send item")
+		return
+	}
+	if payloadLen == 0 {
+		respondError(w, http.StatusConflict, "stored message payload was pruned; resend the message instead of retrying")
+		return
+	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL WHERE id=? AND status=?`, sendQueueStatusQueued, now, now, item.ID, sendQueueStatusFailed)
 	if err != nil {

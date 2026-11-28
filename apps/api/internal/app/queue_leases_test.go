@@ -124,7 +124,7 @@ func TestStatusWebhookAndSendQueueLeaseOwnership(t *testing.T) {
 	}
 
 	if _, err := a.db.Exec(`INSERT INTO send_queue(id,user_id,mailbox_id,source,mail_from,header_from,recipients_json,mime_base64,status,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-		"snd_lease", user.ID, mailbox.ID, sendSourceWebmail, mailbox.Address, mailbox.Address, `[]`, "", sendQueueStatusQueued, nowText, nowText, nowText); err != nil {
+		"snd_lease", user.ID, mailbox.ID, sendSourceWebmail, mailbox.Address, mailbox.Address, `[]`, "cGF5bG9hZA==", sendQueueStatusQueued, nowText, nowText, nowText); err != nil {
 		t.Fatal(err)
 	}
 	firstSend, err := a.claimSendQueueItem(context.Background(), "snd_lease")

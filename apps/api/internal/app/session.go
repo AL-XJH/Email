@@ -107,6 +107,11 @@ const (
 	// the full MIME body in mime_base64, so keeping them forever would retain the
 	// text and attachments of every delivered message.
 	sendQueueRetention = 30 * 24 * time.Hour
+	// failedSendPayloadRetention bounds how long a permanently failed queue row keeps
+	// its MIME body. Retrying still needs the payload, so it is kept for a week and
+	// then dropped; retry endpoints refuse rows without a payload instead of sending
+	// an empty message.
+	failedSendPayloadRetention = 7 * 24 * time.Hour
 	// externalIMAPSyncRunRetention bounds the per-folder sync history. A healthy
 	// account writes one row per folder per 5-minute cycle (~288 rows/day), and the
 	// only reader (the account detail view) takes the newest 20.
@@ -154,5 +159,12 @@ func (a *App) cleanupExpiredRows(ctx context.Context) {
 	runCutoff := now.Add(-externalIMAPSyncRunRetention).Format(time.RFC3339Nano)
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM external_imap_sync_runs WHERE started_at<?`, runCutoff); err != nil {
 		a.log.Warn("failed to prune external imap sync runs", "error", err)
+	}
+	// 永久失败的行留着是为了「重试」，但整封 base64（含附件）没必要留 30 天：
+	// 一周后清报文，重试入口会明确报「报文已清理，请重新发送」，claim 路径也有
+	// 空报文守卫，不会发空信。
+	failedPayloadCutoff := now.Add(-failedSendPayloadRetention).Format(time.RFC3339Nano)
+	if _, err := a.db.ExecContext(ctx, `UPDATE send_queue SET mime_base64='' WHERE status='failed' AND updated_at<? AND mime_base64<>''`, failedPayloadCutoff); err != nil {
+		a.log.Warn("failed to prune failed send payloads", "error", err)
 	}
 }

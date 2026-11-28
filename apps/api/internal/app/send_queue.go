@@ -332,6 +332,12 @@ func (a *App) claimSendQueueItem(ctx context.Context, id string) (sendQueueItem,
 		return sendQueueItem{}, err
 	}
 	item.Recipients = jsonDecodeSlice(recipientsJSON)
+	if strings.TrimSpace(mimeBase64) == "" {
+		// 报文被清理（或写坏）的行仍可能被 claim（failed + 重试）：这时发出去
+		// 就是一封空信，直接判失败，等用户重新发送。
+		a.failSendQueueRow(ctx, item, "stored message payload is missing")
+		return sendQueueItem{}, sql.ErrNoRows
+	}
 	mimeBytes, err := base64.StdEncoding.DecodeString(mimeBase64)
 	if err != nil {
 		// 载荷坏了就别再放回队列：否则每 10 秒重试一次、永远是这条。
