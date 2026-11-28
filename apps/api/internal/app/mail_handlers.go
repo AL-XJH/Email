@@ -2435,6 +2435,14 @@ func (a *App) handleMove(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// 外部导入件落到非镜像文件夹后，外部视图按 folder_id 过滤会看不到它，
+	// 映射还在、同步也不会重新导入。宁可拒绝，也不要让邮件静默消失。
+	if mappings, mapErr := a.externalIMAPMappingsForMessage(r.Context(), msg.ID); mapErr == nil && len(mappings) > 0 {
+		if !a.externalIMAPFolderIsMirror(r.Context(), msg.MailboxID, mappings[0].AccountID, req.Folder) {
+			badRequest(w, errors.New("外部邮箱邮件只能移到该账号的镜像文件夹"))
+			return
+		}
+	}
 	if err := a.applyMessageMove(r.Context(), msg, req.Folder); err != nil {
 		if isExternalIMAPRemoteMutationError(err) {
 			respondError(w, http.StatusBadGateway, err.Error())

@@ -1827,6 +1827,21 @@ func (a *App) externalIMAPLocalFolderID(ctx context.Context, accountID, remoteFo
 	return folderID
 }
 
+// externalIMAPFolderIsMirror 判断 folderName 是否是该账号镜像出来的本地文件夹。
+// 外部导入件只能在这些文件夹之间移动：移到普通文件夹后外部视图按 folder_id
+// 过滤会看不到它，而映射还在、同步也不会重新导入，等于静默丢信。
+func (a *App) externalIMAPFolderIsMirror(ctx context.Context, mailboxID, accountID, folderName string) bool {
+	folderName = strings.TrimSpace(folderName)
+	if folderName == "" || strings.TrimSpace(accountID) == "" {
+		return false
+	}
+	var count int
+	err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM folders f
+		JOIN external_imap_folder_states fs ON fs.local_folder_id=f.id
+		WHERE f.mailbox_id=? AND fs.account_id=? AND lower(f.name)=lower(?)`, mailboxID, accountID, folderName).Scan(&count)
+	return err == nil && count > 0
+}
+
 // externalIMAPExcludedFolderIDs 返回该账号镜像出来的回收站与垃圾邮件本地文件夹
 // id。「所有邮件」要像 Gmail 一样排除这两类；镜像文件夹名形如
 // 「外部 · Gmail · 已删除邮件」，只按系统名 Trash/Spam 过滤不够。
