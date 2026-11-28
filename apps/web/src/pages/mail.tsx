@@ -1641,7 +1641,9 @@ export function MailPage() {
   const emptyMessage = getEmptyMessage(
     mailView,
     mailView === "external" ? externalFolder : folder,
-    allMessages.length
+    allMessages.length,
+    debouncedQuery.trim() !== "",
+    mailFilter !== "all"
   )
   const visibleMessageIds = visibleMessages.map((message) => message.id)
   const selectedCountOnPage = compactSelectedIds.filter((id) =>
@@ -3720,12 +3722,26 @@ function MessageSkeleton() {
   )
 }
 
-function getEmptyMessage(mailView: MailView, folder: string, total: number) {
-  if (mailView === "external")
-    return total === 0 ? "远端文件夹没有邮件" : "当前筛选条件下没有远端邮件"
+function getEmptyMessage(
+  mailView: MailView,
+  folder: string,
+  total: number,
+  searching: boolean,
+  filtered: boolean
+) {
+  if (mailView === "external") {
+    if (total > 0) return "当前筛选条件下没有远端邮件"
+    if (searching) return "当前搜索没有匹配的远端邮件"
+    if (filtered) return "当前筛选条件下没有远端邮件"
+    return "远端文件夹没有邮件"
+  }
   if (mailView === "scheduled") return total === 0 ? "没有待发送邮件" : "当前搜索没有匹配的定时邮件"
   if (mailView === "sendQueue") return total === 0 ? "发送队列为空" : "当前搜索没有匹配的发送任务"
   if (total > 0) return "当前筛选条件下没有邮件"
+  // 搜索/筛选无结果时不能报「收件箱暂时为空」：文件夹里明明有邮件，
+  // 只是当前条件没有命中，用户会以为整箱被清空了。
+  if (searching) return "当前搜索没有匹配的邮件"
+  if (filtered) return "当前筛选条件下没有邮件"
   if (mailView === "starred") return "暂无星标邮件"
   if (mailView === "label") return "当前标签没有邮件"
   if (folder === "Inbox") return "收件箱暂时为空"
