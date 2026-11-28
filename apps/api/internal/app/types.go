@@ -177,6 +177,8 @@ type MailMessage struct {
 	MessageID         string             `json:"messageId"`
 	ThreadID          string             `json:"threadId,omitempty"`
 	ThreadCount       int                `json:"threadCount,omitempty"`
+	InReplyTo         string             `json:"inReplyTo,omitempty"`
+	References        string             `json:"references,omitempty"`
 	Subject           string             `json:"subject"`
 	From              string             `json:"from"`
 	FromName          string             `json:"fromName,omitempty"`

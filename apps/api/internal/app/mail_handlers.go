@@ -920,6 +920,8 @@ type mailComposeInput struct {
 	Subject     string            `json:"subject"`
 	Text        string            `json:"text"`
 	HTML        string            `json:"html"`
+	InReplyTo   string            `json:"inReplyTo"`
+	References  string            `json:"references"`
 	Attachments []AttachmentInput `json:"attachments"`
 	ClientToken string            `json:"clientToken"`
 }
@@ -932,6 +934,8 @@ type mailDraftInput struct {
 	Subject     string             `json:"subject"`
 	Text        string             `json:"text"`
 	HTML        string             `json:"html"`
+	InReplyTo   string             `json:"inReplyTo"`
+	References  string             `json:"references"`
 	Attachments *[]AttachmentInput `json:"attachments"`
 	ClientToken string             `json:"clientToken"`
 }
@@ -946,6 +950,8 @@ type scheduledSendPayload struct {
 	Subject     string            `json:"subject"`
 	Text        string            `json:"text"`
 	HTML        string            `json:"html"`
+	InReplyTo   string            `json:"inReplyTo"`
+	References  string            `json:"references"`
 	Attachments []AttachmentInput `json:"attachments"`
 	DraftID     string            `json:"draftId,omitempty"`
 }
@@ -1107,8 +1113,10 @@ func (a *App) sendMailWithSource(ctx context.Context, user *User, mb *Mailbox, r
 		fromName = strings.TrimSpace(req.FromName)
 	}
 	messageID := fmt.Sprintf("<%s@%s>", newID("msg"), strings.Split(mb.Address, "@")[1])
+	req.InReplyTo = formatMessageIDHeader(req.InReplyTo)
+	req.References = normalizeReferencesHeader(req.References)
 	mimeBytes, err := BuildMIME(MIMEMessage{
-		From: fromAddress, FromName: fromName, To: req.To, CC: req.CC, BCC: req.BCC, Subject: req.Subject, Text: req.Text, HTML: req.HTML, MessageID: messageID, Date: now, Attachments: req.Attachments,
+		From: fromAddress, FromName: fromName, To: req.To, CC: req.CC, BCC: req.BCC, Subject: req.Subject, Text: req.Text, HTML: req.HTML, MessageID: messageID, InReplyTo: req.InReplyTo, References: req.References, Date: now, Attachments: req.Attachments,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errInvalidMIME, err)
@@ -1121,7 +1129,7 @@ func (a *App) sendMailWithSource(ctx context.Context, user *User, mb *Mailbox, r
 	if err != nil {
 		return nil, fmt.Errorf("failed to load sent folder: %w", err)
 	}
-	base := storedMessage{MailboxID: mb.ID, FolderID: sentFolderID, MessageUID: newID("uid"), MessageID: messageID, Subject: req.Subject, From: fromAddress, FromName: fromName, To: req.To, CC: req.CC, BCC: req.BCC, SentAt: now, ReceivedAt: now, Snippet: snippetFrom(req.Text, req.HTML), BodyText: req.Text, BodyHTML: req.HTML, IsRead: true}
+	base := storedMessage{MailboxID: mb.ID, FolderID: sentFolderID, MessageUID: newID("uid"), MessageID: messageID, InReplyTo: req.InReplyTo, References: req.References, Subject: req.Subject, From: fromAddress, FromName: fromName, To: req.To, CC: req.CC, BCC: req.BCC, SentAt: now, ReceivedAt: now, Snippet: snippetFrom(req.Text, req.HTML), BodyText: req.Text, BodyHTML: req.HTML, IsRead: true}
 	sentID, err := a.insertMessage(ctx, base, req.Attachments)
 	if err != nil {
 		return nil, fmt.Errorf("failed to store sent message: %w", err)
@@ -1494,8 +1502,10 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	compose := mailComposeInput{MailboxID: req.MailboxID, To: req.To, CC: req.CC, BCC: req.BCC, Subject: req.Subject, Text: req.Text, HTML: req.HTML}
+	compose := mailComposeInput{MailboxID: req.MailboxID, To: req.To, CC: req.CC, BCC: req.BCC, Subject: req.Subject, Text: req.Text, HTML: req.HTML, InReplyTo: req.InReplyTo, References: req.References}
 	compose.To, compose.CC, compose.BCC = dedupeEmails(compose.To), dedupeEmails(compose.CC), dedupeEmails(compose.BCC)
+	compose.InReplyTo = formatMessageIDHeader(compose.InReplyTo)
+	compose.References = normalizeReferencesHeader(compose.References)
 	subject := strings.TrimSpace(compose.Subject)
 	if subject == "" {
 		subject = "(无主题)"
@@ -1535,7 +1545,7 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		if req.Attachments != nil {
 			attachments = *req.Attachments
 		}
-		stored := storedMessage{MailboxID: mb.ID, FolderID: draftsFolderID, MessageUID: newID("uid"), MessageID: messageID, Subject: subject, From: mb.Address, FromName: mb.DisplayName, To: compose.To, CC: compose.CC, BCC: compose.BCC, SentAt: now, ReceivedAt: now, Snippet: snippetFrom(compose.Text, compose.HTML), BodyText: compose.Text, BodyHTML: compose.HTML, IsRead: true}
+		stored := storedMessage{MailboxID: mb.ID, FolderID: draftsFolderID, MessageUID: newID("uid"), MessageID: messageID, InReplyTo: compose.InReplyTo, References: compose.References, Subject: subject, From: mb.Address, FromName: mb.DisplayName, To: compose.To, CC: compose.CC, BCC: compose.BCC, SentAt: now, ReceivedAt: now, Snippet: snippetFrom(compose.Text, compose.HTML), BodyText: compose.Text, BodyHTML: compose.HTML, IsRead: true}
 		draftID, err = a.insertMessage(r.Context(), stored, attachments)
 		if err != nil {
 			respondError(w, http.StatusInternalServerError, "failed to save draft")
@@ -1634,8 +1644,8 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to update draft")
 		return
 	}
-	_, err = a.db.ExecContext(r.Context(), `UPDATE messages SET subject=?,to_addrs=?,cc_addrs=?,bcc_addrs=?,sent_at=?,received_at=?,snippet=?,body_text=?,body_html=?,is_read=1,has_attachments=?,size_bytes=?,imap_modseq=CASE WHEN ? > 0 THEN ? ELSE imap_modseq END,updated_at=? WHERE id=?`,
-		subject, jsonEncode(compose.To), jsonEncode(compose.CC), jsonEncode(compose.BCC), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), snippetFrom(compose.Text, compose.HTML), compose.Text, compose.HTML, boolInt(hasAttachments), size, modSeq, modSeq, now.Format(time.RFC3339Nano), draftID)
+	_, err = a.db.ExecContext(r.Context(), `UPDATE messages SET subject=?,to_addrs=?,cc_addrs=?,bcc_addrs=?,sent_at=?,received_at=?,snippet=?,body_text=?,body_html=?,is_read=1,has_attachments=?,size_bytes=?,in_reply_to=?,msg_references=?,imap_modseq=CASE WHEN ? > 0 THEN ? ELSE imap_modseq END,updated_at=? WHERE id=?`,
+		subject, jsonEncode(compose.To), jsonEncode(compose.CC), jsonEncode(compose.BCC), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), snippetFrom(compose.Text, compose.HTML), compose.Text, compose.HTML, boolInt(hasAttachments), size, compose.InReplyTo, compose.References, modSeq, modSeq, now.Format(time.RFC3339Nano), draftID)
 	if err != nil {
 		if req.Attachments != nil {
 			a.deleteAttachmentsExcept(r.Context(), draftID, replacedAttachments)
@@ -2058,6 +2068,8 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 		Subject     string            `json:"subject"`
 		Text        string            `json:"text"`
 		HTML        string            `json:"html"`
+		InReplyTo   string            `json:"inReplyTo"`
+		References  string            `json:"references"`
 		Attachments []AttachmentInput `json:"attachments"`
 		DraftID     string            `json:"draftId"`
 		SendAt      string            `json:"sendAt"`
@@ -2080,7 +2092,7 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("sendAt must be in the future"))
 		return
 	}
-	compose := mailComposeInput{MailboxID: req.MailboxID, To: req.To, CC: req.CC, BCC: req.BCC, Subject: req.Subject, Text: req.Text, HTML: req.HTML, Attachments: req.Attachments}
+	compose := mailComposeInput{MailboxID: req.MailboxID, To: req.To, CC: req.CC, BCC: req.BCC, Subject: req.Subject, Text: req.Text, HTML: req.HTML, InReplyTo: req.InReplyTo, References: req.References, Attachments: req.Attachments}
 	if err := validateAttachmentLimit(compose.Attachments, userLimits(currentUser(r))); err != nil {
 		if errors.Is(err, errAttachmentTooLarge) || errors.Is(err, errTooManyAttachments) || errors.Is(err, errInvalidMIME) {
 			badRequest(w, err)
@@ -2091,6 +2103,8 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	compose.To, compose.CC, compose.BCC = dedupeEmails(compose.To), dedupeEmails(compose.CC), dedupeEmails(compose.BCC)
+	compose.InReplyTo = formatMessageIDHeader(compose.InReplyTo)
+	compose.References = normalizeReferencesHeader(compose.References)
 	if len(append(append([]string{}, compose.To...), append(compose.CC, compose.BCC...)...)) == 0 {
 		badRequest(w, errNoRecipients)
 		return
@@ -2110,6 +2124,7 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 	preview, err := BuildMIME(MIMEMessage{From: mb.Address, FromName: mb.DisplayName,
 		To: compose.To, CC: compose.CC, BCC: compose.BCC, Subject: compose.Subject,
 		Text: compose.Text, HTML: compose.HTML, Attachments: compose.Attachments,
+		InReplyTo: compose.InReplyTo, References: compose.References,
 		MessageID: fmt.Sprintf("<%s@%s>", newID("msg"), strings.Split(mb.Address, "@")[1]), Date: a.now().UTC()})
 	if err != nil {
 		badRequest(w, fmt.Errorf("%w: %v", errInvalidMIME, err))
@@ -2128,7 +2143,7 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
-	payload := scheduledSendPayload{MailboxID: compose.MailboxID, From: compose.From, FromName: compose.FromName, To: compose.To, CC: compose.CC, BCC: compose.BCC, Subject: compose.Subject, Text: compose.Text, HTML: compose.HTML, Attachments: compose.Attachments, DraftID: draftID}
+	payload := scheduledSendPayload{MailboxID: compose.MailboxID, From: compose.From, FromName: compose.FromName, To: compose.To, CC: compose.CC, BCC: compose.BCC, Subject: compose.Subject, Text: compose.Text, HTML: compose.HTML, InReplyTo: compose.InReplyTo, References: compose.References, Attachments: compose.Attachments, DraftID: draftID}
 	item := ScheduledSend{ID: newID("sched"), MailboxID: mb.ID, DraftID: draftID, Subject: payload.Subject, To: payload.To, Snippet: snippetFrom(payload.Text, payload.HTML), SendAt: sendAt.UTC(), Status: "pending", CreatedAt: parseTime(now), UpdatedAt: parseTime(now)}
 	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO scheduled_sends(id,user_id,mailbox_id,draft_id,payload_json,send_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`, item.ID, currentUser(r).ID, mb.ID, nullableString(draftID), jsonEncode(payload), item.SendAt.Format(time.RFC3339Nano), item.Status, now, now); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to schedule send")
@@ -2318,7 +2333,7 @@ func (a *App) processScheduledSend(ctx context.Context, id, mailboxID, draftID, 
 		a.markScheduledSendFailed(ctx, id, "mail send permission revoked")
 		return
 	}
-	compose := mailComposeInput{MailboxID: payload.MailboxID, To: payload.To, CC: payload.CC, BCC: payload.BCC, Subject: payload.Subject, Text: payload.Text, HTML: payload.HTML, Attachments: payload.Attachments}
+	compose := mailComposeInput{MailboxID: payload.MailboxID, To: payload.To, CC: payload.CC, BCC: payload.BCC, Subject: payload.Subject, Text: payload.Text, HTML: payload.HTML, InReplyTo: payload.InReplyTo, References: payload.References, Attachments: payload.Attachments}
 	if _, err := a.sendMailNow(ctx, user, mb, compose); err != nil {
 		a.markScheduledSendFailed(ctx, id, err.Error())
 		return
@@ -2834,7 +2849,7 @@ func (a *App) loadMessageForRequest(r *http.Request, id string, includeBody bool
 }
 
 func (a *App) messageByID(ctx context.Context, id string, includeBody bool) (*MailMessage, error) {
-	row := a.db.QueryRowContext(ctx, `SELECT m.id,COALESCE(m.mailbox_id,''),COALESCE(m.recipient_addr,''),COALESCE(m.folder_id,''),COALESCE(f.name,'Unregistered'),m.message_uid,m.imap_uid,m.imap_modseq,m.message_id,COALESCE(m.thread_id,''),m.subject,m.from_addr,COALESCE(m.from_name,''),m.to_addrs,m.cc_addrs,m.bcc_addrs,m.sent_at,m.received_at,m.snippet,m.body_text,m.body_html,m.is_read,m.is_starred,m.has_attachments,m.size_bytes,COALESCE(m.auth_results,''),COALESCE(m.auth_spf,'unknown'),COALESCE(m.auth_dkim,'unknown'),COALESCE(m.auth_dmarc,'unknown'),COALESCE(m.received_spf,''),COALESCE(m.reply_to,'')
+	row := a.db.QueryRowContext(ctx, `SELECT m.id,COALESCE(m.mailbox_id,''),COALESCE(m.recipient_addr,''),COALESCE(m.folder_id,''),COALESCE(f.name,'Unregistered'),m.message_uid,m.imap_uid,m.imap_modseq,m.message_id,COALESCE(m.thread_id,''),m.subject,m.from_addr,COALESCE(m.from_name,''),m.to_addrs,m.cc_addrs,m.bcc_addrs,m.sent_at,m.received_at,m.snippet,m.body_text,m.body_html,m.is_read,m.is_starred,m.has_attachments,m.size_bytes,COALESCE(m.auth_results,''),COALESCE(m.auth_spf,'unknown'),COALESCE(m.auth_dkim,'unknown'),COALESCE(m.auth_dmarc,'unknown'),COALESCE(m.received_spf,''),COALESCE(m.reply_to,''),COALESCE(m.in_reply_to,''),COALESCE(m.msg_references,'')
 		FROM messages m LEFT JOIN folders f ON f.id=m.folder_id WHERE m.id=?`, id)
 	msg, err := scanMessageFull(row, includeBody)
 	if err != nil {
@@ -2909,8 +2924,8 @@ func (a *App) insertMessageWithDB(ctx context.Context, db dbExecutor, msg stored
 	// 未知 charset 的邮件会原样带出非 UTF-8 字节。SQLite 无所谓，但
 	// Postgres/MySQL 的 TEXT 会直接拒绝，导致这封信每一轮同步都导入失败。
 	// 在唯一的写入口统一兜一层，比在每条解析路径上分别处理可靠。
-	_, err := db.ExecContext(ctx, `INSERT INTO messages(id,mailbox_id,folder_id,recipient_addr,message_uid,message_id,thread_id,subject,from_addr,from_name,to_addrs,cc_addrs,bcc_addrs,sent_at,received_at,snippet,body_text,body_html,is_read,is_starred,has_attachments,size_bytes,auth_results,auth_spf,auth_dkim,auth_dmarc,received_spf,raw_path,imap_uid,imap_modseq,created_at,updated_at,reply_to)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, mailboxID, folderID, recipientAddr, msg.MessageUID, msg.MessageID, threadID, validUTF8(msg.Subject), validUTF8(msg.From), validUTF8(msg.FromName), jsonEncode(msg.To), jsonEncode(msg.CC), jsonEncode(msg.BCC), msg.SentAt.UTC().Format(time.RFC3339Nano), msg.ReceivedAt.UTC().Format(time.RFC3339Nano), validUTF8(msg.Snippet), validUTF8(msg.BodyText), validUTF8(msg.BodyHTML), boolInt(msg.IsRead), boolInt(msg.IsStarred), boolInt(hasAttachments), size, auth.AuthenticationResults, auth.SPF, auth.DKIM, auth.DMARC, auth.ReceivedSPF, msg.RawPath, imapUID, imapModSeq, now, now, validUTF8(msg.ReplyTo))
+	_, err := db.ExecContext(ctx, `INSERT INTO messages(id,mailbox_id,folder_id,recipient_addr,message_uid,message_id,thread_id,subject,from_addr,from_name,to_addrs,cc_addrs,bcc_addrs,sent_at,received_at,snippet,body_text,body_html,is_read,is_starred,has_attachments,size_bytes,auth_results,auth_spf,auth_dkim,auth_dmarc,received_spf,raw_path,imap_uid,imap_modseq,created_at,updated_at,reply_to,in_reply_to,msg_references)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, mailboxID, folderID, recipientAddr, msg.MessageUID, msg.MessageID, threadID, validUTF8(msg.Subject), validUTF8(msg.From), validUTF8(msg.FromName), jsonEncode(msg.To), jsonEncode(msg.CC), jsonEncode(msg.BCC), msg.SentAt.UTC().Format(time.RFC3339Nano), msg.ReceivedAt.UTC().Format(time.RFC3339Nano), validUTF8(msg.Snippet), validUTF8(msg.BodyText), validUTF8(msg.BodyHTML), boolInt(msg.IsRead), boolInt(msg.IsStarred), boolInt(hasAttachments), size, auth.AuthenticationResults, auth.SPF, auth.DKIM, auth.DMARC, auth.ReceivedSPF, msg.RawPath, imapUID, imapModSeq, now, now, validUTF8(msg.ReplyTo), validUTF8(msg.InReplyTo), validUTF8(msg.References))
 	if err != nil {
 		return "", err
 	}
@@ -3303,7 +3318,7 @@ func scanMessageFull(row messageSummaryScanner, includeBody bool) (MailMessage, 
 	var auth MailAuthentication
 	var read, starred, hasAtt int
 	var bodyText, bodyHTML string
-	err := row.Scan(&msg.ID, &msg.MailboxID, &msg.RecipientAddr, &msg.FolderID, &msg.Folder, &msg.MessageUID, &msg.IMAPUID, &msg.IMAPModSeq, &msg.MessageID, &msg.ThreadID, &msg.Subject, &msg.From, &msg.FromName, &toJSON, &ccJSON, &bccJSON, &sent, &received, &msg.Snippet, &bodyText, &bodyHTML, &read, &starred, &hasAtt, &msg.SizeBytes, &auth.AuthenticationResults, &auth.SPF, &auth.DKIM, &auth.DMARC, &auth.ReceivedSPF, &msg.ReplyTo)
+	err := row.Scan(&msg.ID, &msg.MailboxID, &msg.RecipientAddr, &msg.FolderID, &msg.Folder, &msg.MessageUID, &msg.IMAPUID, &msg.IMAPModSeq, &msg.MessageID, &msg.ThreadID, &msg.Subject, &msg.From, &msg.FromName, &toJSON, &ccJSON, &bccJSON, &sent, &received, &msg.Snippet, &bodyText, &bodyHTML, &read, &starred, &hasAtt, &msg.SizeBytes, &auth.AuthenticationResults, &auth.SPF, &auth.DKIM, &auth.DMARC, &auth.ReceivedSPF, &msg.ReplyTo, &msg.InReplyTo, &msg.References)
 	if err != nil {
 		return msg, err
 	}

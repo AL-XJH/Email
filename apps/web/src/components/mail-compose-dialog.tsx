@@ -243,6 +243,8 @@ export function ComposeDialog({
       text: quotedText ? `${body.text}\n\n${quotedText}` : body.text,
       html: [body.html || plainTextToHtml(body.text), quotedHtml].filter(Boolean).join(""),
       clientToken: draftClientTokenRef.current,
+      inReplyTo: draft?.inReplyTo,
+      references: draft?.references,
     }),
     [
       activeMailboxId,
@@ -255,6 +257,8 @@ export function ComposeDialog({
       body,
       quotedHtml,
       quotedText,
+      draft?.inReplyTo,
+      draft?.references,
     ]
   )
   const hasDraftContent =
@@ -682,6 +686,8 @@ export function ComposeDialog({
       subject: subjectValue,
       text,
       html,
+      inReplyTo: draft?.inReplyTo,
+      references: draft?.references,
       attachments,
       clientToken: draftClientTokenRef.current,
     }
@@ -747,6 +753,8 @@ export function ComposeDialog({
       subject: subjectValue,
       text: quotedText ? `${body.text}\n\n${quotedText}` : body.text,
       html: [body.html || plainTextToHtml(body.text), quotedHtml].filter(Boolean).join(""),
+      inReplyTo: draft?.inReplyTo,
+      references: draft?.references,
       attachments,
       draftId: draftId || undefined,
       sendAt,

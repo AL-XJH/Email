@@ -277,6 +277,8 @@ export type MailMessage = {
   messageId: string
   threadId?: string
   threadCount?: number
+  inReplyTo?: string
+  references?: string
   subject: string
   from: string
   fromName?: string
@@ -323,6 +325,8 @@ export type SendPayload = {
   subject: string
   text: string
   html: string
+  inReplyTo?: string
+  references?: string
   attachments: { filename: string; contentType: string; contentBase64: string }[]
 }
 export type DraftPayload = Omit<SendPayload, "attachments"> & {

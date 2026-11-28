@@ -33,6 +33,29 @@ func messageIDList(value string) []string {
 	return out
 }
 
+// normalizeReferencesHeader re-serialises a References value so only valid
+// msg-ids survive. The outbound header is built from user-supplied data on the
+// reply path; dropping CR/LF here keeps BuildMIME from ever seeing them.
+func normalizeReferencesHeader(value string) string {
+	ids := messageIDList(value)
+	if len(ids) == 0 {
+		return ""
+	}
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = "<" + id + ">"
+	}
+	return strings.Join(parts, " ")
+}
+
+// formatMessageIDHeader renders a single msg-id with the required angle brackets.
+func formatMessageIDHeader(value string) string {
+	if id := normalizeMessageID(value); id != "" {
+		return "<" + id + ">"
+	}
+	return ""
+}
+
 func (a *App) resolveThreadID(ctx context.Context, mailboxID, messageID, inReplyTo, references string) string {
 	return a.resolveThreadIDWithDB(ctx, a.db, mailboxID, messageID, inReplyTo, references)
 }

@@ -591,6 +591,8 @@ func (a *App) migrate(ctx context.Context) error {
 			imap_modseq INTEGER NOT NULL DEFAULT 1,
 			draft_token TEXT NOT NULL DEFAULT '',
 			reply_to TEXT NOT NULL DEFAULT '',
+			in_reply_to TEXT NOT NULL DEFAULT '',
+			msg_references TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL
 		)`,
@@ -935,6 +937,9 @@ func (a *App) migrate(ctx context.Context) error {
 		return err
 	}
 	if err := a.migrateMessagesFromName(ctx); err != nil {
+		return err
+	}
+	if err := a.migrateMessageThreadingHeaders(ctx); err != nil {
 		return err
 	}
 	if err := a.migrateMessageReceivedAtUTC(ctx); err != nil {
@@ -2063,6 +2068,43 @@ func (a *App) migrateMessagesFromName(ctx context.Context) error {
 	}
 	if !hasFromName {
 		if _, err := a.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN from_name TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateMessageThreadingHeaders 给老库补上 In-Reply-To / References 两列。
+// 会话归属原先只靠内存里的 InReplyTo 算一次 thread_id，草稿重新打开后这两条
+// 线索就丢了；列名用 msg_references，避免与 SQL 关键字 REFERENCES 冲突。
+func (a *App) migrateMessageThreadingHeaders(ctx context.Context) error {
+	rows, err := a.db.QueryContext(ctx, `PRAGMA table_info(messages)`)
+	if err != nil {
+		return err
+	}
+	existing := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull int
+		var dflt any
+		var pk int
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, column := range []string{"in_reply_to", "msg_references"} {
+		if existing[column] {
+			continue
+		}
+		if _, err := a.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN `+column+` TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}

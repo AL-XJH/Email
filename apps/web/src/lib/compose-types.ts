@@ -10,6 +10,8 @@ export type ComposeDraft = {
   subject?: string
   text?: string
   html?: string
+  inReplyTo?: string
+  references?: string
   files?: File[]
   isDraft?: boolean
 }

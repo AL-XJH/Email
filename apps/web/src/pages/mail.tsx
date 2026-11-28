@@ -1817,6 +1817,8 @@ export function MailPage() {
         key: `reply-${full.id}-${Date.now()}`,
         to,
         subject: withPrefix(full.subject, "Re:"),
+        inReplyTo: full.messageId,
+        references: [full.references, full.messageId].filter(Boolean).join(" "),
         ...quoteMessage(full),
       },
       intent
@@ -1846,6 +1848,8 @@ export function MailPage() {
         to: to.join(", "),
         cc: cc.join(", "),
         subject: withPrefix(full.subject, "Re:"),
+        inReplyTo: full.messageId,
+        references: [full.references, full.messageId].filter(Boolean).join(" "),
         ...quoteMessage(full),
       },
       intent
@@ -1896,6 +1900,8 @@ export function MailPage() {
           subject: detail.subject === "(无主题)" ? "" : detail.subject,
           text: detail.bodyText || "",
           html: detail.bodyHtml || undefined,
+          inReplyTo: detail.inReplyTo,
+          references: detail.references,
           files,
           isDraft: true,
         },
