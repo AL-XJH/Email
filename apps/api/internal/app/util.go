@@ -302,6 +302,18 @@ func normalizeEmail(s string) string {
 	return normalizeLocalPart(parts[0]) + "@" + normalizeDomain(parts[1])
 }
 
+// recipientAddress turns a header-style recipient ("Support" <support@example.com>)
+// into the bare address. The webmail To field is free text and Reply-To headers are
+// stored verbatim, so both can carry a display name; normalizing the whole string
+// used to mangle it into an invalid address and silently drop the recipient.
+func recipientAddress(item string) string {
+	parsed, err := netmail.ParseAddress(strings.TrimSpace(item))
+	if err == nil && parsed.Address != "" {
+		return parsed.Address
+	}
+	return item
+}
+
 // dedupeEmails normalizes, validates and de-duplicates recipient addresses.
 //
 // Invalid entries are dropped rather than reported: callers treat an empty result
@@ -311,7 +323,7 @@ func dedupeEmails(items []string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(items))
 	for _, item := range items {
-		email := normalizeEmail(item)
+		email := normalizeEmail(recipientAddress(item))
 		if !validRecipientAddress(email) || seen[email] {
 			continue
 		}

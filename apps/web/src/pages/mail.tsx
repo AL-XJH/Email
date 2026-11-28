@@ -128,6 +128,7 @@ import {
   accountInitial,
   attachmentHref,
   cleanAccountName,
+  extractAddress,
   isArchiveFolder,
   labelDotColor,
   senderAddress,
@@ -1804,7 +1805,9 @@ export function MailPage() {
     const full = await withFullBody(message)
     if (intent !== composeOpenIntentRef.current) return
     const self = (full.mailboxAddress || "").toLowerCase()
-    let to = (full.replyTo || full.from).trim()
+    // Reply-To 头部可能是 `"Support" <support@example.com>`；直接把整串塞进
+    // To 会被后端按地址校验丢弃，回复就发不出去。这里只取尖括号里的地址。
+    let to = extractAddress(full.replyTo || full.from) || (full.replyTo || full.from).trim()
     // 回复自己 Sent 里的邮件时，收件人应该是原收件人，不是自己。
     if (to.toLowerCase() === self) {
       to = (full.to || []).find((address) => address.toLowerCase() !== self) || to
@@ -1825,7 +1828,7 @@ export function MailPage() {
     const full = await withFullBody(message)
     if (intent !== composeOpenIntentRef.current) return
     const self = (full.mailboxAddress || "").toLowerCase()
-    const primary = (full.replyTo || full.from).trim()
+    const primary = extractAddress(full.replyTo || full.from) || (full.replyTo || full.from).trim()
     const to = Array.from(
       new Set([primary, ...(full.to || [])].filter((address) => address.toLowerCase() !== self))
     )
