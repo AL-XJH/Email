@@ -288,3 +288,31 @@
 
 - 先做第 1 条（外部批量删除合并连接 + 超时），再做第 4 条（定时发送幂等/清 payload）；第 2/3 条需要产品语义确认。
 
+## 2026-11-29 本轮进展（.188–.189，模块 4/5）
+
+- 生产从 `.187` 连到 `.189`，每版 `healthy` + readyz 四项 ready + web 200；回滚点 `.env.bak-before-{188,189}` 与 `/data/lanqin.db.before-{188,189}`。
+- 两版都跑了后端 `go vet ./...` + 全量 `go test -parallel 2 ./...`（`.188` rc=0，`.189` rc=0，日志 `golog/full188.log`、`full189.log`）与前端 `pnpm run check`。
+
+### .188 外部批量删除按账号合并 IMAP 连接（commit 111c0b8，digest `sha256:a41282e3f75f91aed855a9bea9603e5d8f29f25e3b0b8882b7fe11ceb6eef678`）
+
+- 根因：`action=delete` 对外部导入件逐封走 `applyMessageDeleteOne → externalIMAPMoveOnServer`，每封新开一次 IMAP（DialTLS+LOGIN+LOGOUT）；几十封就超过前端 15s 超时，用户重试时这些信已经在镜像回收站，再删会被 `externalIMAPDeleteManyOnServer` 直接 `UID EXPUNGE` ——「移入回收站」被重试升级成「彻底删除」。
+- 修：非回收站导入件按账号分组，一条连接 `externalIMAPMoveManyOnServer` 移到该账号镜像回收站，本地只做 maildir/行收尾；失败的逐条回退到原单封逻辑。前端批量 `timeoutMs=120_000`。
+- 顺带修的测试注入缺陷：`external_imap_remote_ops.go` 直接调 `a.openExternalIMAPClient`（真实拨号），绕过了 `a.externalIMAP` 工厂字段，导致 remote move/delete 无法注入测试客户端、连接次数也无法断言；改为走工厂字段（生产等价，`a.externalIMAP = a`）。
+- 证据：`TestBulkDeleteExternalMessagesMovesWithOneConnection` —— 3 封映射件、`factory.opens==1`、`MoveMessages` 一次带 3 个 UID、三封 `folder_id` 都落到镜像回收站；旧路径下这个断言会红（每封一次 open、没有批量 MOVE）。生产二进制 grep `externalIMAPMoveManyOnServer`=3。
+- 未验证：没有在真实 Gmail/QQ 上群删 30+ 封（不做破坏性实验）。
+
+### .189 定时发送补收件人上限、重复排期去重、发送后清 payload（commit c03ce4b，digest `sha256:c5c4042aae0f8d4aeebe21bb865c2422856beb9de9f6250d9b06d5348cb3d626`）
+
+- 根因：`handleScheduleSend` 只在 30 秒后到点才由 `sendMailNow` 校验 `maxRecipientsPerMessage`，排程当时不挡；接口没有幂等键，响应丢失后重试插两条一模一样的 pending，到点发两封；`status='sent'` 时不清 `payload_json`，附件 base64 在库里再留 30 天（cleanup 才删行）；前端定时发送用 `draftId` state，附件编码期间自动保存换了草稿 ID 会带进作废的 draftId。
+- 修：排程时校验收件人上限（400，不落库）；相同 `(user, mailbox, send_at, payload_json)` 且状态 pending/sending 时返回已有行（200）而不是插新行；发送成功 `payload_json=''`；前端改用 `draftIdRef.current`。
+- 证据：`TestScheduleSendDedupesIdenticalRetry`（第一次 201、重试 200 且同 ID、pending 行数=1）、`TestScheduleSendRejectsTooManyRecipients`（101 个收件人 400、scheduled_sends 行数 0）、`TestOutboundTwoTwelveMiBAttachmentsAndSchedule` 增加「sent 后 payload 为空」断言。生产二进制 grep `errTooManyRecipients`=1。
+- 残留：两个完全相同请求并发到达时仍可能各插一条（SELECT 与 INSERT 不在同一事务/唯一索引上）；真实场景是「响应丢失后串行重试」，已覆盖。彻底修需要 `scheduled_sends` 加幂等 key 列与唯一索引，涉及 schema 变更，暂不做。
+- 未验证：没有在浏览器里连点两次「定时发送」看实际只生成一条（后端单测已锁）。
+
+### 仍未做 / resume（下一轮）
+
+1. `sync_read_state` 对本地存储模式无效：`mark-read` 不写远端 `\Seen`，同步对已有 UID 直接 skip。需要读路径异步 STORE + 同步回写。
+2. 标签/星标给外部导入件打上后，本地标签/星标视图按 `NOT EXISTS external_imap_messages` 过滤看不到，而计数包含；需产品决定语义。
+3. `maildirRoot` 存空串后停同步但 `/readyz` storage 仍 ready；建议保存时 stat+写探测。
+4. 删草稿不撤定时发送（payload 自带全文，删了草稿到点照发）；需产品决定是否联动取消。
+5. 设计级：membership 建模、移出回收站还原原文件夹、远端移动成功但本地 maildir 失败的补偿。
