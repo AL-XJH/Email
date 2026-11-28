@@ -24,6 +24,7 @@ func (a *App) Router() http.Handler {
 	r.Use(backupOAuthSafeLogger)
 	r.Use(middleware.Recoverer)
 	r.Use(a.corsMiddleware)
+	r.Use(a.crossSiteRequestGuard)
 
 	r.Post("/auth-policy", a.handleAuthPolicy)
 	r.Get("/livez", a.handleLiveness)
@@ -322,14 +323,7 @@ func (a *App) clientIPMiddleware() func(http.Handler) http.Handler {
 func (a *App) corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		// The localhost allowance is a development affordance: a page on the user's
-		// own machine would otherwise be unable to talk to the API. In production it
-		// only widens the attack surface, so it is tied to insecure-HTTP mode.
-		allowed := origin != "" && origin == a.config().PublicBaseURL
-		if !allowed && origin != "" && a.config().AllowInsecureHTTP {
-			allowed = strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:")
-		}
-		if allowed {
+		if a.allowedCORSOrigin(origin) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
@@ -339,6 +333,53 @@ func (a *App) corsMiddleware(next http.Handler) http.Handler {
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// allowedCORSOrigin is the single definition of "our own frontend". The CORS
+// response headers and the cross-site request guard must agree, otherwise a
+// browser either loses cookie access or gets a false rejection.
+func (a *App) allowedCORSOrigin(origin string) bool {
+	origin = strings.TrimSpace(origin)
+	if origin == "" {
+		return false
+	}
+	if origin == a.config().PublicBaseURL {
+		return true
+	}
+	// The localhost allowance is a development affordance: a page on the user's
+	// own machine would otherwise be unable to talk to the API. In production it
+	// only widens the attack surface, so it is tied to insecure-HTTP mode.
+	if a.config().AllowInsecureHTTP {
+		return strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:")
+	}
+	return false
+}
+
+// crossSiteRequestGuard blocks state-changing requests that a browser marks as
+// cross-site. SameSite=Lax cookies are still sent by sibling subdomains (they
+// are same-site even though they are cross-origin), so a compromised
+// www.example.com page could POST to mail.example.com with the session cookie.
+// Origin/Sec-Fetch-Site are the only signals that distinguish those requests.
+//
+// Non-browser clients (curl, API tokens, SMTP bridges) send neither header and
+// stay allowed; the cookie was never their credential anyway.
+func (a *App) crossSiteRequestGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+			next.ServeHTTP(w, r)
+			return
+		}
+		if site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); site != "" && site != "same-origin" && site != "none" {
+			respondError(w, http.StatusForbidden, "cross-site request rejected")
+			return
+		}
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !a.allowedCORSOrigin(origin) {
+			respondError(w, http.StatusForbidden, "cross-site request rejected")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -393,13 +434,26 @@ func currentUser(r *http.Request) *User {
 }
 
 func (a *App) authenticateRequest(r *http.Request) (*User, error) {
-	cookie, err := r.Cookie(a.config().CookieName)
-	if err != nil || cookie.Value == "" {
+	// A browser sends every cookie whose name matches, oldest creation first.
+	// A sibling subdomain can plant a Domain=example.com cookie with the same
+	// name; r.Cookie would return that one and silently put the user in the
+	// attacker's session. Refuse ambiguous requests instead of guessing.
+	var sessionCookie *http.Cookie
+	for _, cookie := range r.Cookies() {
+		if cookie.Name != a.config().CookieName {
+			continue
+		}
+		if sessionCookie != nil {
+			return nil, errors.New("duplicate session cookie")
+		}
+		sessionCookie = cookie
+	}
+	if sessionCookie == nil || sessionCookie.Value == "" {
 		return nil, errors.New("no session")
 	}
 	row := a.db.QueryRowContext(r.Context(), `SELECT u.id,u.email,u.display_name,u.role,u.disabled,u.two_factor_enabled,u.created_at
 		FROM sessions s JOIN users u ON u.id=s.user_id
-		WHERE s.token_hash=? AND s.expires_at > ?`, hashToken(cookie.Value), a.now().UTC().Format(time.RFC3339Nano))
+		WHERE s.token_hash=? AND s.expires_at > ?`, hashToken(sessionCookie.Value), a.now().UTC().Format(time.RFC3339Nano))
 	var u User
 	var disabled, twoFactorEnabled int
 	var created string

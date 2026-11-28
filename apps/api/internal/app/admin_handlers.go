@@ -269,10 +269,23 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	now := a.now().UTC().Format(time.RFC3339Nano)
 	if _, err := tx.ExecContext(r.Context(), `UPDATE users SET display_name=?, role=?, disabled=?, updated_at=? WHERE id=?`,
-		displayName, role, boolInt(disabled), a.now().UTC().Format(time.RFC3339Nano), id); err != nil {
+		displayName, role, boolInt(disabled), now, id); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to update user")
 		return
+	}
+	// 停用是 containment 动作：不撤销现有会话的话，被停用的账号在管理员
+	// 重新启用时，所有旧 Cookie 和 90 天 API token 会一起复活。
+	if disabled && !existing.Disabled {
+		if err := revokeUserSessionsTx(r.Context(), tx, id, ""); err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to revoke sessions")
+			return
+		}
+		if _, err := tx.ExecContext(r.Context(), `UPDATE api_tokens SET disabled=1, updated_at=? WHERE user_id=? AND disabled=0`, now, id); err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to revoke API tokens")
+			return
+		}
 	}
 	if shouldUpdatePermissionGroups {
 		if err := a.setUserPermissionGroups(r.Context(), tx, id, permissionGroupIDs, current); err != nil {

@@ -169,29 +169,9 @@ func (a *App) syncDueExternalIMAPAccounts(ctx context.Context) {
 	if !a.config().ExternalIMAPEnabled {
 		return
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT id FROM external_imap_accounts WHERE enabled=1 AND storage_mode=? AND last_status<>? ORDER BY COALESCE(last_sync_at, created_at) ASC LIMIT 10`, externalIMAPStorageLocal, "reauth")
+	accountIDs, err := a.dueExternalIMAPAccountIDs(ctx)
 	if err != nil {
 		a.log.Warn("failed to list external imap accounts", "error", err)
-		return
-	}
-	defer rows.Close()
-	var accountIDs []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			a.log.Warn("failed to scan external imap account", "error", err)
-			return
-		}
-		accountIDs = append(accountIDs, id)
-	}
-	if err := rows.Err(); err != nil {
-		a.log.Warn("failed to list external imap accounts", "error", err)
-		return
-	}
-	// Release the result set before synchronization queries the database again.
-	// SQLite uses a single connection, so retaining rows would block all DB access.
-	if err := rows.Close(); err != nil {
-		a.log.Warn("failed to close external imap accounts", "error", err)
 		return
 	}
 	for _, id := range accountIDs {
@@ -202,6 +182,30 @@ func (a *App) syncDueExternalIMAPAccounts(ctx context.Context) {
 		_, _ = a.syncExternalIMAPAccount(runCtx, id)
 		cancel()
 	}
+}
+
+// dueExternalIMAPAccountIDs returns the accounts the worker may touch. The
+// users join is deliberate: disabling a user must also stop the background
+// sync that acts on their behalf against third-party mailboxes, even though
+// the account row itself is still enabled.
+func (a *App) dueExternalIMAPAccountIDs(ctx context.Context) ([]string, error) {
+	rows, err := a.db.QueryContext(ctx, `SELECT a.id FROM external_imap_accounts a JOIN users u ON u.id=a.user_id WHERE a.enabled=1 AND a.storage_mode=? AND a.last_status<>? AND u.disabled=0 ORDER BY COALESCE(a.last_sync_at, a.created_at) ASC LIMIT 10`, externalIMAPStorageLocal, "reauth")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var accountIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		accountIDs = append(accountIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return accountIDs, nil
 }
 
 func (a *App) requireExternalIMAPEnabled(next http.Handler) http.Handler {
