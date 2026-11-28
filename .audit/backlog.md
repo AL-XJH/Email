@@ -176,10 +176,24 @@
 - 证据：`TestReplySendCarriesInReplyToAndJoinsThread`（队列 MIME 头含两个 ID、Sent 副本 thread_id == 原邮件）、`TestDraftPersistsInReplyTo`。生产 `.177` 启动后 `pragma_table_info` 有 `in_reply_to`/`msg_references`，二进制含 `In-Reply-To`。
 - 未验证：没有在生产用真实收发验证一次「回复后并回原会话」（需要动真实邮箱）；单测覆盖了 MIME 头、线程归属与草稿往返。
 
+### .178 外部视图筛选下推 + 右键移动带账号（commit 637f0e5，digest `sha256:28dce7bdda5718ccf33ea6491cbbb75aaa40ca55f91372000879b29cc2f777f6`）
+
+- 根因：`externalMessages` 请求不带 `filter`，Gmail/QQ 视图点「未读/星标/附件」只过滤当前 30 封，页脚总数仍是全量；右键「移动到」漏 `externalAccountId`，Spam/Trash/Archive 落到普通文件夹后从外部视图消失。
+- 修：API 客户端增加 `filter` 参数，queryKey/probeFirstPage/placeholderData 全部带上 `mailFilter`；右键 move 带上 `message.externalAccountId`（回退当前外部账号）。
+- 证据：`pnpm run check` 通过；生产 `mail-Cfu1ov7k.js` 与本地构建同名（容器内文件一致），live 200。筛选下推由服务端既有 `filter` 分支承接（`.175` 前后的 `respondMailMessageListInternal`）。
+- 未验证：没有在真实 Gmail/QQ 账号上点一次筛选做端到端；服务端 filter 语义已由既有列表测试覆盖。
+
+### .179 拒绝把外部导入件移到非镜像文件夹（commit 0393800，digest `sha256:bafee79a0c1007b36a7f09385633654f332e0c99bb3aee7ef4f6995a59186824`）
+
+- 根因：`.178` 只修了右键入口；任何调用方仍可把有 `external_imap_messages` 映射的邮件移到自建文件夹，外部视图按 `folder_id` 过滤立刻看不到，映射还在、同步不会重导 → 静默丢信。
+- 修：`handleMove` 在角色解析后检查目标是否属于该账号的镜像文件夹（`externalIMAPFolderIsMirror`），不是就 400「外部邮箱邮件只能移到该账号的镜像文件夹」，邮件保持原位。
+- 证据：`TestMovingExternalImportToPlainFolderIsRejected`（400 且 folder_id 不变）。生产临时会话实测（已删除 session）：对映射件 POST move 到 `LocalOnly` → **400** 该文案，`folder_id` 前后一致。
+- 行为变化：外部导入件不能再移到普通本地文件夹；这是有意收紧，避免静默消失。
+
 ### 子代理审计确认但本轮未落代码的项（下一轮 resume）
 
-1. 外部邮箱视图的「未读/星标/附件」筛选只在当前页客户端过滤，`externalMessages` 请求不带 `filter`（P1，生产可达；服务端已支持 `filter` 参数，只差前端透传）。
-2. 外部视图右键「移动到」不带 `externalAccountId`，移到 Spam/Trash/Archive 会落到普通文件夹并从外部视图消失；后端对「有映射 + 非镜像目标」目前静默接受（P1，生产尚未触发：`imported msgs outside mirror folders` = 0）。
+1. ~~外部邮箱视图的「未读/星标/附件」筛选只在当前页客户端过滤~~ → `.178` 已把 `filter` 下推到服务端。
+2. ~~外部视图右键「移动到」不带 `externalAccountId`~~ → `.178` 带账号，`.179` 后端拒绝非镜像目标。
 3. 文件夹计数 `ec` 子查询缺 `DISTINCT`，一封多映射（Gmail INBOX+所有邮件）搬出镜像后会把计数扣成负数（P2，生产有 1 组多映射）。
 4. `threadCount` 子查询未排除外部导入件，与线程接口口径不一致（P2）。
 5. 搜索无结果时空状态误报「收件箱暂时为空」（P2，纯前端文案）。
