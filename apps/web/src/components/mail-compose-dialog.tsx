@@ -756,7 +756,9 @@ export function ComposeDialog({
       inReplyTo: draft?.inReplyTo,
       references: draft?.references,
       attachments,
-      draftId: draftId || undefined,
+      // 用 ref 而不是 state：附件 base64 编码期间自动保存可能刚把草稿 ID 换掉，
+      // state 闭包里还是旧值，排程后会把那份已经作废的草稿一起带进 payload。
+      draftId: draftIdRef.current || undefined,
       sendAt,
     }
     confirmOrRun({

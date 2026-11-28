@@ -2112,8 +2112,15 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 	compose.To, compose.CC, compose.BCC = dedupeEmails(compose.To), dedupeEmails(compose.CC), dedupeEmails(compose.BCC)
 	compose.InReplyTo = formatMessageIDHeader(compose.InReplyTo)
 	compose.References = normalizeReferencesHeader(compose.References)
-	if len(append(append([]string{}, compose.To...), append(compose.CC, compose.BCC...)...)) == 0 {
+	recipientCount := len(append(append([]string{}, compose.To...), append(compose.CC, compose.BCC...)...))
+	if recipientCount == 0 {
 		badRequest(w, errNoRecipients)
+		return
+	}
+	// 排程同样受单封收件人上限约束：worker 到点直接调 sendMailNow，
+	// 这里不挡的话会先成功排上、到点才失败，而且失败前已经扣了排程名额。
+	if recipientCount > maxRecipientsPerMessage {
+		badRequest(w, fmt.Errorf("%w: max %d", errTooManyRecipients, maxRecipientsPerMessage))
 		return
 	}
 	compose.HTML = a.policy.Sanitize(compose.HTML)
@@ -2152,7 +2159,17 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	payload := scheduledSendPayload{MailboxID: compose.MailboxID, From: compose.From, FromName: compose.FromName, To: compose.To, CC: compose.CC, BCC: compose.BCC, Subject: compose.Subject, Text: compose.Text, HTML: compose.HTML, InReplyTo: compose.InReplyTo, References: compose.References, Attachments: compose.Attachments, DraftID: draftID}
 	item := ScheduledSend{ID: newID("sched"), MailboxID: mb.ID, DraftID: draftID, Subject: payload.Subject, To: payload.To, Snippet: snippetFrom(payload.Text, payload.HTML), SendAt: sendAt.UTC(), Status: "pending", CreatedAt: parseTime(now), UpdatedAt: parseTime(now)}
-	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO scheduled_sends(id,user_id,mailbox_id,draft_id,payload_json,send_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`, item.ID, currentUser(r).ID, mb.ID, nullableString(draftID), jsonEncode(payload), item.SendAt.Format(time.RFC3339Nano), item.Status, now, now); err != nil {
+	payloadJSON := jsonEncode(payload)
+	// 排程请求没有幂等键：响应丢失后前端重试（或用户连点两次）会插出两条
+	// 一模一样的排期，到点各发一封。按「同一邮箱 + 同一发送时刻 + 同一 payload」
+	// 认作同一次排程，已存在 pending/sending 行就直接返回那一条。
+	var existingID string
+	if err := a.db.QueryRowContext(r.Context(), `SELECT id FROM scheduled_sends WHERE user_id=? AND mailbox_id=? AND send_at=? AND payload_json=? AND status IN ('pending','sending') ORDER BY created_at ASC LIMIT 1`, currentUser(r).ID, mb.ID, item.SendAt.Format(time.RFC3339Nano), payloadJSON).Scan(&existingID); err == nil && existingID != "" {
+		item.ID = existingID
+		respondJSON(w, http.StatusOK, item)
+		return
+	}
+	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO scheduled_sends(id,user_id,mailbox_id,draft_id,payload_json,send_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`, item.ID, currentUser(r).ID, mb.ID, nullableString(draftID), payloadJSON, item.SendAt.Format(time.RFC3339Nano), item.Status, now, now); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to schedule send")
 		return
 	}
@@ -2349,7 +2366,9 @@ func (a *App) processScheduledSend(ctx context.Context, id, mailboxID, draftID, 
 		a.deleteMessage(ctx, draftID)
 	}
 	sentAt := a.now().UTC().Format(time.RFC3339Nano)
-	if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='sent',sent_at=?,updated_at=?,error='' WHERE id=?`, sentAt, sentAt, id); err != nil {
+	// 发完就把 payload 清掉：附件 base64 一封几十 MB，sent 行不会再被重发，
+	// 留着只是把邮件正文和附件在库里再存一份。
+	if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='sent',sent_at=?,updated_at=?,error='',payload_json='' WHERE id=?`, sentAt, sentAt, id); err != nil {
 		a.log.Warn("failed to mark scheduled send sent", "id", id, "error", err)
 	}
 }

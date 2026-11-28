@@ -162,9 +162,12 @@ func TestOutboundTwoTwelveMiBAttachmentsAndSchedule(t *testing.T) {
 	if err := a.processDueScheduledSends(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	var status string
-	if err := a.db.QueryRow(`SELECT status FROM scheduled_sends WHERE id=?`, scheduled.ID).Scan(&status); err != nil || status != "sent" {
+	var status, payload string
+	if err := a.db.QueryRow(`SELECT status,payload_json FROM scheduled_sends WHERE id=?`, scheduled.ID).Scan(&status, &payload); err != nil || status != "sent" {
 		t.Fatalf("scheduled status=%s err=%v", status, err)
+	}
+	if payload != "" {
+		t.Fatalf("sent schedule kept %d bytes of payload with attachment base64", len(payload))
 	}
 }
 
