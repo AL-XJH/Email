@@ -353,3 +353,10 @@
 2. `maildirRoot` 保存无校验：空串会停掉 maildir 同步但 `/readyz` storage 仍 ready（`health.go:109` 空值直接 return nil）；管理端存储卡会显示 `configured=false`。是否让 readyz 503 需产品决定；可先加保存时 stat + 写探测。
 3. `applyRuleToExistingMessages` 不排除 Trash/Spam（archive/move 会把回收站里的信搬出来）——行为变更，需产品决定。
 4. 设计级：membership 建模、移出回收站还原原文件夹、远端移动成功但本地 maildir 失败的补偿。
+
+### 只读审计：邮箱共享链路（2026-11-29，未发现越权）
+
+- 创建/更新/撤销：`handleCreateMailboxShare` 用 `mailboxForCurrentUserWithID`（owner），目标用户必须启用且有 `mail.access`/`mail.read`；更新/撤销走 `mailboxShareByID(id, ownerUserID)`，SQL 额外要求 `ms.owner_user_id=mb.user_id`，邮箱换主人后旧 owner 无法继续操作。
+- 读取：`mailboxReadAccessWithID` 要求 `owner_user_id=当前邮箱主人`、`revoked_at/left_at IS NULL`、未过期、邮箱与域名 active；`scope=custom` 时线程列表用 `mailShareVisibilitySQL` 逐条过滤文件夹/标签/星标，单封用 `mailboxShareCanReadMessage`，标签列表还会剔除未共享标签。
+- 写入：所有改状态接口走 `loadMessageForRequest`，SQL 要求 `mb.user_id=当前用户`，共享接收人只能读。
+- 边界（产品语义，未改）：外部镜像文件夹不进入 `/mail/folders`（`NOT EXISTS external_imap_folder_states`），共享对话框无法勾选；外部导入件的附件在常规附件接口一律 404（`external>0`），共享接收人也拿不到——安全侧默认拒绝。
