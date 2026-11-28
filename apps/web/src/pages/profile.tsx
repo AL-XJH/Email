@@ -232,6 +232,9 @@ export function ProfilePage() {
   const [darkMode, setDarkMode] = React.useState(getInitialTheme)
   const [displayMode, setDisplayMode] = useDisplayMode()
   const [blockedMailboxId, setBlockedMailboxId] = React.useState("all")
+  // 拦截与白名单是两张独立表单，共用一份邮箱选择会让「在一处切换，另一处跟着变」，
+  // 多邮箱用户随手提交就写错作用域。
+  const [allowedMailboxId, setAllowedMailboxId] = React.useState("all")
   const [ruleDialogOpen, setRuleDialogOpen] = React.useState(false)
   const [mobileSidebarOpen, setMobileSidebarOpen] = React.useState(false)
   const [externalRunAccountId, setExternalRunAccountId] = React.useState("")
@@ -660,7 +663,7 @@ export function ProfilePage() {
   const createAllowed = useMutation({
     mutationFn: (form: FormData) =>
       api.createAllowedSender({
-        mailboxId: blockedMailboxId === "all" ? "" : blockedMailboxId,
+        mailboxId: allowedMailboxId === "all" ? "" : allowedMailboxId,
         email: String(form.get("email") || ""),
         reason: String(form.get("reason") || ""),
       }),
@@ -1196,6 +1199,8 @@ export function ProfilePage() {
           mailboxes={mailboxes.data?.items || []}
           mailboxId={blockedMailboxId}
           onMailboxChange={setBlockedMailboxId}
+          allowedMailboxId={allowedMailboxId}
+          onAllowedMailboxChange={setAllowedMailboxId}
           onCreate={(form) => createBlocked.mutate(form)}
           onDelete={(id) => deleteBlocked.mutate(id)}
           onCreateAllowed={(form) => createAllowed.mutate(form)}
@@ -4429,6 +4434,8 @@ function BlockedSection({
   mailboxes,
   mailboxId,
   onMailboxChange,
+  allowedMailboxId,
+  onAllowedMailboxChange,
   onCreate,
   onDelete,
   onCreateAllowed,
@@ -4441,6 +4448,8 @@ function BlockedSection({
   mailboxes: Mailbox[]
   mailboxId: string
   onMailboxChange: (value: string) => void
+  allowedMailboxId: string
+  onAllowedMailboxChange: (value: string) => void
   onCreate: (form: FormData) => void
   onDelete: (id: string) => void
   onCreateAllowed: (form: FormData) => void
@@ -4537,7 +4546,11 @@ function BlockedSection({
             }}
           >
             <Field label={uiText("适用邮箱")}>
-              <MailboxSelect value={mailboxId} mailboxes={mailboxes} onChange={onMailboxChange} />
+              <MailboxSelect
+                value={allowedMailboxId}
+                mailboxes={mailboxes}
+                onChange={onAllowedMailboxChange}
+              />
             </Field>
             <Field label={uiText("发件人邮箱")}>
               <Input name="email" type="email" required />

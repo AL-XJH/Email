@@ -1,5 +1,5 @@
 import * as React from "react"
-import { Check, Copy, Mail, MailCheck, Paperclip, Star } from "lucide-react"
+import { Check, Copy, Mail, MailCheck, MoreVertical, Paperclip, Star } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -20,6 +20,7 @@ type MessageRowProps = {
   onCheckedChange: (checked: boolean) => void
   onClick: () => void
   onContextMenu: (event: React.MouseEvent) => void
+  onMenu?: (event: React.MouseEvent) => void
   onStar: () => void
   canOrganize: boolean
 }
@@ -44,6 +45,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
   onCheckedChange,
   onClick,
   onContextMenu,
+  onMenu,
   onStar,
   canOrganize,
 }: {
@@ -54,6 +56,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
   onCheckedChange: (checked: boolean) => void
   onClick: () => void
   onContextMenu: (event: React.MouseEvent) => void
+  onMenu?: (event: React.MouseEvent) => void
   onStar: () => void
   canOrganize: boolean
 }) {
@@ -127,6 +130,21 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
                       message.isStarred && "fill-yellow-400 text-yellow-500"
                     )}
                   />
+                </Button>
+              )}
+              {onMenu && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={uiText("更多操作")}
+                  className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onMenu(event)
+                  }}
+                >
+                  <MoreVertical className="h-4 w-4" />
                 </Button>
               )}
             </div>
@@ -203,6 +221,7 @@ export const MessageRow = React.memo(function MessageRow({
   onCheckedChange,
   onClick,
   onContextMenu,
+  onMenu,
   onStar,
   canOrganize,
 }: {
@@ -213,6 +232,7 @@ export const MessageRow = React.memo(function MessageRow({
   onCheckedChange: (checked: boolean) => void
   onClick: () => void
   onContextMenu: (event: React.MouseEvent) => void
+  onMenu?: (event: React.MouseEvent) => void
   onStar: () => void
   canOrganize: boolean
 }) {
@@ -257,7 +277,7 @@ export const MessageRow = React.memo(function MessageRow({
               onCheckedChange={(value) => onCheckedChange(value === true)}
               onClick={(event) => event.stopPropagation()}
               className={cn(
-                "h-4 w-4 transition-opacity duration-150",
+                "h-4 w-4 transition-opacity duration-150 focus-visible:opacity-100",
                 checked ? "opacity-100" : "opacity-0 group-hover:opacity-100"
               )}
             />
@@ -282,7 +302,7 @@ export const MessageRow = React.memo(function MessageRow({
             <div className="relative flex h-5 flex-shrink-0 items-center justify-end">
               <span
                 className={cn(
-                  "text-xs tabular-nums text-muted-foreground transition-opacity duration-150",
+                  "pr-5 text-xs tabular-nums text-muted-foreground transition-opacity duration-150",
                   "md:group-hover:opacity-0"
                 )}
               >
@@ -295,10 +315,10 @@ export const MessageRow = React.memo(function MessageRow({
                   size="icon"
                   aria-label={message.isStarred ? uiText("取消星标") : uiText("添加星标")}
                   className={cn(
-                    "absolute right-0 top-0 h-5 w-5 text-muted-foreground hover:text-yellow-500",
+                    "absolute right-5 top-0 h-5 w-5 text-muted-foreground hover:text-yellow-500",
                     message.isStarred
                       ? "opacity-100"
-                      : "opacity-0 group-hover:opacity-100 md:group-hover:opacity-100"
+                      : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 md:group-hover:opacity-100"
                   )}
                   onClick={(e) => {
                     e.stopPropagation()
@@ -311,6 +331,21 @@ export const MessageRow = React.memo(function MessageRow({
                       message.isStarred && "fill-yellow-400 text-yellow-500"
                     )}
                   />
+                </Button>
+              )}
+              {onMenu && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={uiText("更多操作")}
+                  className="absolute right-0 top-0 h-5 w-5 text-muted-foreground/60 hover:text-foreground"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onMenu(event)
+                  }}
+                >
+                  <MoreVertical className="h-3.5 w-3.5" />
                 </Button>
               )}
             </div>

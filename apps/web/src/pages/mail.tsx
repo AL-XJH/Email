@@ -1971,6 +1971,14 @@ export function MailPage() {
   function closeMessageContextMenu() {
     setMessageContextMenu(null)
   }
+  // 触屏/键盘入口：只开菜单，不改选中项。右键菜单顺手选中当封是为了给桌面
+  // 一点上下文；窄屏下选中会把列表换成详情页，菜单随之被滚动/resize 关掉。
+  function openMessageActionsMenu(event: React.MouseEvent, message: MailMessage) {
+    if (mailView === "external" && !externalMessagesStoredLocally) return
+    event.preventDefault()
+    event.stopPropagation()
+    setMessageContextMenu({ message, x: event.clientX, y: event.clientY })
+  }
   function openSidebarContextMenu(event: React.MouseEvent, item: MailMenuItem) {
     event.preventDefault()
     event.stopPropagation()
@@ -2238,8 +2246,12 @@ export function MailPage() {
       })
       return
     }
-    if (mailView === "external" && !externalMessagesStoredLocally) return
-    confirmDeleteMessage(message)
+    if (action === "delete") {
+      if (mailView === "external" && !externalMessagesStoredLocally) return
+      confirmDeleteMessage(message)
+    }
+    // 这里不能再写「兜底 = 删除」：以前新增菜单项漏分支时会静默落到删除
+    // （notspam 就踩过）。未知 action 应当什么都不做。
   }
   function openSendQueue() {
     setSelectedExternalAccountId("")
@@ -2888,6 +2900,7 @@ export function MailPage() {
       bulkPending={bulkPending}
       onBulkAction={runBulkAction}
       onContextMenu={openMessageContextMenu}
+      onActionsMenu={openMessageActionsMenu}
       canSend={canSendSelectedMailbox}
       canOrganize={
         canOrganizeSelectedMailbox && (mailView !== "external" || externalMessagesStoredLocally)
@@ -3031,6 +3044,7 @@ export function MailPage() {
                 onCheckedChange={(checked) => toggleCompactSelect(m.id, checked)}
                 onClick={() => openMessage(m.id)}
                 onContextMenu={(event) => openMessageContextMenu(event, m)}
+                onMenu={(event) => openMessageActionsMenu(event, m)}
                 onStar={() => {
                   if (mailView !== "external" || externalMessagesStoredLocally)
                     star.mutate({ id: m.id, starred: !m.isStarred })
@@ -5024,6 +5038,7 @@ function CompactMailView({
   bulkPending,
   onBulkAction,
   onContextMenu,
+  onActionsMenu,
   canSend,
   canOrganize,
   canManageLabels,
@@ -5073,6 +5088,7 @@ function CompactMailView({
   bulkPending: boolean
   onBulkAction: (action: BulkAction) => void
   onContextMenu: (event: React.MouseEvent, message: MailMessage) => void
+  onActionsMenu: (event: React.MouseEvent, message: MailMessage) => void
   canSend: boolean
   canOrganize: boolean
   canManageLabels: boolean
@@ -5170,6 +5186,7 @@ function CompactMailView({
             onCheckedChange={(checked) => onToggleSelected(message.id, checked)}
             onClick={() => onSelect(message.id)}
             onContextMenu={(event) => onContextMenu(event, message)}
+            onMenu={(event) => onActionsMenu(event, message)}
             onStar={() => onStar(message)}
             canOrganize={canOrganize}
           />
