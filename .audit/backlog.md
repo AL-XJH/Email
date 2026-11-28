@@ -31,8 +31,8 @@
 - [ ] 文件夹快照 TTL（30min）内重命名/删除远端文件夹：列表可能展示旧名；下一轮同步会更新 states，但旧镜像文件夹不会被清理。未验证影响面。
 - [ ] 外部账号搜索只搜本地已导入部分：本地存储模式的既定行为，不是缺陷；远端模式仍走服务器 SEARCH。
 - [ ] 未读计数：外部远端 unreadCount 与本地镜像 is_read。生产 Gmail 全邮件 67=67；All Mail 总数 71 vs 列表 72（一封本地行在 INBOX），unread 无差异；量级小，未改。
-- [ ] OAuth refresh token 过期后的重授权提示（外部 IMAP OAuth）——下一轮模块 1。
-- [ ] 会话 Cookie 属性、CSRF、登录限流——下一轮模块 7；先看 `auth-policy` 与 2FA reauth。
+- [x] OAuth refresh token 过期后的重授权提示（外部 IMAP OAuth）→ `.167`：账号卡「重新授权」原地换 token；`invalid_grant` 标记 `last_status=reauth` 并停止 5 分钟重试；编辑 OAuth 账号改用户名/密码被 400 拒绝。
+- [x] 会话 Cookie 属性、CSRF、登录限流——`.168`：同站子域 CSRF 请求按 Origin/Sec-Fetch-Site 拒绝；重复同名 Cookie 直接 401；停用用户回收会话与 API token；后台外部同步跳过停用用户与 reauth 账号。`.169` 自助改密解除 Linux.do 绑定；`.170` 开启 2FA 撤销其它会话。
 - [ ] 移动端右键/长按菜单可用性——模块 8。
 - [ ] `清空回收站` 只清系统 Trash，不含外部镜像回收站（设置 → 清理当前邮箱）。是否要连带远端 expunge 需产品决定，未动。
 
@@ -66,3 +66,42 @@
 1. 模块 1：外部账号 OAuth 过期/重授权提示（先读 references/external-imap-oauth.md），以及账号更新切换 host 时的清理边界。
 2. 模块 7：认证/会话/权限（会话 Cookie、CSRF、登录限流、2FA setup/enable reauth）——按 references/repo-audit-playbook.md 的硬不变量逐条对照。
 3. 模块 9：跨文件夹去重的 membership 建模（上面第一条设计级疑点），需先给方案再动手。
+
+## 2026-11-28 本轮进展（.167–.170，模块 1 收尾 + 模块 7）
+
+- 生产从 `.166` 连发到 `.170`，每版均 `healthy` + readyz 四项 ready + webmail 200；回滚点 `.env.bak-before-{167,168,169,170}` 与 `/data/lanqin.db.before-{167,168,169,170}`。
+- 全量 `go test ./...` 每版都跑，`-parallel 2` 下 94–103s 全绿；`.167` 的前端改动跑过 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）通过。`.168–.170` 无前端改动。
+- **测试机内存坑**：8 GiB VM 上不带 `-parallel` 跑全量把宿主机 11 GiB OOM，qemu 被内核杀掉（`virsh list` 变 shut off，SSH `No route to host`）。以后全量测试用 `go test -parallel 2 ./...`，并先 `virsh list --all`；VM 关了 `virsh start Denbian`。
+
+### .167 外部 OAuth 原地重新授权（commit ceeb53e，digest `sha256:02fb61a138cbcf73fd5c848e22c784706b6ace5c8e6c0550cbc1809d973fcd8f`）
+
+- 根因：refresh token 过期/被撤销（`invalid_grant`）后只有「删账号再新建」一条路；删账号会清本地邮件，新建会插第二条账号并重复导入。编辑 OAuth 账号还能改用户名，旧 token 配新用户名永久登不上，填的密码被静默忽略。
+- 修：start 接受 `accountId`，state 带账号并只认库里的邮箱/存储模式；callback 走原地 UPDATE token，用户名必须仍能 XOAUTH2 登录（防止授权到另一个邮箱把两箱邮件混进同一条映射）；新建账号按 user+provider+email 查重返回 409；refresh `invalid_grant` 标记 `last_status=reauth`、写「OAuth 授权已失效，请重新授权」，worker 跳过 reauth；编辑 OAuth 账号改 host/port/tls/username 或填密码返回 400。前端账号卡新增「重新授权」按钮，状态词表加 `reauth=需要重新授权`，编辑弹窗锁住 OAuth 连接字段。
+- 证据：`TestExternalIMAPOAuthStateCarriesAccountID`、`TestExternalIMAPOAuthReauthorizationUpdatesTokensInPlace`、`TestExternalIMAPOAuthDuplicateAccountDetection`、`TestExternalIMAPInvalidGrantMarksAccountNeedsReauth`、`TestExternalIMAPOAuthErrorNeedsReauthClassification`、`TestExternalIMAPAccountUpdateRejectsOAuthCredentialChange`、`TestExternalIMAPOAuthStartReauthorizationUsesStoredAccount`。
+- 生产实测（临时会话，已清理）：Gmail 账号 `POST /api/me/external-imap-oauth/gmail/start {"accountId":...}` → 200 且 URL 为 `https://accounts.google.com/o/oauth2/v2/auth?...`；不存在的 accountId → 404。生产前端 `profile-BTfUYOEA.js` 含「重新授权」。
+
+### .168 CSRF / 会话 / 停用账号（commit 95721c9，digest `sha256:25de3f7927fff86e6b902c1fd675e49fcd23203ab2138cee0f5ef29affffb071`）
+
+- 根因：全仓无 CSRF token，`SameSite=Lax` 不隔离子域（`www.alxjh.cn` 与 `mail.alxjh.cn` 同站），任意子域 XSS 可带 Cookie 发 JSON POST；`r.Cookie` 取第一条同名 Cookie，父域可种 Domain Cookie 做会话固定；管理员停用用户只改 `users.disabled`，旧会话与 90 天 token 在重新启用后复活；外部同步 worker 不 join users，停用用户的第三方邮箱仍被每 5 分钟访问。
+- 修：非安全方法校验 `Sec-Fetch-Site` 必须是 `same-origin`/`none`、`Origin` 必须命中 `PublicBaseURL`（无这两个头的 curl/API token 保持可用）；`authenticateRequest` 遇到同名 session cookie 多于一条直接 401；停用用户同事务撤 sessions/login_challenges 并禁用 api_tokens；`dueExternalIMAPAccountIDs` join users 且排除 `last_status=reauth`。
+- 证据：`TestCrossSiteRequestGuardRejectsSiblingSubdomain`、`TestDuplicateSessionCookieRejected`、`TestDisablingUserRevokesSessionsAndTokens`、`TestDueExternalIMAPAccountsSkipsDisabledUsersAndReauth`。
+- 生产实测：`POST /api/auth/login` 带 `Origin: https://www.alxjh.cn` → 403 `cross-site request rejected`；同源 Origin → 401（进入登录逻辑）；临时会话 `GET /api/me` 200、同源 POST 400（参数校验）、坏 Origin POST 403；三个外部账号仍 `ok`。
+
+### .169 自助改密解除 Linux.do 绑定（commit b823929，digest `sha256:05a7c7905f4d6e559c21b7cf6e8d4de7c24966c9bef17a56f5d2cdc3bd0a9f47`）
+
+- 生产只读核对：`linuxDoSSOEnabled=true`，`oauth_identities` 有 1 条，故不是理论风险。以前自助改密只撤 sessions/login_challenges/api_tokens，攻击者事先绑定的 Linux.do 身份可在改密后直接登回。
+- 修：与管理员重置一致，改密事务内删该用户 `oauth_identities` 与 `oauth_login_states`；当前会话保留。
+- 证据：`TestSelfPasswordChangeRevokesLinkedSSO`。**行为变化**：下次本人改密会解除现有 Linux.do 绑定，需要重新绑定一次。
+
+### .170 开启 2FA 撤销其它会话（commit dc8e89b，digest `sha256:3ac39247074ff7ca86568c39510c538e4ecd0293b9cd55277b6d5a26823dc778`）
+
+- 根因：启用 2FA 只改 `users.two_factor_enabled`，启用前已存在的被盗会话继续有效，2FA 只挡新登录。
+- 修：事务内开启 2FA 后 `revokeUserSessionsTx` 保留当前会话、删除其它会话与 login_challenges。
+- 证据：`TestEnablingTwoFactorRevokesOtherSessions`（第二个客户端启用后 401，当前客户端 200）。
+
+### 仍未做 / 下一轮 resume
+
+1. 模块 7 剩余：API token 创建仍不要求当前密码（被盗会话可铸 90 天全权 token，且 token 绕过 2FA）；补需 UI 密码字段。会话 Cookie 未改 `__Host-` 前缀（重复 Cookie 已挡固定，只能造成 DoS 不能接管）。登录/注册 `decodeJSON` 仍 64MB 上限；注册接口无限速（生产 `openRegistration=false`、Turnstile=true、仅邀请，风险低）。
+2. 模块 1 剩余：新建 OAuth 账号时用户填 A、授权 B 仍会回退到 B 建号（重复同邮箱已挡，但不同邮箱会静默建第二个；是否改为强一致需产品决定）。`external_imap_sync_runs` 无裁剪，正常账号 288 行/天；可加 30 天保留。
+3. 模块 9/设计级：membership 建模、移出回收站还原原文件夹、远端移动成功但本地 maildir 失败的补偿，均未动。
+
