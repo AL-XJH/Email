@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -73,11 +74,28 @@ func TestSettingsRejectsUnusableMaildirRoot(t *testing.T) {
 		t.Fatalf("rejected saves changed maildirRoot: %q", got)
 	}
 
-	// 不带该字段的部分更新不受影响；合法新目录可以保存。
+	// 不带该字段的部分更新不受影响；可写但不是投递目录的新路径要被拒。
 	if code := admin.do("POST", "/api/admin/settings", map[string]any{"siteTitle": "Partial"}, nil); code != http.StatusOK {
 		t.Fatalf("partial update=%d", code)
 	}
+	notTree := t.TempDir()
+	if code := admin.do("POST", "/api/admin/settings", map[string]any{"maildirRoot": notTree}, nil); code != http.StatusBadRequest {
+		t.Fatalf("writable non-delivery maildirRoot=%d, want 400", code)
+	}
+	if got := a.config().MaildirRoot; got != root {
+		t.Fatalf("non-delivery root was saved: %q", got)
+	}
+
+	// 真正的投递树（含 <domain>/<localpart>/Maildir）可以保存。
+	mb, err := a.mailboxByID(context.Background(), adminMailboxIDForTest(t, a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	domain := strings.SplitN(mb.Address, "@", 2)[1]
 	next := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(next, domain, mb.LocalPart, "Maildir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if code := admin.do("POST", "/api/admin/settings", map[string]any{"maildirRoot": next}, nil); code != http.StatusOK {
 		t.Fatalf("valid maildirRoot=%d", code)
 	}

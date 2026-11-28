@@ -293,6 +293,11 @@ func (a *App) handleOpenAPIRetrySend(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("send item is not failed"))
 		return
 	}
+	// 结果未知（正文已发完但没读到最终 250）时重试等于重复投递。
+	if sendQueueFailureOutcomeUnknown(item.LastError) {
+		respondError(w, http.StatusConflict, "delivery outcome unknown (server may have accepted); retrying could send a duplicate")
+		return
+	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL WHERE id=? AND status=?`, sendQueueStatusQueued, now, now, item.ID, sendQueueStatusFailed)
 	if err != nil {
@@ -432,6 +437,11 @@ func (a *App) sendAuditEvents(r *http.Request, queueID string) ([]SendAuditEvent
 }
 
 func (a *App) deliveryEvents(r *http.Request, sentMessageID string) ([]DeliveryEvent, error) {
+	if strings.TrimSpace(sentMessageID) == "" {
+		// 与 applyDeliveryStatus 同理：空 sent_message_id 是转发/验证类队列行的
+		// 默认值，按它会返回所有人的拒收回执。
+		return []DeliveryEvent{}, nil
+	}
 	rows, err := a.db.QueryContext(r.Context(), `SELECT id,external_id,provider,queue_id,sent_message_id,rfc_message_id,recipient,status,reason,occurred_at,created_at FROM delivery_events WHERE sent_message_id=? ORDER BY occurred_at,id`, sentMessageID)
 	if err != nil {
 		return nil, err

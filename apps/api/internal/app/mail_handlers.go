@@ -1911,6 +1911,12 @@ func (a *App) handleRetrySendQueue(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("send queue item is not failed"))
 		return
 	}
+	// 「结果未知」= 正文已发完、只是没读到最终 250：服务器很可能已收下。
+	// 这里直接重发就是重复邮件，必须让用户先确认。
+	if sendQueueFailureOutcomeUnknown(item.LastError) {
+		respondError(w, http.StatusConflict, "上次投递结果未知（服务器可能已收下），重试可能造成重复投递；请先向收件人确认")
+		return
+	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL WHERE id=? AND status=? AND EXISTS (SELECT 1 FROM mailboxes mb WHERE mb.id=send_queue.mailbox_id AND mb.user_id=?)`,
 		sendQueueStatusQueued, now, now, id, sendQueueStatusFailed, user.ID)

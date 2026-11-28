@@ -612,8 +612,8 @@ func smtpError(code int, enhanced smtpserver.EnhancedCode, message string) *smtp
 // smtpResubmitNeedsRequeue 判断同一 Message-ID 再次通过 SMTP 提交时要不要重新入队。
 // 队列里没有记录、或上一轮失败/被取消 → 需要；已投递或还在排队/发送中 → 不需要。
 func (a *App) smtpResubmitNeedsRequeue(ctx context.Context, sentMessageID string) (bool, error) {
-	var status string
-	err := a.db.QueryRowContext(ctx, `SELECT status FROM send_queue WHERE sent_message_id=? ORDER BY created_at DESC LIMIT 1`, sentMessageID).Scan(&status)
+	var status, lastError string
+	err := a.db.QueryRowContext(ctx, `SELECT status, COALESCE(last_error,'') FROM send_queue WHERE sent_message_id=? ORDER BY created_at DESC LIMIT 1`, sentMessageID).Scan(&status, &lastError)
 	if errors.Is(err, sql.ErrNoRows) {
 		return true, nil
 	}
@@ -621,7 +621,14 @@ func (a *App) smtpResubmitNeedsRequeue(ctx context.Context, sentMessageID string
 		return false, err
 	}
 	switch status {
-	case sendQueueStatusFailed, sendQueueStatusCanceled:
+	case sendQueueStatusFailed:
+		// 「结果未知」意味着服务器大概率已经收下：再投一次就是重复邮件。
+		// 这时按成功处理（不重发），比冒重复投递的风险安全。
+		if sendQueueFailureOutcomeUnknown(lastError) {
+			return false, nil
+		}
+		return true, nil
+	case sendQueueStatusCanceled:
 		return true, nil
 	default:
 		return false, nil

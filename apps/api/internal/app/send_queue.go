@@ -342,6 +342,12 @@ func (a *App) claimSendQueueItem(ctx context.Context, id string) (sendQueueItem,
 	return item, nil
 }
 
+// sendQueueFailureOutcomeUnknown 判断失败原因是不是「正文已写完但没读到最终 250」。
+// 这种状态服务器很可能已经把信收下了，任何重试都可能变成重复投递。
+func sendQueueFailureOutcomeUnknown(lastError string) bool {
+	return strings.Contains(lastError, "delivery outcome unknown")
+}
+
 func (a *App) markSendQueueFailed(ctx context.Context, item sendQueueItem, sendErr error) {
 	now := a.now().UTC()
 	status := sendQueueStatusFailed

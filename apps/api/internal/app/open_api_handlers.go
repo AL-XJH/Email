@@ -801,6 +801,12 @@ func (a *App) reserveOpenAPISendIdempotency(ctx context.Context, userID, key, re
 }
 
 func (a *App) applyDeliveryStatus(ctx context.Context, status *openAPISendStatus) {
+	// 规则转发/转发验证入队的行没有本地 Sent 副本，sent_message_id 是空串。
+	// 用空串去查 delivery_events 会把库里所有同类行的收件地址和拒收原因一起
+	// 混进这条状态里（跨账号泄漏），所以没有 Sent ID 就直接不查。
+	if strings.TrimSpace(status.MessageID) == "" {
+		return
+	}
 	rows, err := a.db.QueryContext(ctx, `SELECT recipient,status,reason,provider,occurred_at FROM delivery_events
 		WHERE sent_message_id=? ORDER BY occurred_at DESC,id DESC`, status.MessageID)
 	if err != nil {

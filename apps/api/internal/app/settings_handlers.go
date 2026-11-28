@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -331,6 +332,13 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	next.SMTPHost = strings.TrimSpace(req.SMTPHost)
+	// 清空中继主机等于让所有外域邮件静默消失：enqueueSend 见 SMTPHost 为空
+	// 就直接返回，不入队，webmail/OpenAPI 仍然 201 并留一份 Sent 副本。
+	// 纯本地投递模式请用环境变量 LANQIN_SMTP_HOST（不走这段保存路径）。
+	if req.has("smtpHost") && next.SMTPHost == "" && strings.TrimSpace(a.config().SMTPHost) != "" {
+		badRequest(w, errors.New("smtpHost 不能留空：清空后外域邮件无法投递"))
+		return
+	}
 	next.SMTPPort = strings.TrimSpace(req.SMTPPort)
 	if next.SMTPPort == "" {
 		next.SMTPPort = "25"
@@ -369,6 +377,10 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 		} else if next.MaildirRoot != current {
 			if err := validateMaildirRoot(next.MaildirRoot); err != nil {
 				badRequest(w, err)
+				return
+			}
+			if ok, checked, err := a.maildirRootMatchesDeliveryTree(r.Context(), next.MaildirRoot); err == nil && checked > 0 && !ok {
+				badRequest(w, errors.New("该目录下找不到任何邮箱的 Maildir，看起来不是邮件实际落盘的根目录"))
 				return
 			}
 		}
@@ -493,6 +505,38 @@ func validateMaildirRoot(root string) error {
 		return fmt.Errorf("maildirRoot 不可写：%s", root)
 	}
 	return nil
+}
+
+// maildirRootMatchesDeliveryTree 确认新目录确实是邮件实际落盘的根：至少能找到
+// 一台现有邮箱的 <domain>/<localpart>/Maildir。只验「存在且可写」不够——
+// /tmp、/data 这类目录都能过，但 Postfix 仍往旧根投，API 改扫新目录，
+// 结果是所有新邮件都不入库，而健康检查照样全绿。
+// 返回 (是否命中, 检查了多少台邮箱, 错误)；没有邮箱时 checked=0，调用方放行。
+func (a *App) maildirRootMatchesDeliveryTree(ctx context.Context, root string) (bool, int, error) {
+	rows, err := a.db.QueryContext(ctx, `SELECT local_part, address FROM mailboxes LIMIT 500`)
+	if err != nil {
+		return false, 0, err
+	}
+	defer rows.Close()
+	checked := 0
+	for rows.Next() {
+		var localPart, address string
+		if err := rows.Scan(&localPart, &address); err != nil {
+			return false, checked, err
+		}
+		domain := ""
+		if parts := strings.SplitN(address, "@", 2); len(parts) == 2 {
+			domain = parts[1]
+		}
+		if domain == "" || localPart == "" {
+			continue
+		}
+		checked++
+		if info, err := os.Stat(filepath.Join(root, domain, localPart, "Maildir")); err == nil && info.IsDir() {
+			return true, checked, nil
+		}
+	}
+	return false, checked, rows.Err()
 }
 
 func (a *App) handleTestSMTP(w http.ResponseWriter, r *http.Request) {
