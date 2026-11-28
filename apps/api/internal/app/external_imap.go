@@ -929,9 +929,18 @@ func (a *App) handleExternalIMAPMessages(w http.ResponseWriter, r *http.Request)
 		// 「所有邮件」跨文件夹去重后，一封邮件只有一份本地副本，不能按 folder_id
 		// 过滤；但它也不该显示已经删进 Trash/Spam 的邮件。
 		if externalIMAPFolderIsAllMail(externalIMAPRemoteFolder{Name: folder}) {
-			a.respondMailMessageListInternal(w, r, access,
-				`m.mailbox_id=? AND m.folder_id NOT IN (SELECT id FROM folders WHERE mailbox_id=? AND lower(name) IN ('trash','spam')) AND EXISTS (SELECT 1 FROM external_imap_messages em WHERE em.local_message_id=m.id AND em.account_id=?)`,
-				[]any{account.MailboxID, account.MailboxID, account.ID}, true, account.ID)
+			// 外部账号的回收站/垃圾邮件本地名是「外部 · Gmail · 已删除邮件」「… · 垃圾邮件」，
+			// 只按系统文件夹名 Trash/Spam 排除会让删进镜像文件夹的信继续出现在
+			// 「所有邮件」里（Gmail 自己的所有邮件不含这些）。按本账号的文件夹映射排除。
+			where := `m.mailbox_id=? AND m.folder_id NOT IN (SELECT id FROM folders WHERE mailbox_id=? AND lower(name) IN ('trash','spam'))`
+			args := []any{account.MailboxID, account.MailboxID}
+			for _, id := range a.externalIMAPExcludedFolderIDs(r.Context(), account.ID) {
+				where += ` AND m.folder_id<>?`
+				args = append(args, id)
+			}
+			where += ` AND EXISTS (SELECT 1 FROM external_imap_messages em WHERE em.local_message_id=m.id AND em.account_id=?)`
+			args = append(args, account.ID)
+			a.respondMailMessageListInternal(w, r, access, where, args, true, account.ID)
 			return
 		}
 		localFolderID := a.externalIMAPLocalFolderID(r.Context(), account.ID, folder)
@@ -1646,6 +1655,30 @@ func (a *App) externalIMAPLocalFolderID(ctx context.Context, accountID, remoteFo
 		return ""
 	}
 	return folderID
+}
+
+// externalIMAPExcludedFolderIDs 返回该账号镜像出来的回收站与垃圾邮件本地文件夹
+// id。「所有邮件」要像 Gmail 一样排除这两类；镜像文件夹名形如
+// 「外部 · Gmail · 已删除邮件」，只按系统名 Trash/Spam 过滤不够。
+// 直接读 folder_states，不依赖远端 LIST 快照（快照缺失时排除就失效了）。
+func (a *App) externalIMAPExcludedFolderIDs(ctx context.Context, accountID string) []string {
+	rows, err := a.db.QueryContext(ctx, `SELECT f.id,f.name FROM external_imap_folder_states fs
+		JOIN folders f ON f.id=fs.local_folder_id WHERE fs.account_id=?`, accountID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return ids
+		}
+		if isTrashFolderName(name) || isSpamFolderName(name) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // externalIMAPFolderOrder 返回用户保存的文件夹顺序（按 position 升序）。

@@ -29,15 +29,43 @@ func isTrashFolderName(name string) bool {
 	}
 	// 镜像名固定是「外部 · <账号> · <显示名>」，只认最后一段，避免把用户自建的
 	// 「已删除的账单」这类自定义文件夹误判成回收站。
-	idx := strings.LastIndex(name, "·")
-	if idx < 0 {
+	leaf, ok := externalIMAPMirrorFolderLeaf(name)
+	if !ok {
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(name[idx+len("·"):])) {
+	switch strings.ToLower(leaf) {
 	case "trash", "deleted", "deleted messages", "deleted items", "bin", "已删除", "已删除邮件", "回收站":
 		return true
 	}
 	return false
+}
+
+// isSpamFolderName 与 isTrashFolderName 同一口径：系统名 Spam/Junk/垃圾邮件，
+// 或者镜像名「外部 · Gmail · 垃圾邮件」的最后一段。
+func isSpamFolderName(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	if externalIMAPSystemRole(name) == "Spam" {
+		return true
+	}
+	leaf, ok := externalIMAPMirrorFolderLeaf(name)
+	if !ok {
+		return false
+	}
+	return normalizeExternalIMAPFolderName(leaf) == "Spam"
+}
+
+// externalIMAPMirrorFolderLeaf 取「外部 · <账号> · <显示名>」的最后一段。
+// 没有镜像前缀时返回 false，调用方不能把普通自定义文件夹当成系统文件夹。
+func externalIMAPMirrorFolderLeaf(name string) (string, bool) {
+	name = strings.TrimSpace(name)
+	idx := strings.LastIndex(name, "·")
+	if idx < 0 {
+		return "", false
+	}
+	return strings.TrimSpace(name[idx+len("·"):]), true
 }
 
 // 单封与批量操作共用同一套动作实现，避免两处逻辑走偏。
