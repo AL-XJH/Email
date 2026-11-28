@@ -49,6 +49,12 @@ func TestPerformanceIndexesCoverHotMailboxQueries(t *testing.T) {
 			args:      []any{"mb_test", "fld_test", "2026-01-01T00:00:00Z", "mail_test"},
 		},
 		{
+			name:      "conversation detail",
+			indexName: "idx_messages_mailbox_thread_received_id",
+			query:     `SELECT id FROM messages WHERE mailbox_id=? AND thread_id=? ORDER BY received_at,id`,
+			args:      []any{"mb_test", "thr_test"},
+		},
+		{
 			name:      "admin global message list",
 			indexName: "idx_messages_received_id",
 			query:     `SELECT m.id,COALESCE(f.name,''),COALESCE(mb.address,''),COALESCE(u.email,'') FROM messages m LEFT JOIN folders f ON f.id=m.folder_id LEFT JOIN mailboxes mb ON mb.id=m.mailbox_id LEFT JOIN users u ON u.id=mb.user_id WHERE (m.received_at,m.id)<(?,?) ORDER BY m.received_at DESC,m.id DESC LIMIT 51`,

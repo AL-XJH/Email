@@ -2017,6 +2017,9 @@ func (a *App) migrateHotPathIndexes(ctx context.Context) error {
 	statements := []string{
 		// 列表每行都带 thread COUNT 子查询，没有这个索引时按邮箱全扫。
 		`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_thread ON messages(mailbox_id, thread_id)`,
+		// /thread 与 /threads 的锚点查询按 (mailbox,thread) 取最新一封；只有两列
+		// 索引时 ORDER BY received_at 会逼计划器改走 mailbox 单列索引，整箱扫描。
+		`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_thread_received_id ON messages(mailbox_id, thread_id, received_at DESC, id DESC)`,
 		// 每个已认证请求都会按 user_id 查一次邮箱。
 		`CREATE INDEX IF NOT EXISTS idx_mailboxes_user ON mailboxes(user_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_attachments_message_size ON attachments(message_id, size_bytes)`,
@@ -2173,6 +2176,7 @@ func messageIndexes() []string {
 		`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_received_id ON messages(mailbox_id, received_at DESC, id DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_folder_read ON messages(folder_id, is_read)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_thread ON messages(mailbox_id, thread_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_thread_received_id ON messages(mailbox_id, thread_id, received_at DESC, id DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_mailboxes_user ON mailboxes(user_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_attachments_message_size ON attachments(message_id, size_bytes)`,
 		`CREATE INDEX IF NOT EXISTS idx_telegram_outbox_updated ON telegram_notification_outbox(updated_at)`,
