@@ -2407,6 +2407,9 @@ func (a *App) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to update message")
 		return
 	}
+	// 外部导入件在本地列表里打开时走的就是这个接口；账号开了「同步已读状态」
+	// 就把 \Seen 推到远端，否则网页读了、手机上还是未读。
+	a.externalIMAPSyncReadStateOnServer(r.Context(), []string{msg.ID}, read)
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true, "read": read})
 }
 

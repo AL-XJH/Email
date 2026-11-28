@@ -1281,6 +1281,7 @@ func (a *App) handleExternalIMAPMarkRead(w http.ResponseWriter, r *http.Request)
 			if err == nil {
 				if err = client.SetRead(r.Context(), folder, uid, read); err == nil {
 					remoteSynced = true
+					a.markExternalIMAPMappingsRead(r.Context(), account.ID, folder, []uint32{uid}, read)
 				}
 				_ = client.Close()
 			}
@@ -2408,6 +2409,16 @@ func (a *App) syncExternalIMAPFolder(ctx context.Context, account externalIMAPAc
 			break
 		}
 	}
+	// 远端已读状态回写（sync_read_state）：用户在手机/其它客户端读过或标未读，
+	// 这里按远端 SEARCH 结果纠正本地，否则网页会一直显示旧状态。
+	if account.SyncReadState {
+		changed, reconcileErr := a.reconcileExternalIMAPReadState(ctx, account, client, folder, localFolderID)
+		if reconcileErr != nil {
+			a.log.Warn("failed to reconcile external imap read state", "account", account.ID, "folder", folder.Name, "error", reconcileErr)
+		} else if changed > 0 {
+			a.log.Info("external imap read state reconciled", "account", account.ID, "folder", folder.Name, "changed", changed)
+		}
+	}
 	// UIDVALIDITY 变了就不能再对 last_uid 取 max：新空间里的 UID 可能更小，
 	// 取 max 会把游标永久钉在旧值上，之后的邮件全部漏掉。
 	maxLastUID := scalarMaxSQL(databaseDriverSQLite, "last_uid", "excluded.last_uid")
@@ -2418,6 +2429,90 @@ func (a *App) syncExternalIMAPFolder(ctx context.Context, account externalIMAPAc
 	_, _ = a.db.ExecContext(ctx, query,
 		account.ID, folder.Name, localFolderID, folder.UIDValidity, lastUID, now, now, now)
 	return imported, skipped, failed, ctx.Err()
+}
+
+type externalIMAPUnseenFetcher interface {
+	FetchUnseenUIDs(ctx context.Context, folder string) (map[uint32]bool, error)
+}
+
+// externalIMAPLocalReadGuard：本地刚改过的已读状态先不按远端覆盖，给写入
+// 远端留出落地时间，避免「刚点已读又被同步翻回未读」。正常邮件早过了这个
+// 窗口，不影响手机读过 -> 网页变已读。
+const externalIMAPLocalReadGuard = 10 * time.Minute
+
+// reconcileExternalIMAPReadState 把远端 \Seen 状态回写到本地导入件。用一条
+// SEARCH UNSEEN 拿未读集合，只处理当前就在该远端文件夹镜像里的本地行：
+// Gmail 同一封会同时挂在 INBOX 和「所有邮件」，不能两边互相覆盖。
+func (a *App) reconcileExternalIMAPReadState(ctx context.Context, account externalIMAPAccountRecord, client externalIMAPClient, folder externalIMAPRemoteFolder, localFolderID string) (int, error) {
+	if account.StorageMode != externalIMAPStorageLocal || strings.TrimSpace(localFolderID) == "" {
+		return 0, nil
+	}
+	fetcher, ok := client.(externalIMAPUnseenFetcher)
+	if !ok {
+		return 0, nil
+	}
+	query := `SELECT em.uid,m.id,m.is_read,m.updated_at
+		FROM external_imap_messages em JOIN messages m ON m.id=em.local_message_id
+		WHERE em.account_id=? AND em.remote_folder=? AND m.folder_id=?`
+	args := []any{account.ID, folder.Name, localFolderID}
+	if folder.UIDValidity != 0 {
+		query += ` AND em.uid_validity=?`
+		args = append(args, folder.UIDValidity)
+	}
+	rows, err := a.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	type localReadState struct {
+		uid       uint32
+		id        string
+		localRead bool
+		updatedAt time.Time
+	}
+	items := []localReadState{}
+	for rows.Next() {
+		var item localReadState
+		var read int
+		var updated string
+		if err := rows.Scan(&item.uid, &item.id, &read, &updated); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		item.localRead = intBool(read)
+		item.updatedAt = parseTime(updated)
+		items = append(items, item)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return 0, err
+	}
+	if len(items) == 0 {
+		return 0, nil
+	}
+	unseen, err := fetcher.FetchUnseenUIDs(ctx, folder.Name)
+	if err != nil {
+		return 0, err
+	}
+	cutoff := a.now().Add(-externalIMAPLocalReadGuard)
+	changed := 0
+	for _, item := range items {
+		if !item.updatedAt.IsZero() && item.updatedAt.After(cutoff) {
+			continue
+		}
+		remoteRead := !unseen[item.uid]
+		if remoteRead == item.localRead {
+			continue
+		}
+		msg := &MailMessage{ID: item.id, FolderID: localFolderID, IsRead: item.localRead}
+		if err := a.applyMessageRead(ctx, msg, remoteRead); err != nil {
+			a.log.Warn("failed to apply remote read state", "message", item.id, "read", remoteRead, "error", err)
+			continue
+		}
+		a.markExternalIMAPMappingsRead(ctx, account.ID, folder.Name, []uint32{item.uid}, remoteRead)
+		changed++
+	}
+	return changed, nil
 }
 
 type externalIMAPFolderState struct {
@@ -3552,14 +3647,60 @@ func (c *goExternalIMAPClient) FetchPart(ctx context.Context, folder string, uid
 }
 
 func (c *goExternalIMAPClient) SetRead(ctx context.Context, folder string, uid uint32, read bool) error {
+	return c.SetReadMany(ctx, folder, []uint32{uid}, read)
+}
+
+// SetReadMany 在一个远端文件夹里批量设置/清除 \Seen。批量标记已读（勾选、
+// 「全部已读」）必须走这里：逐封 SetRead 会每封 SELECT 一次、开一次连接，
+// 几十封就超过请求超时。
+func (c *goExternalIMAPClient) SetReadMany(ctx context.Context, folder string, uids []uint32, read bool) error {
+	if len(uids) == 0 {
+		return nil
+	}
 	if _, err := c.client.Select(folder, nil).Wait(); err != nil {
 		return err
 	}
+	var set imap.UIDSet
+	uidNums := make([]imap.UID, len(uids))
+	for i, uid := range uids {
+		uidNums[i] = imap.UID(uid)
+	}
+	set.AddNum(uidNums...)
 	op := imap.StoreFlagsDel
 	if read {
 		op = imap.StoreFlagsAdd
 	}
-	return c.client.Store(imap.UIDSetNum(imap.UID(uid)), &imap.StoreFlags{Op: op, Flags: []imap.Flag{imap.FlagSeen}, Silent: true}, nil).Close()
+	return c.client.Store(set, &imap.StoreFlags{Op: op, Flags: []imap.Flag{imap.FlagSeen}, Silent: true}, nil).Close()
+}
+
+// FetchUnseenUIDs 返回该文件夹里所有未带 \Seen 的 UID。同步回写已读状态用：
+// 只拉未读集合比逐封取 FLAGS 便宜，且在 Gmail / QQ 上都支持。
+func (c *goExternalIMAPClient) FetchUnseenUIDs(ctx context.Context, folder string) (map[uint32]bool, error) {
+	selected, err := c.client.Select(folder, nil).Wait()
+	if err != nil {
+		return nil, err
+	}
+	if selected.NumMessages == 0 {
+		return map[uint32]bool{}, nil
+	}
+	data, err := c.client.UIDSearch(&imap.SearchCriteria{NotFlag: []imap.Flag{imap.FlagSeen}}, c.uidSearchAllOptions()).Wait()
+	if err != nil {
+		return nil, err
+	}
+	set, ok := data.All.(imap.UIDSet)
+	if !ok || set.Dynamic() {
+		return nil, errors.New("external imap unseen search returned non-static uid set")
+	}
+	unseen := map[uint32]bool{}
+	for _, uidRange := range set {
+		if uidRange.Start == 0 || uidRange.Stop < uidRange.Start {
+			continue
+		}
+		for uid := uint64(uidRange.Start); uid <= uint64(uidRange.Stop); uid++ {
+			unseen[uint32(uid)] = true
+		}
+	}
+	return unseen, nil
 }
 
 // MoveMessage 在远端把一封邮件移到 dest，返回新 UID（服务端支持 UIDPLUS 时）。

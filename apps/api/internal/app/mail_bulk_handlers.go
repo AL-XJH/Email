@@ -538,6 +538,21 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 	if mirrorBlocked > 0 && mirrorBlocked == len(failed) {
 		reason = errExternalMirrorFolderRequired.Error()
 	}
+	// 批量标记已读同样要推远端：Gmail/QQ 上几十封逐封开连接会超时，这里按
+	// 账号+远端文件夹合并成一条 STORE（helper 内部分组）。
+	if action == "read" || action == "unread" {
+		failedSet := make(map[string]bool, len(failed))
+		for _, id := range failed {
+			failedSet[id] = true
+		}
+		targets := make([]string, 0, len(ids))
+		for _, id := range ids {
+			if owned[id] != nil && !failedSet[id] {
+				targets = append(targets, id)
+			}
+		}
+		a.externalIMAPSyncReadStateOnServer(r.Context(), targets, action == "read")
+	}
 	respondJSON(w, http.StatusOK, map[string]any{
 		"ok":      len(failed) == 0,
 		"updated": updated,
@@ -627,6 +642,7 @@ func (a *App) markFolderRead(ctx context.Context, mailboxID, folderID string) (i
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	updated := 0
+	updatedIDs := make([]string, 0, len(items))
 	for _, item := range items {
 		newPath := item.rawPath
 		if item.rawPath != "" {
@@ -666,6 +682,10 @@ func (a *App) markFolderRead(ctx context.Context, mailboxID, folderID string) (i
 			return updated, err
 		}
 		updated++
+		updatedIDs = append(updatedIDs, item.id)
+	}
+	if len(updatedIDs) > 0 {
+		a.externalIMAPSyncReadStateOnServer(ctx, updatedIDs, true)
 	}
 	return updated, nil
 }

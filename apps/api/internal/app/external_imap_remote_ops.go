@@ -400,3 +400,156 @@ func isExternalIMAPRemoteMutationError(err error) bool {
 	var target *externalIMAPRemoteMutationError
 	return errors.As(err, &target)
 }
+
+// externalIMAPReadFlagBatcher 是远端批量已读写入口。用窄接口而不是扩
+// externalIMAPClient：测试里的假客户端不必全部实现，真实客户端如果哪天
+// 换实现也能回退到逐封 SetRead。
+type externalIMAPReadFlagBatcher interface {
+	SetReadMany(ctx context.Context, folder string, uids []uint32, read bool) error
+}
+
+// externalIMAPReadSyncBudget 是网页请求里等待远端已读写入的上限。远端不可达
+// 时本地结果照样保留（下一轮同步会按远端状态纠正），但请求不能被拨号拖死。
+const externalIMAPReadSyncBudget = 6 * time.Second
+
+// externalIMAPSyncReadStateOnServer 把本地已读/未读状态推到外部邮箱。只处理
+// storage_mode=local 且 sync_read_state=1 的账号——remote 模式没有本地导入行，
+// 由 handleExternalIMAPMarkRead 直接写远端。远端失败只记日志：本地状态已经
+// 改完，不能让远端不可达把网页操作变成失败。
+func (a *App) externalIMAPSyncReadStateOnServer(ctx context.Context, messageIDs []string, read bool) {
+	if len(messageIDs) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(messageIDs))
+	seen := map[string]bool{}
+	for _, id := range messageIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	// 请求返回后远端写入还要继续（页面不需要等 IMAP），所以剥掉取消信号，
+	// 只保留自己的预算。
+	base := context.WithoutCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.externalIMAPSyncReadStateNow(base, ids, read)
+	}()
+	select {
+	case <-done:
+	case <-time.After(externalIMAPReadSyncBudget):
+		a.log.Warn("external imap read state sync exceeded budget", "messages", len(ids), "read", read)
+	case <-ctx.Done():
+	}
+}
+
+func (a *App) externalIMAPSyncReadStateNow(ctx context.Context, messageIDs []string, read bool) {
+	targets := map[string]map[string][]uint32{}
+	for start := 0; start < len(messageIDs); start += 200 {
+		end := min(start+200, len(messageIDs))
+		chunk := messageIDs[start:end]
+		marks := make([]string, len(chunk))
+		args := make([]any, 0, len(chunk)+2)
+		for i, id := range chunk {
+			marks[i] = "?"
+			args = append(args, id)
+		}
+		args = append(args, externalIMAPStorageLocal, 1)
+		rows, err := a.db.QueryContext(ctx, `SELECT em.account_id,em.remote_folder,em.uid
+			FROM external_imap_messages em JOIN external_imap_accounts a ON a.id=em.account_id
+			WHERE em.local_message_id IN (`+strings.Join(marks, ",")+`)
+			  AND a.enabled=1 AND a.storage_mode=? AND a.sync_read_state=?`, args...)
+		if err != nil {
+			a.log.Warn("failed to load external imap read-state targets", "error", err)
+			return
+		}
+		for rows.Next() {
+			var accountID, folder string
+			var uid uint32
+			if err := rows.Scan(&accountID, &folder, &uid); err != nil {
+				rows.Close()
+				a.log.Warn("failed to scan external imap read-state target", "error", err)
+				return
+			}
+			if targets[accountID] == nil {
+				targets[accountID] = map[string][]uint32{}
+			}
+			targets[accountID][folder] = append(targets[accountID][folder], uid)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			a.log.Warn("failed to read external imap read-state targets", "error", err)
+			return
+		}
+	}
+	for accountID, folders := range targets {
+		account, err := a.externalIMAPAccountByID(ctx, accountID)
+		if err != nil {
+			a.log.Warn("external imap read-state sync skipped account", "account", accountID, "error", err)
+			continue
+		}
+		client, err := a.externalIMAP.openExternalIMAPClient(ctx, account)
+		if err != nil {
+			a.log.Warn("external imap read-state sync connection failed", "account", accountID, "error", err)
+			continue
+		}
+		for folder, uids := range folders {
+			if err := setExternalIMAPReadState(ctx, client, folder, uids, read); err != nil {
+				a.log.Warn("failed to sync external imap read state", "account", accountID, "folder", folder, "messages", len(uids), "error", err)
+				continue
+			}
+			a.markExternalIMAPMappingsRead(ctx, accountID, folder, uids, read)
+		}
+		_ = client.Close()
+	}
+}
+
+// setExternalIMAPReadState 在一个远端文件夹里批量设置已读状态，优先一条
+// STORE 命令；客户端不支持批量时退回逐封。
+func setExternalIMAPReadState(ctx context.Context, client externalIMAPClient, folder string, uids []uint32, read bool) error {
+	if len(uids) == 0 {
+		return nil
+	}
+	if batcher, ok := client.(externalIMAPReadFlagBatcher); ok {
+		return batcher.SetReadMany(ctx, folder, uids, read)
+	}
+	for _, uid := range uids {
+		if err := client.SetRead(ctx, folder, uid, read); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// markExternalIMAPMappingsRead 在远端写入成功后把映射表的 is_read 一起更新。
+// 这一列表示「上次已知的远端状态」，下一轮同步用它判断本地是否有未推送的
+// 已读改动。
+func (a *App) markExternalIMAPMappingsRead(ctx context.Context, accountID, folder string, uids []uint32, read bool) {
+	if len(uids) == 0 {
+		return
+	}
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	for start := 0; start < len(uids); start += 200 {
+		end := min(start+200, len(uids))
+		chunk := uids[start:end]
+		marks := make([]string, len(chunk))
+		args := make([]any, 0, len(chunk)+4)
+		args = append(args, boolInt(read), now, accountID, folder)
+		for i, uid := range chunk {
+			marks[i] = "?"
+			args = append(args, uid)
+		}
+		if _, err := a.db.ExecContext(ctx, `UPDATE external_imap_messages SET is_read=?,updated_at=?
+			WHERE account_id=? AND remote_folder=? AND uid IN (`+strings.Join(marks, ",")+`)`, args...); err != nil {
+			a.log.Warn("failed to update external imap mapping read state", "account", accountID, "folder", folder, "error", err)
+			return
+		}
+	}
+}
