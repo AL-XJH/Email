@@ -164,6 +164,40 @@ func TestSelfPasswordChangeRevokesLinkedSSO(t *testing.T) {
 	}
 }
 
+// 开启 2FA 时必须踢掉其它已有会话，否则攻击者的旧 Cookie 还能继续用。
+func TestEnablingTwoFactorRevokesOtherSessions(t *testing.T) {
+	a := newTestApp(t)
+	a.updateConfig(func(cfg *Config) { cfg.TwoFactorEnabled = true })
+	ts := httptest.NewServer(a.Router())
+	defer ts.Close()
+	owner := &testClient{t: t, server: ts}
+	other := &testClient{t: t, server: ts}
+	for _, client := range []*testClient{owner, other} {
+		if code := client.do("POST", "/api/auth/login", map[string]string{"email": "admin@lanqin.local", "password": "ChangeMe123!"}, nil); code != http.StatusOK {
+			t.Fatalf("login code=%d", code)
+		}
+	}
+	var setup struct {
+		Secret string `json:"secret"`
+	}
+	if code := owner.do("POST", "/api/me/2fa/setup", map[string]string{"currentPassword": "ChangeMe123!"}, &setup); code != http.StatusOK || setup.Secret == "" {
+		t.Fatalf("setup code=%d secret=%q", code, setup.Secret)
+	}
+	code, err := generateTOTP(setup.Secret, a.now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := owner.do("POST", "/api/me/2fa/enable", map[string]string{"code": code, "currentPassword": "ChangeMe123!"}, nil); status != http.StatusOK {
+		t.Fatalf("enable code=%d", status)
+	}
+	if status := other.do("GET", "/api/me", nil, nil); status != http.StatusUnauthorized {
+		t.Fatalf("other session after enabling 2FA code=%d, want 401", status)
+	}
+	if status := owner.do("GET", "/api/me", nil, nil); status != http.StatusOK {
+		t.Fatalf("owner session after enabling 2FA code=%d, want 200", status)
+	}
+}
+
 // 停用用户必须是 containment：旧会话和 90 天 API token 不能在重新启用后复活。
 func TestDisablingUserRevokesSessionsAndTokens(t *testing.T) {
 	a := newTestApp(t)

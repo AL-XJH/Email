@@ -397,7 +397,28 @@ func (a *App) handleTwoFactorEnable(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusUnauthorized, "invalid verification code")
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(), `UPDATE users SET two_factor_enabled=1, updated_at=? WHERE id=?`, a.now().UTC().Format(time.RFC3339Nano), user.ID); err != nil {
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to start transaction")
+		return
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(r.Context(), `UPDATE users SET two_factor_enabled=1, updated_at=? WHERE id=?`, a.now().UTC().Format(time.RFC3339Nano), user.ID); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to enable two-factor authentication")
+		return
+	}
+	// 开启 2FA 之前就已存在的会话不能再继续用：如果其中一个是攻击者的，
+	// 他在用户启用第二因子后仍然握着有效 Cookie，2FA 就只防住了新登录。
+	// 保留当前会话，避免把正在操作的用户踢下线。
+	keep := ""
+	if cookie, err := r.Cookie(a.config().CookieName); err == nil {
+		keep = hashToken(cookie.Value)
+	}
+	if err := revokeUserSessionsTx(r.Context(), tx, user.ID, keep); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to revoke other sessions")
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to enable two-factor authentication")
 		return
 	}
