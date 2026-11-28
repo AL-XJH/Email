@@ -59,14 +59,36 @@ func (a *App) handleListAPITokens(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	var req struct {
-		Name      string          `json:"name"`
-		ExpiresAt string          `json:"expiresAt"`
-		Scopes    json.RawMessage `json:"scopes"`
+		Name            string          `json:"name"`
+		ExpiresAt       string          `json:"expiresAt"`
+		Scopes          json.RawMessage `json:"scopes"`
+		CurrentPassword string          `json:"currentPassword"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeAuthJSON(r, &req); err != nil {
 		badRequest(w, err)
 		return
 	}
+	// API token 绕过 2FA 且默认活 90 天：只凭会话就能签发，等于给被盗会话
+	// （同站子域 XSS、未锁屏的浏览器）留一条比改密更长寿的全权后门。
+	// 签发必须再认证，并沿用 2FA/改密的同一套限速。
+	clientIP := r.RemoteAddr
+	if err := a.beginReauth(r.Context(), user.Email, clientIP); err != nil {
+		if errors.Is(err, errReauthRateLimited) {
+			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+			return
+		}
+		respondError(w, http.StatusInternalServerError, "failed to check rate limit")
+		return
+	}
+	if err := a.verifyCurrentPassword(r.Context(), user.ID, req.CurrentPassword); err != nil {
+		if recordErr := a.recordReauthFailure(r.Context(), user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
+			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+			return
+		}
+		respondError(w, http.StatusUnauthorized, "当前密码错误")
+		return
+	}
+	_ = a.clearLoginAccountFailures(r.Context(), user.Email)
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		badRequest(w, errors.New("name is required"))
@@ -132,7 +154,7 @@ func (a *App) handleUpdateAPIToken(w http.ResponseWriter, r *http.Request) {
 		Disabled  *bool     `json:"disabled"`
 		Scopes    *[]string `json:"scopes"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeAuthJSON(r, &req); err != nil {
 		badRequest(w, err)
 		return
 	}

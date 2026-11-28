@@ -225,7 +225,7 @@ func TestDisablingUserRevokesSessionsAndTokens(t *testing.T) {
 	var tokenResp struct {
 		Token string `json:"token"`
 	}
-	if code := victim.do("POST", "/api/me/api-tokens", map[string]any{"name": "audit", "scopes": []string{"*"}}, &tokenResp); code != http.StatusCreated && code != http.StatusOK {
+	if code := victim.do("POST", "/api/me/api-tokens", map[string]any{"name": "audit", "scopes": []string{"*"}, "currentPassword": "Password123!"}, &tokenResp); code != http.StatusCreated && code != http.StatusOK {
 		t.Fatalf("create api token code=%d", code)
 	}
 	if tokenResp.Token == "" {

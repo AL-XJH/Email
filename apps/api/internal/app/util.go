@@ -349,8 +349,16 @@ func respondError(w http.ResponseWriter, status int, msg string) {
 
 const maxJSONRequestBodyBytes int64 = 64 << 20
 
+// 认证类请求体只有邮箱、口令、验证码这类短字段。默认 64MB 会让匿名
+// 请求（登录/注册/2FA）用超大 body 把内存打满，这类端点单独收窄。
+const maxAuthRequestBodyBytes int64 = 16 << 10
+
 func decodeJSON(r *http.Request, dst any) error {
 	return decodeJSONWithLimit(r, dst, maxJSONRequestBodyBytes)
+}
+
+func decodeAuthJSON(r *http.Request, dst any) error {
+	return decodeJSONWithLimit(r, dst, maxAuthRequestBodyBytes)
 }
 
 func decodeJSONWithLimit(r *http.Request, dst any, limit int64) error {

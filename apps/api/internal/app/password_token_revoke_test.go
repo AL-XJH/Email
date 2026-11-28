@@ -20,7 +20,7 @@ func TestChangePasswordRevokesAPITokens(t *testing.T) {
 	var created struct {
 		Token string `json:"token"`
 	}
-	if code := admin.do("POST", "/api/me/api-tokens", map[string]any{"name": "revoke-test", "scopes": []string{"*"}}, &created); code != http.StatusCreated || created.Token == "" {
+	if code := admin.do("POST", "/api/me/api-tokens", map[string]any{"name": "revoke-test", "scopes": []string{"*"}, "currentPassword": "ChangeMe123!"}, &created); code != http.StatusCreated || created.Token == "" {
 		t.Fatalf("create token code=%d token=%q", code, created.Token)
 	}
 

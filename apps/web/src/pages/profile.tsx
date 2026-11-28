@@ -448,8 +448,12 @@ export function ProfilePage() {
     onError: (error) => toast({ title: "关闭失败", description: errorMessage(error) }),
   })
   const createApiToken = useMutation({
-    mutationFn: (payload: { name: string; expiresAt?: string; scopes: string[] }) =>
-      api.createApiToken(payload),
+    mutationFn: (payload: {
+      name: string
+      expiresAt?: string
+      scopes: string[]
+      currentPassword: string
+    }) => api.createApiToken(payload),
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["api-tokens"] })
       toast({ title: "API Token 已创建" })
@@ -2977,6 +2981,7 @@ function ApiTokensSection({
     name: string
     expiresAt?: string
     scopes: string[]
+    currentPassword: string
   }) => Promise<{ token: string; item: APIToken }>
   onUpdate: (
     id: string,
@@ -3003,7 +3008,12 @@ function ApiTokensSection({
     const form = new FormData(target)
     const expiresAt = dateInputToISOString(String(form.get("expiresAt") || ""))
     try {
-      const res = await onCreate({ name: String(form.get("name") || ""), expiresAt, scopes })
+      const res = await onCreate({
+        name: String(form.get("name") || ""),
+        expiresAt,
+        scopes,
+        currentPassword: String(form.get("currentPassword") || ""),
+      })
       setCreatedToken(res.token)
       target.reset()
       setScopes(["messages:send", "messages:read"])
@@ -3043,7 +3053,7 @@ function ApiTokensSection({
           )}
 
           <form className="space-y-4" onSubmit={submit}>
-            <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_220px_auto] md:items-end">
+            <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_200px_200px_auto] md:items-end">
               <Field label={uiText("名称")}>
                 <Input name="name" required maxLength={80} placeholder="billing-system" />
               </Field>
@@ -3054,6 +3064,14 @@ function ApiTokensSection({
                   defaultValue={defaultExpiresAt}
                   min={dateInputValue(new Date())}
                   required
+                />
+              </Field>
+              <Field label={uiText("当前密码")}>
+                <Input
+                  name="currentPassword"
+                  type="password"
+                  required
+                  autoComplete="current-password"
                 />
               </Field>
               <Button disabled={pending || scopes.length === 0}>

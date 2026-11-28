@@ -27,7 +27,7 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		ChallengeToken string `json:"challengeToken"`
 		TwoFactorCode  string `json:"twoFactorCode"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeAuthJSON(r, &req); err != nil {
 		badRequest(w, err)
 		return
 	}
@@ -220,7 +220,7 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 		LocalPart      string `json:"localPart"`
 		InviteCode     string `json:"inviteCode"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeAuthJSON(r, &req); err != nil {
 		badRequest(w, err)
 		return
 	}
@@ -495,7 +495,7 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		CurrentPassword string `json:"currentPassword"`
 		NewPassword     string `json:"newPassword"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeAuthJSON(r, &req); err != nil {
 		badRequest(w, err)
 		return
 	}

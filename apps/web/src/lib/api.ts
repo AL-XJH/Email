@@ -207,7 +207,12 @@ export const api = {
   changePassword: (payload: { currentPassword: string; newPassword: string }) =>
     request<{ ok: boolean }>("/api/me/password", { method: "POST", body: JSON.stringify(payload) }),
   apiTokens: () => request<ListResponse<APIToken>>("/api/me/api-tokens"),
-  createApiToken: (payload: { name: string; expiresAt?: string; scopes: string[] }) =>
+  createApiToken: (payload: {
+    name: string
+    expiresAt?: string
+    scopes: string[]
+    currentPassword: string
+  }) =>
     request<{ token: string; item: APIToken }>("/api/me/api-tokens", {
       method: "POST",
       body: JSON.stringify(payload),

@@ -62,7 +62,7 @@ func TestExplicitPermissionGroupsReplaceRegularFallback(t *testing.T) {
 		Token string `json:"token"`
 	}
 	if code := user.do("POST", "/api/me/api-tokens", map[string]any{
-		"name": "Synthetic revocation check", "scopes": []string{"messages:read"},
+		"name": "Synthetic revocation check", "scopes": []string{"messages:read"}, "currentPassword": "Password123!",
 	}, &token); code != http.StatusCreated {
 		t.Fatalf("create token: %d", code)
 	}

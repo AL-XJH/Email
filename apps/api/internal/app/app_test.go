@@ -419,17 +419,27 @@ func createTestAPITokenWithScopes(t *testing.T, client *testClient, name string,
 		Token string   `json:"token"`
 		Item  APIToken `json:"item"`
 	}
-	payload := map[string]any{"name": name, "scopes": []string{"*"}}
-	if scopes != nil {
-		payload["scopes"] = scopes
+	// 签发 token 现在要求当前密码。测试里只有两个口令：管理员 ChangeMe123!、
+	// 邮箱用户 Password123!；命中后失败计数会被清掉，不会累积到限速。
+	for _, password := range []string{"ChangeMe123!", "Password123!"} {
+		payload := map[string]any{"name": name, "scopes": []string{"*"}, "currentPassword": password}
+		if scopes != nil {
+			payload["scopes"] = scopes
+		}
+		code := client.do("POST", "/api/me/api-tokens", payload, &resp)
+		if code == http.StatusUnauthorized {
+			continue
+		}
+		if code != http.StatusCreated {
+			t.Fatalf("create api token code=%d resp=%+v", code, resp)
+		}
+		if resp.Token == "" || resp.Item.ID == "" || resp.Item.Name != name {
+			t.Fatalf("api token response=%+v", resp)
+		}
+		return resp.Token
 	}
-	if code := client.do("POST", "/api/me/api-tokens", payload, &resp); code != http.StatusCreated {
-		t.Fatalf("create api token code=%d resp=%+v", code, resp)
-	}
-	if resp.Token == "" || resp.Item.ID == "" || resp.Item.Name != name {
-		t.Fatalf("api token response=%+v", resp)
-	}
-	return resp.Token
+	t.Fatalf("create api token: no candidate password accepted")
+	return ""
 }
 
 func updateRegularPermissionGroup(t *testing.T, admin *testClient, permissions []string) PermissionGroup {
@@ -2276,10 +2286,10 @@ func TestAPITokenManagementStoresHashAndRevokes(t *testing.T) {
 		Token string   `json:"token"`
 		Item  APIToken `json:"item"`
 	}
-	if code := admin.do("POST", "/api/me/api-tokens", map[string]any{"name": "integration-test", "scopes": []string{"*"}}, &created); code != http.StatusCreated {
+	if code := admin.do("POST", "/api/me/api-tokens", map[string]any{"name": "integration-test", "scopes": []string{"*"}, "currentPassword": "ChangeMe123!"}, &created); code != http.StatusCreated {
 		t.Fatalf("create api token code=%d resp=%+v", code, created)
 	}
-	nullScopes := bytes.NewBufferString(`{"name":"null-scopes","scopes":null}`)
+	nullScopes := bytes.NewBufferString(`{"name":"null-scopes","scopes":null,"currentPassword":"ChangeMe123!"}`)
 	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/me/api-tokens", nullScopes)
 	if err != nil {
 		t.Fatal(err)

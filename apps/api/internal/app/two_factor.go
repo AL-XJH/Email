@@ -291,7 +291,7 @@ func (a *App) handleTwoFactorSetup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		CurrentPassword string `json:"currentPassword"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeAuthJSON(r, &req); err != nil {
 		badRequest(w, err)
 		return
 	}
@@ -359,7 +359,7 @@ func (a *App) handleTwoFactorEnable(w http.ResponseWriter, r *http.Request) {
 		Code            string `json:"code"`
 		CurrentPassword string `json:"currentPassword"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeAuthJSON(r, &req); err != nil {
 		badRequest(w, err)
 		return
 	}
@@ -440,7 +440,7 @@ func (a *App) handleTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 		Code            string `json:"code"`
 		CurrentPassword string `json:"currentPassword"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeAuthJSON(r, &req); err != nil {
 		badRequest(w, err)
 		return
 	}
