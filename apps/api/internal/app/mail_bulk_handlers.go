@@ -381,6 +381,11 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 	}
 	remoteFailed := map[string]error{}
 	batchDeleted := map[string]bool{}
+	type deleteBatchTarget struct {
+		folderID  string
+		hasMirror bool
+	}
+	batchMoved := map[string]deleteBatchTarget{}
 	folderIDs := map[string]string{}
 	if action == "delete" && len(externalAccounts) > 0 {
 		var trashMessages []*MailMessage
@@ -396,6 +401,29 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 			for _, msg := range trashMessages {
 				if remoteFailed[msg.ID] == nil {
 					batchDeleted[msg.ID] = true
+				}
+			}
+		}
+		// 不在回收站的外部导入件：按账号一条连接批量 MOVE 到镜像回收站。
+		// 以前逐封 applyMessageDeleteOne，每封都 DialTLS+LOGIN；几十封就要几十秒，
+		// 前端超时后用户重试，已进回收站的信会被当成「再删一次」直接 EXPUNGE。
+		byAccount := map[string][]*MailMessage{}
+		for id, accountID := range externalAccounts {
+			msg := owned[id]
+			if msg == nil || isTrashFolderName(msg.Folder) {
+				continue
+			}
+			byAccount[accountID] = append(byAccount[accountID], msg)
+		}
+		for accountID, list := range byAccount {
+			trashID, hasMirror := a.externalIMAPMirrorFolderIDForRole(r.Context(), accountID, "Trash")
+			movedFailed := a.externalIMAPMoveManyOnServer(r.Context(), list, trashID, "Trash")
+			for id, itemErr := range movedFailed {
+				remoteFailed[id] = itemErr
+			}
+			for _, msg := range list {
+				if movedFailed[msg.ID] == nil {
+					batchMoved[msg.ID] = deleteBatchTarget{folderID: trashID, hasMirror: hasMirror}
 				}
 			}
 		}
@@ -458,6 +486,16 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 		case "delete":
 			if batchDeleted[msg.ID] {
 				itemErr = a.applyMessageDeleteLocalWithTwins(r.Context(), msg, externalAccounts[msg.ID] != "")
+			} else if target, moved := batchMoved[msg.ID]; moved {
+				// 远端已在批量步骤移进镜像回收站，这里只做本地收尾。
+				if target.hasMirror {
+					itemErr = a.moveMessageMaildir(r.Context(), msg.ID, target.folderID)
+				} else {
+					itemErr = a.applyMessageDeleteLocal(r.Context(), msg)
+				}
+				if itemErr == nil && externalAccounts[msg.ID] != "" {
+					a.applyMessageDeleteTwins(r.Context(), msg)
+				}
 			} else {
 				itemErr = a.applyMessageDelete(r.Context(), msg)
 			}

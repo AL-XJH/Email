@@ -152,7 +152,7 @@ func (a *App) openExternalIMAPWriter(ctx context.Context, accountID string) (ext
 	if err != nil {
 		return nil, nil, err
 	}
-	client, err := a.openExternalIMAPClient(ctx, account)
+	client, err := a.externalIMAP.openExternalIMAPClient(ctx, account)
 	if err != nil {
 		return nil, nil, externalIMAPRemoteError("连不上 %s：%v", account.Host, err)
 	}

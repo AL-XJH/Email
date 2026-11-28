@@ -1001,6 +1001,7 @@ export const api = {
       "/api/mail/messages/bulk",
       {
         method: "POST",
+        timeoutMs: 120_000,
         body: JSON.stringify(
           externalAccountId ? { ids, action, externalAccountId } : { ids, action }
         ),
