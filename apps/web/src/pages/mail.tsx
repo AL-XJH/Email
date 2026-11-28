@@ -175,6 +175,20 @@ const folderLabels: Record<string, string> = {
   Archive: "已归档",
   Spam: "垃圾邮件",
   Trash: "已删除",
+  // Outlook/QQ 的回收站 SPECIAL-USE role 不一定是标准 Trash：QQ 是
+  // "Deleted Messages"，Outlook 还有个 "Deleted" 别名。不补这几个键，
+  // 同一个回收站在 Gmail/Outlook 显示「已删除」、QQ 却显示「已删除邮件」。
+  Deleted: "已删除",
+  "Deleted Messages": "已删除",
+  "Deleted Items": "已删除",
+  Bin: "已删除",
+}
+
+// 外部账号的垃圾邮件文件夹名是「外部 · Gmail · 垃圾邮件」这种镜像名，
+// 不能只跟 "Spam" 字面量比，否则在垃圾邮件里右键还会出现「移入垃圾邮件」。
+function isSpamFolder(folder: string) {
+  const name = (folder || "").trim().toLowerCase()
+  return name === "spam" || name === "junk" || name.includes("垃圾邮件")
 }
 
 type MailFilter = "all" | "unread" | "starred" | "attachments"
@@ -2109,6 +2123,7 @@ export function MailPage() {
       | "archive"
       | "trash"
       | "spam"
+      | "notspam"
       | "delete",
     message: MailMessage
   ) {
@@ -4506,6 +4521,7 @@ function MessageContextMenu({
       | "archive"
       | "trash"
       | "spam"
+      | "notspam"
       | "delete",
     message: MailMessage
   ) => void
@@ -4618,8 +4634,9 @@ function MessageContextMenu({
           )}
           {message.folder !== "Trash" &&
             item(uiText("移入回收站"), <Trash2 className="h-4 w-4" />, "trash")}
-          {message.folder !== "Spam" &&
-            item(uiText("移入垃圾邮件"), <Trash2 className="h-4 w-4" />, "spam")}
+          {isSpamFolder(message.folder)
+            ? item(uiText("移出垃圾邮件"), <Inbox className="h-4 w-4" />, "notspam")
+            : item(uiText("移入垃圾邮件"), <Trash2 className="h-4 w-4" />, "spam")}
           {canManageBlocked && (
             <Button
               type="button"
