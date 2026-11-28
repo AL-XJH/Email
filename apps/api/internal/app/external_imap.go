@@ -2323,8 +2323,10 @@ func (a *App) syncExternalIMAPFolder(ctx context.Context, account externalIMAPAc
 			stored.FolderID = localFolderID
 			stored.RecipientAddr = account.Username
 			// 排序用 IMAP 的 InternalDate（真实到达时间），不要用发件人可伪造的 Date 头。
+			// 统一转 UTC：分页游标和 after/before 都按 received_at 的字符串比较，
+			// 带 +08:00 的行会排在错误位置并让翻页跳过一整段时间。
 			if !item.ReceivedAt.IsZero() {
-				stored.ReceivedAt = item.ReceivedAt
+				stored.ReceivedAt = item.ReceivedAt.UTC()
 			}
 			if stored.MessageID == "" && item.MessageID != "" {
 				stored.MessageID = item.MessageID

@@ -937,6 +937,9 @@ func (a *App) migrate(ctx context.Context) error {
 	if err := a.migrateMessagesFromName(ctx); err != nil {
 		return err
 	}
+	if err := a.migrateMessageReceivedAtUTC(ctx); err != nil {
+		return err
+	}
 	if err := a.migrateDraftTokens(ctx); err != nil {
 		return err
 	}
@@ -2064,6 +2067,61 @@ func (a *App) migrateMessagesFromName(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// migrateMessageReceivedAtUTC 把历史外部邮箱导入件里的非 UTC 时间统一成 UTC。
+//
+// 外部 IMAP 的 INTERNALDATE 带服务器时区（QQ/163 是 +0800），旧代码原样写进
+// messages.received_at；而列表分页游标、after/before 过滤都按这个字段的字符串
+// 比较。混入 +08:00 后这些行会排在错误位置，翻页时整整一段时间的邮件既不在第
+// 一页也不在第二页。写入侧已统一转 UTC，这里只补一次存量行。
+func (a *App) migrateMessageReceivedAtUTC(ctx context.Context) error {
+	var marker string
+	err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key='messageReceivedAtUTC'`).Scan(&marker)
+	if err == nil && marker == "v1" {
+		return nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT id,received_at FROM messages WHERE received_at<>'' AND received_at NOT LIKE '%Z'`)
+	if err != nil {
+		return err
+	}
+	type pendingMessage struct {
+		id         string
+		receivedAt string
+	}
+	var pending []pendingMessage
+	for rows.Next() {
+		var item pendingMessage
+		if err := rows.Scan(&item.id, &item.receivedAt); err != nil {
+			rows.Close()
+			return err
+		}
+		pending = append(pending, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, item := range pending {
+		parsed, parseErr := time.Parse(time.RFC3339Nano, item.receivedAt)
+		if parseErr != nil {
+			if a.log != nil {
+				a.log.Warn("skipping unparseable received_at", "message", item.id, "value", item.receivedAt, "error", parseErr)
+			}
+			continue
+		}
+		// SQLite 单连接：先收集再更新，边遍历边 UPDATE 会自锁。
+		if _, err := a.db.ExecContext(ctx, `UPDATE messages SET received_at=? WHERE id=?`, parsed.UTC().Format(time.RFC3339Nano), item.id); err != nil {
+			return err
+		}
+	}
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	_, err = a.db.ExecContext(ctx, `INSERT INTO system_settings(key,value,updated_at) VALUES('messageReceivedAtUTC','v1',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, now)
+	return err
 }
 
 func messageIndexes() []string {
