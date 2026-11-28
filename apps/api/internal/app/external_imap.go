@@ -2451,7 +2451,7 @@ func (a *App) reconcileExternalIMAPReadState(ctx context.Context, account extern
 	if !ok {
 		return 0, nil
 	}
-	query := `SELECT em.uid,m.id,m.is_read,m.updated_at
+	query := `SELECT em.uid,em.is_read,m.id,m.is_read,m.updated_at
 		FROM external_imap_messages em JOIN messages m ON m.id=em.local_message_id
 		WHERE em.account_id=? AND em.remote_folder=? AND m.folder_id=?`
 	args := []any{account.ID, folder.Name, localFolderID}
@@ -2464,20 +2464,22 @@ func (a *App) reconcileExternalIMAPReadState(ctx context.Context, account extern
 		return 0, err
 	}
 	type localReadState struct {
-		uid       uint32
-		id        string
-		localRead bool
-		updatedAt time.Time
+		uid         uint32
+		mappingRead bool
+		id          string
+		localRead   bool
+		updatedAt   time.Time
 	}
 	items := []localReadState{}
 	for rows.Next() {
 		var item localReadState
-		var read int
+		var mappingRead, read int
 		var updated string
-		if err := rows.Scan(&item.uid, &item.id, &read, &updated); err != nil {
+		if err := rows.Scan(&item.uid, &mappingRead, &item.id, &read, &updated); err != nil {
 			rows.Close()
 			return 0, err
 		}
+		item.mappingRead = intBool(mappingRead)
 		item.localRead = intBool(read)
 		item.updatedAt = parseTime(updated)
 		items = append(items, item)
@@ -2502,6 +2504,12 @@ func (a *App) reconcileExternalIMAPReadState(ctx context.Context, account extern
 		}
 		remoteRead := !unseen[item.uid]
 		if remoteRead == item.localRead {
+			// 本地与远端已经一致，但映射行可能是旧值（历史上网页标记已读
+			// 没有回写映射）。这里把「上次已知远端状态」校正过来，否则它会
+			// 永远停在旧值，下一轮还会被当成未同步改动。
+			if item.mappingRead != remoteRead {
+				a.markExternalIMAPMappingsRead(ctx, account.ID, folder.Name, []uint32{item.uid}, remoteRead)
+			}
 			continue
 		}
 		msg := &MailMessage{ID: item.id, FolderID: localFolderID, IsRead: item.localRead}

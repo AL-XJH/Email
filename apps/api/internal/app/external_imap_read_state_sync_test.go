@@ -281,14 +281,15 @@ func TestMarkReadSkipsRemoteWhenSyncReadStateDisabled(t *testing.T) {
 func TestExternalIMAPSyncAdoptsRemoteReadState(t *testing.T) {
 	a := newTestApp(t)
 	user, mailbox := defaultAdminUserAndMailbox(t, a)
-	accountID, folderID, ids := seedExternalReadSyncAccount(t, a, mailbox.ID, user.ID, true, []uint32{81, 82, 83})
+	accountID, folderID, ids := seedExternalReadSyncAccount(t, a, mailbox.ID, user.ID, true, []uint32{81, 82, 83, 84})
 	ctx := context.Background()
 	old := a.now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
-	if _, err := a.db.Exec(`UPDATE messages SET updated_at=? WHERE id IN (?,?)`, old, ids[0], ids[1]); err != nil {
+	if _, err := a.db.Exec(`UPDATE messages SET updated_at=? WHERE id IN (?,?,?)`, old, ids[0], ids[1], ids[3]); err != nil {
 		t.Fatal(err)
 	}
-	// 82 本地已读，远端未读；83 本地已读、刚改过且远端未读。
-	if _, err := a.db.Exec(`UPDATE messages SET is_read=1 WHERE id IN (?,?)`, ids[1], ids[2]); err != nil {
+	// 82 本地已读，远端未读；83 本地已读、刚改过且远端未读；84 两边都
+	// 已读但映射还是旧值 0（历史网页标记已读没回写映射）。
+	if _, err := a.db.Exec(`UPDATE messages SET is_read=1 WHERE id IN (?,?,?)`, ids[1], ids[2], ids[3]); err != nil {
 		t.Fatal(err)
 	}
 	factory := &externalReadSyncFactory{client: &externalReadSyncClient{unseen: map[uint32]bool{82: true, 83: true}}}
@@ -320,6 +321,13 @@ func TestExternalIMAPSyncAdoptsRemoteReadState(t *testing.T) {
 	// 83：本地刚改过，守卫窗口内不覆盖。
 	if got := localRead(t, a, ids[2]); got != 1 {
 		t.Fatalf("recent local read change was overwritten: is_read=%d, want 1", got)
+	}
+	// 84：本地与远端都已读，映射行要收敛到 1（只改映射，不动本地）。
+	if got := localRead(t, a, ids[3]); got != 1 {
+		t.Fatalf("message 84 local is_read=%d, want 1", got)
+	}
+	if got := mappingRead(t, a, ids[3]); got != 1 {
+		t.Fatalf("message 84 mapping is_read=%d, want 1 after convergence", got)
 	}
 	_ = folderID
 }
