@@ -761,16 +761,19 @@ export function ProfilePage() {
   const startExternalOAuth = useMutation({
     mutationFn: ({
       provider,
+      accountId,
       mailboxId,
       email,
       storageMode,
     }: {
       provider: ExternalImapOAuthProvider
+      accountId?: string
       mailboxId: string
       email: string
       storageMode: ExternalImapStorageMode
     }) =>
       api.startExternalImapOAuth(provider, {
+        accountId,
         mailboxId,
         email,
         storageMode,
@@ -1052,6 +1055,16 @@ export function ProfilePage() {
           onStartExternalOAuth={(provider, payload) =>
             startExternalOAuth.mutate({ provider, ...payload })
           }
+          onReauthorizeExternal={(account) => {
+            if (!account.oauthProvider) return
+            startExternalOAuth.mutate({
+              provider: account.oauthProvider,
+              accountId: account.id,
+              mailboxId: account.mailboxId,
+              email: account.username,
+              storageMode: account.storageMode,
+            })
+          }}
           onUpdateExternal={async (id, payload) => {
             try {
               await updateExternalImap.mutateAsync({ id, payload })
@@ -1776,6 +1789,7 @@ function MailboxManagement({
   onApply,
   onCreateExternal,
   onStartExternalOAuth,
+  onReauthorizeExternal,
   onUpdateExternal,
   onDeleteExternal,
   onTestExternal,
@@ -1807,6 +1821,7 @@ function MailboxManagement({
     provider: ExternalImapOAuthProvider,
     payload: { mailboxId: string; email: string; storageMode: ExternalImapStorageMode }
   ) => void
+  onReauthorizeExternal: (account: ExternalImapAccount) => void
   onUpdateExternal: (id: string, payload: ExternalImapAccountPayload) => Promise<boolean>
   onDeleteExternal: (id: string) => void
   onTestExternal: (id: string) => void
@@ -1996,6 +2011,18 @@ function MailboxManagement({
                           }
                         >
                           {uiText("历史")}
+                        </Button>
+                      )}
+                      {account.authMode === "oauth2" && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={externalPending}
+                          onClick={() => onReauthorizeExternal(account)}
+                        >
+                          <KeyRound className="h-4 w-4" />
+                          {uiText("重新授权")}
                         </Button>
                       )}
                       <ExternalImapDialog
@@ -2277,6 +2304,9 @@ function ExternalImapDialog({
   const [storageMode, setStorageMode] = React.useState<ExternalImapStorageMode>(
     account?.storageMode || "local"
   )
+  // OAuth 账号的服务器与用户名由授权流程决定，直接改会让旧 token 配新用户名
+  // 而永久登不上；这些字段只读，凭据更新走卡片上的「重新授权」。
+  const oauthAccount = account?.authMode === "oauth2"
   const [syncReadState, setSyncReadState] = React.useState(account?.syncReadState ?? true)
   const [enabled, setEnabled] = React.useState(account?.enabled ?? true)
   React.useEffect(() => {
@@ -2357,6 +2387,7 @@ function ExternalImapDialog({
                 name="username"
                 defaultValue={account?.username || ""}
                 required
+                disabled={oauthAccount}
                 placeholder="name@example.com"
               />
             </Field>
@@ -2365,6 +2396,7 @@ function ExternalImapDialog({
                 name="host"
                 defaultValue={account?.host || ""}
                 required
+                disabled={oauthAccount}
                 placeholder="imap.example.com"
               />
             </Field>
@@ -2374,12 +2406,14 @@ function ExternalImapDialog({
                 type="number"
                 min={1}
                 max={65535}
+                disabled={oauthAccount}
                 defaultValue={account?.port || (tlsMode === "tls" ? 993 : 143)}
               />
             </Field>
             <Field label={uiText("加密方式")}>
               <Select
                 value={tlsMode}
+                disabled={oauthAccount}
                 onValueChange={(value) => setTlsMode(value as ExternalImapTlsMode)}
               >
                 <SelectTrigger>
@@ -2407,13 +2441,15 @@ function ExternalImapDialog({
               </Select>
             </Field>
           </div>
-          <Field label={account ? uiText("密码（留空则不修改）") : uiText("密码")}>
-            <PasswordInput
-              name="password"
-              required={!account}
-              placeholder={account ? uiText("不修改请留空") : uiText("外部邮箱密码或授权码")}
-            />
-          </Field>
+          {!oauthAccount && (
+            <Field label={account ? uiText("密码（留空则不修改）") : uiText("密码")}>
+              <PasswordInput
+                name="password"
+                required={!account}
+                placeholder={account ? uiText("不修改请留空") : uiText("外部邮箱密码或授权码")}
+              />
+            </Field>
+          )}
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="flex items-center gap-2 rounded-lg border p-3 text-sm">
               <Checkbox
@@ -2467,6 +2503,7 @@ function externalStatusLabel(status: string) {
         ok: "正常",
         partial: "部分成功",
         error: "错误",
+        reauth: "需要重新授权",
         running: "同步中",
       } as Record<string, string>
     )[status] ||

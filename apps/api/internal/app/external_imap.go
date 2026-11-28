@@ -123,6 +123,9 @@ type externalIMAPPayload struct {
 }
 
 type externalIMAPOAuthStartPayload struct {
+	// AccountID 非空表示「重新授权」已有账号：只换 token，不动绑定邮箱、
+	// 存储模式与已同步的本地邮件。新建账号时留空。
+	AccountID     string `json:"accountId"`
 	MailboxID     string `json:"mailboxId"`
 	Name          string `json:"name"`
 	Email         string `json:"email"`
@@ -133,6 +136,7 @@ type externalIMAPOAuthStartPayload struct {
 
 type externalIMAPOAuthState struct {
 	UserID        string `json:"userId"`
+	AccountID     string `json:"accountId,omitempty"`
 	MailboxID     string `json:"mailboxId"`
 	Provider      string `json:"provider"`
 	Name          string `json:"name"`
@@ -165,7 +169,7 @@ func (a *App) syncDueExternalIMAPAccounts(ctx context.Context) {
 	if !a.config().ExternalIMAPEnabled {
 		return
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT id FROM external_imap_accounts WHERE enabled=1 AND storage_mode=? ORDER BY COALESCE(last_sync_at, created_at) ASC LIMIT 10`, externalIMAPStorageLocal)
+	rows, err := a.db.QueryContext(ctx, `SELECT id FROM external_imap_accounts WHERE enabled=1 AND storage_mode=? AND last_status<>? ORDER BY COALESCE(last_sync_at, created_at) ASC LIMIT 10`, externalIMAPStorageLocal, "reauth")
 	if err != nil {
 		a.log.Warn("failed to list external imap accounts", "error", err)
 		return
@@ -353,6 +357,20 @@ func (a *App) handleUpdateExternalIMAPAccount(w http.ResponseWriter, r *http.Req
 		badRequest(w, err)
 		return
 	}
+	// OAuth 账号没有可用的密码，也没有可单独更换的服务器凭据：直接改
+	// host/username 会让库里留着旧 token、XOAUTH2 却拿新用户名登录，账号
+	// 永久锁死；填进来的密码也会被静默忽略。这类改动只能走重新授权。
+	if current.AuthMode == externalIMAPAuthOAuth2 {
+		if strings.TrimSpace(normalized.Password) != "" {
+			badRequest(w, errors.New("OAuth 账号不支持密码登录，请使用「重新授权」"))
+			return
+		}
+		if normalized.Host != current.Host || normalized.Port != current.Port ||
+			normalized.TLSMode != current.TLSMode || normalized.Username != current.Username {
+			badRequest(w, errors.New("OAuth 账号的服务器与用户名不能直接修改，请使用「重新授权」"))
+			return
+		}
+	}
 	ciphertext := current.PasswordCiphertext
 	if strings.TrimSpace(normalized.Password) != "" {
 		ciphertext, err = a.encryptExternalIMAPPassword(normalized.Password)
@@ -538,6 +556,28 @@ func (a *App) handleStartExternalIMAPOAuth(w http.ResponseWriter, r *http.Reques
 		badRequest(w, err)
 		return
 	}
+	// 重新授权：连接参数、绑定邮箱、存储模式都以库里那条账号为准，
+	// 请求只用来指明是哪一条。前端因此不需要再填一遍表单。
+	reauthAccountID := strings.TrimSpace(req.AccountID)
+	if reauthAccountID != "" {
+		account, err := a.externalIMAPAccountForUser(r.Context(), user.ID, reauthAccountID)
+		if err != nil {
+			respondError(w, http.StatusNotFound, "external account not found")
+			return
+		}
+		if account.AuthMode != externalIMAPAuthOAuth2 || account.OAuthProvider != provider {
+			badRequest(w, errors.New("only a matching OAuth account can be reauthorized"))
+			return
+		}
+		req.MailboxID = account.MailboxID
+		req.Name = account.Name
+		req.Email = account.Username
+		req.StorageMode = account.StorageMode
+		syncRead := account.SyncReadState
+		req.SyncReadState = &syncRead
+		enabled := account.Enabled
+		req.Enabled = &enabled
+	}
 	mb, err := a.mailboxForUserByID(r.Context(), user.ID, strings.TrimSpace(req.MailboxID))
 	if err != nil {
 		respondError(w, http.StatusNotFound, "mailbox not found")
@@ -566,6 +606,7 @@ func (a *App) handleStartExternalIMAPOAuth(w http.ResponseWriter, r *http.Reques
 	}
 	state := externalIMAPOAuthState{
 		UserID:        user.ID,
+		AccountID:     reauthAccountID,
 		MailboxID:     mb.ID,
 		Provider:      provider,
 		Name:          strings.Join(strings.Fields(req.Name), " "),
@@ -578,6 +619,11 @@ func (a *App) handleStartExternalIMAPOAuth(w http.ResponseWriter, r *http.Reques
 	}
 	if state.Name == "" {
 		state.Name = profile.Name
+	}
+	// 与普通新建路径同一个上限，避免回调落库时才在数据库层报 500。
+	if len([]rune(state.Name)) > 80 {
+		badRequest(w, errors.New("name is too long"))
+		return
 	}
 	stateValue, err := a.encryptExternalIMAPOAuthState(state)
 	if err != nil {
@@ -711,6 +757,42 @@ func (a *App) handleExternalIMAPOAuthCallback(w http.ResponseWriter, r *http.Req
 		respondError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// 重新授权：只换 token，账号原有绑定邮箱、用户名和已同步邮件全部保留。
+	// 这里只允许用账号现有的用户名登录；如果用户在授权页选了另一个邮箱，
+	// 新 token 与现有 username 对不上，必须拒绝，否则会把两箱邮件混进同一条
+	// 映射里（远端 UID 全部失效，本地也会混入别人的邮件）。
+	if state.AccountID != "" {
+		account, err := a.externalIMAPAccountForUser(r.Context(), state.UserID, state.AccountID)
+		if err != nil {
+			respondError(w, http.StatusBadRequest, "external account not found")
+			return
+		}
+		if account.AuthMode != externalIMAPAuthOAuth2 || account.OAuthProvider != provider {
+			respondError(w, http.StatusBadRequest, "external account is not a matching OAuth account")
+			return
+		}
+		if _, err := a.mailboxForUserByID(r.Context(), state.UserID, account.MailboxID); err != nil {
+			respondError(w, http.StatusBadRequest, "mailbox not found for this account")
+			return
+		}
+		username, probeErr := a.pickExternalIMAPOAuthUsername(r.Context(), provider, profile, []string{account.Username}, accessCipher, refreshCipher)
+		if username == "" {
+			msg := "重新授权的账号与当前外部邮箱不一致（当前为 " + account.Username + "），请选择该邮箱对应的账号"
+			if probeErr != nil {
+				msg += "：" + probeErr.Error()
+			}
+			respondError(w, http.StatusBadRequest, msg)
+			return
+		}
+		if err := a.applyExternalIMAPOAuthTokens(r.Context(), state.UserID, account.ID, accessCipher, refreshCipher, expiry); err != nil {
+			a.log.Warn("failed to store reauthorized external imap tokens", "account", account.ID, "error", err)
+			respondError(w, http.StatusInternalServerError, "failed to save oauth account")
+			return
+		}
+		a.log.Info("external imap oauth account reauthorized", "account", account.ID)
+		http.Redirect(w, r, strings.TrimRight(a.config().PublicBaseURL, "/")+"/profile?tab=mailboxes&externalImapOauth=ok", http.StatusFound)
+		return
+	}
 	// 微软 id_token 里的 email/preferred_username 经常只是登录别名（例如登录名
 	// xjh@alxjh.cn，真正的邮箱是 al-xjh@outlook.com），拿它当 IMAP 用户名会得到
 	// "User is authenticated but not connected"。把用户填的地址排在前面，claims 兜底，
@@ -734,6 +816,15 @@ func (a *App) handleExternalIMAPOAuthCallback(w http.ResponseWriter, r *http.Req
 	// OAuth 窗口有 10 分钟：期间邮箱可能被转走，落库前再确认一次归属。
 	if _, err := a.mailboxForUserByID(r.Context(), state.UserID, state.MailboxID); err != nil {
 		respondError(w, http.StatusBadRequest, "mailbox not found for this account")
+		return
+	}
+	// 同一个 OAuth 邮箱只允许一条账号。以前重复点「添加」会插入第二条，
+	// 两套镜像文件夹同时同步，同一封信在本地和侧栏各出现两遍。
+	if existingID, err := a.externalIMAPOAuthDuplicateAccountID(r.Context(), state.UserID, provider, username); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to check existing oauth account")
+		return
+	} else if existingID != "" {
+		respondError(w, http.StatusConflict, "该 OAuth 邮箱已存在，请在账号卡片上使用「重新授权」")
 		return
 	}
 	id := newID("ximap")
@@ -1534,7 +1625,75 @@ func scanExternalIMAPAccount(row externalIMAPScanner) (externalIMAPAccountRecord
 }
 
 func (a *App) updateExternalIMAPStatus(ctx context.Context, accountID, status, errText string) {
+	if status == "error" && externalIMAPOAuthErrorNeedsReauth(errors.New(errText)) {
+		status = "reauth"
+		errText = externalIMAPReauthMessage
+	}
 	_, _ = a.db.ExecContext(ctx, `UPDATE external_imap_accounts SET last_status=?,last_error=?,updated_at=? WHERE id=?`, status, trimExternalIMAPError(errText), a.now().UTC().Format(time.RFC3339Nano), accountID)
+}
+
+// externalIMAPReauthMessage is what the account card shows when the stored
+// OAuth grant can no longer be refreshed. It has to name the fix; the raw
+// provider error ("oauth2: cannot fetch token ... invalid_grant") is useless
+// to the person reading the card and the generic UI fallback turns it into
+// "操作未完成，请稍后重试", which invites retrying a permanently dead grant.
+const externalIMAPReauthMessage = "OAuth 授权已失效，请重新授权"
+
+// externalIMAPReauthError wraps a token refresh failure that only a new
+// authorization can fix. Sync classifies it to stop the 5-minute retry loop.
+type externalIMAPReauthError struct{ err error }
+
+func (e *externalIMAPReauthError) Error() string { return e.err.Error() }
+func (e *externalIMAPReauthError) Unwrap() error { return e.err }
+
+func externalIMAPOAuthErrorNeedsReauth(err error) bool {
+	if err == nil {
+		return false
+	}
+	var reauth *externalIMAPReauthError
+	if errors.As(err, &reauth) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	// Google returns invalid_grant for expired/revoked grants; Microsoft uses
+	// invalid_grant as well. invalid_client means our OAuth app is broken, which
+	// a user cannot fix by reauthorizing, so it deliberately stays out.
+	return strings.Contains(msg, "invalid_grant") || strings.Contains(msg, "token has been expired or revoked")
+}
+
+// applyExternalIMAPOAuthTokens stores a fresh grant in place. It deliberately
+// leaves username, mailbox binding, folder states and imported messages alone:
+// reauthorization is a credential refresh, not a reconnect.
+func (a *App) applyExternalIMAPOAuthTokens(ctx context.Context, userID, accountID, accessCipher, refreshCipher, expiry string) error {
+	res, err := a.db.ExecContext(ctx, `UPDATE external_imap_accounts SET oauth_access_token_ciphertext=?,oauth_refresh_token_ciphertext=?,oauth_expiry=?,last_status=?,last_error='',updated_at=? WHERE id=? AND user_id=? AND auth_mode=?`,
+		accessCipher, refreshCipher, expiry, "ok", a.now().UTC().Format(time.RFC3339Nano), accountID, userID, externalIMAPAuthOAuth2)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("oauth account not found")
+	}
+	return nil
+}
+
+// externalIMAPOAuthDuplicateAccountID reports an existing OAuth account for the
+// same user, provider and mailbox address. Two rows would sync the same remote
+// mailbox into two mirror folder sets and import every message twice.
+func (a *App) externalIMAPOAuthDuplicateAccountID(ctx context.Context, userID, provider, email string) (string, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" {
+		return "", nil
+	}
+	var id string
+	err := a.db.QueryRowContext(ctx, `SELECT id FROM external_imap_accounts WHERE user_id=? AND auth_mode=? AND oauth_provider=? AND (lower(oauth_email)=? OR lower(username)=?) LIMIT 1`,
+		userID, externalIMAPAuthOAuth2, provider, email, email).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 func (a *App) migrateExternalIMAP(ctx context.Context) error {
@@ -2426,11 +2585,16 @@ func (a *App) finishExternalIMAPRun(ctx context.Context, run ExternalIMAPSyncRun
 	_, _ = a.db.ExecContext(ctx, `UPDATE external_imap_sync_runs SET status=?,imported=?,skipped=?,failed=?,error=?,finished_at=? WHERE id=?`,
 		run.Status, run.Imported, run.Skipped, run.Failed, run.Error, finished.Format(time.RFC3339Nano), run.ID)
 	lastStatus := status
+	lastErrorText := run.Error
 	if status == "failed" {
 		lastStatus = "error"
+		if externalIMAPOAuthErrorNeedsReauth(err) {
+			lastStatus = "reauth"
+			lastErrorText = externalIMAPReauthMessage
+		}
 	}
 	_, _ = a.db.ExecContext(ctx, `UPDATE external_imap_accounts SET last_sync_at=?,last_status=?,last_error=?,updated_at=? WHERE id=?`,
-		finished.Format(time.RFC3339Nano), lastStatus, run.Error, finished.Format(time.RFC3339Nano), run.AccountID)
+		finished.Format(time.RFC3339Nano), lastStatus, lastErrorText, finished.Format(time.RFC3339Nano), run.AccountID)
 	if run.Imported > 0 {
 		// The account names the mailbox the messages landed in, so only that mailbox's
 		// audience needs waking rather than every open stream.
@@ -2793,6 +2957,11 @@ func (a *App) externalIMAPOAuthAccessToken(ctx context.Context, account external
 	}
 	token, err := conf.TokenSource(ctx, &oauth2.Token{AccessToken: access, RefreshToken: refresh, Expiry: expiry}).Token()
 	if err != nil {
+		// 只有重新授权能修复的失败要带上类型：同步链路据此把账号标成
+		// reauth 并停止每 5 分钟重试，UI 也能显示「重新授权」入口。
+		if externalIMAPOAuthErrorNeedsReauth(err) {
+			return "", &externalIMAPReauthError{err: err}
+		}
 		return "", err
 	}
 	accessCipher, err := a.encryptExternalIMAPPassword(token.AccessToken)

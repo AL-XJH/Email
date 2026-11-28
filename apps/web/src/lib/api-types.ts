@@ -541,6 +541,8 @@ export type ExternalImapAccountPayload = {
 }
 export type ExternalImapOAuthProvider = "gmail" | "outlook"
 export type ExternalImapOAuthStartPayload = {
+  /** 非空表示重新授权已有账号：只换 token，不动绑定邮箱和本地邮件。 */
+  accountId?: string
   mailboxId: string
   name?: string
   email?: string
