@@ -435,11 +435,19 @@
 - 证据：`TestDeliveryStatusIgnoresEmptySentMessageID`、`TestRetrySendQueueRejectsUnknownDeliveryOutcome`、`TestSettingsRejectsClearingSMTPHost`、`TestSettingsRejectsUnusableMaildirRoot`（新增「可写但非投递树」分支）；旧码四个用例全红（201/200/200/200）。生产二进制 marker：`delivery outcome unknown`×3、`看起来不是邮件实际落盘的根目录`×1、`清空后外域邮件无法投递`×1。
 - 未验证：没有在生产真实保存一次设置去验证 400 文案（任一误判都会把生产 `maildirRoot`/`smtpHost` 写坏，风险大于收益）；两条守卫由单测与红绿对照覆盖。
 
+### .199 空报文不发空信 + 一周后清失败报文 + 重试拒绝已清报文（commit ed29783，digest `sha256:34f3d92ca50d47457326e186a08e485bafebb750c22cefbc203e1b4542f88bfc`）
+
+- 根因①：`claimSendQueueItem` 对 `mime_base64=''` 的行照常解码（得到 0 字节）并走 SMTP。红绿对照里旧码把这行标成 **delivered** —— 收件人实际收到一封空信。修：空报文直接 `failSendQueueRow("stored message payload is missing")`。
+- 根因②：永久失败行为了「重试」保留整封 base64（含附件）到 30 天清理窗口，还随原生备份走。修：`cleanupExpiredRows` 对 `status='failed'` 且 `updated_at` 超过 7 天的行清 `mime_base64`；刚失败的行与 queued 行不动。
+- 根因③：报文被清后重试会重新入队一封空信。修：webmail/OpenAPI 两个 retry 入口报文为空 → 409「原始报文已清理，请重新发送」。
+- 证据：`TestSendQueueClaimWithoutPayloadFails`（旧码红：`status="delivered"`）、`TestRetrySendQueueRejectsPrunedPayload`（旧码 200 → 新码 409）、`TestCleanupPrunesOldFailedPayload`（旧码仍留 12 字节）。既有夹具 `queue_leases_test` 的队列行原本用空 payload，已补真实 base64（空 payload 现在会被判坏行）。
+- 生产 `.199`：healthy、readyz 200、web 200；`send_queue` 131 行全是 delivered（payload 早已清空），无 failed 行，新清理与守卫当前不会动任何数据。
+
 ### 只读审计发现但本轮未落代码（下一轮按此顺序）
 
 1. Webmail 发件箱/投递状态只显示整封 `delivered`：部分收件人被 5xx 拒收时 `delivery_events(status=rejected)` 已入库，但只有 OpenAPI 暴露（`applyDeliveryStatus`），webmail 没有任何入口看到「哪个地址被拒」。修法：`SendQueueEntry`/`/mail/send-queue` 带上 rejected 收件人，前端在队列行显示。
 2. 本地投递失败（收件人配额满）对发件人完全不可见：`local_delivery_jobs` 重试 8 次后置 `failed`，只有 superadmin 诊断页能看到，无 DSN/通知。属产品语义，需决定是否生成退信。
-3. 永久失败（5xx）的队列行不清 `mime_base64`，整封附件 base64 留 30 天并进备份；清理前必须先给 retry 加「payload 已清理」守卫，否则重试会发空信。
+3. ~~永久失败（5xx）的队列行不清 `mime_base64`~~ → `.199` 已修（7 天后清 + 重试 409 + claim 空报文守卫）。
 4. `sendMailWithSource` 吞掉 `messageByID` 错误（`msg, _ :=`）：入队后若请求 ctx 被取消，webmail 可能 201+null、OpenAPI 解引用 nil panic；信已发出，客户端重发会重复。
 5. `enqueueSend` 重入队只看 `err` 不看 `RowsAffected`（读-改-写之间被 worker claim 时，新载荷没落库但返回成功）。
 6. 队列角标 `activeCount` 把终态 `failed` 也算进去；队列页标题 `total` 永远 N/N（`mail.tsx`）。
@@ -450,4 +458,4 @@
 
 ### 下一轮 resume
 
-- 先做第 1 条（webmail 展示每个收件人的拒收状态）与第 3 条（清理前给 retry 加 payload 守卫），都是可回归的小改动；第 2 条要产品决定是否发退信。
+- 先做第 1 条（webmail 展示每个收件人的拒收状态，纯前后端小改动 + 前端 check）与第 4 条（`sendMailWithSource` 的 `messageByID` 错误处理）；第 2 条要产品决定是否发退信。第 5/6/7/8/9 条按生产可达性排后。
