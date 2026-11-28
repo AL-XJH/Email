@@ -128,6 +128,7 @@ import {
   accountInitial,
   attachmentHref,
   cleanAccountName,
+  isArchiveFolder,
   labelDotColor,
   senderAddress,
   senderDisplayName,
@@ -2177,7 +2178,7 @@ export function MailPage() {
       if (mailView === "external" && !externalMessagesStoredLocally) return
       move.mutate({
         id: message.id,
-        folder: message.folder === "Archive" ? "Inbox" : "Archive",
+        folder: isArchiveFolder(message.folder) ? "Inbox" : "Archive",
         externalAccountId: mailView === "external" ? selectedExternalAccountId || "" : undefined,
       })
       return
@@ -2845,7 +2846,9 @@ export function MailPage() {
         if (mailView !== "external" || externalMessagesStoredLocally)
           move.mutate({
             id: message.id,
-            folder: message.folder === "Archive" ? "Inbox" : "Archive",
+            folder: isArchiveFolder(message.folder) ? "Inbox" : "Archive",
+            externalAccountId:
+              mailView === "external" ? selectedExternalAccountId || "" : undefined,
           })
       }}
       onDelete={(message) => {
@@ -3123,11 +3126,20 @@ export function MailPage() {
                     )}
                     {(mailView !== "external" || externalMessagesStoredLocally) &&
                       canOrganizeSelectedMailbox &&
-                      (selected.folder === "Archive" ? (
+                      (isArchiveFolder(selected.folder) ? (
                         <Button
                           variant="outline"
                           size="sm"
-                          onClick={() => move.mutate({ id: selected.id, folder: "Inbox" })}
+                          onClick={() =>
+                            move.mutate({
+                              id: selected.id,
+                              folder: "Inbox",
+                              externalAccountId:
+                                mailView === "external"
+                                  ? selectedExternalAccountId || ""
+                                  : undefined,
+                            })
+                          }
                         >
                           {uiText("取消归档")}
                         </Button>
@@ -3135,7 +3147,16 @@ export function MailPage() {
                         <Button
                           variant="outline"
                           size="sm"
-                          onClick={() => move.mutate({ id: selected.id, folder: "Archive" })}
+                          onClick={() =>
+                            move.mutate({
+                              id: selected.id,
+                              folder: "Archive",
+                              externalAccountId:
+                                mailView === "external"
+                                  ? selectedExternalAccountId || ""
+                                  : undefined,
+                            })
+                          }
                         >
                           {uiText("归档")}
                         </Button>
@@ -4661,7 +4682,7 @@ function MessageContextMenu({
             "star"
           )}
           {item(
-            message.folder === "Archive" ? uiText("取消归档") : uiText("归档"),
+            isArchiveFolder(message.folder) ? uiText("取消归档") : uiText("归档"),
             <Archive className="h-4 w-4" />,
             "archive"
           )}

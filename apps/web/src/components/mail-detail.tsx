@@ -37,6 +37,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { api } from "@/lib/api"
 import type { MailLabel, MailMessage } from "@/lib/api-types"
 import { uiText, type Language, useLanguage as useUiLanguage } from "@/lib/language"
+import { isArchiveFolder } from "@/lib/mail-format"
 import { useToast } from "@/hooks/use-toast"
 import { errorMessage } from "@/lib/ui-errors"
 import {
@@ -177,7 +178,7 @@ export function CompactMessageDetail({
                     {canOrganize && (
                       <DropdownMenuItem onSelect={() => onArchive(selected)}>
                         <Archive className="h-4 w-4" />
-                        {selected.folder === "Archive" ? uiText("取消归档") : uiText("归档")}
+                        {isArchiveFolder(selected.folder) ? uiText("取消归档") : uiText("归档")}
                       </DropdownMenuItem>
                     )}
                     {canOrganize && (
@@ -251,7 +252,7 @@ export function CompactMessageDetail({
                 )}
                 {selected && canOrganize && (
                   <Button variant="outline" size="sm" onClick={() => onArchive(selected)}>
-                    {selected.folder === "Archive" ? uiText("取消归档") : uiText("归档")}
+                    {isArchiveFolder(selected.folder) ? uiText("取消归档") : uiText("归档")}
                   </Button>
                 )}
                 {selected && canOrganize && (

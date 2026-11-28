@@ -80,3 +80,18 @@ export function extractAddress(value?: string) {
   const bracketAddress = text.match(/<([^>]+)>/)?.[1]?.trim()
   return bracketAddress || text
 }
+
+// 外部账号的归档文件夹是「外部 · Gmail · 归档」这种镜像名，系统文件夹则是
+// Archive/存档。判断「当前是否在归档」不能只跟字面量比，否则镜像归档里仍显示
+// 「归档」、点下去移动目标等于当前文件夹，什么都不发生。
+// 只认最后一段，避免把用户自建的「归档项目」误判成系统归档。
+function mailFolderLeaf(folder: string) {
+  const name = (folder || "").trim().toLowerCase()
+  const idx = name.lastIndexOf("·")
+  return idx >= 0 ? name.slice(idx + 1).trim() : name
+}
+
+export function isArchiveFolder(folder: string) {
+  const leaf = mailFolderLeaf(folder)
+  return ["archive", "archives", "归档", "存档", "已归档"].includes(leaf)
+}
