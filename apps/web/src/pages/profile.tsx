@@ -2612,7 +2612,9 @@ function ExternalFolderVisibilityDialog({
           <DialogTitle>{uiText("文件夹显示")}</DialogTitle>
         </DialogHeader>
         <div className="text-xs text-muted-foreground">
-          {uiText("拖动左侧手柄调整顺序，顺序会同步到侧栏；关掉的开关只是隐藏，不会删邮件。")}
+          {uiText(
+            "拖动左侧手柄调整顺序，顺序会同步到侧栏；关掉的开关只是隐藏，不会删邮件，但这些文件夹也不再同步。收件箱不能隐藏。"
+          )}
         </div>
         <div className="max-h-[50vh] space-y-2 overflow-y-auto py-1">
           {folders.isLoading && (
@@ -2623,6 +2625,7 @@ function ExternalFolderVisibilityDialog({
           )}
           {items.map((item) => {
             const visible = !hidden.includes(item.name)
+            const isInbox = (item.role || "").toLowerCase() === "inbox"
             return (
               <div
                 key={item.name}
@@ -2651,6 +2654,8 @@ function ExternalFolderVisibilityDialog({
                 </span>
                 <Switch
                   checked={visible}
+                  disabled={isInbox}
+                  title={isInbox ? uiText("收件箱不能隐藏：隐藏后不再同步新邮件") : undefined}
                   onCheckedChange={(next) =>
                     setHidden((prev) =>
                       next ? prev.filter((name) => name !== item.name) : [...prev, item.name]

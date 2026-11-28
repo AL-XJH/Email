@@ -354,16 +354,17 @@ func (a *App) allowedCORSOrigin(origin string) bool {
 	// 历史配置（或手改 .env）里的 publicBaseUrl 可能带结尾斜杠，而浏览器
 	// Origin 永远只有 scheme://host。按源地址比较，避免把管理员锁在门外。
 	if base := strings.TrimSpace(a.config().PublicBaseURL); base != "" {
-		if parsedBase, err := url.Parse(base); err == nil && parsedBase.Host != "" {
-			if parsedOrigin, err := url.Parse(origin); err == nil &&
-				parsedOrigin.Host != "" &&
-				(parsedOrigin.Path == "" || parsedOrigin.Path == "/") &&
-				parsedOrigin.RawQuery == "" &&
-				parsedOrigin.Fragment == "" &&
-				strings.EqualFold(parsedOrigin.Scheme, parsedBase.Scheme) &&
-				strings.EqualFold(parsedOrigin.Host, parsedBase.Host) {
-				return true
-			}
+		if originMatchesHTTPOrigin(origin, base) {
+			return true
+		}
+	} else if host := strings.TrimSpace(a.config().PublicHostname); host != "" {
+		// publicBaseUrl 为空（老配置、或 DB 里被写成空串）时不能一律拒绝：
+		// 那会把登录在内的所有写请求都挡成 403。退回到约定的对外主机名。
+		if originMatchesHTTPOrigin(origin, "https://"+host) {
+			return true
+		}
+		if a.config().AllowInsecureHTTP && originMatchesHTTPOrigin(origin, "http://"+host) {
+			return true
 		}
 	}
 	// The localhost allowance is a development affordance: a page on the user's
@@ -373,6 +374,28 @@ func (a *App) allowedCORSOrigin(origin string) bool {
 		return strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:")
 	}
 	return false
+}
+
+// originMatchesHTTPOrigin compares a browser Origin against a configured base
+// URL by scheme and host only. Both sides must carry no path/query/fragment;
+// the base may keep a trailing slash from older configurations.
+func originMatchesHTTPOrigin(origin, base string) bool {
+	parsedBase, err := url.Parse(strings.TrimSpace(base))
+	if err != nil || parsedBase.Host == "" {
+		return false
+	}
+	parsedOrigin, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || parsedOrigin.Host == "" {
+		return false
+	}
+	if parsedOrigin.Path != "" && parsedOrigin.Path != "/" {
+		return false
+	}
+	if parsedOrigin.RawQuery != "" || parsedOrigin.Fragment != "" {
+		return false
+	}
+	return strings.EqualFold(parsedOrigin.Scheme, parsedBase.Scheme) &&
+		strings.EqualFold(parsedOrigin.Host, parsedBase.Host)
 }
 
 // crossSiteRequestGuard blocks state-changing requests that a browser marks as

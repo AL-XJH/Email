@@ -287,7 +287,14 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 		badRequest(w, errors.New("publicHostname is required"))
 		return
 	}
+	currentBaseURL := next.PublicBaseURL
 	next.PublicBaseURL = strings.TrimSpace(req.PublicBaseURL)
+	// 留空等于「不修改」，不是「清空」。CSRF 守卫和 CORS 都拿这个源地址和
+	// 浏览器 Origin 比较，存成空串会让之后所有带 Origin 的写请求（含登录）
+	// 全部 403，而且 DB 值在启动时覆盖 env，重启也不会自愈。
+	if next.PublicBaseURL == "" {
+		next.PublicBaseURL = currentBaseURL
+	}
 	if next.PublicBaseURL != "" {
 		parsed, parseErr := url.Parse(next.PublicBaseURL)
 		validScheme := parsed != nil && parsed.Scheme == "https"

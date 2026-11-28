@@ -2053,6 +2053,19 @@ func (a *App) handleSetExternalIMAPHiddenFolders(w http.ResponseWriter, r *http.
 		badRequest(w, err)
 		return
 	}
+	if len(req.Folders) > 500 {
+		badRequest(w, errors.New("too many folders"))
+		return
+	}
+	// 隐藏不只是「不显示」：本地存储模式下被隐藏的文件夹整段不再同步，
+	// 收件箱隐藏后新邮件根本不会入库，界面却只显示账号状态正常。这里直接
+	// 拒绝，别让用户把自己最重要的文件夹关掉。
+	for _, name := range req.Folders {
+		if normalizeExternalIMAPFolderName(name) == "Inbox" {
+			badRequest(w, errors.New("收件箱不能隐藏：隐藏后本地模式会停止同步新邮件"))
+			return
+		}
+	}
 	if err := a.replaceExternalIMAPHiddenFolders(r.Context(), account.ID, req.Folders); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to save hidden folders")
 		return
@@ -4052,6 +4065,21 @@ func (a *App) deleteExternalIMAPLocalData(ctx context.Context, accountID, userID
 		if deleteErr == nil {
 			deleteErr = err
 		}
+	}
+	// 墓碑也必须一起清。走「重新接入」（换服务器/换账号/切存储模式）时游标
+	// 归零、要整箱重扫；而上面逐封 deleteMessage 会给每一封已导入的邮件写下
+	// 远端 UID 墓碑，留着的话重扫会把它们全部当成「用户删过」跳过——用户看到
+	// 邮箱被清空、同步状态却还是 ok。删账号路径同样不该把这些行永久留下。
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM external_imap_deleted_messages WHERE account_id=? AND EXISTS (SELECT 1 FROM external_imap_accounts ea WHERE ea.id=? AND ea.user_id=?)`, accountID, accountID, userID); err != nil {
+		a.log.Warn("failed to clear external imap tombstones", "account", accountID, "error", err)
+		if deleteErr == nil {
+			deleteErr = err
+		}
+	}
+	// 文件夹快照是上一台服务器/上一个账号的 LIST 结果，重连后继续用会返回
+	// 已经不存在的文件夹（最长 30 分钟，连接失败时更久）。
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM external_imap_folder_snapshots WHERE account_id=? AND EXISTS (SELECT 1 FROM external_imap_accounts ea WHERE ea.id=? AND ea.user_id=?)`, accountID, accountID, userID); err != nil {
+		a.log.Warn("failed to clear external imap folder snapshot", "account", accountID, "error", err)
 	}
 	return deleteErr
 }

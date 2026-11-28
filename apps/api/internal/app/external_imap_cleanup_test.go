@@ -113,6 +113,108 @@ func TestExternalIMAPCleanupRemovesOrphanMappings(t *testing.T) {
 	}
 }
 
+// 重新接入（换服务器/换账号/切存储模式）会逐封 deleteMessage 清本地数据，
+// 那条路径会给每封已导入邮件写远端 UID 墓碑；随后游标归零要整箱重扫，
+// 墓碑留着就把所有邮件当成「用户删过」跳过——邮箱清空、状态还是 ok。
+// 清理必须把墓碑与文件夹快照一起带走。
+func TestExternalIMAPReconnectCleanupClearsTombstonesAndSnapshot(t *testing.T) {
+	a := newTestApp(t)
+	_, mailbox := defaultAdminUserAndMailbox(t, a)
+	ctx := context.Background()
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	accountID := "ximap_reconnect_cleanup"
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO external_imap_accounts(id,user_id,mailbox_id,name,host,port,tls_mode,username,password_ciphertext,storage_mode,sync_read_state,enabled,last_status,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, accountID, mailbox.UserID, mailbox.ID, "reconnect", "imap.example.test", 993, externalIMAPTLS, "reconnect@example.test", "ciphertext", externalIMAPStorageLocal, 1, 1, "idle", now, now); err != nil {
+		t.Fatal(err)
+	}
+	folderID, err := a.ensureFolder(ctx, mailbox.ID, "外部 · Gmail · 收件箱")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO external_imap_folder_states(account_id,remote_folder,local_folder_id,uid_validity,last_uid,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?)`, accountID, "INBOX", folderID, 7, 100, now, now); err != nil {
+		t.Fatal(err)
+	}
+	for uid := uint32(1); uid <= 3; uid++ {
+		id := "msg_reconnect_" + string(rune('a'+uid))
+		if _, err := a.db.ExecContext(ctx, `INSERT INTO messages(id,mailbox_id,folder_id,recipient_addr,message_uid,message_id,subject,from_addr,from_name,to_addrs,cc_addrs,bcc_addrs,sent_at,received_at,snippet,body_text,body_html,is_read,is_starred,has_attachments,size_bytes,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, mailbox.ID, folderID, "", "uid-"+id, "<reconnect-"+id+"@example.test>", "reconnect", "a@example.test", "", "[]", "[]", "[]", now, now, "", "", "", 0, 0, 0, 0, now, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.db.ExecContext(ctx, `INSERT INTO external_imap_messages(account_id,remote_folder,uid_validity,uid,message_id,local_message_id,is_read,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?)`, accountID, "INBOX", 7, uid, "<reconnect-"+id+"@example.test>", id, 0, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.saveExternalIMAPFolderSnapshot(ctx, accountID, []externalIMAPRemoteFolder{{Name: "INBOX", Role: "Inbox"}, {Name: "旧服务器专用", Role: "Imported"}})
+
+	if err := a.deleteExternalIMAPLocalData(ctx, accountID, mailbox.UserID); err != nil {
+		t.Fatalf("reconnect cleanup: %v", err)
+	}
+
+	var tombstones int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM external_imap_deleted_messages WHERE account_id=?`, accountID).Scan(&tombstones); err != nil {
+		t.Fatal(err)
+	}
+	if tombstones != 0 {
+		t.Fatalf("reconnect cleanup left %d tombstones; the rescan will skip every imported UID", tombstones)
+	}
+	for _, folder := range []string{"INBOX", "Sent"} {
+		if got := a.externalIMAPDeletedUIDs(ctx, accountID, folder, 7); len(got) != 0 {
+			t.Fatalf("tombstone set for %s after cleanup = %v, want empty", folder, got)
+		}
+	}
+	var snapshots int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM external_imap_folder_snapshots WHERE account_id=?`, accountID).Scan(&snapshots); err != nil {
+		t.Fatal(err)
+	}
+	if snapshots != 0 {
+		t.Fatalf("reconnect cleanup kept %d folder snapshots from the old server", snapshots)
+	}
+	var states int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM external_imap_folder_states WHERE account_id=?`, accountID).Scan(&states); err != nil {
+		t.Fatal(err)
+	}
+	if states != 0 {
+		t.Fatalf("reconnect cleanup kept %d folder states", states)
+	}
+}
+
+// 隐藏收件箱会让本地模式整段停止同步 INBOX，而界面仍显示账号正常；
+// 这个开关必须挡在服务端（前端禁用按钮只是提示）。
+func TestHidingInboxFolderIsRejected(t *testing.T) {
+	a := newTestApp(t)
+	a.updateConfig(func(cfg *Config) { cfg.ExternalIMAPEnabled = true })
+	_, mailbox := defaultAdminUserAndMailbox(t, a)
+	ctx := context.Background()
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	accountID := "ximap_hide_inbox"
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO external_imap_accounts(id,user_id,mailbox_id,name,host,port,tls_mode,username,password_ciphertext,storage_mode,sync_read_state,enabled,last_status,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, accountID, mailbox.UserID, mailbox.ID, "hide inbox", "imap.example.test", 993, externalIMAPTLS, "hide@example.test", "ciphertext", externalIMAPStorageLocal, 1, 1, "idle", now, now); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(a.Router())
+	defer ts.Close()
+	admin := &testClient{t: t, server: ts}
+	if code := admin.do("POST", "/api/auth/login", map[string]string{"email": "admin@lanqin.local", "password": "ChangeMe123!"}, nil); code != http.StatusOK {
+		t.Fatalf("login code=%d", code)
+	}
+	for _, name := range []string{"INBOX", "inbox", "收件箱"} {
+		if code := admin.do("POST", "/api/me/external-imap-accounts/"+accountID+"/hidden-folders", map[string]any{"folders": []string{"Notes", name}}, nil); code != http.StatusBadRequest {
+			t.Fatalf("hiding %q must be rejected with 400, got %d", name, code)
+		}
+	}
+	if hidden := a.externalIMAPHiddenFolderSet(ctx, accountID); len(hidden) != 0 {
+		t.Fatalf("rejected request must not persist anything, hidden=%v", hidden)
+	}
+	if code := admin.do("POST", "/api/me/external-imap-accounts/"+accountID+"/hidden-folders", map[string]any{"folders": []string{"Notes"}}, nil); code != http.StatusOK {
+		t.Fatalf("hiding a normal folder code=%d", code)
+	}
+	if hidden := a.externalIMAPHiddenFolderSet(ctx, accountID); !hidden["Notes"] {
+		t.Fatalf("Notes must stay hideable, hidden=%v", hidden)
+	}
+}
+
 // Gmail 的「所有邮件」会把 INBOX 的邮件再列一遍：导入时必须跨文件夹按
 // Message-ID 认同一封，只补映射，不再插一份新的，否则每封本地存两份。
 func TestExternalIMAPAllMailFolderDeduplicatesAcrossFolders(t *testing.T) {

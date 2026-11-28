@@ -56,6 +56,30 @@ func normalizeDatabaseConfig(cfg Config) Config {
 	return cfg
 }
 
+// sqliteDSN attaches the connection-scoped PRAGMAs to the DSN so they are
+// applied by every connection the pool ever opens. configureSQLite only covers
+// whatever connection happens to be live at startup: database/sql silently
+// discards a connection after a driver error and opens a fresh one, which would
+// come back with foreign_keys=OFF (cascades and RESTRICT stop working, deletes
+// quietly orphan rows) and the 2 MB default cache.
+func sqliteDSN(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return path
+	}
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return path + sep + strings.Join([]string{
+		"_pragma=foreign_keys(1)",
+		"_pragma=busy_timeout(5000)",
+		"_pragma=cache_size(-65536)",
+		"_pragma=mmap_size(268435456)",
+		"_pragma=temp_store(MEMORY)",
+	}, "&")
+}
+
 func openDatabase(ctx context.Context, cfg Config) (*sql.DB, error) {
 	cfg = normalizeDatabaseConfig(cfg)
 
@@ -68,7 +92,7 @@ func openDatabase(ctx context.Context, cfg Config) (*sql.DB, error) {
 		if strings.TrimSpace(cfg.DBPath) == "" {
 			return nil, errors.New("sqlite database path is required")
 		}
-		db, err = sql.Open("sqlite", cfg.DBPath)
+		db, err = sql.Open("sqlite", sqliteDSN(cfg.DBPath))
 		if err == nil {
 			// SQLite serializes writes. A single shared connection also ensures that
 			// connection-scoped PRAGMAs apply consistently.
