@@ -99,9 +99,35 @@
 - 修：事务内开启 2FA 后 `revokeUserSessionsTx` 保留当前会话、删除其它会话与 login_challenges。
 - 证据：`TestEnablingTwoFactorRevokesOtherSessions`（第二个客户端启用后 401，当前客户端 200）。
 
-### 仍未做 / 下一轮 resume
+### 仍未做 / 下一轮 resume（.167–.170 时点）
 
 1. 模块 7 剩余：API token 创建仍不要求当前密码（被盗会话可铸 90 天全权 token，且 token 绕过 2FA）；补需 UI 密码字段。会话 Cookie 未改 `__Host-` 前缀（重复 Cookie 已挡固定，只能造成 DoS 不能接管）。登录/注册 `decodeJSON` 仍 64MB 上限；注册接口无限速（生产 `openRegistration=false`、Turnstile=true、仅邀请，风险低）。
 2. 模块 1 剩余：新建 OAuth 账号时用户填 A、授权 B 仍会回退到 B 建号（重复同邮箱已挡，但不同邮箱会静默建第二个；是否改为强一致需产品决定）。`external_imap_sync_runs` 无裁剪，正常账号 288 行/天；可加 30 天保留。
 3. 模块 9/设计级：membership 建模、移出回收站还原原文件夹、远端移动成功但本地 maildir 失败的补偿，均未动。
 
+## 2026-11-28 本轮进展（.171–.172，模块 7 收尾 + 模块 1 存储增长）
+
+- 生产从 `.170` 连发到 `.172`，每版均 `healthy` + readyz 四项 ready + webmail 200；回滚点 `.env.bak-before-{171,172}` 与 `/data/lanqin.db.before-{171,172}`。
+- 全量 `go test -parallel 2 ./...` 在 VM 上 rc=0（日志 `/tmp/go-test-171.log`、`/tmp/go-test-172.log`）；`.171` 的前端改动跑过 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）通过，产物 `profile-CKi4b7xN.js` 与生产容器内文件同名。
+- **宿主机 OOM 复现**：VM 跑全量 go test 的同时在 Bero 宿主跑前端 docker check，11 GiB 宿主把 qemu 杀了（`dmesg` `Out of memory: Killed process ... qemu-system-x86 anon-rss:6094636kB`，`virsh list` 变 shut off）。以后「VM 跑测试」与「宿主跑前端 check/构建」不能并行，串行执行。
+
+### .171 API Token 签发再认证 + 认证端点请求体上限（commit 52a0e00，digest `sha256:a7ceeee213c9a834d7e8cdf374fbfecf39d9f6c85945b582b67061afab5780ca`）
+
+- 根因：`POST /api/me/api-tokens` 只认会话，`currentPassword` 不存在。被盗会话（同站子域 XSS、未锁屏浏览器）可以铸一个默认 90 天、可含 `*` 全权的 token，它绕过 2FA、且在用户改密前一直有效——比会话本身更长寿。
+- 修：签发前 `beginReauth` + `verifyCurrentPassword`（与改密/2FA 共用限速与失败计数清理）；前端创建表单加「当前密码」必填字段。
+- 顺带收窄请求体：登录/注册/改密/2FA/token 端点由 64 MB 通用上限改为 `maxAuthRequestBodyBytes = 16 KB`（`decodeAuthJSON`），匿名请求不能再用超大 body 打内存。
+- 证据：`TestAPITokenCreationRequiresCurrentPassword`（无密码/错密码均 401 且 `api_tokens` 行数不变；正确密码 201；连续错 5 次后 429）、`TestAuthEndpointsRejectOversizedBody`（20 KB 登录 body → 400，正常错口令仍 401）。测试助手 `createTestAPITokenWithScopes` 已带密码候选（ChangeMe123! / Password123!），5 处直接调用点同步补 `currentPassword`。
+- 生产实测（临时会话，已删除）：无 `currentPassword` → 401 `当前密码错误`、`api_tokens` 新增 0 行；错口令 → 401；20 KB 登录 body → 400 `http: request body too large`。**未验证**：用真实口令从网页成功创建一次 token（不想在生产留 token 行）；该路径由 `TestAPITokenCreationRequiresCurrentPassword` 的 201 断言覆盖。
+
+### .172 清理外部同步历史（digest `sha256:ff180848ea09639f468baa590d7d3c7bf564ed63dbd3226ac4f73cded92dc6fb`）
+
+- 根因：`external_imap_sync_runs` 每个账号每文件夹每轮同步插一行，唯一读路径 `LIMIT 20`；生产实测 303 行 / 10.3 小时 ≈ 706 行/天（原估 288/天偏低），一年 25 万行且永不删除。
+- 修：`cleanupExpiredRows` 加 `externalIMAPSyncRunRetention = 30 天` 的 `DELETE`，与 sessions/login_challenges/send_queue 同一轮（每小时）。
+- 证据：`TestExternalIMAPSyncRunsArePruned`（保留期外删、1 小时前保留）。生产 `.172` 上线后表 306 行，尚无 30 天前的行，故本轮没有实际删行。
+
+### 仍未做 / 下一轮 resume
+
+1. 模块 7 剩余：会话 Cookie 未改 `__Host-` 前缀（重复 Cookie 已挡固定，只剩 DoS）；`external_imap_sync_runs` 之外的备份/审计表未见无界增长。
+2. 模块 1 剩余：新建 OAuth 账号时用户填 A、授权 B 仍会回退到 B 建号（不同邮箱会静默建第二个账号），是否强一致需产品决定。
+3. 模块 3/5/6/8（邮件列表、写信/队列、设置页、移动端菜单）本轮未动。
+4. 设计级：membership 建模、移出回收站还原原文件夹、远端移动成功但本地 maildir 失败的补偿，均未动。
