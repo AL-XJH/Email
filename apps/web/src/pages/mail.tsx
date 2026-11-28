@@ -2186,6 +2186,15 @@ export function MailPage() {
       })
       return
     }
+    if (action === "notspam") {
+      if (mailView === "external" && !externalMessagesStoredLocally) return
+      move.mutate({
+        id: message.id,
+        folder: "Inbox",
+        externalAccountId: mailView === "external" ? selectedExternalAccountId || "" : undefined,
+      })
+      return
+    }
     if (mailView === "external" && !externalMessagesStoredLocally) return
     confirmDeleteMessage(message)
   }
