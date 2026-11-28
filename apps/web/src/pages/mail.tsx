@@ -191,6 +191,19 @@ function isSpamFolder(folder: string) {
   return name === "spam" || name === "junk" || name.includes("垃圾邮件")
 }
 
+// 回收站同理：外部账号叫「外部 · Gmail · 已删除邮件」/「外部 · QQ邮箱 · 已删除邮件」，
+// 不能只跟 "Trash" 字面量比。
+function isTrashFolder(folder: string) {
+  const name = (folder || "").trim().toLowerCase()
+  return (
+    name === "trash" ||
+    name === "deleted" ||
+    name.startsWith("deleted ") ||
+    name === "bin" ||
+    name.includes("已删除")
+  )
+}
+
 type MailFilter = "all" | "unread" | "starred" | "attachments"
 type MailView = "folder" | "starred" | "label" | "scheduled" | "sendQueue" | "external"
 type MailListResponse = { items?: MailMessage[]; nextCursor?: string; totalCount?: number }
@@ -2124,6 +2137,7 @@ export function MailPage() {
       | "trash"
       | "spam"
       | "notspam"
+      | "untrash"
       | "delete",
     message: MailMessage
   ) {
@@ -2187,6 +2201,15 @@ export function MailPage() {
       return
     }
     if (action === "notspam") {
+      if (mailView === "external" && !externalMessagesStoredLocally) return
+      move.mutate({
+        id: message.id,
+        folder: "Inbox",
+        externalAccountId: mailView === "external" ? selectedExternalAccountId || "" : undefined,
+      })
+      return
+    }
+    if (action === "untrash") {
       if (mailView === "external" && !externalMessagesStoredLocally) return
       move.mutate({
         id: message.id,
@@ -4531,6 +4554,7 @@ function MessageContextMenu({
       | "trash"
       | "spam"
       | "notspam"
+      | "untrash"
       | "delete",
     message: MailMessage
   ) => void
@@ -4641,8 +4665,9 @@ function MessageContextMenu({
             <Archive className="h-4 w-4" />,
             "archive"
           )}
-          {message.folder !== "Trash" &&
-            item(uiText("移入回收站"), <Trash2 className="h-4 w-4" />, "trash")}
+          {isTrashFolder(message.folder)
+            ? item(uiText("移出回收站"), <Inbox className="h-4 w-4" />, "untrash")
+            : item(uiText("移入回收站"), <Trash2 className="h-4 w-4" />, "trash")}
           {isSpamFolder(message.folder)
             ? item(uiText("移出垃圾邮件"), <Inbox className="h-4 w-4" />, "notspam")
             : item(uiText("移入垃圾邮件"), <Trash2 className="h-4 w-4" />, "spam")}
