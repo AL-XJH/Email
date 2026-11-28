@@ -606,7 +606,14 @@ func (a *App) respondMailMessageListInternal(w http.ResponseWriter, r *http.Requ
 		args = append(args, cursorReceivedAt, cursorID)
 	}
 	args = append(args, limit+1)
-	query := `SELECT m.id,m.mailbox_id,m.folder_id,COALESCE(f.name,''),m.message_uid,m.imap_uid,m.imap_modseq,m.message_id,COALESCE(m.thread_id,''),m.subject,m.from_addr,COALESCE(m.from_name,''),m.to_addrs,m.cc_addrs,m.bcc_addrs,m.sent_at,m.received_at,m.snippet,m.is_read,m.is_starred,m.has_attachments,m.size_bytes,substr(COALESCE(m.body_text,''),1,8000),(CASE WHEN m.thread_id='' THEN 0 ELSE (SELECT COUNT(*) FROM messages mtt WHERE mtt.mailbox_id=m.mailbox_id AND mtt.thread_id=m.thread_id) END)
+	// 会话计数必须与 /thread 接口同一口径：本地视图只数本地自有邮件，
+	// 外部视图只数同一账号导入的副本。以前无条件数全部 messages，
+	// 本地会话里混入外部导入件时行上的「会话 N 封」会比详情页多。
+	threadCountScope := `NOT EXISTS (SELECT 1 FROM external_imap_messages emt WHERE emt.local_message_id=mtt.id)`
+	if includeExternal {
+		threadCountScope = `EXISTS (SELECT 1 FROM external_imap_messages emt WHERE emt.local_message_id=mtt.id AND emt.account_id IN (SELECT em2.account_id FROM external_imap_messages em2 WHERE em2.local_message_id=m.id))`
+	}
+	query := `SELECT m.id,m.mailbox_id,m.folder_id,COALESCE(f.name,''),m.message_uid,m.imap_uid,m.imap_modseq,m.message_id,COALESCE(m.thread_id,''),m.subject,m.from_addr,COALESCE(m.from_name,''),m.to_addrs,m.cc_addrs,m.bcc_addrs,m.sent_at,m.received_at,m.snippet,m.is_read,m.is_starred,m.has_attachments,m.size_bytes,substr(COALESCE(m.body_text,''),1,8000),(CASE WHEN m.thread_id='' THEN 0 ELSE (SELECT COUNT(*) FROM messages mtt WHERE mtt.mailbox_id=m.mailbox_id AND mtt.thread_id=m.thread_id AND ` + threadCountScope + `) END)
 		FROM messages m LEFT JOIN folders f ON f.id=m.folder_id WHERE ` + where + ` ORDER BY m.received_at DESC,m.id DESC LIMIT ?`
 	if offset > 0 {
 		query += ` OFFSET ?`

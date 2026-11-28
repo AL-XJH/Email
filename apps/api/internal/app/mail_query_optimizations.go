@@ -35,10 +35,13 @@ func (a *App) loadMailFolderCounts(ctx context.Context, mailboxID, shareID strin
 			COUNT(*) AS total,
 			COALESCE(SUM(CASE WHEN is_read=0 THEN 1 ELSE 0 END),0) AS unread
 			FROM messages WHERE mailbox_id=? GROUP BY folder_id) mc ON mc.folder_id=f.id
-		LEFT JOIN (SELECT m.folder_id, COUNT(*) AS total,
-			COALESCE(SUM(CASE WHEN m.is_read=0 THEN 1 ELSE 0 END),0) AS unread
-			FROM external_imap_messages em JOIN messages m ON m.id=em.local_message_id
-			WHERE m.mailbox_id=? GROUP BY m.folder_id) ec ON ec.folder_id=f.id
+		LEFT JOIN (SELECT x.folder_id,
+			COUNT(*) AS total,
+			COALESCE(SUM(CASE WHEN x.is_read=0 THEN 1 ELSE 0 END),0) AS unread
+			FROM (SELECT DISTINCT m.id, m.folder_id, m.is_read
+				FROM external_imap_messages em JOIN messages m ON m.id=em.local_message_id
+				WHERE m.mailbox_id=?) x
+			GROUP BY x.folder_id) ec ON ec.folder_id=f.id
 		WHERE `+where+` GROUP BY f.id,f.name,f.role,f.sort_order,f.uid_validity,f.uid_next,f.highest_modseq
 		ORDER BY CASE
 			WHEN lower(f.name)='inbox' THEN 1000
@@ -106,11 +109,13 @@ func (a *App) loadFolderBreakdown(ctx context.Context, mailboxID string) ([]Mail
 			COALESCE(SUM(CASE WHEN is_read=0 THEN 1 ELSE 0 END),0) AS unread,
 			COALESCE(SUM(size_bytes),0) AS bytes
 			FROM messages WHERE mailbox_id=? GROUP BY folder_id) mc ON mc.folder_id=f.id
-		LEFT JOIN (SELECT m.folder_id,COUNT(*) AS total,
-			COALESCE(SUM(CASE WHEN m.is_read=0 THEN 1 ELSE 0 END),0) AS unread,
-			COALESCE(SUM(m.size_bytes),0) AS bytes
-			FROM external_imap_messages em JOIN messages m ON m.id=em.local_message_id
-			WHERE m.mailbox_id=? GROUP BY m.folder_id) ec ON ec.folder_id=f.id
+		LEFT JOIN (SELECT x.folder_id, COUNT(*) AS total,
+			COALESCE(SUM(CASE WHEN x.is_read=0 THEN 1 ELSE 0 END),0) AS unread,
+			COALESCE(SUM(x.size_bytes),0) AS bytes
+			FROM (SELECT DISTINCT m.id, m.folder_id, m.is_read, m.size_bytes
+				FROM external_imap_messages em JOIN messages m ON m.id=em.local_message_id
+				WHERE m.mailbox_id=?) x
+			GROUP BY x.folder_id) ec ON ec.folder_id=f.id
 		WHERE f.mailbox_id=? AND NOT EXISTS (SELECT 1 FROM external_imap_folder_states efs WHERE efs.local_folder_id=f.id)
 		GROUP BY f.id,f.name,f.role
 		ORDER BY CASE f.role WHEN 'inbox' THEN 1 WHEN 'sent' THEN 2 WHEN 'drafts' THEN 3 WHEN 'archive' THEN 4 WHEN 'spam' THEN 5 WHEN 'trash' THEN 6 ELSE 99 END`,
