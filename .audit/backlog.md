@@ -316,3 +316,34 @@
 3. `maildirRoot` 存空串后停同步但 `/readyz` storage 仍 ready；建议保存时 stat+写探测。
 4. 删草稿不撤定时发送（payload 自带全文，删了草稿到点照发）；需产品决定是否联动取消。
 5. 设计级：membership 建模、移出回收站还原原文件夹、远端移动成功但本地 maildir 失败的补偿。
+
+## 2026-11-29 本轮进展（.190–.192，模块 9/3）
+
+- 生产从 `.189` 连发到 `.192`，每版均 `healthy` + readyz 四项 ready + web 200；回滚点 `.env.bak-before-{190,191,192}` 与 `/data/lanqin.db.before-{190,191,192}`。
+- `.190`/`.191` 后端 `go vet` + 全量 `go test -parallel 2 ./...` rc=0（`golog/full190.log`、`full191.log`）；`.192` 前端 `pnpm run check` 通过，另加 Playwright 红绿对照。
+
+### .190 本地存储模式的「同步已读状态」双向生效（commit e8f0d98，digest `sha256:33b2c1f2fc3b7b85c7de6849a192d2bbb584a63170daf27a8e0db84f9ded4a92`）
+
+- 根因：三个生产账号都是 `storage_mode=local`。网页标记已读走 `/mail/messages/{id}/mark-read → applyMessageRead`，只改本地；`handleExternalIMAPMarkRead` 只在 remote 模式被前端调用。同步侧 `FetchNew` 只取 `last_uid` 之后的新邮件，已有 UID 直接 skip，远端已读状态永远不回来。设置项「同步已读状态」在 local 模式下从未真正生效。
+- 修：新增 `externalIMAPSyncReadStateOnServer`（单封 / 批量 / 全部已读都调用；按账号+远端文件夹合并成一条连接、一条 STORE；6s 预算，失败只记日志；成功后回写映射 `is_read`）；`reconcileExternalIMAPReadState` 在每轮文件夹同步后用一条 `SEARCH UNSEEN` 回写远端 `\Seen`（只处理当前位于该镜像文件夹的行；本地 10 分钟内改过的不覆盖，避免刚点已读又被翻回去）。
+- 证据：`TestMarkReadSyncsSeenToExternalMailbox`、`TestBulkReadSyncsSeenWithOneConnection`、`TestReadAllSyncsSeenToExternalMailbox`、`TestMarkReadSkipsRemoteWhenSyncReadStateDisabled`、`TestExternalIMAPSyncAdoptsRemoteReadState`、`TestExternalIMAPSyncSkipsReadReconcileWhenDisabled`。生产 `.190` 上线后首轮同步（04:23 CST）：Gmail INBOX `changed=1`、`[Gmail]/垃圾邮件 changed=1`、`[Gmail]/已删除邮件 changed=2`，映射不一致行 **6 → 1**（这 4 封远端本来就是未读，本地按远端翻回未读）。
+- 行为变化：部署前只在网页读过、手机没同步过的信会按远端状态翻回未读一次；此后网页标记已读会推回远端。
+
+### .191 同步回写时校正过期的映射行（commit 2d6a96b，digest `sha256:5ae408ff41d6ab1e37aba38c489aaf2a3a8c368e332d22f1a1bb233c009572ed`）
+
+- 根因：`.190` 的 reconcile 只在本地/远端状态不一致时更新映射。本地与远端一致、映射仍是旧值时永远不校正（生产 QQ `Deleted Messages` uid 1793 就是：远端已读、本地已读、映射 0）。
+- 修：`remoteRead == localRead` 但 `mappingRead` 不同时只更新映射；`TestExternalIMAPSyncAdoptsRemoteReadState` 增加第 4 封（mapping 陈旧但两边已一致）的断言。
+- 生产：`.191` 后首轮同步（20:42Z）应把不一致行清到 0；resume 时复核。
+
+### .192 搜索/筛选无结果不再显示「收件箱暂时为空」（commit a894456，digest `sha256:8e5135b7b8503ee4eb1730aec969fec754731c19e7e4727155b7e766c1168dd8`）
+
+- 根因：`getEmptyMessage` 只拿到筛选后的条数，搜索/筛选无结果时落到 `folder === "Inbox"` 分支，报「收件箱暂时为空」，用户会以为整箱被清空。
+- 修：传入 `searching`/`filtered`，分别给「当前搜索没有匹配的邮件」「当前筛选条件下没有邮件」；外部视图同样区分搜索。
+- 证据：`apps/web/scripts/mail-empty-state-regression.cjs` 在 `.191` 镜像上红 2/2（文案「收件箱暂时为空」），新构建绿 2/2。生产 `mail-By_gKrOF.js` 含「当前搜索没有匹配的邮件」。
+
+### 仍未做 / resume（下一轮）
+
+1. 复核 `.191` 后生产 `m.is_read <> em.is_read` 是否归零（04:42 CST 同步后）。
+2. `maildirRoot` 保存无校验：空串会停掉 maildir 同步但 `/readyz` storage 仍 ready（`health.go:109` 空值直接 return nil）；管理端存储卡会显示 `configured=false`。是否让 readyz 503 需产品决定；可先加保存时 stat + 写探测。
+3. `applyRuleToExistingMessages` 不排除 Trash/Spam（archive/move 会把回收站里的信搬出来）——行为变更，需产品决定。
+4. 设计级：membership 建模、移出回收站还原原文件夹、远端移动成功但本地 maildir 失败的补偿。
