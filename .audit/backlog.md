@@ -243,3 +243,48 @@
 3. `applyRuleToExistingMessages` 不排除 Trash/Spam（archive/move 会把回收站里的信搬出来）——行为变更，需产品决定。
 4. 设计级：membership 建模、移出回收站还原原文件夹、远端移动成功但本地 maildir 失败的补偿，均未动。
 
+## 2026-11-29 本轮进展（.184–.187，模块 8 键盘 + 批量归档 + 全部已读 + MIME 头）
+
+- 生产从 `.183` 连发到 `.187`，每版均 `healthy` + readyz 四项 ready + web 200；回滚点 `.env.bak-before-{184,185,186,187}` 与 `/data/lanqin.db.before-{184,185,186,187}`。
+- `.184`/`.186` 只改前端，各跑 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）；`.185` 后端全量 + 前端 check；`.187` 后端全量 `go test -parallel 2 ./...` 199s 全绿（`/root/.hermes/cache/scratch/golog/full187.log`）。
+- 子代理只读审计模块 4（标签/星标/批量）与模块 5（写信/草稿/队列），结论由主线程按 file:line 复核后再动手。
+
+### .184 上下文菜单键盘可达 + 标签排序按钮（commit 66d083b，digest `sha256:9a36b95d3d8d91a83ddd5a8e56c93e0300d262fdec590e462af5f7ca0fe2030f`）
+
+- 根因：两个自绘菜单只有 `role=menu`，菜单项是普通 button；打开后焦点留在列表行，没有 Arrow/Esc 处理，Tab 要穿过整页才到菜单；Enter 激活「更多操作」时 click 的 clientX/Y=0，菜单被钉在 (8,8)（实测 .183：按钮 x=453，菜单 x=8）。
+- 修：`useContextMenuA11y` 打开后聚焦第一项、ArrowUp/Down/Home/End 循环、Tab/Esc 关闭并按条件归还焦点；菜单项 `role=menuitem`/`tabIndex=-1`，分隔线 `role=separator`，分组 `role=group`；`contextMenuAnchorPoint` 在坐标为 0 时按触发元素矩形定位；标签编辑模式补上移/下移按钮（触屏/键盘替代 HTML5 拖拽）。
+- 证据：`apps/web/scripts/mail-menu-keyboard-regression.cjs` 在 .183 镜像上红 5/6（焦点仍是 button、Arrow 无效），新构建 6/6 绿；旧脚本里菜单项查询同步改成 menuitem 后，mobile/compose-lifecycle/compose-async/failure-injection 回归全绿。
+- 未验证：Android 真机长按侧栏菜单是否可点（portal 结构未改）。
+
+### .185 批量归档不再把外部导入件搬出镜像文件夹（commit a203054，digest `sha256:ac5b60f30dd2dfca90890e61115602ca9700f608ec4432b9af37eb7acf8d1c62`）
+
+- 根因：批量路径只在 `externalIMAPMirrorFolderNameForRole` 命中时才记录映射；Gmail/QQ 没有 Archive 角色 → `mirrorFolder==""`、`externalMapped` 为空 → 整批 `ensureFolder("Archive")`+`moveMessageMaildir`，返回 200。外部视图按 folder_id 过滤立刻看不到，同步不重导（映射还在）。单封路径 .179 有守卫，批量没有。
+- 修：按 `local_message_id→account_id` 记录全部映射，移动类动作逐条解析该账号镜像；解析不到就原位不动、计入 failed，全部失败时返回 error 文案；远端批量 MOVE 按「账号镜像名 + 邮箱」分组。
+- 证据：`TestBulkArchiveExternalImportWithoutArchiveMirrorIsRejected`（200、updated=0、failed=[id]、error 文案、folder_id 不变）。
+- 未验证：没有在真实 Gmail/QQ 上点一次批量归档（生产只读确认三账号数据完好）。
+
+### .186 搜索态禁用「全部已读」（commit dc6d586，digest `sha256:d9b5713699cd41bff32e074654e35359978273c0702ed9c2ce21024ebcf36761`）
+
+- 根因：文件夹视图有搜索词时按钮仍调 `POST /mail/read-all`（整文件夹），把搜索结果之外的未读全部清掉且不可撤销；星标/标签/外部视图实际只处理当前页，标题却写「全部已读」。
+- 修：文件夹+搜索词时禁用并提示「清空搜索后才能全部已读」；非文件夹视图标题改「当前页标为已读」；补 aria-label。
+- 证据：`apps/web/scripts/mail-read-all-scope-regression.cjs` 在 .185 上红 2/3（搜索态仍发 read-all、星标视图标题仍是全部已读），新构建 3/3 绿。
+
+### .187 重建 maildir MIME 保留 Reply-To/In-Reply-To/References（commit 14b4a58，digest `sha256:e4513b35ff7351ede292c85cd4d90f49fd29d8a8b1b7e5afa50b2f2dd84bc9c6`）
+
+- 根因：`buildStoredMessageMIME` 不传 InReplyTo/References（.177 只改了出站 MIME 和 DB），`MIMEMessage` 没有 Reply-To；草稿保存、`rewriteMessageMaildir`、备份重建的 raw 都丢这三个头，IMAP 客户端看不到线索。
+- 修：`MIMEMessage` 增加 `ReplyTo` 并写头；重建时带上三个字段；三个头单独查询且允许失败——`storedMessageByIDWithQuery` 也被原生备份用旧 schema 冻结库调用，把新列塞进公共 SELECT 会让旧库草稿重建报 invalid（第一轮全量测试就是这么红的，已改为容错查询）。
+- 证据：`TestStoredMaildirMIMEPreservesReplyAndThreadHeaders`；全量 `go test ./...` 199s 全绿；生产二进制 grep `Reply-To`=2。
+
+### 子代理只读审计发现但本轮未落代码（按优先级）
+
+1. 外部视图批量删除逐封新建 IMAP 连接（`applyMessageDeleteOne`→`externalIMAPMoveOnServer`）；前端 15s 超时后用户重试，已进镜像回收站的信会走 `externalIMAPDeleteManyOnServer` 直接 EXPUNGE（移入回收站升级为彻底删除）。修法：批量按账号+源文件夹一条连接 MOVE 到镜像回收站，并给该请求更长超时。
+2. `sync_read_state` 开关对本地存储模式无效：`/mail/messages/{id}/mark-read` 不写远端 `\Seen`；同步对已有 UID 直接 skip，远端读过的信本地永远未读。需要读路径异步 STORE 与同步回写。
+3. 标签/星标给外部导入件打上后，本地标签/星标视图按 `NOT EXISTS external_imap_messages` 过滤看不到，而标签计数包含它们。生产当前 0 实例；需产品决定「包含导入件」还是「禁止给导入件打标」。
+4. 定时发送：`POST /mail/schedule-send` 无幂等键（响应丢失后重发会两份 pending、到点两封）；删草稿不撤定时；成功发信后 `payload_json` 保留 30 天（附件 base64 进备份）；排期不校验收件人上限（>100 到点才 failed 且无法原地重试）；带确认弹窗时 `draftId` 用 state 可能为空。
+5. 模块 6：`maildirRoot` 存空串后停同步但 `/readyz` storage 仍 ready（保存时无 stat/写探测）。
+6. 设计级：membership 建模、移出回收站还原原文件夹、远端移动成功但本地 maildir 失败的补偿。
+
+### 下一轮 resume
+
+- 先做第 1 条（外部批量删除合并连接 + 超时），再做第 4 条（定时发送幂等/清 payload）；第 2/3 条需要产品语义确认。
+
