@@ -143,3 +143,51 @@
 
 - `partial` 期间的失败邮件不会重试：`syncExternalIMAPFolder` 对单封取信/解析/入库失败一律 `lastUID = item.UID` 前进（不能一封坏信卡死整个文件夹），所以那几封会永久留在远端、本地看不到；`.153` 修好 QQ 头部解析后 QQ 已恢复 `ok`，但 17:29–18:05 期间最多十几封可能漏收，无远端比对手段就此作罢（不拿真实账号做 destructive 验证）。
 - QQ 20:29 CST 一轮整账号 `failed`（`use of closed network connection`），下一轮自动恢复 `ok`；属瞬时连接断开，未处理。
+
+## 2026-11-29 本轮进展（.174–.177，模块 3/5/6 子代理审计后修复）
+
+- 生产从 `.173` 连发到 `.177`，每版均 `healthy` + readyz 四项 ready + web 200；回滚点 `.env.bak-before-{174..177}` 与 `/data/lanqin.db.before-{174..177}`。
+- 全量门禁：`.174` 后端 `go vet` + 全量 `go test -parallel 2 ./...` 全绿 + 前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化本次 1 个前端文件）；`.175`/`.176` 只有 Go 改动，每版发布前都重跑全量 Go 测试；`.177` 后端全量 + 前端 `check` 全绿。
+- 子代理只读审计了模块 3（邮件列表）、5（写信/草稿/队列）、6（设置页），结论由主线程按 file:line 复核，生产数据用只读 SQL 交叉验证。
+
+### .174 Reply-To 显示名导致回复收件人被丢弃（commit 743d2d5，digest `sha256:34bc674eb5e90993c40b00329a95cb0f064e46aab55b76b062e1251beed7a6f7`）
+
+- 根因：`messages.reply_to` 存原始头部；`openReply/openReplyAll` 直接把整串塞进 To，后端 `dedupeEmails` 先 `normalizeEmail` 再校验，`"Support" <support@x>` 变成非法地址被丢。生产只读统计：`reply_to LIKE '%<%'` 有 **67/196 封**，即回复这些邮件会 400「at least one recipient is required」，全部回复则静默漏掉主收件人。
+- 修：前端 `extractAddress()` 取尖括号内地址；后端 `recipientAddress()` 先用 `net/mail.ParseAddress` 解析显示名再 `normalizeEmail`，同时覆盖手工粘贴 `张三 <a@b>`。
+- 证据：`TestDedupeEmailsAcceptsDisplayNameRecipients`、`TestSendAcceptsDisplayNameRecipient`（201 且 Sent 副本 `to_addrs=[support@example.test]`）。生产容器内 `grep -ac recipientAddress /usr/local/bin/lanqin-api` = 3。
+
+### .175 外部邮件到达时间带 +08:00 导致翻页跳过邮件（commit dfd1d46，digest `sha256:05d2caba4a97053a12840a239d6e23f2626cca017ab0bcb78624ed7240a634bc`）
+
+- 根因：外部 IMAP `INTERNALDATE` 保留原时区，旧代码原样写 `received_at`；分页游标与 after/before 都是字符串比较，`+08:00` 行排序错位且第二页会跳过一段时间。生产只读：15 行非 UTC。
+- 修：`external_imap.go` 写库前 `.UTC()`；`insertMessageWithDB` 统一 `SentAt/ReceivedAt.UTC()`；启动迁移 `migrateMessageReceivedAtUTC`（marker `system_settings.messageReceivedAtUTC=v1`）重写存量行。
+- 证据：`TestInsertMessageStoresReceivedAtUTC`、`TestMailMessageListPaginatesAfterLegacyOffsetMigration`（35 封 +08 行，迁移后第一页 30、第二页 5）。生产 `.175` 启动后 `received_at NOT LIKE '%Z'` = **0**，marker 已写。
+- 未验证：生产没有构造人为翻页；翻页路径由上面测试与既有 cursor 测试覆盖。
+
+### .176 publicBaseUrl 带尾斜杠会把全站写请求锁死（commit 26ba5ac，digest `sha256:76ea6092d26d39940eda07fd8877b1f8c4deee35e1c4a546863872fe6f5944c5`）
+
+- 根因：设置只做 `url.Parse`，保存 `https://host/` 后 CSRF 守卫用原始字符串与浏览器 Origin（永远无尾斜杠）全等比较，之后登录/发信/保存设置全部 403。
+- 修：保存时归一化为 `scheme://host` 并拒绝 path/query/fragment；`allowedCORSOrigin` 增加按 scheme+host 的兼容比较（老配置也不会被锁）。
+- 证据：`TestSettingsNormalizesPublicBaseURL`、`TestCrossSiteGuardAcceptsPublicBaseURLWithTrailingSlash`。生产 `.176`：同源 Origin 登录 → 401（进入登录逻辑），`https://www.alxjh.cn` → 403。
+
+### .177 回复不写 In-Reply-To/References，会话必然断裂（commit bc98f03，digest `sha256:1130b0ecb1a70af830c17584add002b45b8cea0b368873df39eda482dfe9b1da`）
+
+- 根因：出站 MIME 只有 Message-ID，没有 In-Reply-To/References；`resolveThreadID` 拿不到引用就按自身 Message-ID 起新会话，本地列表和收件端都不并入原线程。100% 的回复必现。
+- 修：`mailComposeInput/mailDraftInput/scheduledSendPayload` 增加 `inReplyTo/references`；`BuildMIME` 写两个头；`storedMessage` 带上并持久化到新列 `messages.in_reply_to/msg_references`（启动迁移补列，列名避开 SQL 关键字）；草稿保存/更新与定时发送全链路透传；前端 `openReply/openReplyAll` 传原 Message-ID 与 References，`openDraft` 恢复线索。
+- 证据：`TestReplySendCarriesInReplyToAndJoinsThread`（队列 MIME 头含两个 ID、Sent 副本 thread_id == 原邮件）、`TestDraftPersistsInReplyTo`。生产 `.177` 启动后 `pragma_table_info` 有 `in_reply_to`/`msg_references`，二进制含 `In-Reply-To`。
+- 未验证：没有在生产用真实收发验证一次「回复后并回原会话」（需要动真实邮箱）；单测覆盖了 MIME 头、线程归属与草稿往返。
+
+### 子代理审计确认但本轮未落代码的项（下一轮 resume）
+
+1. 外部邮箱视图的「未读/星标/附件」筛选只在当前页客户端过滤，`externalMessages` 请求不带 `filter`（P1，生产可达；服务端已支持 `filter` 参数，只差前端透传）。
+2. 外部视图右键「移动到」不带 `externalAccountId`，移到 Spam/Trash/Archive 会落到普通文件夹并从外部视图消失；后端对「有映射 + 非镜像目标」目前静默接受（P1，生产尚未触发：`imported msgs outside mirror folders` = 0）。
+3. 文件夹计数 `ec` 子查询缺 `DISTINCT`，一封多映射（Gmail INBOX+所有邮件）搬出镜像后会把计数扣成负数（P2，生产有 1 组多映射）。
+4. `threadCount` 子查询未排除外部导入件，与线程接口口径不一致（P2）。
+5. 搜索无结果时空状态误报「收件箱暂时为空」（P2，纯前端文案）。
+6. 管理端 `handleUpdateMailbox` 不是部分更新：只改显示名会把 `disabled` 重置成 `active`、`quota_mb` 重置成 1024（P2，仅管理 API；OpenAPI 路径已正确）。
+7. 删除邮箱/用户遗留 `mail_signatures/mail_rules/blocked_senders/allowed_senders` 与 `system_settings` 偏好、头像文件（P2）。
+8. 收件规则/黑名单会把外部镜像邮件搬出镜像文件夹；「应用于现有邮件」不排除 Trash/Spam（P2）。
+9. 拦截与白名单两个表单共用 `blockedMailboxId`（P2，多邮箱用户会写错邮箱）。
+10. 空 `maildirRoot` 保存后停收信但 `/readyz` 仍绿（P2）。
+11. 取消队列项不清 `mime_base64`；定时发送无幂等键；`errDeliveryUnknown` 重试不二次确认（P2）。
+12. Telegram 设置文案写 1300 字、后端实际 200 字（P2 文案）。
+
