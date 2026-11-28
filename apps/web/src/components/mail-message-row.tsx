@@ -138,6 +138,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
                   variant="ghost"
                   size="icon"
                   aria-label={uiText("更多操作")}
+                  aria-haspopup="menu"
                   className="h-7 w-7 text-muted-foreground hover:text-foreground"
                   onClick={(event) => {
                     event.stopPropagation()
@@ -339,6 +340,7 @@ export const MessageRow = React.memo(function MessageRow({
                   variant="ghost"
                   size="icon"
                   aria-label={uiText("更多操作")}
+                  aria-haspopup="menu"
                   className="absolute right-0 top-0 h-5 w-5 text-muted-foreground/60 hover:text-foreground"
                   onClick={(event) => {
                     event.stopPropagation()

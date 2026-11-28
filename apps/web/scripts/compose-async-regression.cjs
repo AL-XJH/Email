@@ -32,7 +32,7 @@ async function fixture(browser,hook){
  currentFixture={ctx,p,net,errors};return currentFixture
 }
 async function compose(p,subject='新写信'){await p.getByRole('button',{name:'写邮件',exact:true}).click();await p.locator('[name=to]').fill('receiver@example.test');await p.locator('[name=subject]').fill(subject);await p.locator('.tiptap').fill('保留我的正文')}
-async function action(p,id,kind){if(kind==='draft'){await p.getByRole('button',{name:/草稿箱/}).click();await p.getByRole('button',{name:new RegExp(`信件${id}`)}).click()}else{await p.getByRole('button',{name:new RegExp(`信件${id}`)}).click({button:'right'});await p.getByRole('menu').getByRole('button',{name:kind,exact:true}).click()}}
+async function action(p,id,kind){if(kind==='draft'){await p.getByRole('button',{name:/草稿箱/}).click();await p.getByRole('button',{name:new RegExp(`信件${id}`)}).click()}else{await p.getByRole('button',{name:new RegExp(`信件${id}`)}).click({button:'right'});await p.getByRole('menu').getByRole('menuitem',{name:kind,exact:true}).click()}}
 async function schedule(p){await p.getByRole('button',{name:'定时',exact:true}).click();await p.getByRole('button',{name:'确认定时',exact:true}).click()}
 // 失败后会弹 toast：第一次 Esc 被 toast 消费，必须显式关掉定时弹窗再继续。
 async function closeScheduleDialog(p){const d=p.getByRole('dialog').filter({hasText:'定时发送'});if(await d.count()){await d.getByRole('button',{name:'取消',exact:true}).click();await p.waitForTimeout(200)}}

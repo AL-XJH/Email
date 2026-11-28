@@ -59,7 +59,7 @@ async function fixture(browser, { existing = false, slowEncoding = false } = {})
 }
 async function openForward(f) {
   await f.page.locator(".mail-list-row").first().click({ button: "right" })
-  await f.page.getByRole("menu").getByRole("button", { name: "转发", exact: true }).click()
+  await f.page.getByRole("menu").getByRole("menuitem", { name: "转发", exact: true }).click()
   await f.page.getByRole("dialog").getByText("invoice.txt", { exact: true }).waitFor()
 }
 function preserved(payload) {
@@ -116,7 +116,7 @@ async function scenario(name, run) {
     const f = await fixture(browser, { existing: true })
     try {
       await f.page.locator(".mail-list-row").first().click({ button: "right" })
-      await f.page.getByRole("menu").getByRole("button", { name: "编辑草稿", exact: true }).click()
+      await f.page.getByRole("menu").getByRole("menuitem", { name: "编辑草稿", exact: true }).click()
       await f.page.getByRole("dialog").getByText("invoice.txt", { exact: true }).waitFor()
       await f.page.locator("input[name=subject]").fill("Existing draft subject edited")
       await f.page.getByRole("button", { name: "取消", exact: true }).click()

@@ -27,6 +27,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ChevronsUpDown,
   Clock3,
   Copy,
@@ -1966,7 +1967,7 @@ export function MailPage() {
     event.preventDefault()
     event.stopPropagation()
     if (message.folder !== "Drafts") setSelectedId(message.id)
-    setMessageContextMenu({ message, x: event.clientX, y: event.clientY })
+    setMessageContextMenu({ message, ...contextMenuAnchorPoint(event) })
   }
   function closeMessageContextMenu() {
     setMessageContextMenu(null)
@@ -1977,12 +1978,12 @@ export function MailPage() {
     if (mailView === "external" && !externalMessagesStoredLocally) return
     event.preventDefault()
     event.stopPropagation()
-    setMessageContextMenu({ message, x: event.clientX, y: event.clientY })
+    setMessageContextMenu({ message, ...contextMenuAnchorPoint(event) })
   }
   function openSidebarContextMenu(event: React.MouseEvent, item: MailMenuItem) {
     event.preventDefault()
     event.stopPropagation()
-    setSidebarContextMenu({ item, x: event.clientX, y: event.clientY })
+    setSidebarContextMenu({ item, ...contextMenuAnchorPoint(event) })
   }
   function closeSidebarContextMenu() {
     setSidebarContextMenu(null)
@@ -2059,6 +2060,15 @@ export function MailPage() {
     const next = [...withoutDragged]
     next.splice(insertIndex, 0, dragged)
     reorderLabels.mutate(next.map((item) => item.id))
+  }
+  // 触屏/键盘没有 HTML5 拖拽，编辑模式下用上下移按钮替代。
+  function moveLabelByStep(label: MailLabel, direction: -1 | 1) {
+    if (!canManageSelectedLabels || reorderLabels.isPending) return
+    const index = labelItems.findIndex((item) => item.id === label.id)
+    if (index < 0) return
+    const target = labelItems[index + direction]
+    if (!target) return
+    reorderLabel(label.id, { id: target.id, edge: direction < 0 ? "before" : "after" })
   }
   function moveSidebarFolder(item: MailMenuItem, action: "top" | "up" | "down" | "bottom") {
     if (item.type !== "folder" || !item.custom) return
@@ -2592,6 +2602,7 @@ export function MailPage() {
                       variant="ghost"
                       size="icon"
                       className="h-5 w-5"
+                      aria-label={uiText("新建标签")}
                       onClick={() => {
                         setNewLabelEditing(true)
                         setLabelEditMode(true)
@@ -2605,6 +2616,7 @@ export function MailPage() {
                         variant="ghost"
                         size="icon"
                         className="h-5 w-5"
+                        aria-label={labelEditMode ? uiText("完成标签排序") : uiText("标签排序")}
                         onClick={() => setLabelEditMode((v) => !v)}
                       >
                         {labelEditMode ? (
@@ -2622,7 +2634,7 @@ export function MailPage() {
               <SidebarMenu>
                 {canReadMail &&
                   !labelsCollapsed &&
-                  labelItems.map((label) => {
+                  labelItems.map((label, labelIndex) => {
                     const colors = { backgroundColor: labelDotColor(label) }
                     return (
                       <SidebarMenuItem
@@ -2668,18 +2680,50 @@ export function MailPage() {
                             <span className="min-w-0 flex-1 truncate text-sm">{label.name}</span>
                           )}
                           {!sidebarCollapsed && labelEditMode && canManageSelectedLabels && (
-                            <button
-                              type="button"
-                              className="ml-auto flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                deleteLabel.mutate(label.id)
-                              }}
-                              disabled={deleteLabel.isPending}
-                              aria-label={uiText("删除标签 {0}", [label.name])}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            <>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="ml-auto h-5 w-5"
+                                aria-label={uiText("上移标签 {0}", [label.name])}
+                                disabled={labelIndex === 0 || reorderLabels.isPending}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  moveLabelByStep(label, -1)
+                                }}
+                              >
+                                <ChevronUp className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-5 w-5"
+                                aria-label={uiText("下移标签 {0}", [label.name])}
+                                disabled={
+                                  labelIndex === labelItems.length - 1 || reorderLabels.isPending
+                                }
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  moveLabelByStep(label, 1)
+                                }}
+                              >
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              </Button>
+                              <button
+                                type="button"
+                                className="flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  deleteLabel.mutate(label.id)
+                                }}
+                                disabled={deleteLabel.isPending}
+                                aria-label={uiText("删除标签 {0}", [label.name])}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </>
                           )}
                         </SidebarMenuButton>
                       </SidebarMenuItem>
@@ -4508,6 +4552,7 @@ function SidebarContextMenu({
       window.removeEventListener("keydown", onKeyDown)
     }
   }, [state, onClose])
+  useContextMenuA11y(Boolean(state), menuRef, onClose)
 
   if (!state) return null
   const item = state.item
@@ -4521,28 +4566,53 @@ function SidebarContextMenu({
       style={{ left: position.x, top: position.y, maxHeight: `calc(100vh - ${position.y + 8}px)` }}
       onPointerDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
+      onKeyDown={(event) => handleContextMenuKeyDown(event, onClose)}
       role="menu"
+      aria-label={uiText("文件夹操作")}
     >
-      <Button type="button" variant="ghost" className={itemClass} onClick={() => onOpen(item)}>
+      <Button
+        type="button"
+        variant="ghost"
+        role="menuitem"
+        tabIndex={-1}
+        className={itemClass}
+        onClick={() => onOpen(item)}
+      >
         <Inbox className="h-4 w-4" />
         {uiText("打开")}
       </Button>
-      <Button type="button" variant="ghost" className={itemClass} onClick={onRefresh}>
+      <Button
+        type="button"
+        variant="ghost"
+        role="menuitem"
+        tabIndex={-1}
+        className={itemClass}
+        onClick={onRefresh}
+      >
         <RefreshCcw className="h-4 w-4" />
         {uiText("刷新")}
       </Button>
       {canOrganize && (
-        <Button type="button" variant="ghost" className={itemClass} onClick={onCreateFolder}>
+        <Button
+          type="button"
+          variant="ghost"
+          role="menuitem"
+          tabIndex={-1}
+          className={itemClass}
+          onClick={onCreateFolder}
+        >
           <Plus className="h-4 w-4" />
           {uiText("新建文件夹")}
         </Button>
       )}
       {canOrganize && customFolder && (
         <>
-          <div className="my-1 h-px bg-border" />
+          <div role="separator" className="my-1 h-px bg-border" />
           <Button
             type="button"
             variant="ghost"
+            role="menuitem"
+            tabIndex={-1}
             className={itemClass}
             disabled={pending}
             onClick={() => onMove(item, "top")}
@@ -4553,6 +4623,8 @@ function SidebarContextMenu({
           <Button
             type="button"
             variant="ghost"
+            role="menuitem"
+            tabIndex={-1}
             className={itemClass}
             disabled={pending}
             onClick={() => onMove(item, "up")}
@@ -4563,6 +4635,8 @@ function SidebarContextMenu({
           <Button
             type="button"
             variant="ghost"
+            role="menuitem"
+            tabIndex={-1}
             className={itemClass}
             disabled={pending}
             onClick={() => onMove(item, "down")}
@@ -4573,6 +4647,8 @@ function SidebarContextMenu({
           <Button
             type="button"
             variant="ghost"
+            role="menuitem"
+            tabIndex={-1}
             className={itemClass}
             disabled={pending}
             onClick={() => onMove(item, "bottom")}
@@ -4580,10 +4656,12 @@ function SidebarContextMenu({
             <ArrowLeft className="h-4 w-4 -rotate-90" />
             {uiText("移到最下")}
           </Button>
-          <div className="my-1 h-px bg-border" />
+          <div role="separator" className="my-1 h-px bg-border" />
           <Button
             type="button"
             variant="ghost"
+            role="menuitem"
+            tabIndex={-1}
             className={cn(
               itemClass,
               "text-destructive hover:bg-destructive/10 hover:text-destructive"
@@ -4667,6 +4745,7 @@ function MessageContextMenu({
       window.removeEventListener("keydown", onKeyDown)
     }
   }, [state, onClose])
+  useContextMenuA11y(Boolean(state), menuRef, onClose)
 
   if (!state) return null
   const { message } = state
@@ -4684,6 +4763,8 @@ function MessageContextMenu({
       <Button
         type="button"
         variant="ghost"
+        role="menuitem"
+        tabIndex={-1}
         className={cn(itemClass, destructive && "text-destructive hover:text-destructive")}
         onClick={() => onAction(action, message)}
       >
@@ -4712,7 +4793,9 @@ function MessageContextMenu({
       onClick={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
       onPointerDown={(event) => event.stopPropagation()}
+      onKeyDown={(event) => handleContextMenuKeyDown(event, onClose)}
       role="menu"
+      aria-label={uiText("邮件操作")}
     >
       {item(
         draft ? uiText("编辑草稿") : uiText("打开邮件"),
@@ -4728,7 +4811,7 @@ function MessageContextMenu({
       )}
       {!draft && canOrganize && (
         <>
-          <div className="-mx-1 my-1 h-px bg-border" />
+          <div role="separator" className="-mx-1 my-1 h-px bg-border" />
           {item(
             message.isRead ? uiText("标为未读") : uiText("标为已读"),
             <MailCheck className="h-4 w-4" />,
@@ -4756,6 +4839,8 @@ function MessageContextMenu({
             <Button
               type="button"
               variant="ghost"
+              role="menuitem"
+              tabIndex={-1}
               className={itemClass}
               onClick={() => {
                 onAllowSender(message)
@@ -4770,69 +4855,83 @@ function MessageContextMenu({
       )}
       {!draft && canOrganize && movableFolders.length > 0 && (
         <>
-          <div className="-mx-1 my-1 h-px bg-border" />
-          <div className="px-3 py-1.5 text-xs font-medium text-muted-foreground">
-            {uiText("移动到")}
-          </div>
-          <div className="max-h-44 overflow-y-auto">
-            {movableFolders.map((folder) => (
-              <Button
-                key={folder.id}
-                type="button"
-                variant="ghost"
-                className={itemClass}
-                onClick={() => moveToFolder(folder.name)}
-              >
-                {folderIcons[(folder.role || "").toLowerCase()] || <Inbox className="h-4 w-4" />}
-                <span className="min-w-0 flex-1 truncate text-left">
-                  {folderLabels[folder.name] ? uiText(folderLabels[folder.name]) : folder.name}
-                </span>
-                {folder.totalCount > 0 && (
-                  <span className="text-xs text-muted-foreground">
-                    {uiText("{0}", [folder.totalCount])}
+          <div role="separator" className="-mx-1 my-1 h-px bg-border" />
+          <div role="group" aria-label={uiText("移动到")}>
+            <div
+              aria-hidden="true"
+              className="px-3 py-1.5 text-xs font-medium text-muted-foreground"
+            >
+              {uiText("移动到")}
+            </div>
+            <div className="max-h-44 overflow-y-auto">
+              {movableFolders.map((folder) => (
+                <Button
+                  key={folder.id}
+                  type="button"
+                  variant="ghost"
+                  role="menuitem"
+                  tabIndex={-1}
+                  className={itemClass}
+                  onClick={() => moveToFolder(folder.name)}
+                >
+                  {folderIcons[(folder.role || "").toLowerCase()] || <Inbox className="h-4 w-4" />}
+                  <span className="min-w-0 flex-1 truncate text-left">
+                    {folderLabels[folder.name] ? uiText(folderLabels[folder.name]) : folder.name}
                   </span>
-                )}
-              </Button>
-            ))}
+                  {folder.totalCount > 0 && (
+                    <span className="text-xs text-muted-foreground">
+                      {uiText("{0}", [folder.totalCount])}
+                    </span>
+                  )}
+                </Button>
+              ))}
+            </div>
           </div>
         </>
       )}
       {canManageLabels && labels.length > 0 && (
         <>
-          <div className="-mx-1 my-1 h-px bg-border" />
-          <div className="px-3 py-1.5 text-xs font-medium text-muted-foreground">
-            {uiText("标签")}
-          </div>
-          <div className="max-h-44 overflow-y-auto">
-            {labels.map((label) => {
-              const active = (message.labels || []).some((item) => item.id === label.id)
-              const colors = { backgroundColor: labelDotColor(label) }
-              return (
-                <Button
-                  key={label.id}
-                  type="button"
-                  variant="ghost"
-                  className={itemClass}
-                  disabled={labelPending}
-                  onClick={() => toggleLabel(label)}
-                >
-                  <Check className={cn("h-4 w-4", active ? "opacity-100" : "opacity-0")} />
-                  <span
-                    className="h-2 w-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: colors.backgroundColor }}
-                  />
-                  <span className="min-w-0 flex-1 truncate text-left">
-                    {active ? uiText("移除 {0}", [label.name]) : label.name}
-                  </span>
-                </Button>
-              )
-            })}
+          <div role="separator" className="-mx-1 my-1 h-px bg-border" />
+          <div role="group" aria-label={uiText("标签")}>
+            <div
+              aria-hidden="true"
+              className="px-3 py-1.5 text-xs font-medium text-muted-foreground"
+            >
+              {uiText("标签")}
+            </div>
+            <div className="max-h-44 overflow-y-auto">
+              {labels.map((label) => {
+                const active = (message.labels || []).some((item) => item.id === label.id)
+                const colors = { backgroundColor: labelDotColor(label) }
+                return (
+                  <Button
+                    key={label.id}
+                    type="button"
+                    variant="ghost"
+                    role="menuitem"
+                    tabIndex={-1}
+                    className={itemClass}
+                    disabled={labelPending}
+                    onClick={() => toggleLabel(label)}
+                  >
+                    <Check className={cn("h-4 w-4", active ? "opacity-100" : "opacity-0")} />
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: colors.backgroundColor }}
+                    />
+                    <span className="min-w-0 flex-1 truncate text-left">
+                      {active ? uiText("移除 {0}", [label.name]) : label.name}
+                    </span>
+                  </Button>
+                )
+              })}
+            </div>
           </div>
         </>
       )}
       {canOrganize && (
         <>
-          <div className="-mx-1 my-1 h-px bg-border" />
+          <div role="separator" className="-mx-1 my-1 h-px bg-border" />
           {item(uiText("删除"), <Trash2 className="h-4 w-4" />, "delete", true)}
         </>
       )}
@@ -4847,6 +4946,86 @@ function contextMenuPosition(x: number, y: number) {
   const maxX = Math.max(padding, window.innerWidth - width - padding)
   const maxY = Math.max(padding, window.innerHeight - height - padding)
   return { x: Math.min(Math.max(x, padding), maxX), y: Math.min(Math.max(y, padding), maxY) }
+}
+
+// 键盘触发的 click（Enter/Space 激活按钮）没有鼠标坐标，clientX/clientY 都是 0；
+// 直接拿来定位会把菜单钉在左上角。坐标为空时改用触发元素的矩形。
+function contextMenuAnchorPoint(event: React.MouseEvent) {
+  if (event.clientX > 0 || event.clientY > 0) return { x: event.clientX, y: event.clientY }
+  const target = event.currentTarget
+  const rect = target instanceof Element ? target.getBoundingClientRect() : null
+  if (!rect) return { x: 12, y: 12 }
+  return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.bottom + 2) }
+}
+
+const contextMenuItemSelector = '[role="menuitem"]:not([disabled])'
+
+// 自绘上下文菜单的键盘可达性：打开后焦点移进第一项，方向键/Home/End 在项之间
+// 移动，Tab/Esc 关闭并把焦点还给打开它的元素。鼠标打开同样生效。
+function useContextMenuA11y(
+  open: boolean,
+  menuRef: React.RefObject<HTMLDivElement | null>,
+  onClose: () => void
+) {
+  // 父级每次渲染都会新建 onClose，不能让它进依赖数组：否则菜单打开期间任何
+  // 后台重新渲染都会重跑 effect，把焦点从第二项拽回第一项。
+  const onCloseRef = React.useRef(onClose)
+  React.useEffect(() => {
+    onCloseRef.current = onClose
+  })
+  React.useEffect(() => {
+    if (!open) return
+    const menu = menuRef.current
+    if (!menu) return
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const items = () => Array.from(menu.querySelectorAll<HTMLElement>(contextMenuItemSelector))
+    items()[0]?.focus({ preventScroll: true })
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onCloseRef.current()
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => {
+      window.removeEventListener("keydown", onKeyDown)
+      const active = document.activeElement
+      const focusLost =
+        active === null || active === document.body || active === document.documentElement
+      if (previous && previous.isConnected && (focusLost || menu.contains(active))) {
+        previous.focus({ preventScroll: true })
+      }
+    }
+  }, [open, menuRef])
+}
+
+function handleContextMenuKeyDown(event: React.KeyboardEvent<HTMLDivElement>, onClose: () => void) {
+  const items = Array.from(
+    event.currentTarget.querySelectorAll<HTMLElement>(contextMenuItemSelector)
+  )
+  if (items.length === 0) return
+  const index = items.indexOf(document.activeElement as HTMLElement)
+  const focusAt = (next: number) => items[(next + items.length) % items.length]?.focus()
+  switch (event.key) {
+    case "ArrowDown":
+      event.preventDefault()
+      focusAt(index + 1)
+      break
+    case "ArrowUp":
+      event.preventDefault()
+      focusAt(index - 1)
+      break
+    case "Home":
+      event.preventDefault()
+      focusAt(0)
+      break
+    case "End":
+      event.preventDefault()
+      focusAt(items.length - 1)
+      break
+    case "Tab":
+    case "Escape":
+      event.preventDefault()
+      onClose()
+      break
+  }
 }
 
 function CreateFolderDialog({

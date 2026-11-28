@@ -128,7 +128,7 @@ async function main() {
     assert.equal(await menus.count(), 2, "每一行都要有触屏可点的操作入口")
     await menus.first().click()
     await page.getByText("移动到", { exact: true }).waitFor({ timeout: 5000 })
-    await page.getByRole("button", { name: /Receipts/ }).click()
+    await page.getByRole("menuitem", { name: /Receipts/ }).click()
     await page.waitForFunction(() => true)
     await new Promise((r) => setTimeout(r, 400))
     assert.equal(moves.length, 1, "点击「移动到」应当发出一次 move 请求")
