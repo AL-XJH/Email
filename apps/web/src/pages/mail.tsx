@@ -3032,13 +3032,21 @@ export function MailPage() {
                     variant="ghost"
                     size="icon"
                     className="size-8 flex-none text-muted-foreground"
+                    aria-label={uiText("全部已读")}
                     onClick={() => markAllRead.mutate(allMessages)}
                     disabled={
                       !activeMailboxId ||
                       markAllRead.isPending ||
+                      (mailView === "folder" && query.trim() !== "") ||
                       (mailView !== "folder" && unreadCount === 0)
                     }
-                    title={uiText("全部已读")}
+                    title={
+                      mailView === "folder" && query.trim() !== ""
+                        ? uiText("清空搜索后才能全部已读")
+                        : mailView === "folder"
+                          ? uiText("全部已读")
+                          : uiText("当前页标为已读")
+                    }
                   >
                     <MailCheck className="h-4 w-4" />
                   </Button>
