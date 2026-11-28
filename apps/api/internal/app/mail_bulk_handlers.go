@@ -116,23 +116,45 @@ func (a *App) applyMessageDelete(ctx context.Context, msg *MailMessage) error {
 	// 一行）。删除时只处理一行会让另一份继续留在收件箱里，看起来像没删掉。
 	// 这里把同 mailbox、同 Message-ID 的其它副本一起处理。
 	external := a.messageHasExternalMapping(ctx, msg.ID)
-	err := a.applyMessageDeleteOne(ctx, msg)
-	if err != nil {
+	if err := a.applyMessageDeleteOne(ctx, msg); err != nil {
 		return err
 	}
-	if !external || strings.TrimSpace(msg.MessageID) == "" {
-		return nil
+	if external {
+		a.applyMessageDeleteTwins(ctx, msg)
 	}
-	twins, twinErr := a.otherMessageCopies(ctx, msg.MailboxID, msg.MessageID, msg.ID)
-	if twinErr != nil {
+	return nil
+}
+
+// applyMessageDeleteTwins 处理同 mailbox、同 Message-ID 的其它本地副本。
+// 单封删除和批量删除（远端已在批处理里删掉、本地只删一行）都要调用，
+// 否则批量删了回收站里的那份，收件箱里的旧副本还留着，看起来像没删掉。
+// 副本处理失败只记日志，不影响主删除结果。
+func (a *App) applyMessageDeleteTwins(ctx context.Context, msg *MailMessage) {
+	if strings.TrimSpace(msg.MessageID) == "" {
+		return
+	}
+	twins, err := a.otherMessageCopies(ctx, msg.MailboxID, msg.MessageID, msg.ID)
+	if err != nil {
 		// 找同 Message-ID 副本失败不该阻断主删除，但得留下痕迹：否则「所有邮件删了
 		// 收件箱还在」这类问题会再次无声复发。
-		a.log.Warn("failed to find duplicate message copies", "message", msg.ID, "error", twinErr)
+		a.log.Warn("failed to find duplicate message copies", "message", msg.ID, "error", err)
+		return
 	}
 	for _, twin := range twins {
 		if twinErr := a.applyMessageDeleteOne(ctx, twin); twinErr != nil {
 			a.log.Warn("failed to delete duplicate external message copy", "message", twin.ID, "message_id", msg.MessageID, "error", twinErr)
 		}
+	}
+}
+
+// applyMessageDeleteLocalWithTwins 是批量删除里「远端已批量删掉、只剩本地」
+// 的收尾：本地删一行后还要处理同 Message-ID 的老副本，保持与单封一致。
+func (a *App) applyMessageDeleteLocalWithTwins(ctx context.Context, msg *MailMessage, external bool) error {
+	if err := a.applyMessageDeleteLocal(ctx, msg); err != nil {
+		return err
+	}
+	if external {
+		a.applyMessageDeleteTwins(ctx, msg)
 	}
 	return nil
 }
@@ -417,7 +439,7 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 			itemErr = a.applyMessageStar(r.Context(), msg, false)
 		case "delete":
 			if batchDeleted[msg.ID] {
-				itemErr = a.applyMessageDeleteLocal(r.Context(), msg)
+				itemErr = a.applyMessageDeleteLocalWithTwins(r.Context(), msg, externalMapped[msg.ID])
 			} else {
 				itemErr = a.applyMessageDelete(r.Context(), msg)
 			}

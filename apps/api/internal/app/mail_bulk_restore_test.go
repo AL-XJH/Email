@@ -118,3 +118,59 @@ func TestExternalIMAPMirrorFolderNameForRoleResolvesInbox(t *testing.T) {
 		}
 	}
 }
+
+// 批量彻底删除走「远端已批量删、只删本地」的快路径时，也要处理同 Message-ID
+// 的旧副本；否则删了回收站那份，收件箱里的老副本还在，用户以为没删掉。
+func TestBulkPermanentDeleteHandlesTwinCopies(t *testing.T) {
+	a := newTestApp(t)
+	user, mailbox := defaultAdminUserAndMailbox(t, a)
+	ctx := t.Context()
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	accountID := "ximap_bulk_twins"
+	if _, err := a.db.Exec(`INSERT INTO external_imap_accounts(id,user_id,mailbox_id,name,host,port,tls_mode,username,password_ciphertext,storage_mode,sync_read_state,enabled,last_status,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, accountID, user.ID, mailbox.ID, "Gmail", "imap.example.test", 993, externalIMAPTLS, "remote@example.test", "ciphertext", externalIMAPStorageLocal, 0, 1, "idle", now, now); err != nil {
+		t.Fatal(err)
+	}
+	trashID, err := a.ensureFolder(ctx, mailbox.ID, "Trash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inboxID, err := a.ensureFolder(ctx, mailbox.ID, "Inbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	messageID := "<bulk-twin@example.test>"
+	insert := func(folderID string) string {
+		id, err := a.insertMessage(ctx, storedMessage{
+			MailboxID: mailbox.ID, FolderID: folderID, MessageUID: newID("uid"),
+			MessageID: messageID, Subject: "twin copy",
+			From: "sender@example.test", To: []string{mailbox.Address},
+			SentAt: a.now().UTC(), ReceivedAt: a.now().UTC(), BodyText: "twin", Snippet: "twin",
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	trashCopy := insert(trashID)
+	inboxCopy := insert(inboxID)
+	if _, err := a.db.Exec(`INSERT INTO external_imap_messages(account_id,remote_folder,uid_validity,uid,message_id,local_message_id,is_read,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?)`, accountID, "[Gmail]/已删除邮件", 1, 7, messageID, trashCopy, 0, now, now); err != nil {
+		t.Fatal(err)
+	}
+	msg := &MailMessage{ID: trashCopy, MailboxID: mailbox.ID, FolderID: trashID, Folder: "Trash", MessageID: messageID}
+	if err := a.applyMessageDeleteLocalWithTwins(ctx, msg, true); err != nil {
+		t.Fatalf("permanent delete: %v", err)
+	}
+	var deleted int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE id=?`, trashCopy).Scan(&deleted); err != nil || deleted != 0 {
+		t.Fatalf("trash copy rows=%d err=%v, want 0", deleted, err)
+	}
+	var twinFolder string
+	if err := a.db.QueryRow(`SELECT folder_id FROM messages WHERE id=?`, inboxCopy).Scan(&twinFolder); err != nil {
+		t.Fatalf("twin was removed: %v", err)
+	}
+	if twinFolder != trashID {
+		t.Fatalf("twin folder=%q, want trash %q", twinFolder, trashID)
+	}
+}
