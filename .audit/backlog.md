@@ -1270,3 +1270,15 @@
 2. 第 3 条（定时发送入队即标 sent）与第 7 条（委派管理员 UI gating）需产品口径。
 3. 上面 44008fa 段列的 ①–⑤ 只在有真实触发场景时再做，不主动开新一轮迁移重构。
 4. 设计级老项继续不碰。
+
+### 路由授权只读审计（子代理，主线程复核路由与 handler）
+
+- `POST /api/me/api-tokens/{id}` 更新 token 的 scopes/expiresAt/disabled 只凭会话，无再认证（`router_auth.go:59` → `api_token_handlers.go:144-218`）；创建路径有密码 + 限速。被盗会话可把已泄露的低权 token 升成 `*`、延长或重新启用。生产可达性：需要「会话被盗 + 已有泄露 token」，不是正常权限路径，未落代码。
+- `POST /api/admin/settings` 只持有 `admin.settings.update` 就能改 `smtpHost/smtpPort/smtpUsername/smtpPassword`（`router_auth.go:250`，`settings_handlers.go:337-357`），可把全部出站邮件（含正文与收件人）导到自建 SMTP；注册/Turnstile 已是超管专属（`settings_handlers.go:412-420`），SMTP 不在其中。生产 0 委派管理员，未落代码；若将来开委派，应先补超管门槛。
+- `POST|DELETE /api/admin/delivery-queue/{queueType}/{id}` 用 `admin.settings.update` 就能取消/重试任意用户的在途邮件（`router_auth.go:248-249`，`delivery_queue_handlers.go:188-231`），没有 owner/dominance 校验。同上，生产 0 委派，未落代码。
+- `DELETE /api/admin/permission-groups/{id}` 没有成员/权限子集校验（`router_auth.go:188`，`permission_group_handlers.go:239-259`；update 路径有 `actorCanGrantPermissions`）。生产 0 委派，未落代码。
+- 复核确认：所有受保护路由都在 `requireAuth`/`requireAPIToken` 之下；唯一未认证写入口是 `/auth-policy`（共享密钥 + constant-time）、`/open/v1/delivery-events`（HMAC + 时间窗）、登录/注册/OAuth 回调（限速/state/PKCE）；OpenAPI 没有读 scope 挂写路由，管理员路由均带 `requireAdminAccess`。
+
+### 验证补充
+
+- 本轮新用例额外跑 `go test -race`（`TestInlineImageMigration*`、`TestMessageSearchRebuildsWhenAnyTriggerIsMissing`、`TestStartupRepairUsesPersistedMaildirRoot`、`TestReplyToBackfill*`）：`ok ... 10.299s`。
