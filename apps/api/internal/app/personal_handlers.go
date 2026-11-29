@@ -502,6 +502,10 @@ func (a *App) handleCreateRule(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("rule action is required"))
 		return
 	}
+	if err := validateRuleMoveTargets(actions); err != nil {
+		badRequest(w, err)
+		return
+	}
 	if ruleHasAction(actions, "telegram") {
 		if !userHasPermission(user, PermissionMailAccess) || !userHasPermission(user, PermissionMailRead) {
 			respondError(w, http.StatusForbidden, "Telegram 通知规则需要邮箱访问和读取邮件权限")
@@ -1420,6 +1424,32 @@ func ruleHasAction(actions []MailRuleAction, actionType string) bool {
 		}
 	}
 	return false
+}
+
+// validateRuleMoveTargets 拒绝 ruleTargetFolder 会静默改写的目标。
+//
+// ruleTargetFolder 对非法自定义名、Sent/Drafts 这类不能作为规则目标的系统
+// 文件夹一律回退成 Archive：用户填「2026/账单」或选「已发送」，规则摘要显示
+// 的是他填的名字，实际邮件全进 Archive，接口还返回 201。这里在建规则时先挡。
+func validateRuleMoveTargets(actions []MailRuleAction) error {
+	for _, action := range actions {
+		if action.Type != "move" {
+			continue
+		}
+		value := strings.TrimSpace(action.Value)
+		switch strings.ToLower(value) {
+		case "inbox", "archive", "spam", "trash":
+			continue
+		}
+		name, err := normalizeFolderNameForUser(value)
+		if err != nil {
+			return fmt.Errorf("rule move target %q is not a usable folder name", value)
+		}
+		if isSystemFolderName(name) {
+			return fmt.Errorf("rule cannot move messages to the system folder %q", name)
+		}
+	}
+	return nil
 }
 
 func legacyConditionValue(items []MailRuleCondition, field string) string {
