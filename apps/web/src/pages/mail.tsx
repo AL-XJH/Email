@@ -3649,7 +3649,7 @@ export function MailPage() {
         canManageBlocked={canManageBlocked}
         canSend={canSendSelectedMailbox}
         canOrganize={canOrganizeSelectedMailbox}
-        canManageLabels={canManageSelectedLabels}
+        canManageLabels={canManageSelectedLabels && mailView !== "external"}
         labelPending={addLabel.isPending || removeLabel.isPending}
         onClose={closeMessageContextMenu}
         onAction={runMessageContextAction}

@@ -869,6 +869,16 @@ func (a *App) handleAddMessageLabel(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "message not found")
 		return
 	}
+	// 外部邮箱导入件只在外部视图里出现，标签视图按设计排除导入件；给它们打标签
+	// 会变成「行上有色点、点标签却 0 封、计数又算进去」。详情接口早已对导入件
+	// 返回 404，这里用同一口径拒绝，前端也已在外部视图隐藏标签入口。
+	if external, err := a.messageIsExternalImport(r.Context(), msg.ID); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load message")
+		return
+	} else if external {
+		respondError(w, http.StatusNotFound, "message not found")
+		return
+	}
 	var req struct {
 		Name  string `json:"name"`
 		Color string `json:"color"`
@@ -902,6 +912,13 @@ func (a *App) handleRemoveMessageLabel(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "message not found")
 		return
 	}
+	if external, err := a.messageIsExternalImport(r.Context(), msg.ID); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load message")
+		return
+	} else if external {
+		respondError(w, http.StatusNotFound, "message not found")
+		return
+	}
 	labelID := strings.TrimSpace(chi.URLParam(r, "labelID"))
 	if !a.labelBelongsToMailbox(r.Context(), labelID, msg.MailboxID) {
 		respondError(w, http.StatusNotFound, "label not found")
@@ -925,8 +942,7 @@ func (a *App) handleMailMessage(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "message not found")
 		return
 	}
-	var external int
-	if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM external_imap_messages WHERE local_message_id=?`, msg.ID).Scan(&external); err != nil || external > 0 {
+	if external, err := a.messageIsExternalImport(r.Context(), msg.ID); err != nil || external {
 		respondError(w, http.StatusNotFound, "message not found")
 		return
 	}
@@ -949,6 +965,20 @@ func (a *App) handleMailMessage(w http.ResponseWriter, r *http.Request) {
 		msg.IsRead = true
 	}
 	respondJSON(w, http.StatusOK, msg)
+}
+
+// messageIsExternalImport 判断这行本地邮件是不是外部邮箱导入件的镜像。
+// 这类邮件只在外部视图里出现：本地详情、标签接口、标签视图都按设计把它们排除，
+// 任何会留下「看不见的痕迹」的写接口都必须用同一口径。
+func (a *App) messageIsExternalImport(ctx context.Context, messageID string) (bool, error) {
+	if strings.TrimSpace(messageID) == "" {
+		return false, nil
+	}
+	var count int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM external_imap_messages WHERE local_message_id=?`, messageID).Scan(&count); err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 type mailComposeInput struct {
@@ -1037,7 +1067,17 @@ func (a *App) handleMailSend(w http.ResponseWriter, r *http.Request) {
 		payload, _ := json.Marshal(req)
 		status, replayed, err := a.reserveOpenAPISendIdempotency(r.Context(), currentUser(r).ID, idempotencyKey, hashToken(string(payload)))
 		if err != nil {
-			respondError(w, http.StatusConflict, err.Error())
+			// 写信窗口整个生命周期只用一个 clientToken：响应丢失后用户改了正文再点发送，
+			// 同一个键就与上次的内容不一致。给一条能照着做的中文提示，别让用户
+			// 反复点到一个被前端吞成「数据已变化」的英文错误上。
+			switch {
+			case errors.Is(err, errIdempotencyKeyReused):
+				respondError(w, http.StatusConflict, "这封邮件已用同一个发送请求发过一次，本次内容与上次不同。如需按现在的内容再发一封，请关闭写信窗口重新打开后再发送；如果只是想确认上次是否发出，请到「已发送」查看。")
+			case errors.Is(err, errIdempotencyKeyInProgress):
+				respondError(w, http.StatusConflict, "上一封邮件还在发送中，请稍后在发送队列确认结果再重试。")
+			default:
+				respondError(w, http.StatusConflict, err.Error())
+			}
 			return
 		}
 		if replayed {

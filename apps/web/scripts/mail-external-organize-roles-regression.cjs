@@ -48,7 +48,7 @@ const EXT_SENT_MESSAGE = {
   // 后端对导入件返回的是本邮箱地址；账号自己的地址只从账号列表拿得到。
   mailboxAddress: "a@example.test",
 }
-const permissions = ["mail.read", "mail.send", "mail.organize", "mail.settings"]
+const permissions = ["mail.read", "mail.send", "mail.organize", "mail.settings", "mail.labels.manage"]
 
 async function main() {
   const browser = await chromium.launch({
@@ -115,7 +115,10 @@ async function main() {
           { id: "fld_receipts", name: "Receipts", role: "receipts", totalCount: 0, unreadCount: 0 },
         ],
       })
-    if (p === "/api/mail/labels") return json(200, { items: [] })
+    if (p === "/api/mail/labels")
+      return json(200, {
+        items: [{ id: "lbl_invoice", mailboxId: MB, name: "发票", color: "#3366ff", sortOrder: 1 }],
+      })
     if (p === "/api/mail/scheduled-sends") return json(200, { items: [] })
     if (p === "/api/me/stats")
       return json(200, { unread: 0, total: 0, storageUsed: 0, storageQuota: 0 })
@@ -273,6 +276,18 @@ async function main() {
       await page.getByRole("menuitem", { name: "Receipts" }).count(),
       0,
       "外部导入件不能移到普通本地文件夹，菜单里不该出现 Receipts"
+    )
+    // 标签视图按设计不收录外部导入件：右键菜单也不能给导入件打标签，
+    // 否则行上有色点、标签视图 0 封、计数却算进去。
+    assert.equal(
+      await page.getByRole("group", { name: "标签" }).count(),
+      0,
+      "外部视图的右键菜单不该出现标签分组"
+    )
+    assert.equal(
+      await page.getByRole("menuitem", { name: "发票" }).count(),
+      0,
+      "外部视图的右键菜单不该能打标签"
     )
     await page.keyboard.press("Escape")
 

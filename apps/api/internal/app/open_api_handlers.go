@@ -770,6 +770,11 @@ func openAPISendStatusFromQueue(item SendQueueEntry, mailboxAddress string) open
 	}
 }
 
+var (
+	errIdempotencyKeyReused     = errors.New("Idempotency-Key was already used with a different request")
+	errIdempotencyKeyInProgress = errors.New("a request with this Idempotency-Key is still processing")
+)
+
 func (a *App) reserveOpenAPISendIdempotency(ctx context.Context, userID, key, requestHash string) (openAPISendStatus, bool, error) {
 	_, _ = a.db.ExecContext(ctx, `DELETE FROM send_idempotency_keys WHERE created_at<?`, a.now().UTC().Add(-24*time.Hour).Format(time.RFC3339Nano))
 	query := insertIgnoreSQL(databaseDriverSQLite, `INSERT INTO send_idempotency_keys(user_id,idempotency_key,request_hash,created_at) VALUES(?,?,?,?)`, `(user_id,idempotency_key)`)
@@ -785,10 +790,10 @@ func (a *App) reserveOpenAPISendIdempotency(ctx context.Context, userID, key, re
 		return openAPISendStatus{}, false, err
 	}
 	if storedHash != requestHash {
-		return openAPISendStatus{}, false, errors.New("Idempotency-Key was already used with a different request")
+		return openAPISendStatus{}, false, errIdempotencyKeyReused
 	}
 	if sentMessageID == "" {
-		return openAPISendStatus{}, false, errors.New("a request with this Idempotency-Key is still processing")
+		return openAPISendStatus{}, false, errIdempotencyKeyInProgress
 	}
 	if queueID == "" {
 		// 本地投递/已在测试里完成的发送可能没有队列行；幂等重放只需要消息 id。
