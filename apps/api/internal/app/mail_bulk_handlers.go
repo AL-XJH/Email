@@ -24,12 +24,16 @@ var errExternalMirrorFolderRequired = errors.New("外部邮箱邮件只能移到
 // 的镜像文件夹叫「外部 · Gmail · 已删除邮件」/「外部 · QQ邮箱 · Deleted Messages」。
 // 「再删一次即彻底删除」依赖这个判断；以前只跟字面量 Trash 比，在外部回收站里
 // 点删除会落到「移进回收站」分支 —— 目标就是当前文件夹，整条链变成无声空操作。
+//
+// 只认系统回收站的字面名与镜像名的最后一段。「已删除」「Deleted」这类裸名字
+// 可能是用户自建文件夹（历史版本允许创建），不能据此永久删除里面的邮件：
+// 那会让一个普通自定义文件夹里的删除跳过 Trash，文件与数据库行一起消失。
 func isTrashFolderName(name string) bool {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return false
 	}
-	if role := externalIMAPSystemRole(name); role == "Trash" {
+	if strings.EqualFold(name, "Trash") {
 		return true
 	}
 	// 镜像名固定是「外部 · <账号> · <显示名>」，只认最后一段，避免把用户自建的
@@ -45,14 +49,16 @@ func isTrashFolderName(name string) bool {
 	return false
 }
 
-// isSpamFolderName 与 isTrashFolderName 同一口径：系统名 Spam/Junk/垃圾邮件，
-// 或者镜像名「外部 · Gmail · 垃圾邮件」的最后一段。
+// isSpamFolderName 与 isTrashFolderName 同一口径：系统名 Spam/Junk，
+// 或者镜像名「外部 · Gmail · 垃圾邮件」的最后一段。裸的「垃圾邮件」同样可能是
+// 用户自建文件夹，不能当成系统垃圾箱（会影响「所有邮件」排除与批量菜单）。
 func isSpamFolderName(name string) bool {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return false
 	}
-	if externalIMAPSystemRole(name) == "Spam" {
+	switch strings.ToLower(name) {
+	case "spam", "junk":
 		return true
 	}
 	leaf, ok := externalIMAPMirrorFolderLeaf(name)

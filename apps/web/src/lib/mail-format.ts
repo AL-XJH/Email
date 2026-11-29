@@ -147,32 +147,40 @@ export function firstRecipientOutsideSelf(
 // 外部账号的归档文件夹是「外部 · Gmail · 归档」这种镜像名，系统文件夹则是
 // Archive/存档。判断「当前是否在归档」不能只跟字面量比，否则镜像归档里仍显示
 // 「归档」、点下去移动目标等于当前文件夹，什么都不发生。
-// 只认最后一段，避免把用户自建的「归档项目」误判成系统归档。
-function mailFolderLeaf(folder: string) {
+// 只认镜像名的最后一段；裸的「归档」「存档」可能是用户自建文件夹，不能按系统
+// 归档处理（与后端 reservedSystemFolderName/isTrashFolderName 的口径一致）。
+function mailFolderParts(folder: string) {
   const name = (folder || "").trim().toLowerCase()
   const idx = name.lastIndexOf("·")
-  return idx >= 0 ? name.slice(idx + 1).trim() : name
+  return { mirrored: idx >= 0, leaf: idx >= 0 ? name.slice(idx + 1).trim() : name }
 }
 
 export function isArchiveFolder(folder: string) {
-  const leaf = mailFolderLeaf(folder)
+  const { mirrored, leaf } = mailFolderParts(folder)
+  if (!mirrored) return leaf === "archive" || leaf === "archives"
   return ["archive", "archives", "归档", "存档", "已归档"].includes(leaf)
 }
 
 // 外部账号的垃圾邮件/回收站同样是镜像名（「外部 · Gmail · 垃圾邮件」），
-// 判断时只看最后一段，避免把用户自建的「垃圾邮件备份」误判成系统文件夹。
+// 判断时只看最后一段。裸的「垃圾邮件」「垃圾箱」可能是用户自建文件夹，
+// 不能当成系统垃圾箱（会影响批量菜单与「所有邮件」排除）。
 export function isSpamFolder(folder: string) {
-  const leaf = mailFolderLeaf(folder)
-  return leaf === "spam" || leaf === "junk" || leaf.includes("垃圾邮件")
+  const { mirrored, leaf } = mailFolderParts(folder)
+  if (!mirrored) return leaf === "spam" || leaf === "junk"
+  return ["spam", "junk", "junk email", "垃圾邮件", "垃圾箱", "广告邮件"].includes(leaf)
 }
 
 export function isTrashFolder(folder: string) {
-  const leaf = mailFolderLeaf(folder)
-  return (
-    leaf === "trash" ||
-    leaf === "deleted" ||
-    leaf.startsWith("deleted ") ||
-    leaf === "bin" ||
-    leaf.includes("已删除")
-  )
+  const { mirrored, leaf } = mailFolderParts(folder)
+  if (!mirrored) return leaf === "trash"
+  return [
+    "trash",
+    "deleted",
+    "deleted messages",
+    "deleted items",
+    "bin",
+    "已删除",
+    "已删除邮件",
+    "回收站",
+  ].includes(leaf)
 }

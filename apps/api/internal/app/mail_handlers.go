@@ -277,6 +277,18 @@ func (a *App) handleCreateMailFolder(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("folder name is reserved"))
 		return
 	}
+	// 同名（大小写不敏感）文件夹已存在时必须明确报错：ensureCustomFolder 会直接
+	// 复用旧行，以前接口仍返回 201，前端提示「文件夹已创建」并跳到老文件夹，
+	// 用户以为新建成功了。UNIQUE(mailbox_id,name) 区分大小写，不能代替这次检查。
+	var existingFolder string
+	switch err := a.db.QueryRowContext(r.Context(), `SELECT id FROM folders WHERE mailbox_id=? AND lower(name)=lower(?)`, mb.ID, name).Scan(&existingFolder); {
+	case err == nil:
+		respondError(w, http.StatusConflict, "folder already exists")
+		return
+	case !errors.Is(err, sql.ErrNoRows):
+		respondError(w, http.StatusInternalServerError, "failed to check folder")
+		return
+	}
 	folderID, err := a.ensureCustomFolder(r.Context(), mb.ID, name)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to create folder")
@@ -359,8 +371,16 @@ func (a *App) handleDeleteMailFolder(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to move folder messages")
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(), `DELETE FROM folders WHERE id=? AND mailbox_id=?`, folderID, mb.ID); err != nil {
+	// 删除文件夹不能裸 DELETE：messages.folder_id 是 ON DELETE CASCADE，扫描列表
+	// 之后新投递/规则搬进来的邮件会被级联删掉（文件成为孤儿，发件人已收到 250）。
+	// 条件删除把「仍有一行指向这个文件夹」变成 409，文件夹与邮件都保留，用户可重试。
+	result, err := a.db.ExecContext(r.Context(), `DELETE FROM folders WHERE id=? AND mailbox_id=? AND NOT EXISTS (SELECT 1 FROM messages WHERE folder_id=?)`, folderID, mb.ID, folderID)
+	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to delete folder")
+		return
+	}
+	if affected, err := result.RowsAffected(); err != nil || affected == 0 {
+		respondError(w, http.StatusConflict, "folder still contains messages")
 		return
 	}
 	a.removeMaildirFolderIfEmpty(mb.ID, folderName)
@@ -564,9 +584,9 @@ func (a *App) respondMailMessageListInternal(w http.ResponseWriter, r *http.Requ
 			where += ` AND (m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) OR EXISTS (SELECT 1 FROM attachments sa WHERE sa.message_id=m.id AND LOWER(sa.filename) LIKE LOWER(?) ESCAPE '\'))`
 			args = append(args, messageFTSLiteralQuery(q, webmailSearchColumns), "%"+escapeLike(q)+"%")
 		} else {
-			where += ` AND (LOWER(m.subject) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.from_addr) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.from_name) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.to_addrs) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.cc_addrs) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.bcc_addrs) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.snippet) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.body_text) LIKE LOWER(?) ESCAPE '\' OR EXISTS (SELECT 1 FROM attachments sa WHERE sa.message_id=m.id AND LOWER(sa.filename) LIKE LOWER(?) ESCAPE '\'))`
+			where += ` AND (LOWER(m.subject) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.from_addr) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.from_name) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.to_addrs) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.cc_addrs) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.bcc_addrs) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.recipient_addr) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.snippet) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.body_text) LIKE LOWER(?) ESCAPE '\' OR EXISTS (SELECT 1 FROM attachments sa WHERE sa.message_id=m.id AND LOWER(sa.filename) LIKE LOWER(?) ESCAPE '\'))`
 			like := "%" + escapeLike(q) + "%"
-			args = append(args, like, like, like, like, like, like, like, like, like)
+			args = append(args, like, like, like, like, like, like, like, like, like, like)
 		}
 	}
 	if value := strings.TrimSpace(r.URL.Query().Get("from")); value != "" {
@@ -2807,7 +2827,29 @@ func normalizeCustomFolderName(raw string) (string, error) {
 			return "", errors.New("folder name contains invalid characters")
 		}
 	}
+	// 系统文件夹与它们的常见显示别名不能给自定义文件夹用：侧栏会出现两个
+	// 「已删除」、移动目标与回收站/垃圾邮件/归档语义全部按名字判断，历史上
+	// 自建「已删除」文件夹里的删除会直接跳过 Trash 永久删信。
+	if reservedSystemFolderName(name) {
+		return "", errors.New("folder name is reserved for a system folder")
+	}
 	return name, nil
+}
+
+// reservedSystemFolderName 是系统文件夹的规范名及其中英文显示别名。只用于
+// 新建自定义文件夹（含规则/移动目标经 normalizeCustomFolderName 落库的路径）；
+// 读取历史文件夹时不据此改名，避免动既有数据。
+func reservedSystemFolderName(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "inbox", "收件箱",
+		"sent", "sent items", "sent messages", "已发送", "已发邮件", "已发送邮件",
+		"drafts", "draft", "草稿", "草稿箱",
+		"archive", "archives", "归档", "存档", "已归档",
+		"spam", "junk", "junk email", "垃圾邮件", "垃圾箱", "广告邮件",
+		"trash", "deleted", "deleted items", "deleted messages", "bin", "已删除", "已删除邮件", "回收站":
+		return true
+	}
+	return false
 }
 
 func normalizeFolderNameForUser(raw string) (string, error) {

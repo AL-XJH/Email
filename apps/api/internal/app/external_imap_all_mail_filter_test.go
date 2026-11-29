@@ -155,12 +155,12 @@ func TestExternalIMAPAllMailHidesMirrorTrashAndSpam(t *testing.T) {
 }
 
 // isSpamFolderName 与回收站判定共用镜像名口径：全名直接是系统名，或镜像名
-// 「外部 · Gmail · 垃圾邮件」的最后一段。用户自建的「广告投放」不能误判。
+// 「外部 · Gmail · 垃圾邮件」的最后一段。用户自建的「垃圾邮件」「广告投放」
+// 都不能误判成系统垃圾箱。
 func TestIsSpamFolderName(t *testing.T) {
 	spam := []string{
 		"Spam",
 		"Junk",
-		"垃圾邮件",
 		"外部 · Gmail · 垃圾邮件",
 		"外部 · Gmail · Junk",
 		"外部 · Outlook（outi） · Junk Email",
@@ -174,6 +174,8 @@ func TestIsSpamFolderName(t *testing.T) {
 		"",
 		"INBOX",
 		"收件箱",
+		"垃圾邮件",
+		"垃圾箱",
 		"外部 · Gmail · 收件箱",
 		"外部 · Gmail · 广告投放",
 		"Trash",

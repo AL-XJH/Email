@@ -14,13 +14,12 @@ import (
 )
 
 // 「再删一次 = 彻底删除」的判定不能只认字面量 Trash：外部账号的回收站是
-// 「外部 · Gmail · 已删除邮件」这种镜像名。
+// 「外部 · Gmail · 已删除邮件」这种镜像名。裸的「已删除」可能是用户自建文件夹，
+// 不能当成回收站（否则删除会跳过 Trash 直接删文件与数据库行）。
 func TestIsTrashFolderName(t *testing.T) {
 	trash := []string{
 		"Trash",
 		"trash",
-		"已删除邮件",
-		"已删除",
 		"外部 · Gmail · 已删除邮件",
 		"外部 · QQ邮箱 · Deleted Messages",
 		"外部 · Outlook（outi） · Deleted Items",
@@ -39,9 +38,13 @@ func TestIsTrashFolderName(t *testing.T) {
 		"Spam",
 		"垃圾邮件",
 		"外部 · Gmail · 垃圾邮件",
+		"已删除",
+		"已删除邮件",
+		"回收站",
+		"Deleted",
+		"Deleted Messages",
 		"已删除的账单",
 		"外部 · Gmail · 已删除的账单",
-		"Deleted Messages",
 	}
 	for _, name := range notTrash {
 		if isTrashFolderName(name) {
