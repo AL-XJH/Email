@@ -950,6 +950,11 @@ func (a *App) migrate(ctx context.Context) error {
 	if _, err := a.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_scheduled_sends_batch ON scheduled_sends(batch_id)`); err != nil {
 		return err
 	}
+	// 删除草稿/邮件时按 draft_id 取消排期（每条删信路径跑两次查询），
+	// 没有索引就是全表扫，清空回收站时按邮件数放大。
+	if _, err := a.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_scheduled_sends_draft ON scheduled_sends(draft_id)`); err != nil {
+		return err
+	}
 	if err := a.migrateMessagesForUnregistered(ctx); err != nil {
 		return err
 	}

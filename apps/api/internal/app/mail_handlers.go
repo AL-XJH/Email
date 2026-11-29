@@ -2546,10 +2546,11 @@ func (a *App) cleanupStaleEvents(ctx context.Context) {
 			a.log.Debug("event cleanup deleted rows", "table", table, "count", n)
 		}
 	}
-	// 已发送/已取消的定时信没有任何界面入口，payload 里却还有完整的附件 base64。
-	// 取消状态历史上有 canceled / cancelled 两种写法（发送循环写前一种、
-	// 手动取消与管理端换主人写后一种），清理必须两种都认，否则另一种永远留库。
-	if _, err := a.db.ExecContext(ctx, `DELETE FROM scheduled_sends WHERE status IN ('sent','canceled','cancelled') AND updated_at<?`,
+	// 已发送/已取消/失败的定时信没有任何界面入口，payload 里却还有完整的附件 base64
+	// （失败行是剥掉附件后的正文/收件人预览）。取消状态历史上有 canceled / cancelled
+	// 两种写法（发送循环写前一种、手动取消与管理端换主人写后一种），清理必须两种都
+	// 认，否则另一种永远留库。failed 行以前不在清理范围内，会永久累积。
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM scheduled_sends WHERE status IN ('sent','canceled','cancelled','failed') AND updated_at<?`,
 		a.now().UTC().Add(-30*24*time.Hour).Format(time.RFC3339Nano)); err != nil {
 		a.log.Warn("scheduled send cleanup failed", "error", err)
 	}
