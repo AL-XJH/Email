@@ -13,6 +13,8 @@ import (
 	"net"
 	netmail "net/mail"
 	"net/textproto"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -362,11 +364,15 @@ func (a *App) submitSMTPMessage(ctx context.Context, user *User, mb *Mailbox, ma
 	// 客户端没收到 250 后的重投，不能扣配额：日限额 1 的用户重投会直接吃 452，
 	// 而队列里其实已经有那封信。新邮件与失败重发仍照常计费。
 	duplicateSubmission := false
+	refreshedSentID := ""
+	resubmitSentCopyID := ""
 	if msg.MessageID != "" {
 		existingID := ""
+		sentCopyID := ""
 		if sentFolderID, ferr := a.ensureFolder(ctx, mb.ID, "Sent"); ferr == nil {
 			if id, qerr := sentMessageIDByMessageID(ctx, a.db, mb.ID, sentFolderID, msg.MessageID); qerr == nil {
 				existingID = id
+				sentCopyID = id
 			}
 		}
 		if existingID == "" {
@@ -383,6 +389,12 @@ func (a *App) submitSMTPMessage(ctx context.Context, user *User, mb *Mailbox, ma
 				return rerr
 			}
 			duplicateSubmission = !needRequeue
+			// 上一轮失败/取消、这次会真正重发：Sent 副本必须换成这次提交的
+			// 收件人与正文。放在限额检查之后再改，避免被 452 拒绝的重发
+			// 也把已归档的旧内容覆盖掉。
+			if needRequeue && sentCopyID != "" {
+				resubmitSentCopyID = sentCopyID
+			}
 		}
 	}
 	// 配额只在内容真的可发送之后才扣：以前先扣再解析，From 不匹配/超限的
@@ -395,9 +407,19 @@ func (a *App) submitSMTPMessage(ctx context.Context, user *User, mb *Mailbox, ma
 			return err
 		}
 	}
-	sentID, insertedSent, err := a.insertSentMessageOnce(ctx, msg, attachments)
-	if err != nil {
-		return err
+	if resubmitSentCopyID != "" {
+		if err := a.refreshSentCopyForResubmission(ctx, resubmitSentCopyID, msg, attachments); err != nil {
+			return err
+		}
+		refreshedSentID = resubmitSentCopyID
+	}
+	sentID := refreshedSentID
+	insertedSent := false
+	if sentID == "" {
+		sentID, insertedSent, err = a.insertSentMessageOnce(ctx, msg, attachments)
+		if err != nil {
+			return err
+		}
 	}
 	if insertedSent {
 		if err := a.rewriteMessageMaildir(ctx, sentID); err != nil {
@@ -600,6 +622,116 @@ func (a *App) insertSentMessageOnce(ctx context.Context, msg storedMessage, atta
 }
 
 var errSentDedupeExists = errors.New("sent message already exists")
+
+// refreshSentCopyForResubmission 用这次提交的内容覆盖同一 Message-ID 的 Sent
+// 副本。只在上一轮队列行失败/取消、即将重新入队时调用：客户端编辑失败的
+// 草稿后用同一 Message-ID 重发，enqueueSend 会把队列载荷换成新正文与新
+// 收件人；Sent 若继续复用旧行，归档里就会是第一次的收件人与正文。
+func (a *App) refreshSentCopyForResubmission(ctx context.Context, sentID string, msg storedMessage, attachments []AttachmentInput) error {
+	var oldSize int64
+	var folderID string
+	if err := a.db.QueryRowContext(ctx, `SELECT COALESCE(size_bytes,0),COALESCE(folder_id,'') FROM messages WHERE id=?`, sentID).Scan(&oldSize, &folderID); err != nil {
+		return err
+	}
+	if folderID == "" {
+		return fmt.Errorf("sent copy %s has no folder", sentID)
+	}
+	newSize := int64(len(msg.BodyText) + len(msg.BodyHTML))
+	for i := range attachments {
+		data, err := attachments[i].contentBytes()
+		if err != nil {
+			return err
+		}
+		newSize += int64(len(data))
+	}
+	if newSize > oldSize {
+		if err := a.ensureMailboxQuotaAvailable(ctx, a.db, msg.MailboxID, newSize-oldSize); err != nil {
+			return err
+		}
+	}
+
+	type storedAttachment struct{ id, path string }
+	oldAttachments := []storedAttachment{}
+	rows, err := a.db.QueryContext(ctx, `SELECT id,COALESCE(storage_path,'') FROM attachments WHERE message_id=?`, sentID)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var item storedAttachment
+		if err := rows.Scan(&item.id, &item.path); err != nil {
+			rows.Close()
+			return err
+		}
+		oldAttachments = append(oldAttachments, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	committed := false
+	written := make([]string, 0, len(attachments))
+	defer func() {
+		if committed {
+			return
+		}
+		_ = tx.Rollback()
+		for _, path := range written {
+			if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				a.log.Warn("failed to remove attachment file during resubmit rollback", "path", path, "error", rmErr)
+			}
+		}
+	}()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM attachments WHERE message_id=?`, sentID); err != nil {
+		return err
+	}
+	for _, att := range attachments {
+		path, storeErr := a.storeAttachmentWithDB(ctx, tx, sentID, att)
+		if path != "" {
+			written = append(written, path)
+		}
+		if storeErr != nil {
+			return storeErr
+		}
+	}
+	threadID := a.resolveThreadIDWithDB(ctx, tx, msg.MailboxID, msg.MessageID, msg.InReplyTo, msg.References)
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	if _, err := tx.ExecContext(ctx, `UPDATE messages SET subject=?,from_addr=?,from_name=?,to_addrs=?,cc_addrs=?,bcc_addrs=?,sent_at=?,received_at=?,snippet=?,body_text=?,body_html=?,has_attachments=?,size_bytes=?,reply_to=?,in_reply_to=?,msg_references=?,thread_id=?,is_read=1,updated_at=? WHERE id=?`,
+		validUTF8(msg.Subject), validUTF8(msg.From), validUTF8(msg.FromName), jsonEncode(msg.To), jsonEncode(msg.CC), jsonEncode(msg.BCC),
+		msg.SentAt.UTC().Format(time.RFC3339Nano), msg.ReceivedAt.UTC().Format(time.RFC3339Nano),
+		validUTF8(msg.Snippet), validUTF8(msg.BodyText), validUTF8(msg.BodyHTML), boolInt(len(attachments) > 0), newSize,
+		validUTF8(msg.ReplyTo), validUTF8(msg.InReplyTo), validUTF8(msg.References), threadID, now, sentID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	committed = true
+	// 旧附件行已在事务里删除，这些文件不再被任何行引用：先删文件再重建 raw。
+	// 反过来的话 rewrite 失败会返回错误，而旧文件留在磁盘上成为无主副本。
+	attachmentsRoot := filepath.Join(a.config().DataDir, "attachments")
+	for _, item := range oldAttachments {
+		if item.path == "" {
+			continue
+		}
+		ok, pathErr := pathIsUnderRoot(attachmentsRoot, item.path)
+		if pathErr != nil || !ok {
+			a.log.Warn("refusing to delete replaced attachment outside data dir", "path", item.path, "message_id", sentID)
+			continue
+		}
+		if rmErr := os.Remove(item.path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			a.log.Warn("failed to remove replaced attachment file", "path", item.path, "error", rmErr)
+		}
+	}
+	// 重建 raw 邮件：rewrite 会顺带更新 raw_path/imap_modseq。失败时库里已是
+	// 新内容、maildir 还是旧信，返回错误让客户端重试（下一次 refresh 重写）。
+	return a.rewriteMessageMaildir(ctx, sentID)
+}
 
 func (a *App) insertSentDedupeKey(ctx context.Context, mailboxID, folderID, messageID string) error {
 	return a.insertSentDedupeKeyWithDB(ctx, a.db, mailboxID, folderID, messageID)
