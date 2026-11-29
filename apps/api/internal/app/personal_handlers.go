@@ -1235,24 +1235,37 @@ type ruleMessage struct {
 
 func (a *App) ruleMessageByID(ctx context.Context, messageID string) (ruleMessage, bool) {
 	var msg ruleMessage
-	var fromName, toAddrs, ccAddrs, receivedAt string
+	var fromAddr, fromName, toAddrs, ccAddrs, receivedAt string
 	// 不要用 `from_addr || ' ' || from_name` 拼：Postgres/SQLite 里是拼接，
 	// MySQL 默认把 `||` 当逻辑或，结果恒为 "0"/"1"，所有按发件人匹配的
 	// 收信规则在 MySQL 部署上会全部失效。拆两列、在 Go 里拼。
 	err := a.db.QueryRowContext(ctx, `SELECT id,COALESCE(mailbox_id,''),COALESCE(from_addr,''),COALESCE(from_name,''),to_addrs,cc_addrs,subject,snippet,body_text,size_bytes,received_at FROM messages WHERE id=?`, messageID).
-		Scan(&msg.ID, &msg.MailboxID, &msg.FromAddress, &fromName, &toAddrs, &ccAddrs, &msg.Subject, &msg.Snippet, &msg.BodyText, &msg.SizeBytes, &receivedAt)
+		Scan(&msg.ID, &msg.MailboxID, &fromAddr, &fromName, &toAddrs, &ccAddrs, &msg.Subject, &msg.Snippet, &msg.BodyText, &msg.SizeBytes, &receivedAt)
 	if err != nil {
 		return ruleMessage{}, false
 	}
+	msg = ruleMessageWithAddressFields(msg, fromAddr, fromName, toAddrs, ccAddrs)
+	msg.ReceivedAt = parseTime(receivedAt)
+	msg.AttachmentNames = a.ruleAttachmentNames(ctx, messageID)
+	return msg, true
+}
+
+// ruleMessageWithAddressFields 统一填精确运算符要用的地址字段。
+//
+// 「应用到已有邮件」的批量查询曾经只把 from_addr 拼进 From 字符串，
+// FromAddress/FromName/ToAddrs/CCAddrs 全是零值。精确运算符在批量路径上
+// 于是把空候选当成「没有匹配」：from equals 永远 0 命中，而 from not-equals
+// 对每一封都返回 true——一条「发件人不等于 X → 移入回收站」的规则勾上
+// 「应用于现有邮件」会把整个邮箱搬进回收站。两个读路径必须共用本函数。
+func ruleMessageWithAddressFields(msg ruleMessage, fromAddr, fromName, toAddrs, ccAddrs string) ruleMessage {
+	msg.FromAddress = strings.TrimSpace(fromAddr)
 	msg.FromName = strings.TrimSpace(fromName)
 	msg.From = strings.TrimSpace(msg.FromAddress + " " + msg.FromName)
 	msg.ToAddrs = ruleAddressList(toAddrs)
 	msg.To = ruleAddressText(toAddrs)
 	msg.CCAddrs = ruleAddressList(ccAddrs)
 	msg.CC = ruleAddressText(ccAddrs)
-	msg.ReceivedAt = parseTime(receivedAt)
-	msg.AttachmentNames = a.ruleAttachmentNames(ctx, messageID)
-	return msg, true
+	return msg
 }
 
 // ruleAddressList keeps the individual recipients for exact operators. The
@@ -1868,14 +1881,12 @@ func (a *App) ruleMessagesByIDs(ctx context.Context, ids []string) ([]ruleMessag
 	messages := make([]ruleMessage, 0, len(ids))
 	for rows.Next() {
 		var msg ruleMessage
-		var fromName, toAddrs, ccAddrs, receivedAt string
-		if err := rows.Scan(&msg.ID, &msg.MailboxID, &msg.From, &fromName, &toAddrs, &ccAddrs, &msg.Subject, &msg.Snippet, &msg.BodyText, &msg.SizeBytes, &receivedAt); err != nil {
+		var fromAddr, fromName, toAddrs, ccAddrs, receivedAt string
+		if err := rows.Scan(&msg.ID, &msg.MailboxID, &fromAddr, &fromName, &toAddrs, &ccAddrs, &msg.Subject, &msg.Snippet, &msg.BodyText, &msg.SizeBytes, &receivedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		msg.From = strings.TrimSpace(msg.From + " " + fromName)
-		msg.To = ruleAddressText(toAddrs)
-		msg.CC = ruleAddressText(ccAddrs)
+		msg = ruleMessageWithAddressFields(msg, fromAddr, fromName, toAddrs, ccAddrs)
 		msg.ReceivedAt = parseTime(receivedAt)
 		messages = append(messages, msg)
 	}
