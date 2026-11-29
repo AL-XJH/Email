@@ -792,6 +792,7 @@ func (a *App) migrate(ctx context.Context) error {
 			local_folder_id TEXT NOT NULL DEFAULT '',
 			uid_validity INTEGER NOT NULL DEFAULT 0,
 			last_uid INTEGER NOT NULL DEFAULT 0,
+			rescan_uid_validity INTEGER NOT NULL DEFAULT 0,
 			last_sync_at TEXT,
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL,

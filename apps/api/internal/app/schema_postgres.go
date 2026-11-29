@@ -497,6 +497,7 @@ func postgresFreshSchema() []string {
 			local_folder_id VARCHAR(64) NOT NULL DEFAULT '',
 			uid_validity BIGINT NOT NULL DEFAULT 0,
 			last_uid BIGINT NOT NULL DEFAULT 0,
+			rescan_uid_validity BIGINT NOT NULL DEFAULT 0,
 			last_sync_at VARCHAR(35),
 			created_at VARCHAR(35) NOT NULL,
 			updated_at VARCHAR(35) NOT NULL,

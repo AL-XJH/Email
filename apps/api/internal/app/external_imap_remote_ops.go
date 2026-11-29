@@ -116,9 +116,30 @@ func externalIMAPSystemRole(name string) string {
 	return ""
 }
 
+// externalIMAPFolderUIDValidity 返回某远端文件夹当前的 UIDVALIDITY（0 = 未知）。
+// 映射行里的 UID 只在同一 UID 空间里有效：UIDVALIDITY 变了以后，旧行的 UID
+// 可能指向另一封信，任何远端操作都必须先确认它属于当前空间。
+func (a *App) externalIMAPFolderUIDValidity(ctx context.Context, accountID, remoteFolder string) uint32 {
+	var validity uint32
+	_ = a.db.QueryRowContext(ctx, `SELECT uid_validity FROM external_imap_folder_states WHERE account_id=? AND remote_folder=?`, accountID, remoteFolder).Scan(&validity)
+	return validity
+}
+
+// externalIMAPMappingUIDCurrent 判断一条映射是否仍属于该文件夹当前的 UID 空间。
+// 文件夹状态缺失、UIDVALIDITY 未知（0）或映射本身没记录（0，老数据）时按可用
+// 处理——无法证明它过期，就保持旧行为。
+func (a *App) externalIMAPMappingUIDCurrent(ctx context.Context, mapping externalIMAPRemoteMapping) bool {
+	if mapping.UIDValidity == 0 {
+		return true
+	}
+	current := a.externalIMAPFolderUIDValidity(ctx, mapping.AccountID, mapping.RemoteFolder)
+	return current == 0 || mapping.UIDValidity == current
+}
+
 // externalIMAPPrimaryMapping 选一封邮件的主映射。Gmail 一封邮件会同时挂在
 // INBOX 和「所有邮件」下，移动要挑跟当前本地文件夹对应的那条，否则从「所有
-// 邮件」里 MOVE 等于把整封信从所有位置删掉。
+// 邮件」里 MOVE 等于把整封信从所有位置删掉。只返回仍属于当前 UID 空间的映射：
+// UIDVALIDITY 变更后残留的旧行不能拿来对远端操作。
 func (a *App) externalIMAPPrimaryMapping(ctx context.Context, msg *MailMessage, mappings []externalIMAPRemoteMapping) *externalIMAPRemoteMapping {
 	if len(mappings) == 0 {
 		return nil
@@ -127,18 +148,33 @@ func (a *App) externalIMAPPrimaryMapping(ctx context.Context, msg *MailMessage, 
 		var remote string
 		if err := a.db.QueryRowContext(ctx, `SELECT remote_folder FROM external_imap_folder_states WHERE local_folder_id=? AND account_id=? LIMIT 1`, msg.FolderID, mappings[0].AccountID).Scan(&remote); err == nil && strings.TrimSpace(remote) != "" {
 			for i := range mappings {
-				if strings.EqualFold(mappings[i].RemoteFolder, remote) {
+				if strings.EqualFold(mappings[i].RemoteFolder, remote) && a.externalIMAPMappingUIDCurrent(ctx, mappings[i]) {
 					return &mappings[i]
+				}
+			}
+			// 当前文件夹只剩旧 UID 空间的映射：宁可不做远端操作，也不能拿
+			// 旧 UID 去新空间里删/移另一封信。
+			for i := range mappings {
+				if strings.EqualFold(mappings[i].RemoteFolder, remote) {
+					return nil
 				}
 			}
 		}
 	}
 	for i := range mappings {
-		if !strings.EqualFold(mappings[i].RemoteFolder, "[Gmail]/所有邮件") {
+		if strings.EqualFold(mappings[i].RemoteFolder, "[Gmail]/所有邮件") {
+			continue
+		}
+		if a.externalIMAPMappingUIDCurrent(ctx, mappings[i]) {
 			return &mappings[i]
 		}
 	}
-	return &mappings[0]
+	for i := range mappings {
+		if a.externalIMAPMappingUIDCurrent(ctx, mappings[i]) {
+			return &mappings[i]
+		}
+	}
+	return nil
 }
 
 type externalIMAPRemoteWriter interface {
@@ -177,7 +213,9 @@ func (a *App) externalIMAPMoveOnServer(ctx context.Context, msg *MailMessage, ta
 	}
 	source := a.externalIMAPPrimaryMapping(ctx, msg, mappings)
 	if source == nil {
-		return nil
+		// 只剩旧 UID 空间的映射：旧 UID 在新空间里可能已经是另一封信，
+		// 宁可报错让用户重试，也不能移错或假装移成功。
+		return externalIMAPRemoteError("外部邮件同步状态已变化，请稍后重试")
 	}
 	target, ok := a.externalIMAPRemoteFolderForLocal(ctx, source.AccountID, targetFolderID, targetFolderName)
 	if !ok {
@@ -231,6 +269,9 @@ func (a *App) externalIMAPMoveManyOnServer(ctx context.Context, messages []*Mail
 		}
 		primary := a.externalIMAPPrimaryMapping(ctx, msg, mappings)
 		if primary == nil {
+			// 映射都在旧 UID 空间（UIDVALIDITY 刚变、重扫还没轮到这封）：
+			// 不能拿旧 UID 去远端乱移，也不能让调用方以为远端已经移好。
+			failed[msg.ID] = errors.New("外部邮件同步状态已变化，请稍后重试")
 			continue
 		}
 		key := primary.AccountID + "\x00" + primary.RemoteFolder
@@ -302,13 +343,24 @@ func (a *App) externalIMAPDeleteMapping(ctx context.Context, msg *MailMessage) (
 	if err != nil || len(mappings) == 0 {
 		return externalIMAPRemoteMapping{}, false
 	}
-	primary := a.externalIMAPPrimaryMapping(ctx, msg, mappings)
-	chosen := mappings[0]
+	// 旧 UIDVALIDITY 的映射行不能用来 EXPUNGE：UID 在新空间里可能已经是
+	// 另一封信。没有可用映射就退化成「只删本地」。
+	usable := make([]externalIMAPRemoteMapping, 0, len(mappings))
+	for _, item := range mappings {
+		if a.externalIMAPMappingUIDCurrent(ctx, item) {
+			usable = append(usable, item)
+		}
+	}
+	if len(usable) == 0 {
+		return externalIMAPRemoteMapping{}, false
+	}
+	primary := a.externalIMAPPrimaryMapping(ctx, msg, usable)
+	chosen := usable[0]
 	if primary != nil {
 		chosen = *primary
 	}
 	if trashRemote, ok := a.externalIMAPRemoteFolderForLocal(ctx, chosen.AccountID, "", "Trash"); !ok || !strings.EqualFold(chosen.RemoteFolder, trashRemote) {
-		for _, item := range mappings {
+		for _, item := range usable {
 			if strings.EqualFold(item.RemoteFolder, "[Gmail]/所有邮件") {
 				chosen = item
 				break
@@ -469,10 +521,14 @@ func (a *App) externalIMAPSyncReadStateNow(ctx context.Context, messageIDs []str
 			args = append(args, id)
 		}
 		args = append(args, externalIMAPStorageLocal, 1)
+		// 只推仍属于该文件夹当前 UID 空间的映射：UIDVALIDITY 变更后残留的
+		// 旧行 UID 在新空间里可能是另一封信，STORE 会把别人标成已读。
 		rows, err := a.db.QueryContext(ctx, `SELECT em.account_id,em.remote_folder,em.uid
 			FROM external_imap_messages em JOIN external_imap_accounts a ON a.id=em.account_id
+			LEFT JOIN external_imap_folder_states fs ON fs.account_id=em.account_id AND fs.remote_folder=em.remote_folder
 			WHERE em.local_message_id IN (`+strings.Join(marks, ",")+`)
-			  AND a.enabled=1 AND a.storage_mode=? AND a.sync_read_state=?`, args...)
+			  AND a.enabled=1 AND a.storage_mode=? AND a.sync_read_state=?
+			  AND (fs.uid_validity IS NULL OR fs.uid_validity=0 OR fs.uid_validity=em.uid_validity)`, args...)
 		if err != nil {
 			a.log.Warn("failed to load external imap read-state targets", "error", err)
 			return
