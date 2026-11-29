@@ -38,6 +38,11 @@ const (
 	sendQueueDeliveredMarkerDir = "send_queue_delivered"
 )
 
+// errSendQueueInFlight says a resubmission carrying the same Message-ID lost
+// the race with the worker claiming the existing row: the new payload was
+// never stored, so the caller must not report success.
+var errSendQueueInFlight = errors.New("a message with the same Message-ID is being delivered")
+
 type sendQueueInput struct {
 	UserID        string
 	MailboxID     string
@@ -93,15 +98,27 @@ func (a *App) enqueueSend(ctx context.Context, in sendQueueInput) (string, error
 			return "", err
 		}
 		if existingID != id {
+			// worker 正在投递这一行：新载荷没有可从投递中替换的语义，
+			// 只能让调用方稍后重试（以前落到底部的 return existingID, nil，
+			// 客户端以为旧报文已经被新的替换掉）。
+			if status == sendQueueStatusSending {
+				return "", errSendQueueInFlight
+			}
 			// 同一个 Message-ID 再次提交 = 用户主动重发（客户端重试走的是 delivered 标记，
 			// 不会走到这里），因此 delivered 也要重新入队。
 			// queued/failed 也要刷新载荷：用户改了收件人或正文再提交同一个
 			// Message-ID 时，不能继续拿旧的 MIME 和旧的收件人发出去。
 			if status == sendQueueStatusDelivered || status == sendQueueStatusCanceled || status == sendQueueStatusQueued || status == sendQueueStatusFailed {
-				_, err := a.db.ExecContext(ctx, `UPDATE send_queue SET user_id=?,sent_message_id=?,mail_from=?,header_from=?,recipients_json=?,mime_base64=?,status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status=?`,
+				res, err := a.db.ExecContext(ctx, `UPDATE send_queue SET user_id=?,sent_message_id=?,mail_from=?,header_from=?,recipients_json=?,mime_base64=?,status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status=?`,
 					in.UserID, in.SentMessageID, normalizeEmail(in.MailFrom), normalizeEmail(in.HeaderFrom), recipientsJSON, mimeBase64, sendQueueStatusQueued, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), existingID, status)
 				if err != nil {
 					return "", err
+				}
+				// 读过来的状态在 UPDATE 之前可能已经被 worker claim 成 sending，
+				// 这时 WHERE status 不匹配、新载荷根本没落库。以前不看 RowsAffected
+				// 就返回 success：邮件按旧正文/旧收件人发出，调用方却以为已更新。
+				if n, _ := res.RowsAffected(); n == 0 {
+					return "", errSendQueueInFlight
 				}
 				a.deleteSendQueueDeliveredMarker(existingID)
 				a.recordSendAudit(ctx, sendAuditQueued, sendQueueStatusQueued, sendAuditInput{

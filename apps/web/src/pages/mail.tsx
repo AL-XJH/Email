@@ -4259,6 +4259,29 @@ function SendQueueRow({
           <div className="mt-1 truncate text-xs text-muted-foreground" title={recipients}>
             {uiText("发给 {0}", [recipients])}
           </div>
+          {item.rejectedRecipients && item.rejectedRecipients.length > 0 && (
+            <div
+              className="mt-2 rounded bg-amber-500/10 px-2 py-1 text-xs text-amber-800 dark:text-amber-300"
+              title={item.rejectedRecipients
+                .map((rejection) => `${rejection.recipient}: ${rejection.reason}`)
+                .join("\n")}
+            >
+              <div className="font-medium">
+                {uiText("{0} 个收件人被拒收", [item.rejectedRecipients.length])}
+              </div>
+              {item.rejectedRecipients.slice(0, 2).map((rejection) => (
+                <div key={rejection.recipient} className="mt-0.5 truncate">
+                  {rejection.recipient}
+                  {rejection.reason ? `：${rejection.reason}` : ""}
+                </div>
+              ))}
+              {item.rejectedRecipients.length > 2 && (
+                <div className="mt-0.5">
+                  {`…${uiText("还有 {0} 个", [item.rejectedRecipients.length - 2])}`}
+                </div>
+              )}
+            </div>
+          )}
           {failure && (
             <div
               className="mt-2 line-clamp-2 rounded bg-destructive/[0.08] px-2 py-1 text-xs text-destructive"

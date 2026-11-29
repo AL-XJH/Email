@@ -974,6 +974,8 @@ func respondSendError(w http.ResponseWriter, err error) {
 		respondError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, errMailboxQuotaExceeded):
 		respondError(w, http.StatusInsufficientStorage, err.Error())
+	case errors.Is(err, errSendQueueInFlight):
+		respondError(w, http.StatusConflict, "同一封邮件正在投递中，请稍后重发")
 	default:
 		respondError(w, http.StatusInternalServerError, err.Error())
 	}

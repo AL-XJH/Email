@@ -370,6 +370,12 @@ export type SendQueueItem = {
   createdAt: string
   updatedAt: string
   deliveredAt?: string
+  rejectedRecipients?: SendQueueRejection[]
+}
+export type SendQueueRejection = {
+  recipient: string
+  reason: string
+  occurredAt: string
 }
 export type SendQueueAuditEvent = {
   id: string

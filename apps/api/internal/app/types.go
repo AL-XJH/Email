@@ -394,6 +394,17 @@ type SendQueueEntry struct {
 	CreatedAt      time.Time  `json:"createdAt"`
 	UpdatedAt      time.Time  `json:"updatedAt"`
 	DeliveredAt    *time.Time `json:"deliveredAt,omitempty"`
+	// RejectedRecipients lists the addresses this send permanently refused
+	// (5xx at RCPT). The queue row still reads "delivered" because the other
+	// recipients went out, so without this the user never learns who was
+	// dropped.
+	RejectedRecipients []SendQueueRejection `json:"rejectedRecipients,omitempty"`
+}
+
+type SendQueueRejection struct {
+	Recipient  string    `json:"recipient"`
+	Reason     string    `json:"reason"`
+	OccurredAt time.Time `json:"occurredAt"`
 }
 
 type SendAuditEvent struct {

@@ -1058,6 +1058,10 @@ func (a *App) handleMailSend(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusInsufficientStorage, err.Error())
 			return
 		}
+		if errors.Is(err, errSendQueueInFlight) {
+			respondError(w, http.StatusConflict, "同一封邮件正在投递中，请稍后重发")
+			return
+		}
 		a.log.Error("request failed", "handler", "send message", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to send message")
 		return
@@ -1175,8 +1179,48 @@ func (a *App) sendMailWithSource(ctx context.Context, user *User, mb *Mailbox, r
 		}
 	}
 
-	msg, _ := a.messageByID(ctx, sentID, true)
+	// 读回详情不能绑在请求 ctx 上：信已入队，客户端断开会取消 ctx，旧写法
+	// `msg, _ :=` 于是把 nil 当成功返回 —— webmail 拿到 201+null，OpenAPI
+	// 直接解引用 panic。用脱钩的 ctx 重读，读不到就用刚写下的字段兜底。
+	msg, err := a.messageByID(context.WithoutCancel(ctx), sentID, true)
+	if err != nil {
+		if a.log != nil {
+			a.log.Warn("failed to reload sent message", "message", sentID, "error", err)
+		}
+		return sentMessageFallback(base, sentID), nil
+	}
 	return msg, nil
+}
+
+// sentMessageFallback builds the response for a message that was stored but
+// could not be re-read, so a successful send never returns a null body.
+func sentMessageFallback(base storedMessage, id string) *MailMessage {
+	return &MailMessage{
+		ID:             id,
+		MailboxID:      base.MailboxID,
+		FolderID:       base.FolderID,
+		Folder:         "Sent",
+		MessageUID:     base.MessageUID,
+		MessageID:      base.MessageID,
+		ThreadID:       base.ThreadID,
+		InReplyTo:      base.InReplyTo,
+		References:     base.References,
+		Subject:        base.Subject,
+		From:           base.From,
+		FromName:       base.FromName,
+		ReplyTo:        base.ReplyTo,
+		To:             base.To,
+		CC:             base.CC,
+		BCC:            base.BCC,
+		SentAt:         base.SentAt,
+		ReceivedAt:     base.ReceivedAt,
+		Snippet:        base.Snippet,
+		BodyText:       base.BodyText,
+		BodyHTML:       base.BodyHTML,
+		IsRead:         true,
+		SizeBytes:      int64(len(base.BodyText) + len(base.BodyHTML)),
+		Authentication: base.Authentication,
+	}
 }
 
 func userLimits(user *User) PermissionLimits {
@@ -1855,6 +1899,10 @@ func (a *App) handleSendQueue(w http.ResponseWriter, r *http.Request) {
 		last := items[len(items)-1]
 		next = encodeSendQueueCursor(last.CreatedAt, last.ID)
 	}
+	if err := a.attachSendQueueRejections(r.Context(), items); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load send queue receipts")
+		return
+	}
 	// 侧边栏角标要的是「整个队列里还有多少条在排队/失败」，不能拿当前页
 	// （最多 30 条，还带筛选）去数。
 	var activeCount int
@@ -2021,7 +2069,48 @@ func scanSendQueueEntry(row sendQueueEntryScanner) (SendQueueEntry, error) {
 func (a *App) loadSendQueueEntryForUser(ctx context.Context, id, userID string) (SendQueueEntry, error) {
 	row := a.db.QueryRowContext(ctx, `SELECT sq.id,sq.mailbox_id,COALESCE(mb.address,''),sq.sent_message_id,sq.message_id,COALESCE(m.subject,''),sq.source,sq.mail_from,sq.header_from,sq.recipients_json,sq.status,sq.attempt_count,sq.max_attempts,sq.next_attempt_at,sq.last_error,sq.created_at,sq.updated_at,sq.delivered_at
 		FROM send_queue sq JOIN mailboxes mb ON mb.id=sq.mailbox_id LEFT JOIN messages m ON m.id=sq.sent_message_id WHERE sq.id=? AND mb.user_id=?`, id, userID)
-	return scanSendQueueEntry(row)
+	item, err := scanSendQueueEntry(row)
+	if err != nil {
+		return item, err
+	}
+	items := []SendQueueEntry{item}
+	if err := a.attachSendQueueRejections(ctx, items); err != nil {
+		return item, err
+	}
+	return items[0], nil
+}
+
+// attachSendQueueRejections fills RejectedRecipients for a page of queue rows in
+// one query. Keyed by queue_id (not sent_message_id): rule-forward rows have no
+// Sent copy, and empty sent_message_id must never match everything.
+func (a *App) attachSendQueueRejections(ctx context.Context, items []SendQueueEntry) error {
+	if len(items) == 0 {
+		return nil
+	}
+	placeholders := make([]string, len(items))
+	args := make([]any, len(items))
+	index := make(map[string]int, len(items))
+	for i, item := range items {
+		placeholders[i] = "?"
+		args[i] = item.ID
+		index[item.ID] = i
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT queue_id,recipient,reason,occurred_at FROM delivery_events
+		WHERE status='rejected' AND queue_id IN (`+strings.Join(placeholders, ",")+`) ORDER BY occurred_at`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var queueID, recipient, reason, occurredAt string
+		if err := rows.Scan(&queueID, &recipient, &reason, &occurredAt); err != nil {
+			return err
+		}
+		if i, ok := index[queueID]; ok {
+			items[i].RejectedRecipients = append(items[i].RejectedRecipients, SendQueueRejection{Recipient: recipient, Reason: reason, OccurredAt: parseTime(occurredAt)})
+		}
+	}
+	return rows.Err()
 }
 
 type sendQueueCursor struct {
