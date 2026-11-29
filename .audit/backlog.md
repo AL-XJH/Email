@@ -1720,3 +1720,42 @@
 1. 先做上面 1/3/6 三条前端或接口小改（可各配红绿）；第 4 条先定「加标签是否允许改颜色」。
 2. 性能项只在用户报慢时按上面实测挑一条（清空回收站批量删除、send-queue 索引）落地，不做无证据优化。
 3. 老待决项不变：`applyRuleToExistingMessages` 不排除 Trash/Spam、stats「未读」口径、规则删除文件夹联动、备份保留策略（restore 暂存 8 个上限、远端 `.index.json`、本地 artifacts）、草稿并发版本校验；设计级（membership、移出回收站还原原文件夹、远端移动成功本地失败补偿）继续不碰。
+
+## 2026-11-30 本轮进展（标签删除/排序/改色 + 分别定时发送批次，4 个 commit）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）通过两次；`node --test apps/web/scripts/compose-recipients.test.mjs` 6/6；后端每批 `gofmt -l .`（空）+ `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 227s / 205s / 230s 三次）。
+- 红绿：Go 用例复制到 `git worktree add --detach /tmp/lq-red-labeldel HEAD` 旧树跑红；前端用旧树 `pnpm run build` 的 dist（nginx 18097）与新构建（18098）跑同一 Playwright。
+
+### 41a4af7 删除标签先确认 + 详情缓存按前缀键乐观更新
+
+- 根因①：标签排序模式里的垃圾桶一键直删，无确认、无撤销；误点后只能逐封重打。
+- 根因②：`deleteLabel` 乐观更新写 `setQueryData(["message", selectedId])`，而详情缓存键是 `["message", id, view, externalAccountId]`——只造出没人订阅的幽灵条目；已打开邮件上的标签要等 `onSettled` 整体失效才消失，失败时 `prevMessage` 也永远是 undefined。
+- 修：新增 `confirmDeleteLabel`（与删除文件夹同一套 ConfirmDialog，文案「标签会从所有邮件上移除，邮件本身不会被删除」）；onMutate 用 `snapshotMessageCaches()` 找出所有带该标签的邮件，逐封 `patchCachedMessage` 前缀更新，onError 只还原这几封；成功/失败后关闭确认弹窗（否则模态遮罩一直盖着页面）。
+- 证据：`mail-label-delete-regression.cjs` 旧构建 3/3 红（无确认弹窗），新构建 3/3 绿（确认前 0 次 DELETE、取消不发请求、详情徽章在 1.2s 延迟响应前消失、500 时回滚）；`mail-menu-keyboard-regression.cjs` 6/6 保持绿。
+
+### e9eed4b 标签部分排序不再撞号 + 同名标签不再被改色
+
+- 根因①：`handleReorderMailLabels` 只给请求里的 id 编号，未列出的标签保留旧 sort_order 与它们撞号，`ORDER BY sort_order` 退化成 created_at；脚本只提交部分 id 时顺序不可预测。
+- 根因②：`ensureLabel` 命中同名标签时用请求里的 color 覆盖已有颜色；给邮件加标签时前端回传缓存颜色，缓存稍旧就把全局标签颜色改掉。
+- 修：请求顺序为权威，未列出的项按原相对顺序排在后面并统一重新编号；同名标签只返回已有行，不再改色（改色需显式接口，当前 UI 没有）。
+- 证据：`TestReorderLabelsAssignsDistinctOrderForPartialRequests`（旧树红：`duplicate sort_order 1 in [1 1]`）、`TestEnsureLabelKeepsExistingColor`（旧树红：Color 变 #445566），新树全绿。
+
+### 5618bd6 分别定时发送：删草稿时整批取消
+
+- 根因：分别发送 + 定时给每个收件人排一条 `scheduled_sends`，只有第一条挂 `draftId`（第一条发送后会移走草稿），其余排期无草稿引用。删草稿只按 `draft_id` 取消 → 第一个收件人被取消，第二个及之后照常收到；列表删除草稿（移进 Trash）连第一条也要到点才被闸门拦下，兄弟排期毫无拦截。
+- 修：`scheduled_sends` 新增 `batch_id`（旧库 `ALTER` 补列 + `idx_scheduled_sends_batch`）；排程接口接收可选 `batchId` 并写入 payload/行；删草稿/永久删除按 draft_id 找批次并取消全部 pending；maildir 清理同批收走；到点发送时无 draft_id 的兄弟排期用 batch_id 找回草稿状态，草稿已离开 Drafts 就取消；第一封发送成功后的草稿清理改走 `deleteMessageAfterScheduledSend`（不触发排期取消），否则第一个发出就会把其余收件人取消。前端 `scheduledRecipientPayloads` 统一生成：draftId 只给第一条，batchId 给整批，单收件人/不分别发送行为不变。
+- 证据：`TestDeletingDraftCancelsAllSchedulesInBatch`、`TestScheduledSiblingCanceledWhenBatchDraftMovedOutOfDrafts`、`TestScheduledBatchSurvivesDraftCleanupAfterFirstSend`、`TestScheduledSendBatchColumnAddedToLegacyDatabase`；旧树两条红（400 `json: unknown field "batchId"`），新树全绿。既有 `TestDeletingDraftCancelsScheduledSend`、`TestScheduledSendCancelsWhenDraftMovedOutOfDrafts`、`TestScheduleSendDedupesIdenticalRetry` 保持绿；`compose-recipients.test.mjs` 6/6。
+
+### 8a41c81 定时发送失败保留主题/收件人
+
+- 根因：`markScheduledSendFailed` 把 `payload_json` 整份清空，失败行在「定时发送」列表只剩「(no subject)」，用户不知道哪封失败。
+- 修：失败时读回 payload、清空 Attachments 再写回——主题/收件人/正文保留，附件 base64（唯一的大体积项）不再占库；读不到原 payload 时仍写空串。
+- 证据：`TestFailedScheduledSendKeepsPreviewWithoutAttachments`（旧树红：payload 为空、列表 (no subject)；新树绿：主题与 550 错误可见、payload <8KB 且不含 contentBase64）。
+
+### 仍未做 / 下一轮 resume
+
+1. 星标不同步外部 IMAP（local 模式网页加星只改本地，手机看不到；已读有 `.190` 的双向同步可参照）。属功能补齐，需先定是否跟「同步已读状态」同一个账号开关。
+2. 删除自定义文件夹不清规则引用（`move=该文件夹` 的规则会在下一封入站时把文件夹建回来）——需产品口径。
+3. 备份保留策略、`applyRuleToExistingMessages` 不排除 Trash/Spam、stats「未读」口径、草稿并发版本校验、membership / 移出回收站还原原文件夹 / 远端成功本地失败补偿：仍需产品/设计决定。
+4. 本轮新增语义：`scheduled_sends.batch_id` 只由 webmail 写信窗口传；OpenAPI/脚本排程不传时行为与旧版一致。
