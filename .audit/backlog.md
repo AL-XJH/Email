@@ -759,3 +759,50 @@
 6. **黑/白名单查询错误被吞**（`senderBlocked`/`senderAllowed` 的 `_ = QueryRow.Scan`，DB 错误等价于未拉黑，无日志）。
 7. **apply-to-existing 不排除 Trash/Spam**、`stop_processing` 在批量应用里不生效（只应用单条规则，语义上可接受）。
 8. 设计级老项：membership 建模、移出回收站还原原文件夹、远端移动成功本地 maildir 失败的补偿、备份保留策略，仍未动。
+
+## 2026-11-29 本轮进展（4 个 commit；列表/详情、邮箱数据边界、草稿与定时、外部计数）
+
+- 只在 DE-Bero 构建/测试并 push GitHub，未构建镜像、未碰生产。门禁：后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 194s，日志 `/tmp/full-backend-2.log`）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）两次通过；`node --test` 4 条纯逻辑用例全绿。
+- 红绿都在 `git worktree add --detach /tmp/lq-red-* HEAD` 的旧树上跑过；前端另用旧构建起 nginx 容器跑同一套 Playwright 做对照。
+- 三个只读子代理分别审「列表/搜索/线程」「设置/邮箱/签名」「写信/队列」，主线程逐条读码复核，只落能写红绿对照的项。
+
+### 745df28 搜索附件名/详情 mailboxAddress/catch-all 本地名/换主人文件清理
+
+- 搜索的 FTS 分支对附件名 `LIKE` 没有 `ESCAPE '\'`：`escapeLike` 加的反斜杠被 SQLite 当普通字符，`report_2026.pdf`、`发票_2026.pdf`、含 `%` 的文件名永远搜不到（<3 字的 LIKE 分支本来就有 ESCAPE）。修：补 `ESCAPE`。证据：`TestMailSearchMatchesAttachmentFilenameWithEscapedCharacters` 旧树红（0 条），新树绿（`report_2026` 与 `100%` 都命中）。
+- `messageByID` 不返回 `mailboxAddress`（只填了 `recipientAddress`），前端「回复/全部回复」用 `full.mailboxAddress` 判自己恒为空：全部回复把自己留在收件人里，回复自己 Sent 里的信会发给自己。修：详情查询 `LEFT JOIN mailboxes` 并扫描 `mb.address`。证据：`TestMessageDetailIncludesMailboxAddress` 旧树红（空串），新树绿。
+- `__unregistered__` 是 catch-all 的固定目录名，但建邮箱漏斗没有拦：真实邮箱可与之共用目录，主人能读该域所有未注册地址来信，删邮箱时 `os.RemoveAll` 会把整个目录删掉。修：`createMailboxWithPasswordHashTx` 直接拒绝（注册/自助申请/管理端/OpenAPI 共用这一漏斗）。证据：`TestMailboxCreationRejectsInternalCatchAllLocalPart` 旧树 201，新树 400 且无行。
+- 邮箱换主人只删外部导入邮件的 `messages` 行，MIME 文件留在 maildir；下一轮扫描会按仍存在的文件夹把旧主人的外部邮件重新导入给新主人，附件也还在。修：事务内先收集 `raw_path` 与附件 `storage_path`，提交后 `removeDetachedMailboxFiles` 逐个过根目录校验再删。证据：`TestAdminMailboxOwnershipChangeRemovesExternalMaildirAndAttachmentFiles` 旧树红（文件仍在），新树绿（文件与行都消失）。
+
+### 79d005a 回复自己地址/外部账号编辑绑定/统计失效/队列终态
+
+- 外部账号的远端读取不带 `mailboxAddress`，前端回退到当前选中邮箱地址，保证「自己」判定不落空。
+- 外部账号编辑弹窗收的是 `selectedMailboxId`：在选中邮箱 A 时编辑邮箱 B 的账号，保存会把账号改绑到 A 并触发 `deleteExternalIMAPLocalData` 清空已同步邮件。改为提交 `account.mailboxId`。证据：读码确认 `profile.tsx:2032` 与 payload；无浏览器回归（需要多邮箱 + 外部账号的 mock）。
+- 清理/应用到已有邮件只失效 `["mail-stats"]`，资料页卡片用的是 `["mail-stats-full"]`，清理后数字不刷新。两处补失效。
+- 队列 `failed` 行仍显示「尝试 1/5」「下次 2027-…」，看起来还会自动重试；实际 `processDueSendQueue` 只挑 `attempt_count<max`。终态改为显示「已停止自动重试」。
+
+### 22750fe 草稿打开即重写 / 取消生成草稿 / 定时 + 分别发送
+
+- 自动保存的基线 key 与当前 payload 形状不同（初始化 8 字段 vs 带 `clientToken/inReplyTo/references`），新打开草稿/预填收件人的回信第一帧就被判脏：5 秒后重写一次草稿，点取消也先落一份。修：统一 `draftPayloadKey()`；用户没动过输入前，payload 变化只刷新基线（编辑器会把空 `<p><br></p>` 规范化，不是编辑），`flushDraft` 也用同一 key。证据：`compose-lifecycle-regression.cjs` 新增 `reply-open-close-without-edits-saves-no-draft`：旧构建红（6 秒内 1 份草稿），新构建绿；全套 8/8 通过（旧构建仅这一条红）。
+- 「分别发送」只在立即发送路径拆收件人；定时发送复用整封 payload，到点是一封把所有人放在 To/Cc 的群发。修：抽出 `separateRecipientPayloads()`，两条路径共用；每条排期只带一个收件人，`draftId` 只挂第一条（第一条发送会移走草稿，其余若也引用会被「草稿已不在」闸门取消）。证据：`compose-recipients.test.mjs` 4 条用例（拆分/不拆分/幂等键）。
+
+### 68301bb 外部文件夹计数去重 + 「所有邮件」计数
+
+- 计数按映射行 `COUNT(m.id)`：UIDVALIDITY 重建后同一封留两条映射，文件夹 total/unread 翻倍而列表只有一行。改 `COUNT(DISTINCT m.id)` / `COUNT(DISTINCT CASE WHEN m.is_read=0 THEN m.id END)`。
+- 「所有邮件」计数仍要求 `m.folder_id=镜像文件夹`，跨文件夹去重把邮件留在 INBOX，徽标恒 0 而点进去有信。新增 `externalIMAPAllMailCounts`，复用列表口径（本账号映射 + 排除系统/镜像 Trash、Spam）。
+- 证据：扩展 `TestExternalIMAPAllMailHidesMirrorTrashAndSpam`，旧树红（INBOX [2 2]、所有邮件 [0 0]），新树四个文件夹均 [1 1]。
+
+### 仍未做 / 下一轮 resume
+
+1. **远端直连模式（`storageMode=remote`）忽略 `filter`**：`FetchSummaries` 不接 filter，列表项 `HasAttachments=false` 且不填 `IsStarred`，前端只在当前页过滤；默认新建是 local，生产三个账号均 local，但 UI 提供该选项。要修就补远端查询映射或在前端禁用这两个筛选。
+2. **草稿并发更新无版本校验**：两个标签页交替自动保存，后写整封覆盖先写且都显示「已保存」；需 `updated_at`/`imap_modseq` 做 If-Match + 409。
+3. **SMTP 同 Message-ID 重投**：队列报文会刷新，`insertSentMessageOnce` 命中已有 Message-ID 直接返回旧 id，Sent 副本仍是第一次的收件人/正文。仅 `LANQIN_SUBMISSION_ADDR` 开启时可达。
+4. **发送队列租约 15 分钟不续租**：35 MB 报文在慢链路上超过租约会被第二个 worker 重投；生产 `smtpHost=127.0.0.1` 不可达。
+5. **转发 21+ 附件前端不预检**：`openForward` 直接塞 `draft.files`，点发送才 400（后端上限 20）；`addFiles` 手动添加有提示。
+6. 统计接口「未读」含 Spam/Trash/草稿，与侧栏口径不一致；需产品决定是否排除。
+7. `after/before` 日期过滤用字符串比较 + UTC 日界，`after` 漏当天 00:00:00.xxxZ，仅 API 可达。
+8. 共享邮箱 `scope=custom` 时列表 `threadCount` 未按共享范围过滤（详情接口有），当前生产 0 个共享。
+9. `senderBlocked`/`senderAllowed` 的 `_ = QueryRow.Scan` 吞 DB 错误（等价未拉黑、无日志）。
+10. 签名更新不是部分更新（省略 `isDefault` 会清默认签名，仅 API/脚本可达）。
+11. 换主人后外部镜像 `folders` 行仍在（文件已删，列表会出现空的「外部 · 旧账号 · X」文件夹），是否需要一并清属产品取舍。
+12. cid: 内联图三重断裂、membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿、备份保留策略，仍未动。
+
