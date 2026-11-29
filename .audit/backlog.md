@@ -459,3 +459,38 @@
 ### 下一轮 resume
 
 - 先做第 1 条（webmail 展示每个收件人的拒收状态，纯前后端小改动 + 前端 check）与第 4 条（`sendMailWithSource` 的 `messageByID` 错误处理）；第 2 条要产品决定是否发退信。第 5/6/7/8/9 条按生产可达性排后。
+
+## 2026-11-29 本轮进展（.200–.202，模块 5 发信队列可见性/一致性）
+
+- 生产从 `.199` 连发到 `.202`，每版 `healthy` + readyz 200 + webmail 200；回滚点 `.env.bak-before-{200,201,202}` 与 `/data/lanqin.db.before-{200,201,202}`。
+- 门禁：`.200`（198s）与 `.202`（192s）各跑 `gofmt -l .`（空）+ `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0，并各自跑前端 `pnpm run check`；`.201` 同样后端全量 + 前端 check。每条修复都做了红绿：新用例先在旧代码上跑红，再在修复后跑绿（输出见下）。
+
+### .200 发信路径：重投静默丢失载荷 + 响应 nil + 拒收地址不可见（commit bfd8086，digest `sha256:6c192ddc0223e07fd00ee70e1fff46e9edbd50322d4e951119f7390170e91b58`）
+
+- 根因①：`enqueueSend` 对同 Message-ID 重投时，若队列行已被 worker claim 成 `sending`（或读到的状态在 UPDATE 前变了），旧码落到 `return existingID, nil` —— 新正文/新收件人没落库，客户端却收到成功。
+- 根因②：`sendMailWithSource` 用 `msg, _ := a.messageByID(...)`；入队后请求 ctx 被取消时读回失败，返回 `nil, nil`（webmail 201+null，OpenAPI 解引用 panic）。
+- 根因③：5xx 拒收只写 `delivery_events`，`/api/mail/send-queue` 不返回；整封仍显示「已投递」，用户不知道哪个地址被永久拒收。
+- 修：`errSendQueueInFlight`（状态=`sending` 或 UPDATE `RowsAffected()==0`），webmail/OpenAPI 映射 409「同一封邮件正在投递中」；读回改用 `context.WithoutCancel`，失败时 `sentMessageFallback` 用刚写下的字段兜底；队列列表/单条读取带 `rejectedRecipients`（按 queue_id 一次查询，避免 N+1 与空 `sent_message_id` 串行），前端队列行显示「N 个收件人被拒收」+ 地址/原因。
+- 证据：`TestEnqueueSendRejectsResubmitWhileInFlight`（旧码红：`resubmit while sending returned <nil>`）、`TestSentMessageFallbackCarriesStoredFields`、`TestSendQueueListsRejectedRecipients`（旧码红：`rejected recipients=[]`）。生产 `.200`：`/usr/share/nginx/html/assets/mail-BxY5CQID.js` 含「个收件人被拒收」，二进制含 `failed to load send queue receipts`；临时会话 GET `/api/mail/send-queue` 200（当前库 `delivery_events` 0 行，故 `rows_with_rejections 0`）。
+- 未验证：生产没有真实的 5xx 拒收行（`delivery_events` 为 0），UI 只在单测与 mock 下验过；`sending` 竞争窗口在生产也极小。
+
+### .201 站点关闭双因素时不再渲染必失败的启用按钮（commit de86f1b，digest `sha256:9f2441078d3b302e3723e20d7cf471ed582e81d2f9aa7d013581fdd86200d8f6`）
+
+- 生产实况：`system_settings.twoFactorEnabled=false`，`/api/me/2fa/setup` 返回 400「双因素认证已关闭」，但个人设置页照常渲染「启用双因素认证」表单——点了必然报错。
+- 修：`PublicSettings` / `/api/public/settings` 增加 `twoFactorEnabled`；`ProfileOverview` 读同一 query key，关闭时改显示「站点未启用双因素认证，暂时无法开启」，不再渲染表单。
+- 证据：`TestPublicSettingsReportsTwoFactorSwitch`（旧码红：`public settings still reports 2FA off after enabling`；同时断言开关关闭时 setup=400、打开后 setup=200）。生产 `.201`：`/api/public/settings` 返回 `twoFactorEnabled=False`（与库一致），`profile-BNHI3eXA.js` 含新文案。
+
+### .202 发送队列头部显示真实总数（commit e0a3d55，digest `sha256:f99b4de1bd13143d12650e20e376fef2cce9122af3dcb0c2c91548a65154bfac`）
+
+- 根因：前端 `total={sendQueueItems.length}`，服务端也没有总数；生产队列 131 行，页面永远显示「30 / 30」，看不出还有更早的发送记录。
+- 修：`handleSendQueue` 用「只含筛选条件」的 WHERE 另跑 `COUNT(*)` 返回 `total`；前端 `total>items.length` 时显示「已显示最近 30 条，共 131 条；用筛选定位更早的任务」。
+- 证据：`TestSendQueueReportsFilteredTotal`（旧码红：`total=30, want the 32 filtered rows`；含 `status` 筛选下 total 归零、`nextCursor` 非空两条断言）。生产 `.202`：临时会话 GET `/api/mail/send-queue` → `items 30 total 131`，库内 `SELECT COUNT(*) FROM send_queue` = 131；`?status=failed` → `items 0 total 0`；`mail-CyPwem1z.js` 含「已显示最近」。
+
+### 仍未做 / 下一轮 resume
+
+1. 队列页只有第一页 30 条，没有「加载更多」；补 cursor 分页属功能开发（服务端 `nextCursor` 已具备）。
+2. `maildir_sync.go:72` 与 `external_imap.go:153` 在 worker 启动时快照扫描间隔：设置页改了 `maildirScanSeconds`/`externalImapSyncSeconds` 不重启不生效，健康卡还把配置值当运行值显示。修法是每轮重读间隔（改动小，但没有不 flaky 的自动化用例，需人工验）。
+3. 本地投递失败（`local_delivery_jobs` failed）对发件人不可见：生产 `smtpHost=127.0.0.1` 走 Postfix，该表为空，当前不可达，未动。
+4. 队列角标 `activeCount` 把终态 `failed` 计入：`failed` 是「需要人工处理」还是「已结束」需产品定义，未改。
+5. 设计级老项（membership 建模、移出回收站还原原文件夹、远端移动成功但本地 maildir 失败的补偿）仍未动。
+
