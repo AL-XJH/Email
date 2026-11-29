@@ -40,11 +40,10 @@
 
 ## 硬约束
 
+- **2026-11-29 起：修复只在 DE-Bero 构建/测试，commit + push GitHub；禁止向搬瓦工推镜像、改 `/opt/lanqin-email`、部署/重启生产。** BWG 生产正在用，流量贵；`bwg-run.sh` 仅限用户明确要求的只读排障。
 - 不碰用户真实邮件做破坏性实验；需要写操作时用测试实例或只写回归测试。
-- 每轮最多发一个补丁版本；发布前 `go vet` + 全量 `go test` + `pnpm run check`。
-- 发布必须留 `.env.bak-before-<ver>`、`/data/lanqin.db.before-<ver>`，报告 digest。
-- 改动前先看 `lanqin-email-ops` 技能，遵循现有部署脚本与回滚流程。
-- 报告要写：模块、发现的问题、证据（命令/前后数据/测试名）、版本与 digest、未验证项。
+- 发布前 `go vet` + 全量 `go test` + `pnpm run check`；不再要求 BWG 部署/digest。
+- 历史部署流程（`.env.bak-before-<ver>`、`/data/lanqin.db.before-<ver>`、digest）保留在 skill 里，仅在用户明确要求恢复部署时使用。
 
 ## 2026-11-28 本轮进展（.161–.166）
 
