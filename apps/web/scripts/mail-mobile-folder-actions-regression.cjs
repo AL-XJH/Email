@@ -134,6 +134,13 @@ async function mobileCase(browser) {
     assert.ok(headerText.includes("收件箱"), "点操作按钮不应切换文件夹")
     await page.getByRole("menuitem", { name: "删除文件夹" }).click()
     await page.getByText(/删除文件夹“Receipts”？/).waitFor({ timeout: 5000 })
+    // 确认框必须留在无障碍树里：移动端侧栏是 dialog，若确认框被 aria-hidden
+    // 只能靠 getByText 找到，读屏用户和 getByRole 都点不到。
+    assert.equal(
+      await page.getByRole("button", { name: "删除文件夹" }).last().isVisible(),
+      true,
+      "确认删除按钮必须可按角色找到"
+    )
     assert.deepEqual(errors, [])
     return { name: "mobile-sidebar-folder-actions", pass: true }
   } catch (e) {
