@@ -642,6 +642,7 @@ export function TranslatableMailBody({
         <MailHtmlFrame
           bodyHtml={translatedMessage.bodyHtml}
           bodyText={translatedMessage.bodyText}
+          cidImages={cidImages}
         />
       ) : (
         <MailHtmlFrame

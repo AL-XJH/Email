@@ -592,8 +592,11 @@ func (a *App) respondMailMessageListInternal(w http.ResponseWriter, r *http.Requ
 			badRequest(w, fmt.Errorf("invalid after date"))
 			return
 		}
+		// received_at 是 RFC3339Nano（可能带小数秒）。边界若写成 "…T00:00:00Z"，
+		// 字典序上 "…00:00:00.250Z" < "…00:00:00Z"（'.' < 'Z'），当天第一秒
+		// 的邮件会被 >= 漏掉。补足 9 位小数让两种形态可比较。
 		where += ` AND m.received_at>=?`
-		args = append(args, value+"T00:00:00Z")
+		args = append(args, value+"T00:00:00.000000000Z")
 	}
 	if value := strings.TrimSpace(r.URL.Query().Get("before")); value != "" {
 		if _, err := time.Parse("2006-01-02", value); err != nil {
@@ -601,7 +604,7 @@ func (a *App) respondMailMessageListInternal(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		where += ` AND m.received_at<?`
-		args = append(args, value+"T00:00:00Z")
+		args = append(args, value+"T00:00:00.000000000Z")
 	}
 	countWhere := where
 	countArgs := append([]any(nil), args...)

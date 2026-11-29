@@ -530,6 +530,8 @@
 
 ### 需要未来多用户/委派场景前修掉的安全边界（按危害排序）
 
+> 2026-11-29 复核：下面第 1/2/3 条已在当前代码中存在（`createMailboxWithPasswordHashTx` 的 `errMailboxAddressIsLogin`、`validateAliasSource`、`settings_handlers.go` 对注册 / Turnstile 开关的 `role=admin` 校验），本节仅作背景，不要重复实现。
+
 1. **OpenAPI 建邮箱只校验 ownerEmail，不校验 address 是否别人的登录邮箱**（P1，需委派 `admin.mailboxes.create`）：`open_api_handlers.go:241-259` 用 ownerEmail（缺省回退 address）做 `existingOwner`/`canAdministerTarget`；`resolveMailboxOwnerTx`（:902-928）也只按 ownerEmail 找用户。调用方传 `ownerEmail=自己` + `localPart=受害者本地部分`，就能把「别人登录邮箱地址」建成自己的邮箱（`authorizedSender` 对 `From==mb.Address` 直接放行，可冒名发信；地址唯一约束还会永久占位）。面板路径 `admin_handlers.go:736` 同样不检查 address 与他人登录邮箱冲突，只过 `adminTargetGuard(userId)`。**修法**：在 `createMailboxWithPasswordHashTx` 前加一条「address 不得等于其他启用用户的 email」的不变量（生产当前 0 冲突，可安全加）。
 2. **别名 source 可以等于现有邮箱地址**（P1 条件）：`handleCreateAlias`/`handleUpdateAlias`（`admin_handlers.go:1198-1287`）只校验域名后缀 + `collectionAliasAllowed`；而入站解析 `localRecipientTargets` 命中邮箱后仍会展开别名（`local_delivery.go:67-93`），Postfix 的 `sqlite-aliases.cf` 也是 alias destination 与 mailbox address UNION。结果：一封入站信投两份；有 `admin.aliases.*` 委派时还可 `From=source` 冒充该地址（`send_queue.go:559-567`）。**修法**：source 命中现有邮箱时要求超管或该邮箱主人的 dominance，或直接拒绝。
 3. **委派 `admin.settings.update` 可打开开放注册并关闭 Turnstile**（P1 条件）：`settings_handlers.go:405-408` 对 `openRegistration`/`inviteRegistrationEnabled`/`turnstileEnabled` 无角色校验（同函数对 `linuxDoRegistrationGroupIds` 已要求超管，说明作者识别过同类风险）。匿名注册会走 `auth_handlers.go:305/320-354`，自动建用户+邮箱并继承 regular 组权限。**修法**：这三个开关改动要求 `role=admin`。
@@ -837,7 +839,7 @@
 ### 仍未做 / 下一轮 resume
 
 1. 模块 8 剩余：移动端详情页 ⋯ 菜单已补「移动到/移入垃圾邮件/移出回收站/移出垃圾邮件/加入白名单」，紧凑列表头已补「全部已读」（见本轮进展）；仍未做真实触屏设备与长按手势验证。
-2. 上一轮列表仍有效：远端直连模式忽略 filter（生产全 local）、草稿并发无版本校验、SMTP 同 Message-ID 重投 Sent 副本、队列租约不续租、统计「未读」口径含 Trash/Spam/草稿、after/before 按 UTC 日界、共享邮箱 threadCount、签名更新非部分更新（本轮已修）、换主人后镜像 folders 残留。
+2. 上一轮列表仍有效：远端直连模式忽略 filter（生产全 local）、草稿并发无版本校验、SMTP 同 Message-ID 重投 Sent 副本、队列租约不续租、统计「未读」口径含 Trash/Spam/草稿、共享邮箱 threadCount、换主人后镜像 folders 残留。（after/before 日期边界已在 `fb3aa54` 之后单独修复）
 3. cid: 内联图三重断裂、membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿、备份保留策略：设计级，仍未动。
 
 ## 2026-11-29 本轮进展（b534f63 / 6bcc887；紧凑详情整理入口 + 签名部分更新）
@@ -895,4 +897,29 @@
 
 1. 外部远端模式（remote）内嵌图：需要按 partId 拉取并流式返回，或直接在前端禁用。
 2. 仍待产品决定：`applyRuleToExistingMessages` 不排除 Trash/Spam；stats「未读」口径；after/before UTC 日界；共享 threadCount。
+3. 设计级：membership 建模、移出回收站还原原文件夹、远端成功本地失败补偿、备份保留策略。
+
+## 2026-11-29 本轮进展续（日期筛选边界 + 翻译视图内嵌图）
+
+- 后端 `gofmt -l .`（空）+ `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 210.2s）；前端 `pnpm run check` 通过。
+- `mail_date_filter_test.go` 先在旧代码上红：`after=2026-11-29` 漏掉 `2026-11-29T00:00:00.250Z` 的邮件（`'.' < 'Z'`）；修复后 after/before 四个边界断言全绿。
+
+### 修复：after/before 字符串比较漏掉当天第一秒
+
+- 根因：`received_at` 是 RFC3339Nano，带小数秒时 `"…00:00:00.250Z"` 字典序小于边界 `"…00:00:00Z"`；`after` 用 `>=` 会漏、`before` 用 `<` 会误收（旧代码 `mail_handlers.go:595/603`）。
+- 修：日期边界统一补成 `T00:00:00.000000000Z` 再比较，两种形态（带/不带小数）都能正确排序；仍走 `received_at` 索引，不用 `datetime()`。
+- 证据：`TestMessageListDateFiltersIncludeFractionalMidnight`（旧码红、新码绿：整点、`.250Z`、前一天 `23:59:59.999Z` 三个边界）。
+
+### 翻译视图保留内嵌图映射
+
+- 翻译接口返回的 `translatedHtml` 会保留 `cid:` 图片，但 `mail-detail` 只给原文 iframe 传了 `cidImages`；切换到译文后内嵌图又会碎。两处都传同一份映射（前端无新增测试，`pnpm run check` 通过；行为由 `buildMailFrameSrcDoc` 的同一路径覆盖）。
+
+### 复核：多用户守卫已存在（backlog 曾记为未做）
+
+- `createMailboxWithPasswordHashTx` 已有 `errMailboxAddressIsLogin`；`validateAliasSource` 已拒绝别名来源等于现有邮箱；设置页的开放注册/邀请注册/Turnstile 开关已要求 `role=admin`。生产 0 别名/0 委派，未新增测试。
+
+### 下一轮 resume
+
+1. 远端直连模式（`storageMode=remote`）内嵌图与 filter；生产三个账号均 local，属未验证面。
+2. 草稿并发更新无版本校验（多标签页后写覆盖先写）——需要决定冲突 UI 语义。
 3. 设计级：membership 建模、移出回收站还原原文件夹、远端成功本地失败补偿、备份保留策略。
