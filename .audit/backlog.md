@@ -494,3 +494,65 @@
 4. 队列角标 `activeCount` 把终态 `failed` 计入：`failed` 是「需要人工处理」还是「已结束」需产品定义，未改。
 5. 设计级老项（membership 建模、移出回收站还原原文件夹、远端移动成功但本地 maildir 失败的补偿）仍未动。
 
+## 2026-11-29 本轮进展（.203–.204，模块 6/5）
+
+- 生产 `.202` → `.204`，每版 `healthy` + readyz 200 + web 200；回滚点 `.env.bak-before-{203,204}` 与 `/data/lanqin.db.before-{203,204}`。
+- `.203` 后端 `gofmt -l .`（空）+ `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`golog/full203.log`）；`.204` 无后端改动，前端 `pnpm run check` 通过（node:26-bookworm-slim + pnpm@12.23.0，`golog/web204a.log`）。
+
+### .203 扫描/同步间隔改完不用重启（commit d085bc2，digest `sha256:9692d7c4d37737b49621f2d52d0e00429f883c7f4eeddeaea6b8c1ea2d6114d5`）
+
+- 根因：`maildirWorker` / `externalIMAPWorker` 启动时把配置间隔固化进 `time.Ticker`，设置页保存「Maildir 扫描秒数」或「后台同步间隔秒数」后必须重启容器；健康卡却按 `cfg` 显示新值，前后矛盾（外部同步默认 300s，改成 60 也要等重启）。
+- 修：新增 `worker_schedule.go`：`workerWakeInterval=1s` + `workerRunDue(lastRun, interval, now)`；两个 worker 每轮从 `a.config()` 重新取间隔。启动行为不变（maildir 立即跑一次，外部 IMAP 仍先等一个间隔）。
+- 证据：`TestMaildirScanIntervalFollowsLiveConfig`、`TestExternalIMAPSyncIntervalFollowsLiveConfig`、`TestWorkerRunDueUsesFreshInterval`（含「改短立即到点 / 改长不提前跑」两条）；全量 rc=0。生产 `.203` 二进制 `grep workerRunDue`=2、`maildirScanInterval`=2；启动日志 `maildir sync worker started ... interval=5s`。
+- 未验证：没有在生产实际保存一次新间隔观察下一轮调度（会改变生产 worker 节奏），行为由单测锁定。
+
+### .204 发送队列「加载更多」（commit 5ea24f9，digest `sha256:c9982732e58982384c2116acc30d84907b0cbac9e288e78cb4ade1edf7318759`）
+
+- 根因：服务端 `/mail/send-queue` 早已返回 `nextCursor`，前端仍用单页 `useQuery`；生产 131 条队列只能看到最近 30 条，页头只提示「用筛选定位更早的任务」。
+- 修：改 `useInfiniteQuery` 累加 `pages`，列表底部加「加载更多」；页头未加载完时显示「已显示最近 N 条，共 M 条」，加载完显示「M 个发送任务」。旧的 `invalidateQueries(["send-queue"])` 前缀失效对新查询仍然有效。
+- 证据：`apps/web/scripts/mail-send-queue-pagination-regression.cjs`（mock 两页 30+5）——`.202` 镜像红（找不到「加载更多」，30s 超时），`.204` 构建绿（30→35 条、请求 cursor `""`→`cursor-2`、按钮消失）。生产 bundle `mail-CAqlHf0d.js` 含「加载更多」；临时会话（已删除，`sessions` 残留 0）实测 page1 `items 30 total 131 has_next true`、page2（带 cursor）`items 30 total 131 has_next true`。
+- 未验证：没有在真实浏览器里点生产队列页（Playwright 走 mock，但 mock 的响应形状与生产 API 实测一致）。
+
+### 仍未做 / 下一轮 resume
+
+1. 队列页只有「加载更多」，没有跳页/跳到最早；一次只取 30 条属设计选择，可再评估。
+2. `maildirRoot` 空值时 `/readyz` storage 仍 ready（`health.go` 空值直接 return nil）；保存时空值已被 `.197` 拦，剩首次安装/手工改库两种场景，是否 503 需产品决定。
+3. `applyRuleToExistingMessages` 不排除 Trash/Spam（archive/move 会把回收站里的信搬出来）——行为变更，需产品决定。
+4. 队列角标 `activeCount` 含 `failed`：代码注释语义是「排队 + 失败都算待处理」，确认不是缺陷，不再改。
+5. 设计级老项（membership 建模、移出回收站还原原文件夹、远端移动成功但本地 maildir 失败的补偿）仍未动。
+6. 本轮另派两个只读子代理审「管理端鉴权」与「OpenAPI scope」，结论见下一节（若有）。
+
+## 2026-11-29 只读审计：管理端鉴权 + OpenAPI（子代理报告，主线程已逐条复核关键代码）
+
+- 生产数据现状（只读）：`users` 2 个（xjh 超管、alxjh 普通用户）、`aliases` 0、`user_permission_groups` 0、`mailbox_shares` 0、非 active 邮箱 0、地址与登录邮箱冲突 0。**下面全部发现都需要「委派管理员 / 别名 / 共享 / 停用邮箱」之一才可达，当前实例一个都不存在**，按「生产可达性三问」全部归为已知项，本轮不落代码。
+- 已复核（我读过 handler 与 SQL，不是只看子代理结论）：下面的 file:line 与行为都成立；未复核的条目已标注。
+
+### 需要未来多用户/委派场景前修掉的安全边界（按危害排序）
+
+1. **OpenAPI 建邮箱只校验 ownerEmail，不校验 address 是否别人的登录邮箱**（P1，需委派 `admin.mailboxes.create`）：`open_api_handlers.go:241-259` 用 ownerEmail（缺省回退 address）做 `existingOwner`/`canAdministerTarget`；`resolveMailboxOwnerTx`（:902-928）也只按 ownerEmail 找用户。调用方传 `ownerEmail=自己` + `localPart=受害者本地部分`，就能把「别人登录邮箱地址」建成自己的邮箱（`authorizedSender` 对 `From==mb.Address` 直接放行，可冒名发信；地址唯一约束还会永久占位）。面板路径 `admin_handlers.go:736` 同样不检查 address 与他人登录邮箱冲突，只过 `adminTargetGuard(userId)`。**修法**：在 `createMailboxWithPasswordHashTx` 前加一条「address 不得等于其他启用用户的 email」的不变量（生产当前 0 冲突，可安全加）。
+2. **别名 source 可以等于现有邮箱地址**（P1 条件）：`handleCreateAlias`/`handleUpdateAlias`（`admin_handlers.go:1198-1287`）只校验域名后缀 + `collectionAliasAllowed`；而入站解析 `localRecipientTargets` 命中邮箱后仍会展开别名（`local_delivery.go:67-93`），Postfix 的 `sqlite-aliases.cf` 也是 alias destination 与 mailbox address UNION。结果：一封入站信投两份；有 `admin.aliases.*` 委派时还可 `From=source` 冒充该地址（`send_queue.go:559-567`）。**修法**：source 命中现有邮箱时要求超管或该邮箱主人的 dominance，或直接拒绝。
+3. **委派 `admin.settings.update` 可打开开放注册并关闭 Turnstile**（P1 条件）：`settings_handlers.go:405-408` 对 `openRegistration`/`inviteRegistrationEnabled`/`turnstileEnabled` 无角色校验（同函数对 `linuxDoRegistrationGroupIds` 已要求超管，说明作者识别过同类风险）。匿名注册会走 `auth_handlers.go:305/320-354`，自动建用户+邮箱并继承 regular 组权限。**修法**：这三个开关改动要求 `role=admin`。
+4. **管理端重置口令/重置 2FA 不排除操作者本人、也无再认证**（P2，当前超管也可达但需会话被盗）：`handleResetUserPassword`（`admin_handlers.go:308-350`）与 `handleAdminResetTwoFactor`（`two_factor.go:522-540`）只有 `adminTargetGuard`；超级管理员对自己恒真。被盗会话可无口令改自己密码、清自己 2FA，形成持久化（`/me` 路径都要求 currentPassword）。**注意**：同一被盗会话也能直接建新 admin 或重置任意普通用户，单修自助重置不完整，需先定「哪些管理端动作必须再认证」的产品口径。
+5. **附件下载不校验共享范围**（P2，需 `mailbox_shares` 且 scope=custom）：`handleAttachment`（`mail_handlers.go:2691-2711`）只判 owner/`AllowAttachments`，没有 `mailboxShareCanReadMessage`；正文读取（`mailbox_sharing.go:583-591`）有范围校验。共享 Inbox 时可用附件 id 直接取 Sent/私有文件夹附件。附件 id 随机且无跨范围枚举接口。
+6. **停用邮箱仍可按 message id 读正文**（P2）：`loadMessageForRequest`（`mail_handlers.go:2997-3005`）只 `mb.user_id`，无 `mb.status='active'`/`d.status='active'`；列表与附件路径都要求 active。**修法**：同 `mailboxForCurrentUserWithID` 加 status 条件。
+7. **投递队列查看/重试挂在 settings.* 上**（P2）：`router_auth.go:243-245` + `delivery_queue_handlers.go` 无邮箱归属校验，`admin.settings.view` 可看全站队列、`settings.update` 可取消别人外发。
+8. **`adminPlanePermissionsForUser` 忽略 regular 组**（P2，需超管把 admin.* 写进 regular 组）：`admin_handlers.go:1481-1514` 无显式组直接返回 nil，而 `authorizationForUser` 会把 regular 组权限并入（`permissions.go:708-719`），dominance 看不见目标真实管理面权限。
+9. **`handleUpdateUser` 只在停用时做 dominance**（P2）：`admin_handlers.go:206-213` 对 `disabled=false` 不校验，低权 `admin.users.update` 可把被停用的高权账号恢复。
+10. **SMTP 口令可被间接外带**（P2，需 settings.update+test_smtp）：改 `smtpHost` 保留旧口令，再点「测试 SMTP」即把口令 AUTH 给该主机；TLS 证书仍校验。
+11. **`admin.mailboxes.view` 能读全站用户权限矩阵**（P2）：`/api/admin/users` 同时接受 `users.view|mailboxes.view`（`router_auth.go:174`），响应带 permissions/limits/2FA。
+12. **OpenAPI `/send` 不传 mailboxId 静默用最早邮箱**（P2）：`open_api_handlers.go:526` → `mailboxForCurrentUserWithID("")` 回退 `mailboxForUser`（`created_at` 第一条），与 `docs/API.md:574`「必填」冲突；多邮箱会从错误身份发出。
+13. **文档漂移**（P2 文档）：`docs/API.md:279/420` 写 `/domains`、`/mailboxes` 不分页，实际默认 50 + `nextCursor`（`open_api_handlers.go:21/151`）；`API.md:228` 写「role must be admin」，实际 `requireAdminAccess` 只要求任意 admin.* 权限（委派管理员可用）。
+
+### 本轮复核为非缺陷（不再重复排查）
+
+- `/api/open/v1` 31 条路由全部同时挂 `requireAPITokenScope` + RBAC，无裸奔写接口；`users:reset-password` 是独立 scope；超管目标保护在用户/邮箱 CRUD 上完整（`admin_dominance_test.go`、`admin_mailbox_ownership_test.go` 等已锁）。
+- admin 响应不含 `password_hash`/token/密钥，设置只回 `*Set` 布尔；SQL 参数化、FTS 已转义。
+- 全局 `twoFactorEnabled` 关闭不会让已开 2FA 的用户只凭口令登录（`auth_handlers.go:163-171` 只看用户级开关）。
+- 队列角标 `activeCount` 含 `failed` 是注释写明的「排队+失败都算待处理」，非缺陷。
+
+### 下一轮 resume（多用户/委派启用之前）
+
+- 先做第 1/2/3 条的守卫（都是「加一条不变量 + 单测」级别），再做第 5/6 条（共享范围、停用邮箱读路径）。
+- 第 4 条要先定「管理端哪些动作必须再认证」的产品口径，不要只堵自助重置。
+- 生产当前 2 用户、0 委派/别名/共享/停用邮箱，以上均不可达；不因审计报告直接发版。
+
