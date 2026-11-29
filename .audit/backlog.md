@@ -1335,6 +1335,7 @@
 - 修：`isTrashFolderName` 只认 `Trash` 字面名与镜像名最后一段；`isSpamFolderName` 只认 `Spam`/`Junk` 与镜像名；`normalizeCustomFolderName` 拒绝系统文件夹中英文别名；创建同名返回 409；删除文件夹改条件 DELETE（`NOT EXISTS messages`），仍有行时 409；LIKE 分支补 `recipient_addr`；前端 `isTrashFolder/isSpamFolder/isArchiveFolder` 同步只认系统名或镜像名（裸「已删除的账单」「Deleted 2024」不再显示彻底删除）。
 - 证据：`folder_guard_test.go` 4 个用例在旧 HEAD 全红（永久删除 / 201 / 200 / 搜索 0 条），修复后全绿：`TestDeleteMessageInLegacyCustomFolderNamedDeletedMovesToTrash`、`TestCreateMailFolderRejectsReservedNamesAndDuplicates`、`TestDeleteMailFolderKeepsFolderWhenMessageStillReferencesIt`、`TestShortSearchMatchesEnvelopeRecipient`；`mail-folder-names.test.mjs` 3/3；既有 `TestDeleteMailFolderRelocatesMaildirFiles`、`TestCreateMailFolderRejectsDotPrefixedNames`、`TestIsTrashFolderName`、`TestIsSpamFolderName` 保持绿。
 - 行为变化：不能新建名为「收件箱/已发送/草稿/归档/存档/垃圾邮件/已删除/回收站/Deleted/Bin」等的自定义文件夹（400）；同名文件夹第二次创建返回 409；删除文件夹时若仍有邮件指向它返回 409，文件夹与邮件都保留，重试即可。历史同名文件夹不自动改名，仍可读；其中的删除现在走 Trash。
+- 追加（f6fe688 后的文案修正）：这三类新错误改为中文（「文件夹名称与系统文件夹冲突」「同名文件夹已存在」「文件夹里还有邮件，未删除」），前端 `errorMessage()` 按 CJK 原样展示，不再落到通用的「请检查输入内容/数据已变化」。
 
 ### 8b67345 「所有邮件」不再认领本地 Sent/Inbox 里的同 Message-ID 邮件
 

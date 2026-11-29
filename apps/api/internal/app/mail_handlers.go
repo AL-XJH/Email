@@ -283,7 +283,7 @@ func (a *App) handleCreateMailFolder(w http.ResponseWriter, r *http.Request) {
 	var existingFolder string
 	switch err := a.db.QueryRowContext(r.Context(), `SELECT id FROM folders WHERE mailbox_id=? AND lower(name)=lower(?)`, mb.ID, name).Scan(&existingFolder); {
 	case err == nil:
-		respondError(w, http.StatusConflict, "folder already exists")
+		respondError(w, http.StatusConflict, "同名文件夹已存在")
 		return
 	case !errors.Is(err, sql.ErrNoRows):
 		respondError(w, http.StatusInternalServerError, "failed to check folder")
@@ -380,7 +380,7 @@ func (a *App) handleDeleteMailFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if affected, err := result.RowsAffected(); err != nil || affected == 0 {
-		respondError(w, http.StatusConflict, "folder still contains messages")
+		respondError(w, http.StatusConflict, "文件夹里还有邮件，未删除")
 		return
 	}
 	a.removeMaildirFolderIfEmpty(mb.ID, folderName)
@@ -2831,7 +2831,7 @@ func normalizeCustomFolderName(raw string) (string, error) {
 	// 「已删除」、移动目标与回收站/垃圾邮件/归档语义全部按名字判断，历史上
 	// 自建「已删除」文件夹里的删除会直接跳过 Trash 永久删信。
 	if reservedSystemFolderName(name) {
-		return "", errors.New("folder name is reserved for a system folder")
+		return "", errors.New("文件夹名称与系统文件夹冲突")
 	}
 	return name, nil
 }
