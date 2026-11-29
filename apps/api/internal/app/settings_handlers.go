@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -298,6 +299,13 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	next.PublicHostname = normalizeHostname(req.PublicHostname)
 	if next.PublicHostname == "" {
 		badRequest(w, errors.New("publicHostname is required"))
+		return
+	}
+	// 这个值会直接进 EHLO、出站 Message-ID 的域名部分和域名管理页生成的 DNS
+	// 记录名。带端口/路径/空格的「看起来像地址」输入以前会静默落库，之后外发
+	// 邮件的 `Message-ID: <…@host:25>` 与 EHLO 都不合法，且界面仍提示已保存。
+	if problem := publicHostnameProblem(next.PublicHostname); problem != "" {
+		badRequest(w, errors.New(problem))
 		return
 	}
 	currentBaseURL := next.PublicBaseURL
@@ -957,4 +965,27 @@ func publicBaseURLOrigin(parsed *url.URL) string {
 		}
 	}
 	return parsed.Scheme + "://" + host
+}
+
+// publicHostnameProblem 拒绝无法用于 EHLO / 出站 Message-ID / DNS 记录名的输入。
+// 只挡结构性非法字符（端口冒号、路径、空格、方括号、非 ASCII），下划线与内网
+// 名字仍放行，避免把已有本地部署写死。
+func publicHostnameProblem(hostname string) string {
+	if len(hostname) > 253 {
+		return "publicHostname 过长（最多 253 个字符）"
+	}
+	if ip := net.ParseIP(hostname); ip != nil {
+		return ""
+	}
+	for _, r := range hostname {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '.', r == '_':
+		default:
+			return "publicHostname 只能是域名，不能包含端口、路径、空格或其他符号"
+		}
+	}
+	if strings.HasPrefix(hostname, ".") || strings.Contains(hostname, "..") {
+		return "publicHostname 的域名标签不能为空"
+	}
+	return ""
 }
