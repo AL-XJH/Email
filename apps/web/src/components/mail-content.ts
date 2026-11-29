@@ -320,13 +320,17 @@ export function htmlContainsMeaningfulContent(html: string) {
 }
 
 function stripHtml(html: string) {
-  const div = document.createElement("div")
-  div.innerHTML = DOMPurify.sanitize(html)
-  div.querySelectorAll("br").forEach((node) => node.replaceWith("\n"))
-  div
+  // 与 lib/mail-format.ts 的 stripHtml 同一原因：detached div 的 innerHTML 在
+  // Chrome 里仍会加载 <svg><image>/<video poster>/<picture><source>，用惰性的
+  // DOMParser 文档才不会在打开邮件时向发件人发请求。
+  const doc = new DOMParser().parseFromString(DOMPurify.sanitize(html), "text/html")
+  const body = doc.body
+  if (!body) return ""
+  body.querySelectorAll("br").forEach((node) => node.replaceWith("\n"))
+  body
     .querySelectorAll("p, div, blockquote, pre, li, tr, h1, h2, h3, h4, h5, h6")
     .forEach((node) => {
       node.append("\n")
     })
-  return (div.textContent || "").trim()
+  return (body.textContent || "").trim()
 }

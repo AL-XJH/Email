@@ -20,15 +20,43 @@ function stripRemoteContent(html: string): { html: string; count: number } {
     const trimmed = value.trim()
     return trimmed !== "" && !/^data:/i.test(trimmed) && !/^cid:/i.test(trimmed)
   }
-  doc.querySelectorAll("img").forEach((image) => {
-    for (const attr of ["src", "srcset"]) {
-      const value = image.getAttribute(attr)
-      if (value && isRemote(value)) {
-        image.removeAttribute(attr)
+  // srcset 里任意一个候选是远程地址，浏览器就可能去拉它；只检查整串会漏掉
+  // "data:...,https://tracker/x 2x" 这种混合写法。
+  const srcsetIsRemote = (value: string) =>
+    value.split(",").some((candidate) => isRemote((candidate.trim().split(/\s+/)[0] || "").trim()))
+  // 图片不是只会出现在 img src 里：SVG image href、video poster、
+  // picture>source srcset、input[type=image] 都能发起请求。少一种，
+  // 发件人只要换标签就能在「默认不加载远程内容」时把阅读回执送出去。
+  const remoteAttributes: Array<[string, string]> = [
+    ["img", "src"],
+    ["img", "srcset"],
+    ["source", "src"],
+    ["source", "srcset"],
+    ["video", "src"],
+    ["video", "poster"],
+    ["audio", "src"],
+    ["track", "src"],
+    ["input[type=image]", "src"],
+    ["image", "href"],
+    ["image", "xlink:href"],
+    ["use", "href"],
+    ["use", "xlink:href"],
+    ["feImage", "href"],
+    ["feImage", "xlink:href"],
+    ["object", "data"],
+    ["embed", "src"],
+    ["iframe", "src"],
+  ]
+  for (const [selector, attribute] of remoteAttributes) {
+    doc.querySelectorAll(selector).forEach((element) => {
+      const value = element.getAttribute(attribute) || ""
+      if (!value) return
+      if (attribute === "srcset" ? srcsetIsRemote(value) : isRemote(value)) {
+        element.removeAttribute(attribute)
         count++
       }
-    }
-  })
+    })
+  }
   doc.querySelectorAll("[background]").forEach((element) => {
     const value = element.getAttribute("background") || ""
     if (isRemote(value)) {
@@ -36,16 +64,29 @@ function stripRemoteContent(html: string): { html: string; count: number } {
       count++
     }
   })
+  // CSS 允许反斜杠转义（u\72l(...)），只按字面量匹配会被绕过。这里先解码
+  // 一份副本做判定，字面量写法仍然按原来的正则清理；转义写法的请求由下面的
+  // CSP 兜底，但至少要让「显示远程图片」按钮出现。
+  const decodeCSSEscapes = (css: string) =>
+    css
+      .replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_, hex: string) => {
+        const code = parseInt(hex, 16)
+        return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ""
+      })
+      .replace(/\\(.)/g, "$1")
+  const cssFetchesRemote = (css: string) =>
+    /(?:url|image-set)\s*\(|@import/i.test(css) ||
+    /(?:url|image-set)\s*\(|@import/i.test(decodeCSSEscapes(css))
   doc.querySelectorAll("[style]").forEach((element) => {
     const style = element.getAttribute("style") || ""
-    if (/(?:url|image-set)\s*\(/i.test(style)) {
+    if (cssFetchesRemote(style)) {
       element.setAttribute("style", style.replace(/(?:url|image-set)\s*\([^)]*\)/gi, ""))
       count++
     }
   })
   doc.querySelectorAll("style").forEach((style) => {
     const css = style.textContent || ""
-    if (/(?:url|image-set)\s*\(|@import/i.test(css)) {
+    if (cssFetchesRemote(css)) {
       style.textContent = css
         .replace(/(?:url|image-set)\s*\([^)]*\)/gi, "")
         .replace(/@import[^;]+;/gi, "")
@@ -92,8 +133,11 @@ export function MailHtmlFrame({
   const activeHtml = showRemote ? bodyHtml || "" : blocked.html
   const srcDoc = React.useMemo(() => {
     const built = buildMailFrameSrcDoc(activeHtml, bodyText || "", language)
-    return !showRemote && blocked.count > 0 ? blockRemoteCSP(built) : built
-  }, [activeHtml, blocked.count, bodyText, language, showRemote])
+    // 只要用户没有允许远程内容，就无条件注入 CSP。以前按 blocked.count>0 决定，
+    // 一旦 stripRemoteContent 漏掉某种标签（<svg><image>、<video poster>…），
+    // 整封邮件就完全没有 CSP，打开即外连。宁可多一层永远在的兜底。
+    return showRemote ? built : blockRemoteCSP(built)
+  }, [activeHtml, bodyText, language, showRemote])
 
   const rafRef = React.useRef<number | null>(null)
 
@@ -197,7 +241,9 @@ export function MailHtmlFrame({
       //   看着就像聊天窗口闪了一下——用户报的「点中文按钮类似闪退」就是这个。
       // - http(s)/mailto/tel：新标签打开，并且不带 referrer，免得对方知道邮箱地址。
       // - javascript:/data:/cid: 之类：直接摘掉 href，点了不动。
-      doc.querySelectorAll("a[href]").forEach((link) => {
+      // <area> 和 <a> 一样能导航；沙箱允许 frame 导航自身，不处理就相当于
+      // 把任意外站渲染进邮件正文区域（外面是本站 chrome，没有地址栏）。
+      doc.querySelectorAll("a[href], area[href]").forEach((link) => {
         const href = (link.getAttribute("href") || "").trim()
         if (href.startsWith("#")) {
           link.removeAttribute("target")

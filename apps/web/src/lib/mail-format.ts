@@ -65,9 +65,11 @@ export function accountInitial(name: string, email?: string) {
 }
 
 export function stripHtml(html: string) {
-  const div = document.createElement("div")
-  div.innerHTML = DOMPurify.sanitize(html)
-  return div.textContent || div.innerText || ""
+  // Never parse untrusted mail HTML into a *detached div*: Chrome still fetches
+  // <svg><image>, <video poster> and <picture><source> from an element that was
+  // never attached to the document. Inert DOMParser documents do not.
+  const doc = new DOMParser().parseFromString(DOMPurify.sanitize(html), "text/html")
+  return doc.body?.textContent || ""
 }
 
 export function senderAddress(message: MailMessage) {
