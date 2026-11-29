@@ -1136,3 +1136,9 @@
 ### 下一轮 resume
 1. 先做 1/2/3（都是前端小改动 + 现有 mock 可复现），再评估 4/5。
 2. 6/7 保持记录，不因审计报告自动落代码。
+
+### 84de2a0 外部转发原件 + 桌面标签入口（补完本轮 1/2）
+- 外部邮件无真实附件时后端合成 `id=raw` 的 message/rfc822 供「下载原件」，转发时被当普通附件下载，整封原信重复附带（远端大信 413 直接转发失败）。转发过滤 `id==="raw"`。
+- 标签视图 SQL 固定 `includeExternal=false`（`mail_handlers.go:538/547`，已复核），外部导入件加标签也不会出现在标签视图；紧凑详情已隐藏标签控件，桌面补齐 `mailView !== "external"`。
+- 证据：Playwright 外部整理回归新增断言（mock 同时给 raw + invoice.pdf；转发对话框必须有 invoice.pdf、不能有原始邮件.eml）。回滚转发过滤重建后红（composer 出现 原始邮件.eml + 请求 /attachments/.../raw），修复后绿；`pnpm run check` 通过。
+- 上一节「子代理发现 1/2」已完成，剩 3–7。
