@@ -1173,3 +1173,9 @@
 2. `/api/admin/users` 对只有 `admin.mailboxes.view` 的委派管理员返回所有用户的权限位/限额/2FA（默认权限组 `admin.mailboxes` 已包含 `admin.users.view`，只有自定义组才会命中；生产 0 委派，未改）。
 3. 旧项仍在：stats「未读」口径含 Trash/Spam/草稿、`applyRuleToExistingMessages` 不排除 Trash/Spam、草稿并发版本校验、备份保留策略、membership / 移出回收站还原原文件夹 / 远端成功本地失败补偿。
 4. 本轮复核`deliveryErrorMessage` 已在 2ca5683 落地，队列/定时失败会显示对方 4xx/5xx 首行，backlog 旧条目「errorMessage 吞掉 SMTP 原文」已不成立。
+
+### ecb2f73 一键变更用户角色前确认（P2，安全 UX）
+
+- 根因：用户行内「设为超级管理员 / 设为普通用户」是 DropdownMenuItem 单击直接 `quickPatch`，没有确认；提权后拥有全部管理权限，误点无从撤销。
+- 修：复用 ConfirmDialog，提权/降权分别写明后果（全部管理权限 / 失去全部管理权限），确认后才提交。
+- 证据：仅前端交互，`pnpm run check` 通过；未新增管理页 Playwright（需要整套 admin mock）。后端 `handleUpdateUser` 本来就要求操作者 `role=admin` 才能提权，降权受 `ensureAdminRemains`/protected 保护，本轮只补 UI 防误触。
