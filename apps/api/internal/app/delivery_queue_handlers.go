@@ -20,10 +20,16 @@ type AdminDeliveryQueueItem struct {
 	AttemptCount  int    `json:"attemptCount"`
 	MaxAttempts   int    `json:"maxAttempts"`
 	NextAttemptAt string `json:"nextAttemptAt,omitempty"`
-	LastError     string `json:"lastError,omitempty"`
-	CreatedAt     string `json:"createdAt"`
-	UpdatedAt     string `json:"updatedAt"`
-	DeliveredAt   string `json:"deliveredAt,omitempty"`
+	// RetryState 只对 send 队列的失败行有意义：scheduled = 还会自动退避重试，
+	// terminal = 不会再自动尝试（次数耗尽 / 永久 5xx / 结果未知）。
+	RetryState string `json:"retryState,omitempty"`
+	// PayloadAvailable 表示原始报文还在（send 队列被 7 天清理后为 false，
+	// 此时「重试」必然 409）。
+	PayloadAvailable bool   `json:"payloadAvailable"`
+	LastError        string `json:"lastError,omitempty"`
+	CreatedAt        string `json:"createdAt"`
+	UpdatedAt        string `json:"updatedAt"`
+	DeliveredAt      string `json:"deliveredAt,omitempty"`
 }
 
 var (
@@ -118,12 +124,19 @@ func (a *App) handleAdminDeliveryQueue(w http.ResponseWriter, r *http.Request) {
 		}
 		for rows.Next() {
 			var item AdminDeliveryQueueItem
-			if err := rows.Scan(&item.ID, &item.QueueType, &item.Status, &item.AttemptCount, &item.MaxAttempts, &item.NextAttemptAt, &item.LastError, &item.CreatedAt, &item.UpdatedAt, &item.DeliveredAt); err != nil {
+			var payloadAvailable int
+			if err := rows.Scan(&item.ID, &item.QueueType, &item.Status, &item.AttemptCount, &item.MaxAttempts, &item.NextAttemptAt, &item.LastError, &item.CreatedAt, &item.UpdatedAt, &item.DeliveredAt, &payloadAvailable); err != nil {
 				rows.Close()
 				respondError(w, http.StatusInternalServerError, "failed to scan delivery queue")
 				return
 			}
 			item.LastError = sanitizeAdminQueueError(item.LastError)
+			item.PayloadAvailable = payloadAvailable != 0
+			// 管理端以前直接展示 next_attempt_at：终态行被写成 365 天后的
+			// 「下次重试：2027-…」，看起来还在计划中。
+			if item.QueueType == "send" && item.Status == "failed" {
+				item.RetryState = sendQueueRetryState(sendQueueStatusFailed, item.AttemptCount, item.MaxAttempts, parseTime(item.NextAttemptAt), a.now().UTC())
+			}
 			merged = append(merged, item)
 		}
 		if err := rows.Err(); err != nil {
@@ -252,12 +265,14 @@ func deliveryQueueSelect(name string) string {
 	case "webhook", "telegram":
 		return `SELECT id,'` + name + `' AS queue_type,
 			CASE WHEN delivered_at IS NOT NULL THEN 'delivered' WHEN attempt_count>=10 THEN 'failed' ELSE 'pending' END AS queue_status,
-			attempt_count,10 AS max_attempts,next_attempt_at,last_error,created_at,updated_at,COALESCE(delivered_at,'') AS delivered_at
+			attempt_count,10 AS max_attempts,next_attempt_at,last_error,created_at,updated_at,COALESCE(delivered_at,'') AS delivered_at,
+			0 AS payload_available
 			FROM ` + deliveryQueueTable(name)
 	default:
 		return `SELECT id,'send' AS queue_type,
 			CASE WHEN delivered_at IS NOT NULL OR status='delivered' THEN 'delivered' WHEN status='canceled' THEN 'canceled' WHEN status='failed' THEN 'failed' ELSE 'pending' END AS queue_status,
-			attempt_count,max_attempts,next_attempt_at,last_error,created_at,updated_at,COALESCE(delivered_at,'') AS delivered_at
+			attempt_count,max_attempts,next_attempt_at,last_error,created_at,updated_at,COALESCE(delivered_at,'') AS delivered_at,
+			CASE WHEN LENGTH(COALESCE(mime_base64,''))>0 THEN 1 ELSE 0 END AS payload_available
 			FROM send_queue`
 	}
 }

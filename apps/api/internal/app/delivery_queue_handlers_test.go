@@ -122,3 +122,45 @@ func TestAdminDeliveryQueueMergesSourcesInUpdatedOrder(t *testing.T) {
 		t.Fatalf("delivered filter = %+v", delivered.Items)
 	}
 }
+
+// 管理端以前把 status='failed' 一律当成「失败」，并把 365 天哨兵渲染成
+// 「下次重试：2027-…」。这里锁住 retryState 与 payloadAvailable：
+// 退避重试中的行要能区分，报文被清理的行不再提供重试。
+func TestAdminDeliveryQueueDistinguishesRetryBackoff(t *testing.T) {
+	a := newTelegramTestApp(t)
+	ts, admin := loginTelegramTestAdmin(t, a)
+	defer ts.Close()
+	user, mailbox := defaultAdminUserAndMailbox(t, a)
+	now := a.now().UTC()
+	insert := func(id, messageID, payload string, attempts, max int, next time.Time) {
+		t.Helper()
+		if _, err := a.db.Exec(`INSERT INTO send_queue(id,user_id,mailbox_id,message_id,source,mail_from,header_from,recipients_json,mime_base64,status,attempt_count,max_attempts,next_attempt_at,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, user.ID, mailbox.ID, messageID, sendSourceWebmail, mailbox.Address, mailbox.Address, `["rcpt@example.test"]`, payload, sendQueueStatusFailed, attempts, max, next.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+	payload := "RnJvbTogc2VuZGVyQGV4YW1wbGUudGVzdA0KDQpib2R5"
+	insert("sq-admin-retry", "<admin-retry@example.test>", payload, 1, 5, now.Add(30*time.Second))
+	insert("sq-admin-terminal", "<admin-terminal@example.test>", payload, 5, 5, now.Add(30*time.Second))
+	insert("sq-admin-pruned", "<admin-pruned@example.test>", "", 1, 5, now.Add(365*24*time.Hour))
+
+	var listed struct {
+		Items []AdminDeliveryQueueItem `json:"items"`
+	}
+	if code := admin.do("GET", "/api/admin/delivery-queue?queueType=send&status=failed", nil, &listed); code != http.StatusOK {
+		t.Fatalf("list code=%d", code)
+	}
+	byID := map[string]AdminDeliveryQueueItem{}
+	for _, item := range listed.Items {
+		byID[item.ID] = item
+	}
+	if got := byID["sq-admin-retry"]; got.RetryState != "scheduled" || !got.PayloadAvailable {
+		t.Fatalf("backoff row retryState=%q payloadAvailable=%v, want scheduled/true", got.RetryState, got.PayloadAvailable)
+	}
+	if got := byID["sq-admin-terminal"]; got.RetryState != "terminal" || !got.PayloadAvailable {
+		t.Fatalf("terminal row retryState=%q payloadAvailable=%v, want terminal/true", got.RetryState, got.PayloadAvailable)
+	}
+	if got := byID["sq-admin-pruned"]; got.RetryState != "terminal" || got.PayloadAvailable {
+		t.Fatalf("pruned row retryState=%q payloadAvailable=%v, want terminal/false", got.RetryState, got.PayloadAvailable)
+	}
+}

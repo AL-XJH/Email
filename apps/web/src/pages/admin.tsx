@@ -2235,9 +2235,11 @@ function AdminDeliveryQueueSection({
               <div className="mt-3 space-y-1 text-xs text-muted-foreground">
                 <div>{uiText("尝试：{0}/{1}", [item.attemptCount, item.maxAttempts])}</div>
                 <div>
-                  {uiText("下次重试：{0}", [
-                    item.nextAttemptAt ? formatDate(item.nextAttemptAt) : "-",
-                  ])}
+                  {item.status === "failed" && item.retryState === "terminal"
+                    ? uiText("已终止，不再自动重试")
+                    : uiText("下次重试：{0}", [
+                        item.nextAttemptAt ? formatDate(item.nextAttemptAt) : "-",
+                      ])}
                 </div>
                 <div>{uiText("更新时间：{0}", [formatDate(item.updatedAt)])}</div>
                 {item.lastError && (
@@ -2247,16 +2249,18 @@ function AdminDeliveryQueueSection({
                 )}
               </div>
               <div className="mt-3 flex gap-2">
-                {canUpdate && item.status === "failed" && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => retry.mutate(item)}
-                    disabled={retry.isPending}
-                  >
-                    {uiText("重试")}
-                  </Button>
-                )}
+                {canUpdate &&
+                  item.status === "failed" &&
+                  (item.queueType !== "send" || item.payloadAvailable !== false) && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => retry.mutate(item)}
+                      disabled={retry.isPending}
+                    >
+                      {uiText("重试")}
+                    </Button>
+                  )}
                 {canUpdate && item.status !== "delivered" && (
                   <Button
                     size="sm"
@@ -2301,7 +2305,11 @@ function AdminDeliveryQueueSection({
                     {uiText("{0}", [item.attemptCount])}/{uiText("{0}", [item.maxAttempts])}
                   </TableCell>
                   <TableCell className="whitespace-nowrap">
-                    {item.nextAttemptAt ? formatDate(item.nextAttemptAt) : "-"}
+                    {item.status === "failed" && item.retryState === "terminal"
+                      ? uiText("已终止")
+                      : item.nextAttemptAt
+                        ? formatDate(item.nextAttemptAt)
+                        : "-"}
                   </TableCell>
                   <TableCell
                     className="max-w-[240px] truncate text-destructive"
@@ -2314,16 +2322,18 @@ function AdminDeliveryQueueSection({
                   </TableCell>
                   <TableCell>
                     <div className="flex justify-end gap-1">
-                      {canUpdate && item.status === "failed" && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => retry.mutate(item)}
-                          disabled={retry.isPending}
-                        >
-                          {uiText("重试")}
-                        </Button>
-                      )}
+                      {canUpdate &&
+                        item.status === "failed" &&
+                        (item.queueType !== "send" || item.payloadAvailable !== false) && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => retry.mutate(item)}
+                            disabled={retry.isPending}
+                          >
+                            {uiText("重试")}
+                          </Button>
+                        )}
                       {canUpdate && item.status !== "delivered" && (
                         <Button
                           size="sm"

@@ -409,6 +409,10 @@ export type AdminDeliveryQueueItem = {
   attemptCount: number
   maxAttempts: number
   nextAttemptAt?: string
+  /** 只对 send 队列的失败行有意义：scheduled 还会自动重试，terminal 不会。 */
+  retryState?: "scheduled" | "terminal"
+  /** send 队列的原始报文是否还在；7 天清理后为 false，重试必然 409。 */
+  payloadAvailable?: boolean
   lastError?: string
   createdAt: string
   updatedAt: string
