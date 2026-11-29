@@ -120,6 +120,30 @@ export function extractAddress(value?: string) {
   return bracketAddress || text
 }
 
+// 回复时用来判断「收件人是不是自己」的地址集合。
+// 外部账号导入件的 mailboxAddress 是本邮箱地址（local 模式）或显示名（remote
+// 模式），都不等于外部账号本身的地址；只按 mailboxAddress 判断，回复「已发送」
+// 里的信会把收件人填成自己。调用方要把账号用户名一起传进来。
+export function replySelfAddresses(...values: (string | undefined)[]): Set<string> {
+  const addresses = new Set<string>()
+  for (const value of values) {
+    const address = extractAddress(value).trim().toLowerCase()
+    if (address.includes("@")) addresses.add(address)
+  }
+  return addresses
+}
+
+export function firstRecipientOutsideSelf(
+  addresses: string[] | undefined,
+  self: ReadonlySet<string>
+) {
+  for (const value of addresses || []) {
+    const address = extractAddress(value) || (value || "").trim()
+    if (address && !self.has(address.toLowerCase())) return address
+  }
+  return ""
+}
+
 // 外部账号的归档文件夹是「外部 · Gmail · 归档」这种镜像名，系统文件夹则是
 // Archive/存档。判断「当前是否在归档」不能只跟字面量比，否则镜像归档里仍显示
 // 「归档」、点下去移动目标等于当前文件夹，什么都不发生。

@@ -25,6 +25,24 @@ const EXT_MESSAGE = {
   receivedAt: "2026-11-29T00:00:00Z",
   externalAccountId: ACCOUNT,
 }
+// Gmail「已发送」里的导入件：From 是账号自己，To 是真正的收件人。
+const EXT_SENT_MESSAGE = {
+  id: "local-ext-sent-1",
+  mailboxId: MB,
+  folder: "外部 · Gmail · 已发送",
+  subject: "发给别人的信",
+  from: "gmail-account@example.test",
+  fromName: "Gmail Account",
+  to: ["bob@example.test"],
+  isRead: true,
+  isStarred: false,
+  hasAttachments: false,
+  snippet: "原邮件正文",
+  receivedAt: "2026-11-29T00:00:00Z",
+  externalAccountId: ACCOUNT,
+  // 后端对导入件返回的是本邮箱地址；账号自己的地址只从账号列表拿得到。
+  mailboxAddress: "a@example.test",
+}
 const permissions = ["mail.read", "mail.send", "mail.organize", "mail.settings"]
 
 async function main() {
@@ -122,21 +140,53 @@ async function main() {
       return json(200, {
         items: [
           { name: "INBOX", displayName: "收件箱", role: "inbox", totalCount: 1, unreadCount: 0 },
-          { name: "[Gmail]/已发送", displayName: "已发送", role: "sent", totalCount: 0, unreadCount: 0 },
-          { name: "[Gmail]/草稿", displayName: "草稿", role: "drafts", totalCount: 0, unreadCount: 0 },
-          { name: "[Gmail]/垃圾邮件", displayName: "垃圾邮件", role: "spam", totalCount: 0, unreadCount: 0 },
-          { name: "[Gmail]/已删除邮件", displayName: "已删除邮件", role: "trash", totalCount: 0, unreadCount: 0 },
-          { name: "[Gmail]/所有邮件", displayName: "所有邮件", role: "all", totalCount: 1, unreadCount: 0 },
+          {
+            name: "[Gmail]/已发送",
+            displayName: "已发送",
+            role: "sent",
+            totalCount: 0,
+            unreadCount: 0,
+          },
+          {
+            name: "[Gmail]/草稿",
+            displayName: "草稿",
+            role: "drafts",
+            totalCount: 0,
+            unreadCount: 0,
+          },
+          {
+            name: "[Gmail]/垃圾邮件",
+            displayName: "垃圾邮件",
+            role: "spam",
+            totalCount: 0,
+            unreadCount: 0,
+          },
+          {
+            name: "[Gmail]/已删除邮件",
+            displayName: "已删除邮件",
+            role: "trash",
+            totalCount: 0,
+            unreadCount: 0,
+          },
+          {
+            name: "[Gmail]/所有邮件",
+            displayName: "所有邮件",
+            role: "all",
+            totalCount: 1,
+            unreadCount: 0,
+          },
         ],
       })
-    if (p === `/api/mail/external-accounts/${ACCOUNT}/messages`)
-      return json(200, {
-        items: [EXT_MESSAGE],
-        nextCursor: "",
-        totalCount: 1,
-      })
+    if (p === `/api/mail/external-accounts/${ACCOUNT}/messages`) {
+      const folder = new URL(req.url()).searchParams.get("folder") || ""
+      const sent = folder.includes("已发送")
+      const items = sent ? [EXT_SENT_MESSAGE] : [EXT_MESSAGE]
+      return json(200, { items, nextCursor: "", totalCount: items.length })
+    }
     if (p === `/api/mail/external-accounts/${ACCOUNT}/messages/${EXT_MESSAGE.id}`)
       return json(200, EXT_MESSAGE)
+    if (p === `/api/mail/external-accounts/${ACCOUNT}/messages/${EXT_SENT_MESSAGE.id}`)
+      return json(200, EXT_SENT_MESSAGE)
     return json(200, { items: [] })
   })
   const page = await ctx.newPage()
@@ -205,6 +255,22 @@ async function main() {
       "外部视图的批量菜单不该出现「归档」"
     )
     assert.equal(await page.getByRole("menuitem", { name: "移入回收站" }).count(), 1)
+    await page.keyboard.press("Escape")
+
+    // 回复 Gmail「已发送」里的信：self 判定必须把账号用户名算进来，
+    // 否则收件人会被填成账号自己（gmail-account@example.test）。
+    // 侧栏同时有本地「已发送」与外部账号下的「已发送」，取后者。
+    await page.getByText("已发送", { exact: true }).nth(1).click()
+    await page.getByText("发给别人的信").first().waitFor({ timeout: 10000 })
+    await page.getByText("发给别人的信").first().click()
+    await page.getByRole("button", { name: "回复", exact: true }).first().click()
+    const toInput = page.locator('input[name="to"]').first()
+    await toInput.waitFor({ timeout: 5000 })
+    assert.equal(
+      await toInput.inputValue(),
+      "bob@example.test",
+      "回复外部账号已发送里的邮件应填原收件人，而不是账号自己"
+    )
     await page.keyboard.press("Escape")
 
     assert.deepEqual(errors, [])

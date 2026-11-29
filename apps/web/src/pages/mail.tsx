@@ -131,10 +131,12 @@ import {
   attachmentHref,
   cleanAccountName,
   extractAddress,
+  firstRecipientOutsideSelf,
   isArchiveFolder,
   isSpamFolder,
   isTrashFolder,
   labelDotColor,
+  replySelfAddresses,
   senderAddress,
   senderDisplayName,
   senderTitle,
@@ -1844,20 +1846,32 @@ export function MailPage() {
       return message
     }
   }
+  // 外部账号的消息在「已发送」里 From 就是账号自己；只拿 mailboxAddress 判断
+  // （local 模式是本邮箱地址、remote 模式是显示名）会把自己的地址当成对方，
+  // 回复直接发给自己。把账号用户名/授权邮箱一起算进「自己」。
+  function selfAddressesFor(message: MailMessage): Set<string> {
+    const account = message.externalAccountId
+      ? externalAccountItems.find((item) => item.id === message.externalAccountId)
+      : undefined
+    return replySelfAddresses(
+      message.mailboxAddress,
+      selectedMailbox?.address,
+      account?.username,
+      account?.oauthEmail
+    )
+  }
   async function openReply(message: MailMessage) {
     if (!canSendSelectedMailbox) return
     const intent = ++composeOpenIntentRef.current
     const full = await withFullBody(message)
     if (intent !== composeOpenIntentRef.current) return
-    // 详情接口会返回 mailboxAddress；外部账号的远端读取不带这个字段时回退到
-    // 当前邮箱地址，否则「自己」判定恒为空，回复自己 Sent 里的信会发给自己。
-    const self = (full.mailboxAddress || selectedMailbox?.address || "").toLowerCase()
+    const self = selfAddressesFor(full)
     // Reply-To 头部可能是 `"Support" <support@example.com>`；直接把整串塞进
     // To 会被后端按地址校验丢弃，回复就发不出去。这里只取尖括号里的地址。
     let to = extractAddress(full.replyTo || full.from) || (full.replyTo || full.from).trim()
     // 回复自己 Sent 里的邮件时，收件人应该是原收件人，不是自己。
-    if (to.toLowerCase() === self) {
-      to = (full.to || []).find((address) => address.toLowerCase() !== self) || to
+    if (self.has(to.toLowerCase())) {
+      to = firstRecipientOutsideSelf(full.to, self) || to
     }
     openCompose(
       {
@@ -1876,17 +1890,24 @@ export function MailPage() {
     const intent = ++composeOpenIntentRef.current
     const full = await withFullBody(message)
     if (intent !== composeOpenIntentRef.current) return
-    const self = (full.mailboxAddress || selectedMailbox?.address || "").toLowerCase()
+    const self = selfAddressesFor(full)
     const primary = extractAddress(full.replyTo || full.from) || (full.replyTo || full.from).trim()
     const to = Array.from(
-      new Set([primary, ...(full.to || [])].filter((address) => address.toLowerCase() !== self))
-    )
+      new Set(
+        [primary, ...(full.to || [])].map((address) => extractAddress(address) || address.trim())
+      )
+    ).filter((address) => address && !self.has(address.toLowerCase()))
+    // 全部收件人都是自己时（例如给自己发的备份信），至少保留原发件人。
+    if (to.length === 0 && primary) to.push(primary)
     const toLower = new Set(to.map((address) => address.toLowerCase()))
     const cc = Array.from(
       new Set(
-        (full.cc || []).filter(
-          (address) => address.toLowerCase() !== self && !toLower.has(address.toLowerCase())
-        )
+        (full.cc || [])
+          .map((address) => extractAddress(address) || address.trim())
+          .filter(
+            (address) =>
+              address && !self.has(address.toLowerCase()) && !toLower.has(address.toLowerCase())
+          )
       )
     )
     openCompose(

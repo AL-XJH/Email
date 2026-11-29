@@ -3257,6 +3257,13 @@ func decodeExternalRemoteID(w http.ResponseWriter, raw string) (string, uint32, 
 
 func externalRemoteMessageToMailMessage(account externalIMAPAccountRecord, msg externalIMAPRemoteMessage, includeBody bool) MailMessage {
 	id := encodeExternalRemoteID(msg.Folder, msg.UID)
+	// MailboxAddress 是「这封信属于哪个地址」，回复时要拿它排除自己。账号的
+	// Name 只是显示名（Gmail/QQ 这类），不是邮箱地址；用 Name 会让回复「已发送」
+	// 里的邮件时把收件人填成自己。
+	mailboxAddress := strings.TrimSpace(account.Username)
+	if mailboxAddress == "" {
+		mailboxAddress = account.Name
+	}
 	messageID := msg.MessageID
 	if messageID != "" && !strings.HasPrefix(messageID, "<") {
 		messageID = "<" + messageID + ">"
@@ -3264,7 +3271,7 @@ func externalRemoteMessageToMailMessage(account externalIMAPAccountRecord, msg e
 	return MailMessage{
 		ID:                id,
 		MailboxID:         account.MailboxID,
-		MailboxAddress:    account.Name,
+		MailboxAddress:    mailboxAddress,
 		FolderID:          msg.Folder,
 		Folder:            msg.Folder,
 		MessageUID:        id,
