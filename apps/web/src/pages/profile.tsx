@@ -210,7 +210,9 @@ export function ProfilePage() {
       )
       qc.invalidateQueries({ queryKey: ["external-imap-accounts"] })
       qc.invalidateQueries({ queryKey: ["mail-external-accounts"] })
-      toast({ title: "外部邮箱已添加" })
+      // 新建账号与「重新授权」走同一个回调参数；文案必须两边都对，
+      // 不能对重授权说「已添加」——用户会以为多了一条重复账号。
+      toast({ title: "外部邮箱授权成功" })
     }
     refreshAfterOAuth()
     function onPageShow(event: PageTransitionEvent) {
@@ -2359,13 +2361,20 @@ function ExternalImapDialog({
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
+    // OAuth 账号的服务器/用户名/端口输入框是 disabled 的（凭据只能走「重新授权」）。
+    // FormData 不收集 disabled 控件，直接读表单会拿到空串 → 后端 normalize 先报
+    // `host is required`，改名 / 切存储模式 / 改「同步已读状态」全部 400。
+    // 这里对这三个字段回退到账号已存值；非 OAuth 账号行为不变。
+    const hostValue = form.get("host")
+    const usernameValue = form.get("username")
+    const portValue = form.get("port")
     const payload: ExternalImapAccountPayload = {
       mailboxId,
       name: String(form.get("name") || ""),
-      host: String(form.get("host") || ""),
-      port: Number(form.get("port") || (tlsMode === "tls" ? 993 : 143)),
+      host: String(hostValue ?? account?.host ?? ""),
+      port: Number(portValue || account?.port || (tlsMode === "tls" ? 993 : 143)),
       tlsMode,
-      username: String(form.get("username") || ""),
+      username: String(usernameValue ?? account?.username ?? ""),
       password: String(form.get("password") || ""),
       storageMode,
       syncReadState,
@@ -2541,6 +2550,7 @@ function externalStatusLabel(status: string) {
         idle: "未同步",
         ok: "正常",
         partial: "部分成功",
+        failed: "同步失败",
         error: "错误",
         reauth: "需要重新授权",
         running: "同步中",
