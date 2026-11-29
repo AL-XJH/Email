@@ -2565,14 +2565,31 @@ const staleScheduledSendGrace = 10 * time.Minute
 // 不自动重投，是因为无法确认上一次 SMTP 到底发出去了没有，重投可能重复发信。
 func (a *App) recoverStaleScheduledSends(ctx context.Context) {
 	cutoff := a.now().UTC().Add(-staleScheduledSendGrace).Format(time.RFC3339Nano)
-	res, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='failed',error=?,updated_at=? WHERE status='sending' AND updated_at<?`,
-		"发送过程被中断，请到「已发送」确认后重发", a.now().UTC().Format(time.RFC3339Nano), cutoff)
+	// 先取 id 并关掉游标：SQLite 单连接下边读边写会自锁，而且下面要逐行
+	// 读回 payload 才能剥掉附件。旧实现一条 UPDATE 把 sending 改成 failed，
+	// payload 里几百 KB 到几十 MB 的附件 base64 原样留在库里，失败行又不在
+	// 清理任务的删除范围内，等于永久占用。
+	rows, err := a.db.QueryContext(ctx, `SELECT id FROM scheduled_sends WHERE status='sending' AND updated_at<?`, cutoff)
 	if err != nil {
-		a.log.Warn("failed to recover stale scheduled sends", "error", err)
+		a.log.Warn("failed to read stale scheduled sends", "error", err)
 		return
 	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		a.log.Warn("recovered stale scheduled sends", "count", n)
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		a.log.Warn("failed to scan stale scheduled sends", "error", err)
+	}
+	rows.Close()
+	for _, id := range ids {
+		a.markScheduledSendFailed(ctx, id, "发送过程被中断，请到「已发送」确认后重发")
+	}
+	if len(ids) > 0 {
+		a.log.Warn("recovered stale scheduled sends", "count", len(ids))
 	}
 }
 
