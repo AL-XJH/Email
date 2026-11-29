@@ -369,8 +369,11 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 		}
 		seen[id] = true
 		ids = append(ids, id)
-		if len(ids) >= bulkMessageMaxIDs {
-			break
+		if len(ids) > bulkMessageMaxIDs {
+			// 以前超上限直接 break：第 201 封起被静默丢掉，响应还是 ok=true，
+			// 调用方按「都处理了」记账。改成明确拒绝，让客户端自己分批。
+			badRequest(w, fmt.Errorf("一次最多处理 %d 封邮件，请分批提交", bulkMessageMaxIDs))
+			return
 		}
 	}
 	if len(ids) == 0 {
