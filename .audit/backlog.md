@@ -1637,3 +1637,29 @@
 
 - 后端：`gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（internal/app 227.4s）。
 - 前端：`pnpm run check` 通过（多次构建）；`node --test apps/web/scripts/*.test.mjs` 74/74；Playwright：filter-notification 4/4、profile-external-edit 3/3、compose-lifecycle、compose-async 15/15、draft-attachments、mobile-actions、menu-keyboard 6/6、compact-detail 3/3、external-organize-roles、external-remote-readonly、empty-state 2/2、read-all-scope 4/4、delete-confirm、optimistic-rollback 全绿。
+
+## 2026-11-30 本轮进展（ebf90a2 / 9943aee；草稿缺附件 + API 文档分页口径）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化 3 个改动文件）通过并产出 `apps/web/dist`；`node --test apps/web/scripts/*.test.mjs` 74/74；新 Playwright 脚本旧构建红 2/3、新构建 3/3 绿；既有 compose 回归全绿（lifecycle 9/9、draft-attachments 1/1、compose-async 15/15）。本轮无 Go 改动，未跑后端全量。
+
+### ebf90a2 草稿里缺一个附件不再让整封草稿打不开（上一轮 resume 第 2 条）
+
+- 根因：`openDraft` / `openForward` 都走 `attachmentFilesFromMessage` 的 `Promise.all`；任一附件下载 404（恢复不完整、磁盘清理）就整条链抛错，界面只弹「打开草稿失败」——正文、主题、其余附件全都打不开，用户也没法把坏附件去掉再发。
+- 修：`attachmentFilesFromMessage` 改 `Promise.allSettled`，返回 `{files, missing}`；成功附件进编辑器，失败只记文件名。`ComposeDraft` 增加 `missingAttachments`，编辑器在附件区上方常显「N 个附件无法加载，发送时不会包含：…」（`role=alert`，用户重新添加同名文件后自动消失），发送/定时确认框的 `buildSendWarnings` 也会带同一句。转发走同一路径：个别附件取不到时仍打开编辑器并明确提示，而不是整封转发失败。
+- 证据：新脚本 `apps/web/scripts/mail-draft-missing-attachment-regression.cjs`（mock：草稿两个附件，`att_gone` 404）。HEAD 旧构建（vite build 于 `/tmp/lq-red-draft`，nginx 18097）红 3/3：编辑器不打开；另用临时脚本断言旧构建确实出现「打开草稿失败」toast 且无对话框（`red-check-draft.cjs` 1/1）。新构建（18098）3/3 绿：编辑器打开、正文在、`invoice.pdf` 在、提示含 `gone.pdf` 不含 `invoice.pdf`、发送确认框含「发送时不会包含」。脚本支持 `DEBUG_PAGE=1` 失败时打印页面文本。
+- 行为变化：缺附件的草稿/转发现在可以打开并编辑；缺件以红色提示与发送确认警告呈现，不会被静默带上或静默丢弃。
+- 未验证：没有在真实恢复不完整的实例上打开一次历史草稿；浏览器用例走 mock API + 真实前端构建。
+
+### 9943aee docs(API): 域名/邮箱列表分页与管理端权限口径
+
+- `docs/API.md` 写 `/domains`、`/mailboxes`「一次性返回所有，不分页」，实际 `handleOpenAPIListDomains/ListMailboxes` 早就是 `limit` 默认 50（最大 100）+ `nextCursor`/`cursor`，按名称/地址排序；`openapi.json` 本来就带 Limit/Cursor，只有 Markdown 文案漂移，脚本按文档写会只拿到前 50 条。
+- 同文件写「管理端要求 role=admin」，实际 `requireAdminAccess` 只要求持有任一 `admin.*` 权限（委派管理员可用）；少数路由才是 `requireSuperAdmin`。已改成实际口径并注明超管专属仍存在。
+- 证据：逐行对照 `parseOpenAPILimit(...,50,100)`、`encodeOpenAPIListCursor`、`ORDER BY name/address`、`userHasAdminAccess`、`router_auth.go` 的 `requireSuperAdmin`；`git diff --check` 通过。纯文档，无代码改动。
+
+### 仍未做 / 下一轮 resume
+
+1. 「分别发送 + 定时」的 `draftId` 只挂第一条排程，删草稿只取消第一条——需要 `scheduled_sends` 批次字段/唯一键，先给 schema 方案再动。
+2. `clientToken` 幂等键同一写信窗口不轮换：发送响应丢失后改正文重试会 409「已被不同请求使用」，提示语是英文并被前端吞成通用错误；要么前端按内容散列派生 token（同内容幂等、改内容换新键，但可能重复投递），要么把 409 文案改成可操作的中文（去「已发送」确认后再决定）。属语义决定。
+3. 老待决项：`applyRuleToExistingMessages` 不排除 Trash/Spam、stats「未读」口径、规则删除文件夹联动、备份保留策略（restore 暂存 8 个上限、远端 `.index.json`、本地 artifacts）、草稿并发版本校验。
+4. 设计级：membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿。
