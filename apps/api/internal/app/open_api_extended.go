@@ -232,7 +232,7 @@ func (a *App) handleOpenAPIListSends(w http.ResponseWriter, r *http.Request) {
 		limitClause += " OFFSET ?"
 		args = append(args, cursorOffset)
 	}
-	rows, err := a.db.QueryContext(r.Context(), `SELECT sq.id,sq.mailbox_id,COALESCE(mb.address,''),sq.sent_message_id,sq.message_id,COALESCE(m.subject,''),sq.source,sq.mail_from,sq.header_from,sq.recipients_json,sq.status,sq.attempt_count,sq.max_attempts,sq.next_attempt_at,sq.last_error,sq.created_at,sq.updated_at,sq.delivered_at
+	rows, err := a.db.QueryContext(r.Context(), `SELECT sq.id,sq.mailbox_id,COALESCE(mb.address,''),sq.sent_message_id,sq.message_id,COALESCE(m.subject,''),sq.source,sq.mail_from,sq.header_from,sq.recipients_json,sq.status,sq.attempt_count,sq.max_attempts,sq.next_attempt_at,sq.last_error,sq.created_at,sq.updated_at,sq.delivered_at,`+sendQueuePayloadAvailableColumn+`
 		FROM send_queue sq JOIN mailboxes mb ON mb.id=sq.mailbox_id LEFT JOIN messages m ON m.id=sq.sent_message_id
 		WHERE `+where+` ORDER BY sq.created_at DESC,sq.id DESC`+limitClause, args...)
 	if err != nil {

@@ -428,6 +428,26 @@ func (a *App) failSendQueueRow(ctx context.Context, item sendQueueItem, reason s
 	a.recordSendAudit(ctx, sendAuditFailed, sendQueueStatusFailed, sendAuditInputFromQueue(item, reason))
 }
 
+// sendQueueTerminalAttemptHorizon 用来区分「退避重试已排期」和「不会再自动重试」：
+// 自动重试的退避最长 6 小时，终态行由 markSendQueueFailed / failSendQueueRow 把
+// next_attempt_at 推到 365 天后。48 小时足够覆盖退避，又不会把终态误判成待重试。
+const sendQueueTerminalAttemptHorizon = 48 * time.Hour
+
+// sendQueueRetryState 是前端文案、重试按钮与服务端调度共用的唯一判断：
+// 不要在前端再各自猜 next_attempt_at 的哨兵值。
+func sendQueueRetryState(status string, attemptCount, maxAttempts int, nextAttemptAt, now time.Time) string {
+	if status != sendQueueStatusFailed {
+		return ""
+	}
+	if attemptCount >= maxAttempts {
+		return "terminal"
+	}
+	if !nextAttemptAt.IsZero() && nextAttemptAt.After(now.Add(sendQueueTerminalAttemptHorizon)) {
+		return "terminal"
+	}
+	return "scheduled"
+}
+
 func sendRetryDelay(attempt int) time.Duration {
 	if attempt < 1 {
 		attempt = 1

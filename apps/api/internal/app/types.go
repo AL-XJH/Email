@@ -380,24 +380,33 @@ type ExternalIMAPSyncRun struct {
 }
 
 type SendQueueEntry struct {
-	ID             string     `json:"id"`
-	MailboxID      string     `json:"mailboxId"`
-	MailboxAddress string     `json:"mailboxAddress,omitempty"`
-	SentMessageID  string     `json:"sentMessageId"`
-	MessageID      string     `json:"messageId"`
-	Subject        string     `json:"subject"`
-	Source         string     `json:"source"`
-	MailFrom       string     `json:"mailFrom"`
-	HeaderFrom     string     `json:"headerFrom"`
-	Recipients     []string   `json:"recipients"`
-	Status         string     `json:"status"`
-	AttemptCount   int        `json:"attemptCount"`
-	MaxAttempts    int        `json:"maxAttempts"`
-	NextAttemptAt  time.Time  `json:"nextAttemptAt"`
-	LastError      string     `json:"lastError"`
-	CreatedAt      time.Time  `json:"createdAt"`
-	UpdatedAt      time.Time  `json:"updatedAt"`
-	DeliveredAt    *time.Time `json:"deliveredAt,omitempty"`
+	ID             string    `json:"id"`
+	MailboxID      string    `json:"mailboxId"`
+	MailboxAddress string    `json:"mailboxAddress,omitempty"`
+	SentMessageID  string    `json:"sentMessageId"`
+	MessageID      string    `json:"messageId"`
+	Subject        string    `json:"subject"`
+	Source         string    `json:"source"`
+	MailFrom       string    `json:"mailFrom"`
+	HeaderFrom     string    `json:"headerFrom"`
+	Recipients     []string  `json:"recipients"`
+	Status         string    `json:"status"`
+	AttemptCount   int       `json:"attemptCount"`
+	MaxAttempts    int       `json:"maxAttempts"`
+	NextAttemptAt  time.Time `json:"nextAttemptAt"`
+	// RetryState 说明这行还会不会被自动重试：scheduled = 退避重试已排期，
+	// terminal = 不会再自动尝试（永久 5xx / 次数耗尽 / 结果未知 / 报文已清理），
+	// 非 failed 行为空。
+	RetryState string `json:"retryState,omitempty"`
+	// Retryable 与手动「重试」接口的守卫一致：failed、报文还在、且上次不是
+	// 「结果未知」（那种情况服务器可能已经收下，重发会重复投递）。
+	Retryable bool `json:"retryable"`
+	// PayloadAvailable 表示原始报文（含附件）是否仍在队列行里。
+	PayloadAvailable bool       `json:"payloadAvailable"`
+	LastError        string     `json:"lastError"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	UpdatedAt        time.Time  `json:"updatedAt"`
+	DeliveredAt      *time.Time `json:"deliveredAt,omitempty"`
 	// RejectedRecipients lists the addresses this send permanently refused
 	// (5xx at RCPT). The queue row still reads "delivered" because the other
 	// recipients went out, so without this the user never learns who was

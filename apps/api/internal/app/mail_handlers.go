@@ -1927,7 +1927,7 @@ func (a *App) handleSendQueue(w http.ResponseWriter, r *http.Request) {
 		args = append(args, cursorCreatedAt, cursorCreatedAt, cursorID)
 	}
 	args = append(args, limit+1)
-	query := `SELECT sq.id,sq.mailbox_id,COALESCE(mb.address,''),sq.sent_message_id,sq.message_id,COALESCE(m.subject,''),sq.source,sq.mail_from,sq.header_from,sq.recipients_json,sq.status,sq.attempt_count,sq.max_attempts,sq.next_attempt_at,sq.last_error,sq.created_at,sq.updated_at,sq.delivered_at
+	query := `SELECT sq.id,sq.mailbox_id,COALESCE(mb.address,''),sq.sent_message_id,sq.message_id,COALESCE(m.subject,''),sq.source,sq.mail_from,sq.header_from,sq.recipients_json,sq.status,sq.attempt_count,sq.max_attempts,sq.next_attempt_at,sq.last_error,sq.created_at,sq.updated_at,sq.delivered_at,` + sendQueuePayloadAvailableColumn + `
 		FROM send_queue sq JOIN mailboxes mb ON mb.id=sq.mailbox_id LEFT JOIN messages m ON m.id=sq.sent_message_id WHERE ` + where + ` ORDER BY sq.created_at DESC, sq.id DESC LIMIT ?`
 	if offsetCursor > 0 {
 		args = append(args, offsetCursor)
@@ -1946,6 +1946,7 @@ func (a *App) handleSendQueue(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusInternalServerError, "failed to scan send queue")
 			return
 		}
+		a.applySendQueueRetryState(&item)
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -2113,7 +2114,8 @@ func scanSendQueueEntry(row sendQueueEntryScanner) (SendQueueEntry, error) {
 	var item SendQueueEntry
 	var recipientsJSON, nextAttemptAt, createdAt, updatedAt string
 	var deliveredAt sql.NullString
-	err := row.Scan(&item.ID, &item.MailboxID, &item.MailboxAddress, &item.SentMessageID, &item.MessageID, &item.Subject, &item.Source, &item.MailFrom, &item.HeaderFrom, &recipientsJSON, &item.Status, &item.AttemptCount, &item.MaxAttempts, &nextAttemptAt, &item.LastError, &createdAt, &updatedAt, &deliveredAt)
+	var payloadAvailable int
+	err := row.Scan(&item.ID, &item.MailboxID, &item.MailboxAddress, &item.SentMessageID, &item.MessageID, &item.Subject, &item.Source, &item.MailFrom, &item.HeaderFrom, &recipientsJSON, &item.Status, &item.AttemptCount, &item.MaxAttempts, &nextAttemptAt, &item.LastError, &createdAt, &updatedAt, &deliveredAt, &payloadAvailable)
 	if err != nil {
 		return item, err
 	}
@@ -2122,16 +2124,30 @@ func scanSendQueueEntry(row sendQueueEntryScanner) (SendQueueEntry, error) {
 	item.CreatedAt = parseTime(createdAt)
 	item.UpdatedAt = parseTime(updatedAt)
 	item.DeliveredAt = nullableTime(deliveredAt)
+	item.PayloadAvailable = payloadAvailable != 0
 	return item, nil
 }
 
+// sendQueuePayloadAvailableColumn 只算报文在不在，不把 base64 读出来。
+const sendQueuePayloadAvailableColumn = "CASE WHEN LENGTH(COALESCE(sq.mime_base64,''))>0 THEN 1 ELSE 0 END"
+
+// applySendQueueRetryState 把「还会不会自动重试」「现在能不能手动重试」算进返回值。
+// 以前前端只看 status='failed'：退避重试中的行被显示成「已停止自动重试」，
+// 而报文已被清理的行仍渲染可点的「重试」按钮（点了必然 409）。
+func (a *App) applySendQueueRetryState(item *SendQueueEntry) {
+	now := a.now().UTC()
+	item.RetryState = sendQueueRetryState(item.Status, item.AttemptCount, item.MaxAttempts, item.NextAttemptAt, now)
+	item.Retryable = item.Status == sendQueueStatusFailed && item.PayloadAvailable && !sendQueueFailureOutcomeUnknown(item.LastError)
+}
+
 func (a *App) loadSendQueueEntryForUser(ctx context.Context, id, userID string) (SendQueueEntry, error) {
-	row := a.db.QueryRowContext(ctx, `SELECT sq.id,sq.mailbox_id,COALESCE(mb.address,''),sq.sent_message_id,sq.message_id,COALESCE(m.subject,''),sq.source,sq.mail_from,sq.header_from,sq.recipients_json,sq.status,sq.attempt_count,sq.max_attempts,sq.next_attempt_at,sq.last_error,sq.created_at,sq.updated_at,sq.delivered_at
+	row := a.db.QueryRowContext(ctx, `SELECT sq.id,sq.mailbox_id,COALESCE(mb.address,''),sq.sent_message_id,sq.message_id,COALESCE(m.subject,''),sq.source,sq.mail_from,sq.header_from,sq.recipients_json,sq.status,sq.attempt_count,sq.max_attempts,sq.next_attempt_at,sq.last_error,sq.created_at,sq.updated_at,sq.delivered_at,`+sendQueuePayloadAvailableColumn+`
 		FROM send_queue sq JOIN mailboxes mb ON mb.id=sq.mailbox_id LEFT JOIN messages m ON m.id=sq.sent_message_id WHERE sq.id=? AND mb.user_id=?`, id, userID)
 	item, err := scanSendQueueEntry(row)
 	if err != nil {
 		return item, err
 	}
+	a.applySendQueueRetryState(&item)
 	items := []SendQueueEntry{item}
 	if err := a.attachSendQueueRejections(ctx, items); err != nil {
 		return item, err
