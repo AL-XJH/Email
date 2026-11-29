@@ -748,12 +748,13 @@ func (a *App) handleReorderMailLabels(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("labelIds is required"))
 		return
 	}
-	rows, err := a.db.QueryContext(r.Context(), `SELECT id FROM mail_labels WHERE mailbox_id=?`, mb.ID)
+	rows, err := a.db.QueryContext(r.Context(), `SELECT id FROM mail_labels WHERE mailbox_id=? ORDER BY sort_order,created_at,id`, mb.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load labels")
 		return
 	}
 	valid := map[string]bool{}
+	existingOrder := make([]string, 0)
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
@@ -762,6 +763,7 @@ func (a *App) handleReorderMailLabels(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		valid[id] = true
+		existingOrder = append(existingOrder, id)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -775,13 +777,22 @@ func (a *App) handleReorderMailLabels(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 请求里的顺序是权威的：未列出的标签排在其后、保持原有相对顺序。只给请求里
+	// 的 id 编号会让未列出的标签保留旧 sort_order，与已列出项撞号后顺序退化成
+	// created_at（脚本只提交部分 id 时表现不可预测）。UI 每次都发全量，这里兜底。
+	ordered := append([]string{}, ids...)
+	for _, id := range existingOrder {
+		if !seen[id] {
+			ordered = append(ordered, id)
+		}
+	}
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to reorder labels")
 		return
 	}
 	defer tx.Rollback()
-	for index, id := range ids {
+	for index, id := range ordered {
 		if _, err := tx.ExecContext(r.Context(), `UPDATE mail_labels SET sort_order=?,updated_at=? WHERE id=? AND mailbox_id=?`, index+1, a.now().UTC().Format(time.RFC3339Nano), id, mb.ID); err != nil {
 			respondError(w, http.StatusInternalServerError, "failed to reorder labels")
 			return
@@ -3561,12 +3572,9 @@ func (a *App) ensureLabel(ctx context.Context, mailboxID, name, color string) (M
 	var existing MailLabel
 	row := a.db.QueryRowContext(ctx, `SELECT id,mailbox_id,name,color,sort_order FROM mail_labels WHERE mailbox_id=? AND lower(name)=lower(?)`, mailboxID, name)
 	if err := row.Scan(&existing.ID, &existing.MailboxID, &existing.Name, &existing.Color, &existing.SortOrder); err == nil {
-		if color != "" && color != existing.Color {
-			if _, err := a.db.ExecContext(ctx, `UPDATE mail_labels SET color=?, updated_at=? WHERE id=?`, color, now, existing.ID); err != nil {
-				return MailLabel{}, err
-			}
-			existing.Color = color
-		}
+		// 同名标签直接返回已有行，不拿请求里的颜色覆盖它：给邮件加标签时前端会
+		// 顺手回传缓存里的颜色，缓存稍旧就会把全局标签颜色改掉。改色需要显式
+		// 的更新接口（当前没有 UI），不能由「加标签/新建同名」隐式触发。
 		return existing, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return MailLabel{}, err
