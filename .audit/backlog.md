@@ -1641,7 +1641,7 @@
 ## 2026-11-30 本轮进展（ebf90a2 / 9943aee；草稿缺附件 + API 文档分页口径）
 
 - 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
-- 门禁：前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化 3 个改动文件）通过并产出 `apps/web/dist`；`node --test apps/web/scripts/*.test.mjs` 74/74；新 Playwright 脚本旧构建红 2/3、新构建 3/3 绿；既有 compose 回归全绿（lifecycle 9/9、draft-attachments 1/1、compose-async 15/15）。本轮无 Go 改动，未跑后端全量。
+- 门禁：前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化 3 个改动文件）通过并产出 `apps/web/dist`；`node --test apps/web/scripts/*.test.mjs` 74/74；新 Playwright 脚本旧构建红 3/3、新构建 3/3 绿；既有 compose 回归全绿（lifecycle 9/9、draft-attachments 1/1、compose-async 15/15）。本轮无 Go 改动，未跑后端全量。
 
 ### ebf90a2 草稿里缺一个附件不再让整封草稿打不开（上一轮 resume 第 2 条）
 
