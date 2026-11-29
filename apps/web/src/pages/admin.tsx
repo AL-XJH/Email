@@ -2154,6 +2154,13 @@ function AdminDeliveryQueueSection({
     (item) =>
       (type === "all" || item.queueType === type) && (status === "all" || item.status === status)
   )
+  // 后端只允许取消 send 的 queued/failed 行；webhook/telegram 只要未投递即可删。
+  // 已取消的行再点必然 409，按 status 渲染按钮而不是只看 delivered。
+  const cancellable = (item: import("@/lib/api-types").AdminDeliveryQueueItem) => {
+    if (item.status === "delivered" || item.status === "canceled") return false
+    if (item.queueType !== "send") return item.status === "pending"
+    return item.status === "pending" || item.status === "failed"
+  }
   const retry = useMutation({
     mutationFn: (item: import("@/lib/api-types").AdminDeliveryQueueItem) =>
       api.retryAdminDeliveryQueue(item.queueType, item.id),
@@ -2265,7 +2272,7 @@ function AdminDeliveryQueueSection({
                       {uiText("重试")}
                     </Button>
                   )}
-                {canUpdate && item.status !== "delivered" && (
+                {canUpdate && cancellable(item) && (
                   <Button
                     size="sm"
                     variant="ghost"
@@ -2352,7 +2359,7 @@ function AdminDeliveryQueueSection({
                             {uiText("重试")}
                           </Button>
                         )}
-                      {canUpdate && item.status !== "delivered" && (
+                      {canUpdate && cancellable(item) && (
                         <Button
                           size="sm"
                           variant="ghost"
@@ -4947,7 +4954,11 @@ function EditMailboxDialog({
             label={uiText("归属用户")}
             value={userId}
             onValueChange={setUserId}
-            items={users.filter((u) => !u.disabled).map((u) => [u.id, u.email])}
+            items={users
+              // 主人被停用后仍要显示当前主人（后端允许继续改显示名/配额/状态），
+              // 只是不能再把邮箱改归属给停用用户。
+              .filter((u) => !u.disabled || u.id === mailbox.userId)
+              .map((u) => [u.id, u.disabled ? `${u.email}${uiText("（已停用）")}` : u.email])}
           />
           <div className="grid grid-cols-2 gap-3">
             <Field

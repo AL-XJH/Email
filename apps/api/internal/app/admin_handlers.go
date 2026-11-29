@@ -836,18 +836,22 @@ func (a *App) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var disabled int
-	if err := a.db.QueryRowContext(r.Context(), `SELECT disabled FROM users WHERE id=?`, userID).Scan(&disabled); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			respondError(w, http.StatusNotFound, "owner user not found")
-		} else {
-			respondError(w, http.StatusInternalServerError, "failed to load owner user")
+	// 只有换归属时才要求新主人处于启用状态。主人被停用后，超管仍要能改这个
+	// 邮箱的显示名/配额/状态；以前无条件拒绝，连改名都返回 400。
+	if userID != existingMailbox.UserID {
+		var disabled int
+		if err := a.db.QueryRowContext(r.Context(), `SELECT disabled FROM users WHERE id=?`, userID).Scan(&disabled); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				respondError(w, http.StatusNotFound, "owner user not found")
+			} else {
+				respondError(w, http.StatusInternalServerError, "failed to load owner user")
+			}
+			return
 		}
-		return
-	}
-	if intBool(disabled) {
-		badRequest(w, errors.New("owner user is disabled"))
-		return
+		if intBool(disabled) {
+			badRequest(w, errors.New("owner user is disabled"))
+			return
+		}
 	}
 	if !a.adminTargetGuard(w, r, existingMailbox.UserID) {
 		return
