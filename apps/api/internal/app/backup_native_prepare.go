@@ -196,7 +196,11 @@ func prepareNativeDatabaseInstallation(ctx context.Context, cfg Config, snapshot
 		if err != nil {
 			return nil, err
 		}
-		plan.Scheduled, err = pauseNativeWork(ctx, tx, "scheduled_sends", []string{"pending", "sending"}, []string{"sent", "failed", "cancelled"}, "cancelled", limits.MaxEntries)
+		// scheduled_sends 的取消状态同时存在 canceled（发送循环/手动取消）与
+		// cancelled（早期写法与恢复准备写入的暂停值）两种拼写，两者都必须
+		// 视为终态：任何未识别的状态都会让 pauseNativeWork 直接拒绝准备，
+		// 只要有一行 canceled 就再也无法生成原生备份/恢复。
+		plan.Scheduled, err = pauseNativeWork(ctx, tx, "scheduled_sends", []string{"pending", "sending"}, []string{"sent", "failed", "canceled", "cancelled"}, "cancelled", limits.MaxEntries)
 		if err != nil {
 			return nil, err
 		}
@@ -407,7 +411,7 @@ func pauseNativeWork(ctx context.Context, tx *sql.Tx, table string, active, term
 func checkNativePreparedWork(ctx context.Context, db backupSnapshotQuery) error {
 	for _, query := range []string{
 		"SELECT COUNT(*) FROM sessions", "SELECT COUNT(*) FROM login_challenges", "SELECT COUNT(*) FROM api_tokens WHERE disabled<>1", "SELECT COUNT(*) FROM external_imap_accounts WHERE enabled<>0",
-		"SELECT COUNT(*) FROM send_queue WHERE status NOT IN ('delivered','canceled')", "SELECT COUNT(*) FROM scheduled_sends WHERE status NOT IN ('sent','failed','cancelled')", "SELECT COUNT(*) FROM local_delivery_jobs WHERE status NOT IN ('delivered','failed','restore_paused')",
+		"SELECT COUNT(*) FROM send_queue WHERE status NOT IN ('delivered','canceled')", "SELECT COUNT(*) FROM scheduled_sends WHERE status NOT IN ('sent','failed','canceled','cancelled')", "SELECT COUNT(*) FROM local_delivery_jobs WHERE status NOT IN ('delivered','failed','restore_paused')",
 		"SELECT COUNT(*) FROM status_webhook_outbox WHERE delivered_at IS NULL AND next_attempt_at<>'9999-12-31T23:59:59Z'", "SELECT COUNT(*) FROM telegram_notification_outbox WHERE delivered_at IS NULL AND next_attempt_at<>'9999-12-31T23:59:59Z'",
 	} {
 		var count int

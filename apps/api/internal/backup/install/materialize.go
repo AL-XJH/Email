@@ -766,7 +766,7 @@ func remapDatabase(ctx context.Context, database string, report collectionReport
 	if err != nil {
 		return plan, err
 	}
-	plan.Scheduled, err = pauseWork(ctx, tx, "scheduled_sends", []string{"pending", "sending"}, []string{"sent", "failed", "cancelled"}, "cancelled", limits.MaxEntries)
+	plan.Scheduled, err = pauseWork(ctx, tx, "scheduled_sends", []string{"pending", "sending"}, []string{"sent", "failed", "canceled", "cancelled"}, "cancelled", limits.MaxEntries)
 	if err != nil {
 		return plan, err
 	}

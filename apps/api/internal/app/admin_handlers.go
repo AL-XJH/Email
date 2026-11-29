@@ -1580,7 +1580,7 @@ func (a *App) detachMailboxOwnerArtifactsTx(ctx context.Context, tx *sql.Tx, mai
 			return files, err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE scheduled_sends SET status='cancelled',payload_json='',error='mailbox ownership changed',updated_at=? WHERE mailbox_id=? AND status IN ('pending','failed')`, stamp, mailboxID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE scheduled_sends SET status='canceled',payload_json='',error='mailbox ownership changed',updated_at=? WHERE mailbox_id=? AND status IN ('pending','failed')`, stamp, mailboxID); err != nil {
 		return files, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM external_imap_pending_fetches WHERE account_id IN (SELECT id FROM external_imap_accounts WHERE mailbox_id=?)`, mailboxID); err != nil {

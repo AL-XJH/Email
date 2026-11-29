@@ -2403,7 +2403,7 @@ func (a *App) handleCancelScheduledSend(w http.ResponseWriter, r *http.Request) 
 	// 带上状态条件：SELECT 之后、UPDATE 之前，发送循环可能已经把它推进到
 	// sending/sent，无条件覆盖会把已发出的信改成「已取消」。
 	// 取消后这份 payload 永远不会再被用到，里面还压着完整附件；立刻清掉。
-	res, err := a.db.ExecContext(r.Context(), `UPDATE scheduled_sends SET status='cancelled',payload_json='{}',updated_at=? WHERE id=? AND user_id=? AND status IN ('pending','failed')`, a.now().UTC().Format(time.RFC3339Nano), id, user.ID)
+	res, err := a.db.ExecContext(r.Context(), `UPDATE scheduled_sends SET status='canceled',payload_json='{}',updated_at=? WHERE id=? AND user_id=? AND status IN ('pending','failed')`, a.now().UTC().Format(time.RFC3339Nano), id, user.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to cancel scheduled send")
 		return
@@ -2458,7 +2458,9 @@ func (a *App) cleanupStaleEvents(ctx context.Context) {
 		}
 	}
 	// 已发送/已取消的定时信没有任何界面入口，payload 里却还有完整的附件 base64。
-	if _, err := a.db.ExecContext(ctx, `DELETE FROM scheduled_sends WHERE status IN ('sent','cancelled') AND updated_at<?`,
+	// 取消状态历史上有 canceled / cancelled 两种写法（发送循环写前一种、
+	// 手动取消与管理端换主人写后一种），清理必须两种都认，否则另一种永远留库。
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM scheduled_sends WHERE status IN ('sent','canceled','cancelled') AND updated_at<?`,
 		a.now().UTC().Add(-30*24*time.Hour).Format(time.RFC3339Nano)); err != nil {
 		a.log.Warn("scheduled send cleanup failed", "error", err)
 	}

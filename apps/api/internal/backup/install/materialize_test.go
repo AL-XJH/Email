@@ -123,7 +123,7 @@ func newMaterializeFixture(t *testing.T) materializeFixture {
 	INSERT INTO external_imap_messages VALUES('external');
 	INSERT INTO attachments VALUES('a','m','/old/data/attachments/m/a_file.txt',7);
 	INSERT INTO send_queue VALUES('q','queued','synthetic-payload',0,5,'lease'),('s','sending','synthetic-payload',1,5,'lease'),('f','failed','synthetic-payload',1,5,''),('done','delivered','',1,5,''),('c','canceled','preserved',0,5,'');
-	INSERT INTO scheduled_sends VALUES('p','pending','synthetic-schedule','2000-01-01T00:00:00Z'),('s','sending','synthetic-schedule','2000-01-01T00:00:00Z'),('done','sent','history','2000-01-01T00:00:00Z');
+	INSERT INTO scheduled_sends VALUES('p','pending','synthetic-schedule','2000-01-01T00:00:00Z'),('s','sending','synthetic-schedule','2000-01-01T00:00:00Z'),('done','sent','history','2000-01-01T00:00:00Z'),('c','canceled','canceled-history','2000-01-01T00:00:00Z');
 	`)
 	if err != nil {
 		db.Close()
@@ -451,6 +451,11 @@ func TestPrepareAuthenticatedOnlineArchive(t *testing.T) {
 		if err := db.QueryRow("SELECT status,payload_json FROM scheduled_sends WHERE id=?", id).Scan(&status, &payload); err != nil || status != "cancelled" || payload != "synthetic-schedule" {
 			t.Fatalf("schedule replay/payload loss: %q %q %v", status, payload, err)
 		}
+	}
+	// 发送循环/手动取消写 canceled，旧写法与暂停值写 cancelled。两种都是终态，
+	// 材料化时不能把 canceled 当成未知状态（否则有这类行的备份永远无法恢复）。
+	if err := db.QueryRow("SELECT status FROM scheduled_sends WHERE id='c'").Scan(&status); err != nil || status != "canceled" {
+		t.Fatalf("canceled schedule treated as unknown/replayable: %q %v", status, err)
 	}
 	info, err := os.Stat(filepath.Join(prepared.Path, "mail", "example.test", "user", "Maildir", "cur", "m.eml"))
 	if err != nil || !info.ModTime().Equal(*f.report.Files[2].InternalDate) {
