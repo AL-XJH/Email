@@ -147,6 +147,7 @@ import {
   externalMoveTargetAllowed,
   externalRoleSet,
 } from "@/lib/external-organize"
+import { clampPageIndex } from "@/lib/mail-pagination"
 import { CompactMessageRow, MessageRow } from "@/components/mail-message-row"
 
 import type { ComposeDraft } from "@/lib/compose-types"
@@ -1580,6 +1581,12 @@ export function MailPage() {
       setMessagePageIndex((page) => Math.max(0, page - 1))
     }
   }, [currentMessagePage, messagePageIndex])
+  // 页数收缩（末页批量删除、另一端删信后刷新）时索引要跟着回退：留在旧值会让
+  // currentMessagePage 回退去渲染第 1 页，页脚却按旧索引显示「31–30 / 30」。
+  React.useEffect(() => {
+    if (messagePages.length === 0) return
+    setMessagePageIndex((page) => clampPageIndex(page, messagePages.length))
+  }, [messagePages.length])
   const visibleMessages = allMessages.filter((message) => {
     if (mailFilter === "unread") return !message.isRead
     if (mailFilter === "starred") return message.isStarred
@@ -5423,10 +5430,13 @@ function MailPagination({
 }) {
   useUiLanguage()
 
-  const pageNumber = pageIndex + 1
   const totalPages =
     typeof totalCount === "number" ? Math.max(1, Math.ceil(totalCount / pageSize)) : undefined
-  const rangeStart = itemCount > 0 ? pageIndex * pageSize + 1 : 0
+  // 索引比实际页数大时（页数刚收缩、clamp effect 还没跑）按最后一页渲染，
+  // 避免页脚出现「31–30 / 30」这种自相矛盾的数字。
+  const safePageIndex = totalPages ? clampPageIndex(pageIndex, totalPages) : pageIndex
+  const pageNumber = safePageIndex + 1
+  const rangeStart = itemCount > 0 ? safePageIndex * pageSize + 1 : 0
   const rangeEnd =
     itemCount > 0 ? Math.min(totalCount ?? Number.MAX_SAFE_INTEGER, rangeStart + itemCount - 1) : 0
   return (
