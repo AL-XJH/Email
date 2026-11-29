@@ -642,7 +642,7 @@
 ### 仍未做 / 下一轮 resume
 
 1. 备份保留策略仍是唯一「能把功能顶死」的待决项：restore 暂存目录 8 个上限、远端 `.index.json` 不随 `.age` 删除、本地 artifacts 只增不减。需要先定策略（保留 N 份 / 管理端清理入口），未动。
-2. 草稿更新失败路径的孤儿文件（P3）：`rewriteMessageMaildir` 失败时旧附件行已删、文件仍在盘；修之前要先确认行删除是否可能部分失败，避免误删仍被引用的文件。
+2. ~~草稿更新失败路径的孤儿文件（P3）~~ → df7a3a4 已修：`removeUnreferencedAttachmentPaths` 在 rewrite 失败与附件入库失败两处清理「无行引用且在附件根内」的文件；回归 `TestDraftRewriteFailureRemovesReplacedAttachmentFiles`（MaildirRoot 指向普通文件强制失败，旧附件文件消失、新行保留）。
 3. `applyRuleToExistingMessages` 不排除 Trash/Spam（需产品决定）。
 4. 设计级老项：membership 建模、移出回收站还原原文件夹、远端移动成功而本地 maildir 失败的补偿。
 5. 本轮并发注意：同一工作树有另一条前端修复线（175b7b9 / c0043a1）在提交，本轮的 commit 只显式暂存了 7 个 `apps/api` 文件，未卷入前端改动。
