@@ -203,12 +203,6 @@ export function AdminPage() {
     queryFn: api.systemSettings,
     enabled: !!user && canSettingsView && (section === "overview" || section === "settings"),
   })
-  const deliveryQueue = useQuery({
-    queryKey: ["admin", "delivery-queue"],
-    queryFn: () => api.adminDeliveryQueue({ limit: 100 }),
-    enabled: !!user && canSettingsView && section === "deliveryQueue",
-    refetchInterval: 15000,
-  })
 
   const domainItems = domains.data?.items || []
   const mailboxItems = mailboxes.data?.items || []
@@ -276,10 +270,7 @@ export function AdminPage() {
         {section === "messages" && <AdminMessagesSection mailboxes={mailboxItems} />}
         {section === "sendAudit" && <AdminSendAuditSection mailboxes={mailboxItems} />}
         {section === "deliveryQueue" && (
-          <AdminDeliveryQueueSection
-            items={deliveryQueue.data?.items || []}
-            canUpdate={canSettingsUpdate}
-          />
+          <AdminDeliveryQueueSection canUpdate={canSettingsUpdate} enabled={canSettingsView} />
         )}
         {section === "settings" && (
           <SystemSettingsSection settings={settings.data} domains={domainItems} />
@@ -2156,11 +2147,11 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
 }
 
 function AdminDeliveryQueueSection({
-  items,
   canUpdate,
+  enabled,
 }: {
-  items: import("@/lib/api-types").AdminDeliveryQueueItem[]
   canUpdate: boolean
+  enabled: boolean
 }) {
   useUiLanguage()
 
@@ -2168,11 +2159,21 @@ function AdminDeliveryQueueSection({
   const { toast } = useToast()
   const [type, setType] = React.useState("all")
   const [status, setStatus] = React.useState("failed")
+  // 服务端已支持 queueType/status/page/limit 与 totalCount；以前固定取 100 行再
+  // 在浏览器里过滤，队列超过 100 行后更早的失败行在界面上永远看不到。
+  const queue = useInfiniteQuery({
+    queryKey: ["admin", "delivery-queue", type, status],
+    queryFn: ({ pageParam }) =>
+      api.adminDeliveryQueue({ queueType: type, status, page: pageParam, limit: 50 }),
+    initialPageParam: 1,
+    getNextPageParam: (last) =>
+      last.items.length >= (last.limit || 50) ? (last.page || 1) + 1 : undefined,
+    enabled,
+    refetchInterval: 15000,
+  })
+  const items = queue.data?.pages.flatMap((page) => page.items) || []
+  const total = queue.data?.pages[0]?.totalCount ?? items.length
   const [confirmCancel, setConfirmCancel] = React.useState<AdminDeliveryQueueItem | null>(null)
-  const filtered = items.filter(
-    (item) =>
-      (type === "all" || item.queueType === type) && (status === "all" || item.status === status)
-  )
   // 后端只允许取消 send 的 queued/failed 行；webhook/telegram 只要未投递即可删。
   // 已取消的行再点必然 409，按 status 渲染按钮而不是只看 delivered。
   const cancellable = (item: import("@/lib/api-types").AdminDeliveryQueueItem) => {
@@ -2248,7 +2249,7 @@ function AdminDeliveryQueueSection({
       </CardHeader>
       <CardContent>
         <div className="space-y-3 md:hidden">
-          {filtered.map((item) => (
+          {items.map((item) => (
             <div key={`${item.queueType}:${item.id}`} className="rounded-lg border p-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -2321,7 +2322,7 @@ function AdminDeliveryQueueSection({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filtered.map((item) => (
+              {items.map((item) => (
                 <TableRow key={`${item.queueType}:${item.id}`}>
                   <TableCell>{uiText(label(item.queueType))}</TableCell>
                   <TableCell className="max-w-[220px] truncate" title={item.id}>
@@ -2396,7 +2397,25 @@ function AdminDeliveryQueueSection({
             </TableBody>
           </Table>
         </div>
-        {filtered.length === 0 && <Empty text={uiText("暂无队列任务")} />}
+        {!queue.isLoading && items.length === 0 && <Empty text={uiText("暂无队列任务")} />}
+        <div className="mt-4 flex flex-col items-center gap-2">
+          {queue.hasNextPage && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={queue.isFetchingNextPage}
+              onClick={() => queue.fetchNextPage()}
+            >
+              {queue.isFetchingNextPage ? uiText("加载中...") : uiText("加载更多")}
+            </Button>
+          )}
+          <div className="text-xs text-muted-foreground">
+            {total > items.length
+              ? uiText("已显示最近 {0} 条，共 {1} 条", [items.length, total])
+              : uiText("共 {0} 条", [total])}
+          </div>
+        </div>
       </CardContent>
       <ConfirmDialog
         open={!!confirmCancel}
