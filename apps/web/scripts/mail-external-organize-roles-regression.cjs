@@ -24,6 +24,11 @@ const EXT_MESSAGE = {
   snippet: "外部正文",
   receivedAt: "2026-11-29T00:00:00Z",
   externalAccountId: ACCOUNT,
+  // 后端在「没有真实附件」时合成的原件条目，不是附件。
+  attachments: [
+    { id: "raw", filename: "原始邮件.eml", contentType: "message/rfc822", size: 2048 },
+    { id: "att_real", filename: "invoice.pdf", contentType: "application/pdf", size: 1024 },
+  ],
 }
 // Gmail「已发送」里的导入件：From 是账号自己，To 是真正的收件人。
 const EXT_SENT_MESSAGE = {
@@ -209,6 +214,27 @@ async function main() {
       0,
       "Gmail 账号没有 Archive 镜像，详情工具栏不该出现「归档」"
     )
+
+    // 标签控件：标签视图不收录外部导入件，桌面详情也不该给入口。
+    assert.equal(
+      await page.getByLabel("添加标签").count(),
+      0,
+      "外部导入件不显示标签控件（标签视图不收录导入件）"
+    )
+
+    // 转发不能把合成的原件（id=raw）当附件再塞一遍。
+    await page.getByRole("button", { name: "转发", exact: true }).first().click()
+    const composeDialog = page.getByRole("dialog")
+    await composeDialog.waitFor({ timeout: 5000 })
+    assert.equal(
+      await composeDialog.getByText("原始邮件.eml").count(),
+      0,
+      "转发外部邮件不应附带合成的原件 .eml"
+    )
+    // 真实附件要照常带上，证明上面的 0 不是「附件根本没渲染」。
+    assert.equal(await composeDialog.getByText("invoice.pdf").count(), 1, "真实附件必须随转发带上")
+    await page.keyboard.press("Escape")
+    await page.waitForTimeout(300)
 
     // 右键菜单：没有「归档」，移动到只列真实存在的角色，不列自定义文件夹。
     await page.getByText("外部本地邮件一").first().click({ button: "right" })

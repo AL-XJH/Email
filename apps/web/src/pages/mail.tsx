@@ -3418,7 +3418,7 @@ export function MailPage() {
                 </div>
                 <MessageMetaPanel
                   message={selected}
-                  {...(canManageSelectedLabels
+                  {...(canManageSelectedLabels && mailView !== "external"
                     ? {
                         availableLabels: labelItems,
                         onAddLabel: (label: MailLabel) =>
@@ -5960,9 +5960,16 @@ function quoteMessage(message: MailMessage, mode: "reply" | "forward" = "reply")
   return quotedComposerValue(headers, message.bodyText || message.snippet || "")
 }
 async function attachmentFilesFromMessage(message: MailMessage) {
-  if (!message.attachments?.length) return []
+  // 外部邮件没有真实附件时，后端会合成一条 id="raw" 的 message/rfc822 供
+  // 「下载原件」。它不是附件，转发时带上等于把整封原信再塞一遍（远端大信还会
+  // 因 GetPart 上限 413 让转发直接失败）。
+  // 外部邮件没有真实附件时，后端会合成一条 id="raw" 的 message/rfc822 供
+  // 「下载原件」。它不是附件，转发时带上等于把整封原信再塞一遍（远端大信还会
+  // 因 GetPart 上限 413 让转发直接失败）。
+  const attachments = (message.attachments || []).filter((attachment) => attachment.id !== "raw")
+  if (!attachments.length) return []
   return Promise.all(
-    message.attachments.map(async (attachment) => {
+    attachments.map(async (attachment) => {
       const response = await fetch(attachmentHref(message, attachment.id), {
         credentials: "include",
       })
