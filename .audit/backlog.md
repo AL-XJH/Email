@@ -1627,3 +1627,13 @@
 1. 先做上面第 2 条（前端部分加载 + 提示，最容易写红绿）；第 3 条需要定幂等键轮换语义。
 2. 第 1 条需要 `scheduled_sends` 批次关联，属 schema 设计，先给方案。
 3. 设计级/产品决定项继续不碰。
+
+### 本轮追加：5ed0ea9 测试作用域/语言锁定 + b8b8a52 文件夹显示保存守卫
+
+- `node --test apps/web/scripts/*.test.mjs` 之前有 4 条长期失败（与本轮功能无关）：backup-ui 仍在断言英文/繁体译文与英文按钮/周期文案（语言锁定后词表已删），admin-mailbox 的 vm 只抽 `CreateMailboxDialog` 漏了 `parseQuotaMb`。已改为中文断言、把 `parseQuotaMb` 带进 vm 作用域；**74/74 全绿**。
+- 文件夹显示弹窗在 `/mail/external-accounts/{id}/folders?all=1` 失败时仍可点保存，会把隐藏设置与排序清空；现在要求 `folders.isSuccess` 且列表非空。`profile-external-edit-regression.cjs` 新增断言（新构建 3/3 绿）。
+
+### 本轮最终门禁
+
+- 后端：`gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（internal/app 227.4s）。
+- 前端：`pnpm run check` 通过（多次构建）；`node --test apps/web/scripts/*.test.mjs` 74/74；Playwright：filter-notification 4/4、profile-external-edit 3/3、compose-lifecycle、compose-async 15/15、draft-attachments、mobile-actions、menu-keyboard 6/6、compact-detail 3/3、external-organize-roles、external-remote-readonly、empty-state 2/2、read-all-scope 4/4、delete-confirm、optimistic-rollback 全绿。
