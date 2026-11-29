@@ -4462,6 +4462,7 @@ function UserActions({
   const [editOpen, setEditOpen] = React.useState(false)
   const [passwordOpen, setPasswordOpen] = React.useState(false)
   const [pendingStatus, setPendingStatus] = React.useState<boolean | null>(null)
+  const [pendingRoleChange, setPendingRoleChange] = React.useState<"admin" | "user" | null>(null)
   const [resetTwoFactorOpen, setResetTwoFactorOpen] = React.useState(false)
   const canUpdate = hasPermission(currentUser, "admin.users.update")
   const canChangeStatus = canUpdate && (user.role !== "admin" || currentUser?.role === "admin")
@@ -4547,7 +4548,7 @@ function UserActions({
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem
-                onSelect={() => quickPatch({ role: user.role === "admin" ? "user" : "admin" })}
+                onSelect={() => setPendingRoleChange(user.role === "admin" ? "user" : "admin")}
               >
                 {user.role === "admin" ? uiText("设为普通用户") : uiText("设为超级管理员")}
               </DropdownMenuItem>
@@ -4589,6 +4590,28 @@ function UserActions({
         }}
         onConfirm={() => {
           if (!resetTwoFactor.isPending) resetTwoFactor.mutate()
+        }}
+      />
+      <ConfirmDialog
+        open={pendingRoleChange !== null}
+        title={uiMessage(
+          pendingRoleChange === "admin" ? "将 {0} 设为超级管理员？" : "将 {0} 设为普通用户？",
+          [user.email]
+        )}
+        description={
+          pendingRoleChange === "admin"
+            ? "超级管理员拥有全部管理权限，可管理所有用户、邮箱和系统设置。"
+            : "该用户将失去全部管理权限，只能使用自己的邮箱。"
+        }
+        confirmText={pendingRoleChange === "admin" ? "设为超级管理员" : "设为普通用户"}
+        destructive={pendingRoleChange === "user"}
+        pending={update.isPending}
+        onOpenChange={(open) => {
+          if (!open && !update.isPending) setPendingRoleChange(null)
+        }}
+        onConfirm={() => {
+          if (pendingRoleChange !== null && !user.protected && !update.isPending)
+            quickPatch({ role: pendingRoleChange })
         }}
       />
       {canUpdate && (
