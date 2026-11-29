@@ -557,3 +557,41 @@
 - 第 4 条要先定「管理端哪些动作必须再认证」的产品口径，不要只堵自助重置。
 - 生产当前 2 用户、0 委派/别名/共享/停用邮箱，以上均不可达；不因审计报告直接发版。
 
+## 2026-11-29 本轮进展（commit 539de56 / b3fac92 / e193b7f；草稿、外部导入、备份草稿）
+
+- 本轮起不再打 `.N` 生产 tag，也不构建/推送镜像或部署 BWG；修复只在 DE-Bero 宿主 Docker 验证后 push GitHub。
+- 门禁：`gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（日志 `/tmp/full240.out`，`internal/app` 210.9s）。本轮无前端改动，未跑 `pnpm check`。
+- 架构：两个只读子代理分别审计「原生加密备份/恢复」与「附件/共享邮箱读路径」，主线程逐条读代码复核；只对能写出红/绿对照的三条（加一条备份草稿）落代码。
+
+### 539de56 草稿自动保存重试写入新内容 + 超长附件名截断
+
+- 根因①（P2，静默丢数据）：`handleSaveDraft` 命中同 `clientToken` 时直接 `respondJSON(200, 旧草稿)`。首次保存响应丢失/超时后，前端继续用创建接口自动保存，新正文与新附件被静默丢弃，客户端还把新内容标成已保存（`lastSavedPayloadRef` 更新、`attachmentsTouched=false`）。现在命中 token 后把 `draftID` 设为已有草稿、落到更新分支写入本次内容；同内容重试仍是同一份草稿。
+- 根因②（P2，来信不可见）：`sanitizeAttachmentFilename` 只处理分隔符/NUL，240 字节的附件名让 `os.WriteFile` 报 `ENAMETOOLONG`，`insertMessage` 回滚整封邮件；任意发件人都能让那封信在 webmail 里消失（IMAP 里还在）。现在按 200 字节截断、保留扩展名、保证 UTF-8 合法（`truncateAttachmentFilename`）。
+- 证据：`TestCreateDraftClientTokenRetryAppliesNewContent`（旧码红：`retry dropped the new content: subject="draft before timeout" body="first body"`；新码绿且附件 1 条、草稿行 1 条）、`TestSanitizeAttachmentFilenameCapsFilesystemLength`（旧码红：长度 244）、`TestDraftAttachmentWithLongFilenameIsStored`（端到端 201 且文件落盘）。
+
+### b3fac92 外部导入事务回滚时回收附件文件
+
+- 根因（P2，永久孤儿文件）：`insertMessageWithDB` 在事务里已把附件写入 `DataDir/attachments/<id>`；随后映射 `UPDATE` 或 `COMMIT` 失败只回滚数据库，文件没有任何行引用，也没有孤儿清扫任务。现在用本次生成的 message id 在回滚分支 `RemoveAll` 该目录（不能走 `deleteMessageFiles`：行已回滚、且 SQLite 单连接下事务内查库会自锁）。三个去重提前提交分支同步置 `committed=true`。
+- 证据：`TestExternalIMAPImportRollbackRemovesAttachmentFiles`（触发器让映射 UPDATE 失败；旧码红：`rollback left attachment directory with no rows: mail_…`；新码绿，messages/attachments 行与磁盘目录都为空）。
+
+### e193b7f 恢复的草稿保留密送与线程头
+
+- 根因（P2，备份保真）：`rebuildBackupDraft` 用 `storedMessageByIDWithQuery`（旧 schema 公共查询，不带 `.177` 的 `reply_to/in_reply_to/msg_references`）+ `BuildMIME`（不写 Bcc，收件人副本不能带）。从备份恢复的草稿丢密送收件人与会话线索；之后从 IMAP 打开再发送时 Bcc 静默不投递。现在单独容错查询三个头（旧冻结库缺列时不判无效），再用 `privateMIMECopy` 补 Bcc。
+- 证据：`TestBackupDraftRebuildPreservesBccAndThreadHeaders`（旧码红：`rebuilt draft lost "Bcc: hidden@example.test"`；新码绿，Reply-To/In-Reply-To/References 同时命中）。
+
+### 只读审计发现、本轮未落代码（按生产可达性）
+
+1. **备份恢复暂存目录只增不减（P1 可用性）**：`backup_restore.go` 用 `ReadDir(9)` 判定上限；`len(entries)>=8` 直接 413，目录只在恢复失败时删除。成功的恢复刻意保留（注释：留给维护安装），但没有任何删除接口/任务（`router_auth.go` 恢复路由无 delete，`cmd/backup` 无 prune）。第 9 次恢复起永久 413，且每份留存含全量明文 DB+Maildir。要修需先定保留策略（管理端清理入口 / 按时间或数量），属产品决定，未改。
+2. **远端恢复索引 sidecar 永不删除（P2，子代理报告，未逐条复核）**：`.index.json` 随每次备份发布，S3/WebDAV/Drive 超过 128 个即 `errRecoveryRemote`；retention 只删 `.age`。默认 daily + KeepLast14 约 4 个月后恢复发现永久失败。
+3. **本地 artifacts 只增不减（P2，子代理报告）**：catalog 只有 Publish/Open/List，没有 Delete；retention 只删远端。每日净增一份完整密文，`/backups` 卷满后所有备份失败。
+4. **草稿可存但永远发不出去（P2）**：草稿保存只校验单文件/数量，不校验编码后整封大小；2×22MB 附件草稿 201，同内容 `/mail/send` 413。前端总额硬编码 25MB，权限组把 `maxAttachmentMb` 调大也无效。需要先定「草稿是否允许存不可发送内容」。
+5. **草稿更新失败路径的孤儿文件（P3）**：`rewriteMessageMaildir` 失败时旧附件行已删、旧文件仍在盘；`storeAttachment` DB 失败时草稿更新路径不收集已写路径。
+6. **三处 DB 路径未过 `pathIsUnderRoot`（P4 防御纵深）**：`deleteAttachmentsExcept`、`external_imap.go` 的 `os.Stat(rawPath)` 探针、`maildir_sync.go` 内容比对。
+7. **已复核为非缺陷**：共享邮箱附件越权（`handleAttachment` 已有 `mailboxReadAccessWithID` + `mailboxShareCanReadMessage`，`scope=custom` 读未共享文件夹 404）；外部/离线附件路径校验；预览与下载同源授权；HTML/SVG 附件不会被同源渲染；对象 URL 释放；上传前配额校验。生产 `mailbox_shares` 0 行，该链路整体不可达。
+
+### 下一轮 resume
+
+1. 先定备份保留策略（restore 暂存 / 远端 `.index.json` / 本地 artifacts），再落代码——这是目前唯一能确定把功能顶死的缺陷。
+2. 草稿保存加一次编码后整封大小预检，复用 `/mail/send` 的 `validateOutboundMessageSize` 口径。
+3. 旧项仍在：`applyRuleToExistingMessages` 不排除 Trash/Spam（需产品决定）、membership 建模、移出回收站还原原文件夹、远端移动成功本地 maildir 失败的补偿。
+
