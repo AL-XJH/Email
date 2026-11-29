@@ -1660,6 +1660,49 @@
 ### 仍未做 / 下一轮 resume
 
 1. 「分别发送 + 定时」的 `draftId` 只挂第一条排程，删草稿只取消第一条——需要 `scheduled_sends` 批次字段/唯一键，先给 schema 方案再动。
-2. `clientToken` 幂等键同一写信窗口不轮换：发送响应丢失后改正文重试会 409「已被不同请求使用」，提示语是英文并被前端吞成通用错误；要么前端按内容散列派生 token（同内容幂等、改内容换新键，但可能重复投递），要么把 409 文案改成可操作的中文（去「已发送」确认后再决定）。属语义决定。
+2. ~~`clientToken` 幂等键同一写信窗口不轮换：发送响应丢失后改正文重试会 409「已被不同请求使用」，提示语是英文并被前端吞成通用错误~~ → 5bc0bbb 已把 webmail 的 409 改成可操作中文提示；「按键轮换/按内容散列派生」仍属语义决定，未改。
 3. 老待决项：`applyRuleToExistingMessages` 不排除 Trash/Spam、stats「未读」口径、规则删除文件夹联动、备份保留策略（restore 暂存 8 个上限、远端 `.index.json`、本地 artifacts）、草稿并发版本校验。
 4. 设计级：membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿。
+
+## 2026-11-30 本轮进展（5bc0bbb；标签视图一致性 + 写信幂等提示 + 性能审计）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`/tmp/gofull-label.log`，12 个包全绿）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）通过。
+- 两个只读子代理分别审「标签/星标/批量」与「性能/索引」，结论由主线程按 file:line 复核；只落能写出红绿的项，其余按生产可达性记在下面。
+- 红绿：Go 用例在 `git worktree add --detach /tmp/lq-red-label HEAD` 旧树跑红；前端用旧源码 `pnpm run build` 的 dist（18097）与新构建（18098）跑同一 Playwright。
+
+### 5bc0bbb 外部导入件不再能打标签（模块 4，P2 一致性）
+
+- 根因：`handleAddMessageLabel` / `handleRemoveMessageLabel` 走 `loadMessageForRequest`，不排除 `external_imap_messages` 映射；标签视图 SQL 按设计 `NOT EXISTS` 排除导入件，而 `labelsForMailbox` 的计数不过滤。外部视图右键菜单的 `canManageLabels` 没有像详情页（`mailView !== "external"`）那样 gate，于是给导入件打标签会返回 200：行上有色点、点标签视图 0 封、侧栏计数却 ≥1。
+- 修：新增 `messageIsExternalImport`，单封加/删标签接口对导入件一律 404（与 `handleMailMessage` 同一口径，后者也改用该 helper）；`MessageContextMenu` 的 `canManageLabels` 补 `mailView !== "external"`。
+- 证据：`TestLabelingExternalImportIsRejected` —— 旧树 `code=200`，新树加/删均 404 且 `message_labels` 0 行；同一用例断言本地邮件仍 200 且 1 行（守卫不误伤）。`mail-external-organize-roles-regression.cjs` 新增「外部视图右键无标签分组 / 无标签项」：旧构建红（`1 !== 0`），新构建绿（整套仍绿）。
+- 未验证：没有在真实 Gmail/QQ 导入件上右键点一次标签（不做真实邮箱写操作）；接口与菜单两层都由上面的用例覆盖。
+
+### 5bc0bbb 写信幂等键冲突改为可操作中文提示（模块 5，P2 UX 死路）
+
+- 根因：写信窗口整个生命周期只用一个 `clientToken`。发送成功但响应丢失后，用户改了正文再点发送，同一个键与上次内容不一致 → 409 英文 `Idempotency-Key was already used with a different request`，前端 `errorMessage()` 对英文 409 统一吞成「数据已变化，请刷新后重试」——用户无论怎么点都发不出去，也没有任何提示指向「已发送」。
+- 修：`reserveOpenAPISendIdempotency` 改用哨兵错误（`errIdempotencyKeyReused` / `errIdempotencyKeyInProgress`）；webmail `/mail/send` 映射成中文可操作提示（关闭写信窗口重开后再发、或到「已发送」确认上次结果）；OpenAPI `/send` 仍返回英文原文，避免改变脚本契约。
+- 证据：`TestWebmailSendIdempotencyConflictIsActionable` —— 同内容重放 200 且同一封；改主题 409 且文案含「写信窗口」、不含 `Idempotency-Key`；幂等键仍 1 行、Sent 副本仍 1 份。旧树红（英文文案）。
+- 未验证：没有在生产用真实写信窗口制造「响应丢失后改正文重发」；由 HTTP 用例锁定。
+
+### 性能/索引只读审计（模块 10，子代理实测，本轮不落代码）
+
+- 探针方式：真实迁移 + modernc 驱动，临时库跑 `EXPLAIN QUERY PLAN` 与计时（197 / 5000 封两档，外部映射放大到 30k）；仓库 `git status` 干净。
+- 确认没有索引问题的热路径：消息列表（`idx_messages_mailbox_folder_received_id`，5k 275µs）、详情（PK 12µs）、附件（12µs）、标签表（PK 覆盖）、线程（81µs/2.0ms，有 LIMIT 200）、文件夹计数/统计（分组聚合）、send_queue worker（`idx_send_queue_due` LIMIT 20）、外部同步（每轮 LIMIT 10 账号/100 封、每账号 2 分钟 deadline）、`pruneOrphanExternalIMAPMessages`（30k 映射 24µs）。
+- 会随数据增长、当前不值得改：① 清空回收站逐封 `deleteMessage`（5001 封 7.83s，每封 6 条语句 + unlink）；② `/mail/send-queue` 无 `(mailbox_id,created_at,id)` 索引且排序器对候选行求值 `LENGTH(mime_base64)`（3000×20KB 时 6.5ms）；③ `loadMailboxTotals` 的 `externalLocalMessageJoin` 没有 mailbox 过滤（30k 映射 11.8ms/查询，生产 715 映射≈0.29ms）；④ 1–2 字搜索走 10 路 `LIKE %…%`（5k 同文件夹 9.0ms，中文两字查询必踩，FTS 要 ≥3 rune）；⑤ 列表每页重算 `COUNT(*)`（5k/夹 1.68ms）；⑥ maildir 回填 `WHERE raw_path='' ORDER BY updated_at` 走不到 `created_at` 上的索引（5k 1.6ms/5s，10 万封 32ms/5s）。
+- 不重复历史结论：不给 stats 加 `(mailbox_id,folder_id,is_read,size_bytes)` 覆盖索引（仓库已有反证用例）。
+
+### 标签/星标/批量其余发现（本轮未落代码）
+
+1. **批量接口静默截断 200 条**（`mail_bulk_handlers.go:372` 直接 break，无截断标记；`missing` 不计失败，前端仍报「已处理 N 封」）。UI 每页最多 50，仅 API 可达。
+2. **标签 reorder 不校验全量**：只写传入项序号，未列出的标签保留旧值 → 同序号回退到创建时间（UI 每次发全量，仅脚本可达）。
+3. **deleteLabel 乐观补丁写错 key**：`qc.setQueryData(["message", id])` 命不中真实 key（`["message",id,mailView,accountId]`），只靠 `onSettled` 前缀失效自愈。
+4. **ensureLabel 会改已有标签颜色**：命中同名且请求带 color 时 `UPDATE mail_labels SET color`——「给邮件加标签」顺手回传的旧颜色可能把全局颜色改掉（前后端缓存不一致时才可见）。
+5. **星标不同步外部 IMAP**（已读会同步）：local 模式网页加星只改本地，手机看不到；星标视图也按设计排除导入件。
+6. 删除标签是一键无确认（文件夹删除有确认），误点后只能逐封重打。
+
+### 下一轮 resume
+
+1. 先做上面 1/3/6 三条前端或接口小改（可各配红绿）；第 4 条先定「加标签是否允许改颜色」。
+2. 性能项只在用户报慢时按上面实测挑一条（清空回收站批量删除、send-queue 索引）落地，不做无证据优化。
+3. 老待决项不变：`applyRuleToExistingMessages` 不排除 Trash/Spam、stats「未读」口径、规则删除文件夹联动、备份保留策略（restore 暂存 8 个上限、远端 `.index.json`、本地 artifacts）、草稿并发版本校验；设计级（membership、移出回收站还原原文件夹、远端移动成功本地失败补偿）继续不碰。
