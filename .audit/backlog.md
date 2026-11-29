@@ -1282,3 +1282,8 @@
 ### 验证补充
 
 - 本轮新用例额外跑 `go test -race`（`TestInlineImageMigration*`、`TestMessageSearchRebuildsWhenAnyTriggerIsMissing`、`TestStartupRepairUsesPersistedMaildirRoot`、`TestReplyToBackfill*`）：`ok ... 10.299s`。
+
+### 附件授权只读审计（子代理，主线程复核关键路径）
+
+- 结论：未发现跨邮箱/跨用户的附件字节泄漏。webmail GET/HEAD/`inline=1` 共用同一 handler 与同一授权链；附件 id 为 128 位随机，且查询 `JOIN messages` 后必须过 owner 或有效 `mailbox_shares`（未撤销/未退出/未过期 + `allow_attachments` + 邮件在 share scope 内）；外部导入件在 webmail 附件路由直接 404；外部账号附件要求账号 owner + 启用 + 归属邮箱 active；管理端附件下载要 `admin.messages.attachments`，OpenAPI 还要 `mail.attachments.download`；四条文件路径都校验根目录。
+- 元数据两处（不涉及字节，按产品口径决定，未落代码）：① 共享邮箱 `allowAttachments=false` 时，邮件详情仍返回 `attachments` 的 id/filename/size（`mailbox_sharing.go:596-604`、`mail_handlers.go:3210`），下载会 404；② 只有 `admin.messages.read` 的委派管理员能在管理端邮件详情看到附件元数据（`admin_handlers.go:1080`），下载要 `admin.messages.attachments`。生产单用户/0 共享/0 委派，当前不可达；若将来开放共享，先决定「无附件权限是否可见文件名」。
