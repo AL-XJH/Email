@@ -682,10 +682,16 @@
 - 修：payload 始终使用 `ccValue`/`bccValue`；折叠只影响渲染，不再影响收件人集合。
 - 证据：`compose-lifecycle-regression.cjs` 新增 `collapsed-cc-is-still-sent`。旧 `.207` 镜像红（`actual [] / expected [cc@example.test]`），新构建绿（`cc: ["cc@example.test"]`，其余场景全绿）；`pnpm run check` 通过。
 
+### 停用邮箱切断外部镜像
+
+- 根因：本地邮件读取走 `mailboxForCurrentUserWithID`，要求 `mailboxes.status='active'` 且域名 active；外部账号读路径 `externalIMAPAccountForMailRequest` 只查 `user_id + account.enabled`，后台同步 `dueExternalIMAPAccountIDs` 也只过滤 `users.disabled`。管理员停用邮箱（或域名）后，外部镜像的正文/附件/eml 仍可读，worker 还继续拿该邮箱的第三方凭据同步。
+- 修：外部账号读取复用 `mailboxForCurrentUserWithID`；同步候选查询 join `mailboxes`/`domains` 并过滤两者 active。停用邮箱即停止同步且返回 404，与本地读取口径一致。
+- 证据：新增 `external_imap_inactive_mailbox_test.go`。旧树两红（`disabled mailbox still served external message`、`sync still scheduled for disabled mailbox`），新树两绿；全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 216.4s），`gofmt -l` 空，`go vet` 通过。
+
 ### 子代理审计发现、本轮未落代码（按优先级）
 
 1. **删除自定义文件夹不清规则引用**：`handleDeleteMailFolder` 只搬邮件+删行；规则里的 `move=Receipts` 仍在，下一封入站 `ensureFolder` 重建同名文件夹并继续吞信。标签删除同理（labelId 查不到按名字重建）。需决定「删文件夹时删规则 / 改规则动作 / 保留」。
-2. **外部邮箱读路径不校验 mailbox/domain active**：`externalIMAPAccountForMailRequest` 只查 `user_id + account.enabled`；管理员停用邮箱后，外部镜像正文/附件/eml 仍可读，`dueExternalIMAPAccountIDs` 也只过滤 `users.disabled`，同步继续。需产品确认停用邮箱是否应切断外部导入。
+2. ~~外部邮箱读路径不校验 mailbox/domain active~~（已修，见下方「停用邮箱切断外部镜像」）。
 3. **`applyRuleToExistingMessages` 吞错**：`applyErr` 只写日志仍返回 201 +「已应用 N 封」；`applyRuleActions` 首个动作失败会 `return err`，后面的 forward/telegram 与后续循环全跳过。计数在动作后无条件 `count++`，外部导入件 no-op 也计数。
 4. **定时发送失败即销毁 payload**（`markScheduledSendFailed` 清空）且无重试入口；`status=sent` 只代表已入 send_queue，投递失败在排期列表完全不可见。需决定是否保留 payload 7 天 + 关联 queue id。
 5. ~~写信页收起「抄送/密送」栏会把已填地址静默丢弃~~（已修，见下方「折叠抄送」）。
@@ -699,6 +705,6 @@
 
 ### 下一轮 resume
 
-1. 先做第 1/2 条（删文件夹清规则、停用邮箱切断外部导入）——都是「加不变量 + 单测」，但前者要先定规则联动语义。
+1. 先做第 1 条（删文件夹清规则）——加不变量 + 单测，但要先定规则联动语义。
 2. 第 3/4 条是明确的静默失败/丢数据，可各自独立修。
 3. 设计级老项（membership、移出回收站还原原文件夹、远端成功本地失败补偿）与备份保留策略仍不碰，等产品决定。
