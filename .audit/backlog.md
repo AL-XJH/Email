@@ -1142,3 +1142,34 @@
 - 标签视图 SQL 固定 `includeExternal=false`（`mail_handlers.go:538/547`，已复核），外部导入件加标签也不会出现在标签视图；紧凑详情已隐藏标签控件，桌面补齐 `mailView !== "external"`。
 - 证据：Playwright 外部整理回归新增断言（mock 同时给 raw + invoice.pdf；转发对话框必须有 invoice.pdf、不能有原始邮件.eml）。回滚转发过滤重建后红（composer 出现 原始邮件.eml + 请求 /attachments/.../raw），修复后绿；`pnpm run check` 通过。
 - 上一节「子代理发现 1/2」已完成，剩 3–7。
+
+## 2026-11-29 本轮进展（5ffa434 / f9a107d / 4a51850；菜单假成功 + 配额 + 危险操作确认）
+
+- 只在 DE-Bero 构建/测试并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 216.2s）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化改动文件）通过。
+- 红绿：Go 用例在 `git worktree add --detach /tmp/lq-red-move HEAD` 旧树上跑红；前端旧构建在 `/tmp/lq-red-ui`（HEAD 未修复版 `pnpm run build`）起 nginx（18095），新构建挂 `apps/web/dist`（18098）对照。
+
+### 5ffa434 移动到当前文件夹/当前镜像角色不再假装成功（P2，用户可见假成功）
+
+- 根因：单封移动的目标解析后等于当前文件夹时，`ensureFolder` 命中已有行、`externalIMAPMoveOnServer` 看到目标等于源就 return、`moveMessageMaildir` 也早退，整条链返回 200，前端弹「已移动」，邮件原地不动。外部镜像按角色解析后尤其容易撞上（Gmail 收件箱里「移动到 → 收件箱」）。
+- 修：`handleMove` 在应用前按 `(mailbox_id,name)` 查目标文件夹 id，等于 `msg.FolderID` 时 409「邮件已在该文件夹中」；前端 `movableFolders` 用镜像名最后一段识别当前角色（`externalMirrorRole`），`externalMoveTargetAllowed` 增加 `currentRole` 过滤同角色目标（Gmail/QQ 的镜像收件箱/垃圾邮件/已删除）。
+- 证据：`TestMoveMessageToItsCurrentFolderIsRejected`、`TestMoveExternalImportToItsCurrentMirrorFolderIsRejected` —— 旧树均 200，新树均 409 且 `folder_id` 不变；`external-organize.test.mjs` 8/8（新增镜像角色识别与同角色过滤）；`mail-external-organize-roles-regression.cjs` 旧构建红（移到菜单仍有「收件箱」，1!==0），新构建绿（收件箱消失，「已删除」保留）。另跑 menu-keyboard / mobile-actions / compact-detail / external-remote-readonly 四个既有脚本全绿。
+
+### f9a107d 邮箱配额允许设为 0（P2，编辑保存无效）
+
+- 根因：`handleUpdateMailbox` 用 `*req.QuotaMB > 0` 才写库。前端把 0 原样提交（编辑表单 `Number("0")=0`），接口 200、库里仍是旧配额，界面提示已保存。配额校验 `quotaMB<=0` 直接跳过、Dovecot `0M` 也按不限额，0 是合法值。
+- 修：省略保留原值；`>=0` 写库；负数 400 且不改库。管理端列表/卡片配额 0 显示「不限」，两个表单标签注明「（0 为不限）」。
+- 证据：`TestAdminUpdateMailboxQuotaZeroMeansUnlimited` 旧树红（2048），新树绿（0；负数 400 后仍 0）；既有 `TestAdminUpdateMailboxKeepsOmittedFields` 保持绿。
+
+### 4a51850 模板恢复默认先确认 + 域名删除文案（P2，安全 UX）
+
+- 模板「恢复默认」直接覆盖当前主题/正文且不可撤销，以前点一下就执行 → 改 ConfirmDialog 确认后再调 reset。
+- 域名删除确认文案写「相关邮箱、别名和邮件也可能受影响」，实际域名下还有邮箱时 `handleDeleteDomain` 直接 400（`domain still has mailboxes`）→ 文案改为「仍有邮箱时无法删除，请先删除或迁移」。
+- 证据：仅前端交互/文案，`pnpm run check` 通过；没有自动化交互用例（管理页 mock 依赖多，未新增 Playwright）。
+
+### 仍未做 / 下一轮 resume
+
+1. 管理端 role 变更一键生效（需产品决定是否加确认；超管账号受 protected 保护，当前单超管不可达）。
+2. `/api/admin/users` 对只有 `admin.mailboxes.view` 的委派管理员返回所有用户的权限位/限额/2FA（默认权限组 `admin.mailboxes` 已包含 `admin.users.view`，只有自定义组才会命中；生产 0 委派，未改）。
+3. 旧项仍在：stats「未读」口径含 Trash/Spam/草稿、`applyRuleToExistingMessages` 不排除 Trash/Spam、草稿并发版本校验、备份保留策略、membership / 移出回收站还原原文件夹 / 远端成功本地失败补偿。
+4. 本轮复核`deliveryErrorMessage` 已在 2ca5683 落地，队列/定时失败会显示对方 4xx/5xx 首行，backlog 旧条目「errorMessage 吞掉 SMTP 原文」已不成立。
