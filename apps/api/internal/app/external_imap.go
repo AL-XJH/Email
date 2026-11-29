@@ -955,7 +955,9 @@ func (a *App) handleExternalIMAPFolders(w http.ResponseWriter, r *http.Request) 
 	// 文件夹多的时候（Gmail 十几个）差别很明显。
 	folderCounts := map[string][2]int{}
 	if account.StorageMode == externalIMAPStorageLocal {
-		rows, err := a.db.QueryContext(r.Context(), `SELECT em.remote_folder,COUNT(m.id),COALESCE(SUM(CASE WHEN m.is_read=0 THEN 1 ELSE 0 END),0)
+		// COUNT(DISTINCT m.id)：同一封邮件在 UIDVALIDITY 重建后可能留下两条映射
+		// （同账号同远端文件夹），按映射行计数会把文件夹总数/未读翻倍。
+		rows, err := a.db.QueryContext(r.Context(), `SELECT em.remote_folder,COUNT(DISTINCT m.id),COUNT(DISTINCT CASE WHEN m.is_read=0 THEN m.id END)
 			FROM external_imap_messages em
 			JOIN messages m ON m.id=em.local_message_id
 			JOIN external_imap_folder_states fs ON fs.account_id=em.account_id AND fs.remote_folder=em.remote_folder
@@ -982,6 +984,15 @@ func (a *App) handleExternalIMAPFolders(w http.ResponseWriter, r *http.Request) 
 		}
 		rows.Close()
 	}
+	allMailTotal, allMailUnread := 0, 0
+	if account.StorageMode == externalIMAPStorageLocal {
+		var err error
+		allMailTotal, allMailUnread, err = a.externalIMAPAllMailCounts(r.Context(), account)
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to count external messages")
+			return
+		}
+	}
 	items := make([]ExternalIMAPFolder, 0, len(folders))
 	for _, folder := range folders {
 		isHidden := hidden[folder.Name]
@@ -990,8 +1001,11 @@ func (a *App) handleExternalIMAPFolders(w http.ResponseWriter, r *http.Request) 
 		}
 		if account.StorageMode == externalIMAPStorageLocal {
 			// 计数口径要和列表一致：只算仍在这个镜像文件夹里的邮件，已移走的
-			//（删到 Trash、归档到别处）不再计入。
-			if counts, ok := folderCounts[folder.Name]; ok {
+			//（删到 Trash、归档到别处）不再计入。「所有邮件」的列表按本账号映射
+			// 跨文件夹取，不能用镜像文件夹里的行数，否则永远显示 0。
+			if externalIMAPFolderIsAllMail(externalIMAPRemoteFolder{Name: folder.Name}) {
+				folder.TotalCount, folder.UnreadCount = allMailTotal, allMailUnread
+			} else if counts, ok := folderCounts[folder.Name]; ok {
 				folder.TotalCount, folder.UnreadCount = counts[0], counts[1]
 			} else {
 				folder.TotalCount, folder.UnreadCount = 0, 0
@@ -1018,6 +1032,23 @@ func (a *App) handleExternalIMAPFolders(w http.ResponseWriter, r *http.Request) 
 		})
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// externalIMAPAllMailCounts 统计「所有邮件」视图的邮件数。该视图的列表按
+// 「本账号的映射 + 排除回收站/垃圾邮件镜像」取，跨文件夹去重后邮件不一定落在
+// 「所有邮件」镜像文件夹里，按 folder_id 计数会恒为 0。
+func (a *App) externalIMAPAllMailCounts(ctx context.Context, account externalIMAPAccountRecord) (int, int, error) {
+	where := `m.mailbox_id=? AND m.folder_id NOT IN (SELECT id FROM folders WHERE mailbox_id=? AND lower(name) IN ('trash','spam'))`
+	args := []any{account.MailboxID, account.MailboxID}
+	for _, id := range a.externalIMAPExcludedFolderIDs(ctx, account.ID) {
+		where += ` AND m.folder_id<>?`
+		args = append(args, id)
+	}
+	where += ` AND EXISTS (SELECT 1 FROM external_imap_messages em WHERE em.local_message_id=m.id AND em.account_id=?)`
+	args = append(args, account.ID)
+	var total, unread int
+	err := a.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT m.id),COUNT(DISTINCT CASE WHEN m.is_read=0 THEN m.id END) FROM messages m WHERE `+where, args...).Scan(&total, &unread)
+	return total, unread, err
 }
 
 func (a *App) handleExternalIMAPMessages(w http.ResponseWriter, r *http.Request) {

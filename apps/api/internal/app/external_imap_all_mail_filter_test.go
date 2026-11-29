@@ -119,6 +119,39 @@ func TestExternalIMAPAllMailHidesMirrorTrashAndSpam(t *testing.T) {
 			t.Fatalf("folder %s total=%d subjects=%v, want only %q", remoteFolder, total, subjects, want)
 		}
 	}
+
+	// UIDVALIDITY 重建后同一封邮件会留下两条映射；文件夹计数必须按邮件去重，
+	// 「所有邮件」的计数还必须走列表那套「本账号映射 + 排除回收站/垃圾邮件」口径。
+	if _, err := a.db.Exec(`INSERT INTO external_imap_messages(account_id,remote_folder,uid_validity,uid,message_id,local_message_id,is_read,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?)`, accountID, "INBOX", 2, 21, "<all-mail-inbox@example.test>", "msg_all_mail_inbox", 0, now, now); err != nil {
+		t.Fatal(err)
+	}
+	a.saveExternalIMAPFolderSnapshot(t.Context(), accountID, []externalIMAPRemoteFolder{
+		{Name: "INBOX"},
+		{Name: "[Gmail]/已删除邮件"},
+		{Name: "[Gmail]/垃圾邮件"},
+		{Name: "[Gmail]/所有邮件"},
+	})
+	var folderPayload struct {
+		Items []ExternalIMAPFolder `json:"items"`
+	}
+	if code := admin.do("GET", "/api/mail/external-accounts/"+accountID+"/folders", nil, &folderPayload); code != http.StatusOK {
+		t.Fatalf("folders code=%d", code)
+	}
+	counts := map[string][2]int{}
+	for _, item := range folderPayload.Items {
+		counts[item.Name] = [2]int{item.TotalCount, item.UnreadCount}
+	}
+	for name, want := range map[string][2]int{
+		"INBOX":         {1, 1},
+		"[Gmail]/所有邮件":  {1, 1},
+		"[Gmail]/已删除邮件": {1, 1},
+		"[Gmail]/垃圾邮件":  {1, 1},
+	} {
+		if counts[name] != want {
+			t.Fatalf("folder %s counts=%v, want %v (all=%v)", name, counts[name], want, counts)
+		}
+	}
 }
 
 // isSpamFolderName 与回收站判定共用镜像名口径：全名直接是系统名，或镜像名
