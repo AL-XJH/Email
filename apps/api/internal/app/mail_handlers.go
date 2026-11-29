@@ -2683,9 +2683,28 @@ func (a *App) processScheduledSend(ctx context.Context, id, mailboxID, draftID, 
 }
 
 func (a *App) markScheduledSendFailed(ctx context.Context, id, message string) {
-	if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='failed',error=?,payload_json='',updated_at=? WHERE id=?`, message, a.now().UTC().Format(time.RFC3339Nano), id); err != nil {
+	// 失败行要在「定时发送」列表里还能看出是哪封邮件：主题、收件人和摘要都来自
+	// payload，整份清空后界面只剩「(no subject)」，用户根本不知道哪封失败。
+	// 附件 base64 是唯一的体积来源，失败时只剥掉附件，其余预览字段保留。
+	payload := a.scheduledSendFailurePayload(ctx, id)
+	if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='failed',error=?,payload_json=?,updated_at=? WHERE id=?`, message, payload, a.now().UTC().Format(time.RFC3339Nano), id); err != nil {
 		a.log.Warn("failed to mark scheduled send failed", "id", id, "error", err)
 	}
+}
+
+// scheduledSendFailurePayload 读取当前 payload 并去掉附件；读不到就返回空串
+// （与旧行为一致，不让失败路径再失败一次）。
+func (a *App) scheduledSendFailurePayload(ctx context.Context, id string) string {
+	var raw string
+	if err := a.db.QueryRowContext(ctx, `SELECT payload_json FROM scheduled_sends WHERE id=?`, id).Scan(&raw); err != nil {
+		return ""
+	}
+	var payload scheduledSendPayload
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return ""
+	}
+	payload.Attachments = nil
+	return jsonEncode(payload)
 }
 
 func (a *App) markScheduledSendCanceled(ctx context.Context, id, message string) {

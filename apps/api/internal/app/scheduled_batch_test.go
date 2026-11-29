@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -185,5 +187,66 @@ func TestScheduledSendBatchColumnAddedToLegacyDatabase(t *testing.T) {
 	}
 	if columns != 1 || indexes != 1 {
 		t.Fatalf("batch_id columns=%d index=%d after migrate", columns, indexes)
+	}
+}
+
+// 定时发送失败曾把整份 payload 清空，列表只剩「(no subject)」——用户看不出
+// 是哪封失败。失败时保留主题/收件人/摘要，只剥掉附件 base64。
+func TestFailedScheduledSendKeepsPreviewWithoutAttachments(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	ts := httptest.NewServer(a.Router())
+	defer ts.Close()
+	client := &testClient{t: t, server: ts}
+	if code := client.do("POST", "/api/auth/login", map[string]string{"email": "admin@lanqin.local", "password": "ChangeMe123!"}, nil); code != http.StatusOK {
+		t.Fatalf("login=%d", code)
+	}
+	mailboxID := adminMailboxIDForTest(t, a)
+	mb, err := a.mailboxByID(context.Background(), mailboxID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := scheduledSendPayload{
+		MailboxID: mailboxID,
+		To:        []string{"recipient@example.test"},
+		Subject:   "payment reminder",
+		Text:      "please pay the invoice",
+		Attachments: []AttachmentInput{{
+			Filename:      "invoice.pdf",
+			ContentType:   "application/pdf",
+			ContentBase64: base64.StdEncoding.EncodeToString(make([]byte, 64*1024)),
+		}},
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	id := newID("sched")
+	if _, err := a.db.ExecContext(context.Background(), `INSERT INTO scheduled_sends (id,user_id,mailbox_id,draft_id,payload_json,send_at,status,created_at,updated_at) VALUES (?,?,?,NULL,?,?,'pending',?,?)`, id, mb.UserID, mailboxID, string(raw), now, now, now); err != nil {
+		t.Fatal(err)
+	}
+	a.markScheduledSendFailed(context.Background(), id, "550 5.1.1 no such user")
+	var stored string
+	if err := a.db.QueryRow(`SELECT payload_json FROM scheduled_sends WHERE id=?`, id).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stored, "payment reminder") || !strings.Contains(stored, "recipient@example.test") {
+		t.Fatalf("failed schedule lost preview fields: %s", stored)
+	}
+	if strings.Contains(stored, "contentBase64") || len(stored) > 8192 {
+		t.Fatalf("failed schedule kept attachment payload: %d bytes", len(stored))
+	}
+	var listed struct {
+		Items []ScheduledSend `json:"items"`
+	}
+	if code := client.do("GET", "/api/mail/scheduled-sends", nil, &listed); code != http.StatusOK {
+		t.Fatalf("list scheduled sends code=%d", code)
+	}
+	if len(listed.Items) != 1 || listed.Items[0].Subject != "payment reminder" || len(listed.Items[0].To) != 1 {
+		t.Fatalf("listed failed schedule=%+v", listed.Items)
+	}
+	if !strings.Contains(listed.Items[0].Error, "550") {
+		t.Fatalf("listed failed schedule error=%q", listed.Items[0].Error)
 	}
 }
