@@ -989,37 +989,35 @@ export function MailPage() {
     onMutate: async (id) => {
       await qc.cancelQueries({ queryKey: ["labels"] })
       await qc.cancelQueries({ queryKey: ["messages"] })
-      if (selectedId) await qc.cancelQueries({ queryKey: ["message", selectedId] })
+      await qc.cancelQueries({ queryKey: ["message"] })
       const prevLabels = qc.getQueryData<ListResponse<MailLabel>>(["labels", activeMailboxId])
-      const prevMessage = selectedId
-        ? qc.getQueryData<MailMessage>(["message", selectedId])
-        : undefined
+      // 详情缓存 key 是 ["message", id, view, externalAccountId]，setQueryData 只认精确
+      // key：以前写 ["message", selectedId] 只会落进没人订阅的幽灵条目，已打开邮件上的
+      // 标签要等 onSettled 的整体失效才消失。这里先快照所有带该标签的邮件，再逐封改
+      // 缓存；回滚也只还原这几封，不会抹掉同期别的乐观更新。
+      const snapshot = snapshotMessageCaches()
+      const touchedMessageIDs = new Set<string>()
+      for (const [, message] of snapshot.details) {
+        if (message?.labels?.some((label) => label.id === id)) touchedMessageIDs.add(message.id)
+      }
+      for (const [, list] of snapshot.lists) {
+        for (const message of list?.pages?.flatMap((page) => page.items || []) || []) {
+          if (message.labels?.some((label) => label.id === id)) touchedMessageIDs.add(message.id)
+        }
+      }
       qc.setQueryData<ListResponse<MailLabel>>(["labels", activeMailboxId], (current) =>
         current ? { ...current, items: (current.items || []).filter((l) => l.id !== id) } : current
       )
-      if (selectedId)
-        qc.setQueryData<MailMessage>(["message", selectedId], (current) =>
-          current
-            ? { ...current, labels: (current.labels || []).filter((l) => l.id !== id) }
-            : current
-        )
-      qc.setQueriesData<InfiniteData<MailListResponse>>({ queryKey: ["messages"] }, (current) =>
-        current
-          ? {
-              ...current,
-              pages: current.pages.map((page) => ({
-                ...page,
-                items: (page.items || []).map((m) => ({
-                  ...m,
-                  labels: (m.labels || []).filter((l) => l.id !== id),
-                })),
-              })),
-            }
-          : current
-      )
-      return { prevLabels, prevMessage }
+      for (const messageID of touchedMessageIDs) {
+        patchCachedMessage(messageID, (message) => ({
+          ...message,
+          labels: (message.labels || []).filter((label) => label.id !== id),
+        }))
+      }
+      return { prevLabels, snapshot, touchedMessageIDs: [...touchedMessageIDs] }
     },
     onSuccess: (_data, id) => {
+      setPendingConfirm(null)
       if (mailView === "label" && selectedLabelId === id) {
         setMailView("folder")
         setFolder("Inbox")
@@ -1028,12 +1026,10 @@ export function MailPage() {
       }
     },
     onError: (_error, _id, context) => {
+      setPendingConfirm(null)
       if (context?.prevLabels) qc.setQueryData(["labels", activeMailboxId], context.prevLabels)
-      if (selectedId && context?.prevMessage)
-        qc.setQueriesData(
-          { queryKey: ["message", selectedId] },
-          (current: MailMessage | undefined) => context.prevMessage || current
-        )
+      for (const messageID of context?.touchedMessageIDs || [])
+        restoreCachedMessage(messageID, context?.snapshot)
       qc.invalidateQueries({ queryKey: ["messages"] })
       toast({ title: "删除标签失败" })
     },
@@ -2208,6 +2204,16 @@ export function MailPage() {
       onConfirm: () => deleteFolder.mutate(item),
     })
   }
+  function confirmDeleteLabel(label: MailLabel) {
+    // 删除标签会从所有邮件上摘掉它，且没有撤销入口；以前排序模式里点一下垃圾桶
+    // 就直接删了，误点只能逐封重新打标。与文件夹删除同一套确认弹窗。
+    setPendingConfirm({
+      title: uiMessage("删除标签“{0}”？", [label.name]),
+      description: "标签会从所有邮件上移除，邮件本身不会被删除。",
+      confirmText: "删除标签",
+      onConfirm: () => deleteLabel.mutate(label.id),
+    })
+  }
   function handleFolderDragStart(event: React.DragEvent, item: MailMenuItem) {
     if (item.type !== "folder" || !item.custom || sidebarCollapsed || !canOrganizeSelectedMailbox)
       return
@@ -2873,7 +2879,7 @@ export function MailPage() {
                                 className="flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
                                 onClick={(e) => {
                                   e.stopPropagation()
-                                  deleteLabel.mutate(label.id)
+                                  confirmDeleteLabel(label)
                                 }}
                                 disabled={deleteLabel.isPending}
                                 aria-label={uiText("删除标签 {0}", [label.name])}
