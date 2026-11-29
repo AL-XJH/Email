@@ -182,6 +182,26 @@ func TestReadStateSyncSkipsStaleUIDValidity(t *testing.T) {
 	}
 }
 
+// 生产是已有 SQLite 库：CREATE TABLE IF NOT EXISTS 不会补列，必须靠启动迁移
+// 的 ALTER TABLE。这里模拟旧库（删掉列）再跑一次 migrate，证明列会补回来。
+func TestExternalIMAPRescanColumnAddedToLegacyDatabase(t *testing.T) {
+	a := newTestApp(t)
+	ctx := t.Context()
+	if _, err := a.db.Exec(`ALTER TABLE external_imap_folder_states DROP COLUMN rescan_uid_validity`); err != nil {
+		t.Fatalf("drop column: %v", err)
+	}
+	if err := a.migrate(ctx); err != nil {
+		t.Fatalf("migrate legacy database: %v", err)
+	}
+	var n int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('external_imap_folder_states') WHERE name='rescan_uid_validity'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("rescan_uid_validity column count=%d after migrate, want 1", n)
+	}
+}
+
 func insertUIDValidityRescanAccount(t *testing.T, a *App, accountID, userID, mailboxID string) externalIMAPAccountRecord {
 	t.Helper()
 	now := a.now().UTC().Format("2006-01-02T15:04:05Z07:00")
