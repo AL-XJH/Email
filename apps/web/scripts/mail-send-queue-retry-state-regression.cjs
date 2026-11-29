@@ -144,6 +144,17 @@ async function main() {
       2,
       "报文已清理的行不应渲染重试按钮"
     )
+    // 对方 MTA 的拒收原因必须原样显示：这是用户唯一能据此改地址/联系对方的信息。
+    assert.equal(
+      await page.getByText("550 5.1.1 no such user").count(),
+      2,
+      "队列行必须显示 SMTP 原始拒收原因，不能被吞成通用文案"
+    )
+    assert.equal(
+      await page.getByText("操作未完成，请稍后重试").count(),
+      0,
+      "投递失败不应只剩「操作未完成」"
+    )
     assert.deepEqual(errors, [])
     results.push({ name: "send-queue-retry-state", pass: true })
   } catch (e) {

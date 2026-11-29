@@ -65,6 +65,43 @@ export function errorMessage(error: unknown, status?: number): string {
   return "操作未完成，请稍后重试"
 }
 
+// 投递失败原因不能套用通用 errorMessage：队列/定时发送里最常见的是对方 MTA 的
+// 4xx/5xx 应答（550 收件人不存在、邮箱已满、对方拒收），这正是用户唯一能据此
+// 改地址或联系对方的信息，被盖成「操作未完成」等于状态对用户说谎。
+// 内部原因逐条翻译；协议层/网络层错误不给原始文本。
+const deliveryErrorText: Record<string, string> = {
+  "send attempt interrupted": "发送过程被中断，稍后会自动重试",
+  "send attempt interrupted after the last allowed attempt": "发送过程多次中断，已停止自动重试",
+  "stored message payload is missing": "原始报文已被清理，请重新发送",
+  "stored message payload is corrupt": "原始报文已损坏，请重新发送",
+  "smtp: no recipient accepted": "所有收件人地址都被邮件服务器拒收",
+  "smtp server does not support STARTTLS": "邮件服务器不支持 STARTTLS 加密",
+  "invalid scheduled payload": "定时内容已损坏，请重新发送",
+  "mailbox not found": "邮箱不存在或已停用",
+  "mail send permission revoked": "发信权限已被收回",
+  "draft state unavailable": "草稿状态异常，定时发送已跳过",
+  "mailbox ownership changed": "邮箱归属已变化，定时发送已取消",
+}
+
+export function deliveryErrorMessage(error: unknown): string {
+  const raw = (
+    error instanceof Error ? error.message : typeof error === "string" ? error : ""
+  ).trim()
+  if (!raw) return ""
+  if (Object.prototype.hasOwnProperty.call(deliveryErrorText, raw)) return deliveryErrorText[raw]
+  if (containsCJK(raw)) return raw
+  if (raw.toLowerCase().includes("delivery outcome unknown")) {
+    return "投递结果未知：服务器可能已经收下，为避免重复投递不会自动重试"
+  }
+  // 只展示 SMTP 应答本身。多行协议文本、TLS/网络内部错误（dial tcp、EOF、
+  // x509 等）对用户没有可操作信息，仍回通用提示。
+  const firstLine = raw.split(/\r?\n/, 1)[0].trim()
+  if (/^[45]\d\d(?:[ -]|$)/.test(firstLine)) {
+    return firstLine.length > 200 ? `${firstLine.slice(0, 200)}…` : firstLine
+  }
+  return "无法连接邮件服务器，请稍后重试"
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,

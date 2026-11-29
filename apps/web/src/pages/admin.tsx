@@ -3,7 +3,7 @@ import { BackupDestinationsSection } from "@/components/backup-destinations-sect
 import { localizePermissionInfo, permissionMessages } from "@/lib/permission-translations"
 import { dnsCheckMessage, dnsStatusLabel } from "@/lib/diagnostic-messages"
 import { uiMessage, type UiText, uiText, useLanguage as useUiLanguage } from "@/lib/language"
-import { errorMessage } from "@/lib/ui-errors"
+import { deliveryErrorMessage, errorMessage } from "@/lib/ui-errors"
 import { formHasUnsavedChanges } from "@/lib/form-dirty"
 import { copyToClipboard } from "@/lib/clipboard"
 import { inlineImageSources } from "@/lib/mail-format"
@@ -2244,7 +2244,11 @@ function AdminDeliveryQueueSection({
                 <div>{uiText("更新时间：{0}", [formatDate(item.updatedAt)])}</div>
                 {item.lastError && (
                   <div className="line-clamp-2 text-destructive">
-                    {uiText(errorMessage(item.lastError))}
+                    {uiText(
+                      item.queueType === "send"
+                        ? deliveryErrorMessage(item.lastError)
+                        : errorMessage(item.lastError)
+                    )}
                   </div>
                 )}
               </div>
@@ -2313,9 +2317,23 @@ function AdminDeliveryQueueSection({
                   </TableCell>
                   <TableCell
                     className="max-w-[240px] truncate text-destructive"
-                    title={item.lastError ? uiText(errorMessage(item.lastError)) : ""}
+                    title={
+                      item.lastError
+                        ? uiText(
+                            item.queueType === "send"
+                              ? deliveryErrorMessage(item.lastError)
+                              : errorMessage(item.lastError)
+                          )
+                        : ""
+                    }
                   >
-                    {item.lastError ? uiText(errorMessage(item.lastError)) : "-"}
+                    {item.lastError
+                      ? uiText(
+                          item.queueType === "send"
+                            ? deliveryErrorMessage(item.lastError)
+                            : errorMessage(item.lastError)
+                        )
+                      : "-"}
                   </TableCell>
                   <TableCell className="whitespace-nowrap text-muted-foreground">
                     {formatDate(item.updatedAt)}

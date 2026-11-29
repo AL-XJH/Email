@@ -6,7 +6,7 @@ import {
   Language,
   useLanguage,
 } from "@/lib/language"
-import { errorMessage } from "@/lib/ui-errors"
+import { deliveryErrorMessage, errorMessage } from "@/lib/ui-errors"
 import { copyToClipboard } from "@/lib/clipboard"
 
 import * as React from "react"
@@ -4009,7 +4009,9 @@ function ScheduledSendRow({
             <div className="mt-1 line-clamp-1 text-xs text-muted-foreground">{item.snippet}</div>
           )}
           {failed && item.error && (
-            <div className="mt-2 text-xs text-destructive">{uiText(errorMessage(item.error))}</div>
+            <div className="mt-2 text-xs text-destructive">
+              {uiText(deliveryErrorMessage(item.error))}
+            </div>
           )}
         </div>
         <div className="text-sm">
@@ -4391,9 +4393,9 @@ function SendQueueRow({
           {failure && (
             <div
               className="mt-2 line-clamp-2 rounded bg-destructive/[0.08] px-2 py-1 text-xs text-destructive"
-              title={uiText(errorMessage(failure))}
+              title={uiText(deliveryErrorMessage(failure))}
             >
-              {uiText(errorMessage(failure))}
+              {uiText(deliveryErrorMessage(failure))}
             </div>
           )}
         </div>
@@ -4590,7 +4592,7 @@ function SendQueueAuditDialog({
                     )}
                     {event.error && (
                       <span className="w-full rounded bg-destructive/[0.08] px-2 py-1.5 text-destructive">
-                        {uiText(errorMessage(event.error))}
+                        {uiText(deliveryErrorMessage(event.error))}
                       </span>
                     )}
                   </div>
