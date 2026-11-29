@@ -1503,6 +1503,7 @@
 - 修：变化时在同一事务里删该文件夹旧 uid_validity 的映射与墓碑，并写 `external_imap_folder_states.rescan_uid_validity=<新值>`（启动迁移 `ALTER TABLE` + 新建表同列 + PG/MySQL fresh schema）；重扫跨轮期间一直按 Message-ID 去重，直到某轮未被每轮上限截断、也没因配额/取信失败停下才清标记。远端操作侧再兜一层：`externalIMAPPrimaryMapping` / `externalIMAPDeleteMapping` / 本地模式标记已读 / `externalIMAPSyncReadStateNow` 只挑 UIDVALIDITY 与 folder_states 一致的映射（映射或 folder 状态为 0 时按未知处理，保持旧行为）；只剩旧行时移动返回 502「外部邮件同步状态已变化，请稍后重试」而不是假装成功。
 - 证据：`TestUIDValidityRescanKeepsSingleCopyAcrossRuns`（101 封 → 变化后两轮重扫 imported=0、messages 仍 101、旧映射与旧墓碑 0、标记 8→0、末封映射 8/301）、`TestPrimaryMappingIgnoresStaleUIDValidity`（7/42 与 8/17 并存取 8/17；只剩旧行返回 nil）、`TestReadStateSyncSkipsStaleUIDValidity`（SetRead 只收到 99，不再带旧 41）、`TestExternalIMAPRescanColumnAddedToLegacyDatabase`（删列模拟旧库 → migrate 补回）。旧树前三项全红。
 - 行为变化：UIDVALIDITY 变更后重扫期间，尚未重挂映射的导入件暂时按「无远端映射」处理（移动/删除只做本地），重扫到它会按 Message-ID 复用本地行并挂上新 UID；邮件不会因此消失。
+- 残余风险（历史数据，未在生产验证）：旧版本经历过 UIDVALIDITY 变更且文件夹 >100 封时，第 101 封起可能只有旧 UIDVALIDITY 的映射行、没有新行。新代码对这类邮件拒绝远端 MOVE/EXPUNGE（返回「外部邮件同步状态已变化」）而不是用旧 UID 乱操作，但也没有自愈路径——需要一次触发重扫（如再发生 UIDVALIDITY 变更或手动清 folder_states）。是否加「启动时发现同文件夹跨 uid_validity 映射就重扫一次」的自愈，需要先确认真实账号有无此形态（生产只读查询需用户授权）。
 - 未验证：没有真实账号上触发一次 UIDVALIDITY 变更（需要远端重建索引，不做破坏性实验）；状态机由上面的 101 封跨轮用例覆盖。
 
 ### 下一轮 resume
