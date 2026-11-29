@@ -619,3 +619,30 @@
 - 截图：`/root/.hermes/cache/scratch/external-imap-{1440,1180,760}.png`。
 
 
+
+## 2026-11-29 本轮进展（2a628ee / 45c5cec；草稿大小预检 + DB 路径守卫）
+
+- 本轮不动生产：只在 DE-Bero 宿主 Docker 跑门禁并 push GitHub。门禁：`gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 199.7s，其余包全绿）。无前端改动，未跑 `pnpm check`。
+- 红绿方法：新用例先放进 `git worktree add --detach /tmp/lq-red HEAD` 在修复前代码上跑，5 条全部失败；修复后同用例全绿。worktree 已删除。
+
+### 2a628ee 草稿保存预检编码后整封大小（上一节第 4 条）
+
+- 根因：草稿保存只校验单附件权限与数量，不校验编码后整封大小；2×22 MiB 附件草稿 201，同内容 `/mail/send` 413，草稿永久发不出去。前端 25MB 总额是 UI 自保，OpenAPI/脚本没有这层。
+- 修：`outbound_size.go` 新增 `base64WrappedLength`（与 `base64LineWriter` 的 76 列 + CRLF 逐字节一致）、`draftMIMESizeEstimate`、`validateDraftMIMESize`。创建草稿落库前预检；更新时若草稿本就超限但这次没有变大则放行（避免存量草稿连正文都保存不了），继续变大才 413。
+- 证据：`TestDraftSaveRejectsUnsendableAttachments`（1 MiB 上限、900 KiB 附件 → 413 且草稿行数不变；100 KiB → 201；更新换超限附件 → 413，正文与附件保持）、`TestDraftUpdateAllowsNonGrowingSaveOfLegacyOversizedDraft`、`TestBase64WrappedLengthMatchesWriter`（11 个长度边界与真实 writer 完全一致）、`TestDraftMIMESizeEstimateBoundsRealMessage`（估算 ≥ 真实 MIME 且不超过 16 KiB 窗口）。
+- **行为变化**：超过发送上限的草稿现在保存时直接 413；前端只显示「草稿保存失败」，具体原因在点发送时由 413 文案给出。
+
+### 45c5cec 三处 DB 路径先校验根目录（上一节第 6 条）
+
+- `deleteAttachmentsExcept` 回滚时直接 `os.Remove(DB storage_path)`，写脏一行就是任意文件删除；现在只在 `DataDir/attachments` 下才 unlink，行照删。
+- 外部邮件详情补「原文」附件前用 `os.Stat(raw_path)` 取大小，未校验 Maildir 根；根外路径不再探测存在性/大小。
+- maildir 同步处理自身崩溃副本时 `os.ReadFile(tracked raw_path)`，根外路径会被读入比对；现在视为「已不存在」，并让 `syncExistingMaildirMessageState` 接受根外脏行，把 `raw_path` 修回根内实际文件，而不是再插一条重复行。
+- 证据（HEAD 全红）：`TestDeleteAttachmentsExceptSkipsPathsOutsideAttachmentsRoot`（根外文件被删）、`TestExternalIMAPMessageSkipsRawAttachmentOutsideMaildirRoot`（泄漏虚拟 raw 附件条目）、`TestMaildirSyncAdoptsOrphanWhenTrackedPathOutsideRoot`（raw_path 留在根外）；修复后三条绿。生产只读核对的「51 个 storage_path / 196 个 raw_path 全在根内」仍由上一轮 `.193` 记录，本轮未再连生产。
+
+### 仍未做 / 下一轮 resume
+
+1. 备份保留策略仍是唯一「能把功能顶死」的待决项：restore 暂存目录 8 个上限、远端 `.index.json` 不随 `.age` 删除、本地 artifacts 只增不减。需要先定策略（保留 N 份 / 管理端清理入口），未动。
+2. 草稿更新失败路径的孤儿文件（P3）：`rewriteMessageMaildir` 失败时旧附件行已删、文件仍在盘；修之前要先确认行删除是否可能部分失败，避免误删仍被引用的文件。
+3. `applyRuleToExistingMessages` 不排除 Trash/Spam（需产品决定）。
+4. 设计级老项：membership 建模、移出回收站还原原文件夹、远端移动成功而本地 maildir 失败的补偿。
+5. 本轮并发注意：同一工作树有另一条前端修复线（175b7b9 / c0043a1）在提交，本轮的 commit 只显式暂存了 7 个 `apps/api` 文件，未卷入前端改动。
