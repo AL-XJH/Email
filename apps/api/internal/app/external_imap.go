@@ -2631,6 +2631,13 @@ func (a *App) syncExternalIMAPFolder(ctx context.Context, account externalIMAPAc
 		}
 	}
 	lastUID := state.LastUID
+	// 某些服务器偶尔拿不到 UIDVALIDITY（Outlook 的 LIST-STATUS 被拒后走逐文件夹
+	// STATUS，单次失败就让这个字段为空）。未知不等于 0：墓碑集合、pending 重试
+	// 与变更检测都按 uid_validity 匹配，把它写成 0 会让三者静默失效，而且之后
+	// 没有自愈路径（游标一旦归零，用户删过的信会整批回来）。沿用库里已知的值。
+	if folder.UIDValidity == 0 && state.UIDValidity != 0 {
+		folder.UIDValidity = state.UIDValidity
+	}
 	uidValidityChanged := state.UIDValidity != 0 && folder.UIDValidity != 0 && state.UIDValidity != folder.UIDValidity
 	if uidValidityChanged {
 		// 远端重建了 UID 空间（迁移/重建索引）。旧的 last_uid 在新空间里没有意义，
