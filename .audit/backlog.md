@@ -1180,11 +1180,11 @@
 - 修：复用 ConfirmDialog，提权/降权分别写明后果（全部管理权限 / 失去全部管理权限），确认后才提交。
 - 证据：仅前端交互，`pnpm run check` 通过；未新增管理页 Playwright（需要整套 admin mock）。后端 `handleUpdateUser` 本来就要求操作者 `role=admin` 才能提权，降权受 `ensureAdminRemains`/protected 保护，本轮只补 UI 防误触。
 
-## 2026-11-29 本轮进展（486c6d7 / 002022b / 1966c20；submission 超时 + 定时取消双写 + 管理端队列守卫）
+## 2026-11-29 本轮进展（486c6d7 / 002022b / 1966c20 / d17c9f5 / 24b0b1f / 7ecdbf7；submission 超时 + 定时取消双写 + 管理端守卫 + 重投回执 + 设置校验 + 队列分页）
 
 - 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
-- 门禁：后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 213.3s，install 6.4s，其余包全绿，两轮均 rc=0）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化 admin.tsx/api-types.ts）通过。
-- 红绿：新用例复制到 `git worktree add --detach /tmp/lq-red-ctx HEAD` 的旧树上跑红（三条全红 + install 红），修复后同用例全绿。
+- 门禁：后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 197.9–213.3s，install 6.4–6.8s，其余包全绿；本轮共跑三轮全量，末轮日志 `/tmp/gofull-resubmit.log`）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化改动的 TS/TSX）多次通过（末次 `/tmp/webcheck-adminq2.log`）。
+- 红绿：新用例复制到 `git worktree add --detach /tmp/lq-red-ctx HEAD` 的旧树上跑红（submission 超时、定时取消、清理、install、重投回执全部红），修复后同用例全绿。
 
 ### 486c6d7 DATA 正文读完后重新开始命令超时（P1，慢速上行必失败）
 
@@ -1209,19 +1209,37 @@
 - `ScheduledSend` 类型补 `canceled`（后端两种拼写都实际存在）。
 - 未验证：管理端这几处确认/校验没有 Playwright（整套 admin mock 依赖多）；`pnpm run check` 通过，逻辑均为纯前端。
 
+### d17c9f5 同 Message-ID 重投时清掉旧投递回执（P2，状态说假话）
+
+- 根因：`enqueueSend` 对 failed/canceled/queued 行复用同一 queue id 并替换 `recipients_json`/`mime_base64`，但按 `queue_id` 关联的 `delivery_events` 没清。上一轮 bad@ 的 `rejected` 回执继续挂在这封新信上，`applyDeliveryStatus` 会把已全部投递的重投报成 partial，队列行也显示旧收件人的拒收原因；provider 回调还会因 `external_id` 已存在被忽略。
+- 修：更新成功后 `DELETE FROM delivery_events WHERE queue_id=?`，新回执由下一轮投递重新写。
+- 证据：`TestResubmittedQueueRowClearsStaleDeliveryEvents`（旧树红：stale event 1 条；新树绿：0 条且 recipients_json 为新地址）。
+
+### 24b0b1f 设置页数字字段非法值不再静默保存（P2，UI 说假话）
+
+- 根因：`fieldNumber` 在 0/负数/非整数时回退旧值，保存仍提示「系统设置已保存」（登录有效期、Maildir 扫描秒数、刷新秒数、外部同步秒数）。用户以为 0 生效，实际旧值被写回。
+- 修：`numericSettingProblem(form)` 在提交前校验当前标签页实际存在的四个数字字段，非法值拦下并指出字段名（`设置未保存` + `<字段>必须是正整数`）；`fieldNumber` 保留为缺省字段的兜底。`smtpPort` 清空被服务端写回 25 的现象未动（属端口默认值语义）。
+- 证据：纯前端，`pnpm run check` 通过；未新增浏览器用例（管理页 mock 依赖多）。
+
+### 7ecdbf7 管理端投递队列改服务端筛选 + 加载更多（P2，旧失败行不可达）
+
+- 根因：`admin.tsx` 固定 `limit: 100` 后在浏览器里按类型/状态过滤；服务端 `page`/`limit`/`totalCount` 与 `status`/`queueType` 一直支持但没用。队列超过 100 行后更早的失败行在界面上永远看不到，空状态还会显示「暂无队列任务」。
+- 修：查询移进 `AdminDeliveryQueueSection`，`useInfiniteQuery` 按当前筛选请求服务端分页（50/页），底部「加载更多」并显示「已显示最近 N 条，共 M 条」；空状态按筛选结果判断。`invalidateQueries(["admin","delivery-queue"])` 前缀失效仍然有效。
+- 证据：前端 `pnpm run check` 通过；未加管理页 Playwright（整套 admin mock 依赖多，且本轮无浏览器回归）。服务端筛选/分页由既有 `delivery_queue_handlers_test.go` 覆盖。
+
 ### 子代理只读审计发现、本轮未复核/未落代码（下一轮按此顺序）
 
 1. **同一 Message-ID 重投时 Sent 副本不刷新**（子代理在仓库副本里实测，主线程未复核）：`insertSentMessageOnce` 命中 Message-ID 直接返回旧 id；失败后重投会用新正文/新收件人刷新 `send_queue`，但 Sent 里仍是第一次的正文与收件人。可达（465/587 开启、客户端编辑草稿同 Message-ID 重发），属归档失真，不重复投递。要修需「命中后更新 Sent 消息 + maildir 重写」或拒绝改内容重投。
 2. **Sent 副本被移出 Sent 后重投会再发一次**（子代理实测，未复核）：去重查询只在本邮箱 Sent 目录里找；客户端没收到 250 的重试窗口内用户若已把该行移走，会新插 Sent 行并重新入队 → 收件人收两封。窗口窄，先记录。
 3. **定时发送入队即标 `sent`**：`processScheduledSend` 只代表已进 `send_queue`；队列 5xx/结果未知时排期列表仍显示「已发送」，无 queue id 关联。属状态口径，需产品决定是否引入 `queued_failed` 关联。
-4. **重投复用同一 queue 行时旧 `delivery_events` 不清**：收件人从 bad@ 改成 good@ 重投后，bad@ 的 rejected 回执仍挂在该 queue_id 上，状态接口会报 partial。小改动可做（重投前删该 queue 行回执）。
-5. **管理端投递队列仍是 100 行客户端过滤窗口**：`admin.tsx:206` 固定 `limit: 100`，本地按 type/status 过滤，服务端 `page/totalCount` 未用；超过 100 行后更早的失败行在界面上不可达。需要服务端筛选 + 加载更多。
-6. **设置页数字字段静默回退**：`fieldNumber` 在 0/负数/非数字时用旧值，保存仍提示「系统设置已保存」；`smtpPort` 清空被服务端写回 25。建议提交前逐字段校验并提示。
+4. ~~重投复用同一 queue 行时旧 `delivery_events` 不清~~ → d17c9f5 已修（重投前按 queue_id 清旧回执，回归 `TestResubmittedQueueRowClearsStaleDeliveryEvents`）。
+5. ~~管理端投递队列仍是 100 行客户端过滤窗口~~ → 7ecdbf7 已改服务端筛选 + 加载更多。
+6. ~~设置页数字字段静默回退~~ → 24b0b1f 已加前端提交前校验（四个数字字段）；`smtpPort` 清空仍被服务端写回 25，属端口默认值语义，未动。
 7. **委派管理员可见但必然 403 的入口**（生产 0 委派，不可达）：开放注册/邀请/Turnstile 开关、用户身份提权下拉、权限组勾选超出自身权限项。当前只在 UI 层 gating，需按权限逐项隐藏；不因审计报告直接落代码。
 8. 旧项仍在：stats「未读」口径含 Trash/Spam/草稿、`applyRuleToExistingMessages` 不排除 Trash/Spam、草稿并发版本校验、队列租约续租（单实例不可达）、membership 建模、移出回收站还原原文件夹、备份保留策略。
 
 ### 下一轮 resume
 
-1. 先复核第 1/2 条（Sent 副本与重投幂等），写出红绿再决定修法；第 4 条（重投清旧回执）是小改动可顺带做。
-2. 第 5 条管理端队列改服务端筛选 + 加载更多（服务端已支持 page/limit/totalCount）。
-3. 第 3/7 条需产品口径；设计级老项继续不碰。
+1. 先复核第 1/2 条（Sent 副本与重投幂等），写出红绿再决定修法。
+2. 第 3 条（定时发送入队即标 sent）与第 7 条（委派管理员 UI gating）需产品口径。
+3. 设计级老项继续不碰。
