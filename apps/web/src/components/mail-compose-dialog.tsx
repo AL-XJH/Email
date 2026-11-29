@@ -147,8 +147,10 @@ import {
 import { useToast } from "@/hooks/use-toast"
 import type { ComposeDraft, ComposeSendIntent } from "@/lib/compose-types"
 import {
+  MAX_ATTACHMENT_COUNT,
   MAX_TOTAL_ATTACHMENT_BYTES,
   MAX_ENCODED_MESSAGE_BYTES,
+  attachmentLimitProblem,
   estimatedMIMEBytes,
 } from "@/lib/mail-size"
 
@@ -620,11 +622,13 @@ export function ComposeDialog({
     if (allowed.length > 0) {
       setAttachmentsTouched(true)
       setFiles((current) => {
-        const room = Math.max(0, 20 - current.length)
+        const room = Math.max(0, MAX_ATTACHMENT_COUNT - current.length)
         if (allowed.length > room) {
           toast({
             title: "附件数量已达上限",
-            description: "每封邮件最多 20 个附件，多出的文件未添加。",
+            description: uiMessage("每封邮件最多 {0} 个附件，多出的文件未添加。", [
+              MAX_ATTACHMENT_COUNT,
+            ]),
           })
         }
         return [...current, ...allowed.slice(0, room)]
@@ -633,15 +637,28 @@ export function ComposeDialog({
   }
 
   function attachmentsWithinLimit() {
-    if (maxAttachmentBytes > 0 && !files.every((file) => file.size <= maxAttachmentBytes)) {
+    const problem = attachmentLimitProblem(files, {
+      maxCount: MAX_ATTACHMENT_COUNT,
+      maxFileBytes: maxAttachmentBytes,
+      maxTotalBytes: MAX_TOTAL_ATTACHMENT_BYTES,
+    })
+    if (problem === "count") {
+      toast({
+        title: "附件数量已达上限",
+        description: uiMessage("每封邮件最多 {0} 个附件，请先删掉多余的附件。", [
+          MAX_ATTACHMENT_COUNT,
+        ]),
+      })
+      return false
+    }
+    if (problem === "file-size") {
       toast({
         title: "附件超过权限组上限",
         description: uiMessage("当前单个附件上限 {0}", [maxAttachmentText]),
       })
       return false
     }
-    const total = files.reduce((sum, file) => sum + file.size, 0)
-    if (total > MAX_TOTAL_ATTACHMENT_BYTES) {
+    if (problem === "total-size") {
       toast({
         title: "附件总大小超限",
         description: "每封邮件附件合计最多 25 MB，请删减后再发送。",
