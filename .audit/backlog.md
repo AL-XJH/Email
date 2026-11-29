@@ -940,3 +940,48 @@
 1. 远端直连模式（`storageMode=remote`）内嵌图与 filter；生产三个账号均 local，属未验证面。
 2. 草稿并发更新无版本校验（多标签页后写覆盖先写）——需要决定冲突 UI 语义。
 3. 设计级：membership 建模、移出回收站还原原文件夹、远端成功本地失败补偿、备份保留策略。
+
+## 2026-11-29 本轮进展（submission 465/587 + IMAP 建文件夹发现 + deploy 文档；3 commit）
+
+- 只在 DE-Bero 构建/测试并 push GitHub（`28c70f3`，基于 `57a420e`），未构建镜像、未碰生产。
+- 两个只读子代理分别审「自写 SMTP submission → send_queue」与「deploy 配置 vs 代码契约」，主线程逐条读码复核；只落能写出红绿对照的项，其余按生产可达性记录在下面。
+- 红绿方法：新用例先复制到 `git worktree add --detach /tmp/lq-red-sub HEAD` 的旧树上跑（7/8 红），再到主树跑绿。
+- 门禁：`gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 221s，日志 `/tmp/full-maildir2.log`）；本轮无前端改动，未跑 `pnpm check`。
+
+### 6f743b8 fix(smtp): 外域收件人保真 + submission envelope 加固
+
+- RCPT 对收件人跑 `normalizeEmail`：外域 local part 被小写并删掉 `[a-z0-9._%+-]` 之外的字符（`o'brien@example.com` → `obrien@example.com`，`"john doe"@…` 丢引号）→ 误投或退信。新增 `normalizeRecipientAddress`（只归一化域）与 `dedupeRecipientAddresses`，RCPT、`send_queue.recipients_json`、发送审计统一使用。
+- RCPT 只查「含 @」：`person@bad_domain`、`person@[192.0.2.1]` 被 250 收下，`dedupeEmails` 随后把收件人全丢掉 → 队列 `recipients_json=[]`，客户端以为已发送。现在 RCPT 用与队列一致的 `validRecipientAddress`，返回 501；本地模式域查询出错回 451（新增 `localDomainIsActive`，原 `isLocalDomainAddress` 仍吞错保持投递语义）。
+- 只校验第一个 `From` 头，而 `serializeMessage` 会写出同名字段所有值：第二行 From 可带任意地址且 Postfix 不重写。改为要求 `len(header.Values("From")) == 1`。
+- 被拒的 `MAIL FROM` 不清 envelope：后续 `RCPT`/`DATA` 仍按上一封信的发件人与收件人发出。现在 `Mail` 入口先 `Reset()`；授权查询的瞬时错误回 451，不再按永久 553 让客户端退信。
+- 配额在重复提交判断之前扣除：客户端没收到 250 的重投被 452 锁死。改为「已入队/已投递的同一 Message-ID 不扣配额」，accepted 审计移到真正入队之后（不再出现从未进队列的 accepted、也不再重复计数）。
+- go-smtp 只在读命令行时设置 `ReadTimeout`（45s），DATA 期间逐字节读取不续期 → 45 秒是整封报文的传输窗口（35 MiB 需持续 6.5 Mbit/s；20 MB 在 3.7 Mbit/s 以下必失败）。`Data` 改为按读续期的空闲超时（1 分钟）+ 15 分钟总上限，慢速连接不会长期占住 8 个提交槽位。
+- 证据：`TestSubmissionRejectsDuplicateFromHeader`、`TestSubmissionKeepsExternalRecipientLocalPart`、`TestSubmissionRejectsRecipientTheQueueWouldDrop`、`TestSubmissionRejectedMailResetsEnvelope`、`TestSubmissionDuplicateResubmitSkipsRateLimit`、`TestSubmissionSlowDataBodyOutlivesServerReadTimeout`（真实 SMTP 会话，`ReadTimeout=300ms` + 两次 250ms 停顿：旧码 451，新码 250 且正文尾部完整）。旧树 7 条红、新树全绿。
+
+### e5d0e31 fix(maildir): 采纳 IMAP 客户端建在磁盘上的文件夹
+
+- 扫描目标只来自 `folders` 表；Thunderbird/Apple Mail/mutt 的 `CREATE` 只建 `.Name` 目录，不经过 API。搬进去的邮件永远不入库：webmail 看不到、搜索不到、不计配额（Dovecot 的 maildirsize 计入，于是「网页有空位、LMTP 552」），也无法从界面删除腾空间。
+- 修：每轮扫描前读一次邮箱 Maildir 顶层，把不在表里的 `.Name` 目录经 `ensureFolder` 补成行，本轮即按既有循环导入；跳过 `cur/new/tmp` 与 `dovecot*` 元数据，大小写不敏感去重，已存在的系统/镜像文件夹不动。
+- 证据：`TestMaildirScanImportsFoldersCreatedByImapClients`（旧树红 imported=1；新树绿：Projects 文件夹建好、邮件入该 folder、二次扫描不重复）、`TestMaildirScanSkipsDovecotBookkeeping`。
+- 行为变化：IMAP 客户端建的文件夹（含 `Parent.Child` 这类层级名）现在会出现在 webmail，层级名以扁平名字展示。生产当前无此类目录（3 个外部账号均 local 模式、自有邮箱未用第三方客户端建文件夹），本轮未在生产触发。
+
+### 28c70f3 docs(deploy): 删掉已移除的 MySQL/PostgreSQL 部署说明
+
+- `deploy/README.md` 仍在教 `-f docker-compose.mysql.yml` / `docker-compose.postgres.yml`（两文件早已删除），并把 `supervisorctl status` 当排障命令（supervisord 用 `-c conf.d/lanqin.conf` 启动，没有 unix socket）。改为 SQLite-only 说明 + `docker compose ps`。
+
+### 子代理只读审计发现、本轮未落代码（按生产可达性）
+
+1. **Postfix spool 未持久化（可用性，需先核对生产 compose）**：仓库 `deploy/docker-compose.yml` 没有 `/var/spool/postfix` 挂载，`entrypoint.sh` 只 `mkdir -p`；队列里还有信时 recreate 会连可写层一起丢，发件人已收到 250、无退信。生产 compose 在服务器 `/opt/lanqin-email`，本轮按约束未连 BWG，**未确认生产是否同样缺挂载**；要改部署文件应给出回滚说明（加命名卷 → 下次 up -d 生效）。
+2. **证书不可读时静默降级**：`entrypoint.sh` 在 `/certs` 不可读时回落 snakeoil 并清空 465/587，`healthcheck.sh` 不查证书/端口 → `docker ps` 一直 healthy，只有客户端报错才发现。属运维增强（healthcheck 加证书与端口探测）。
+3. **`LANQIN_ADDR` / `LANQIN_DB_PATH` / `LANQIN_MAILDIR_ROOT` 只有 API 认**：Dovecot/Postfix/nginx 全是字面量（`/data/lanqin.db`、`/var/mail/vhosts`、`127.0.0.1:8080`），改这些 env 会造成 API 与 MTA 分裂且无启动告警。`maildirRoot` 后台可改只影响 API 同理。建议在 `.env.example` 标注「仅 API 使用」或做启动期一致性校验。
+4. **`lmtp_save_to_detail_mailbox` 是死配置**：`sqlite-aliases.cf` 会把 `user+tag@` 直接重写成 `user@`，端口 25 的 `+tag` 投递永远到不了 LMTP 的 detail 逻辑（实测 `postmap`）。无用户影响。
+5. **Dovecot 多开明文 AUTH 口**：`dovecot.conf` 的 `listen = *` + 额外 service 让容器内 `0.0.0.0:12345` 可做 SASL PLAIN 爆破，而 Postfix 的 `smtpd_sasl_auth_enable = no` 没有消费者。未发布到宿主，仅容器网络可达。
+6. **submission 的 8 个 DATA 槽可被同一账号占满**：慢速上传（本轮已加 15 分钟总上限）仍能连占 8 槽让其他人收 452；是否按用户/IP 限流待定。
+7. **35 MiB × 8 并发的峰值内存**：`submitSMTPMessage` 同时持有 raw、prepared、解析后附件与 base64 队列载荷；1 GB 级 VPS 上仍可能 OOM。生产规格未核对。
+8. 旧项仍在：远端直连模式（`storageMode=remote`）内嵌图与 filter、草稿并发更新无版本校验、membership 建模、移出回收站还原原文件夹、远端成功本地失败补偿、备份保留策略。
+
+### 下一轮 resume
+
+1. 先核对生产 `/opt/lanqin-email/docker-compose.yml` 是否有 `/var/spool/postfix` 挂载（用户明确允许只读排障时用 `bwg-run.sh`），有缺口再提「加卷 + 回滚说明」。
+2. submission 剩余：DATA 并发按用户限流、峰值内存核算；或继续模块 2/3 的菜单/handler 一一对应审计。
+3. 设计级与需产品决定的项（同上第 8 条）继续不碰。
