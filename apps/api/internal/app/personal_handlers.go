@@ -311,7 +311,7 @@ func (a *App) handleCreateSignature(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleUpdateSignature(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	id := chi.URLParam(r, "id")
-	_, err := a.signatureByID(r.Context(), user.ID, id)
+	existing, err := a.signatureByID(r.Context(), user.ID, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		respondError(w, http.StatusNotFound, "signature not found")
 		return
@@ -320,19 +320,36 @@ func (a *App) handleUpdateSignature(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to load signature")
 		return
 	}
+	// 部分更新：省略的字段保持原值。以前用非指针字段，API/脚本只改名字时
+	// isDefault 会被当成 false 写回（默认签名被静默清掉），省略 mailboxId
+	// 则把邮箱签名变成全局签名。
 	var req struct {
-		MailboxID string `json:"mailboxId"`
-		Name      string `json:"name"`
-		Content   string `json:"content"`
-		IsDefault bool   `json:"isDefault"`
+		MailboxID *string `json:"mailboxId"`
+		Name      *string `json:"name"`
+		Content   *string `json:"content"`
+		IsDefault *bool   `json:"isDefault"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		badRequest(w, err)
 		return
 	}
-	mailboxID, name, content, ok := a.normalizeSignatureInput(w, r, user.ID, req.MailboxID, req.Name, req.Content)
+	rawMailboxID, rawName, rawContent := existing.MailboxID, existing.Name, existing.Content
+	if req.MailboxID != nil {
+		rawMailboxID = *req.MailboxID
+	}
+	if req.Name != nil {
+		rawName = *req.Name
+	}
+	if req.Content != nil {
+		rawContent = *req.Content
+	}
+	mailboxID, name, content, ok := a.normalizeSignatureInput(w, r, user.ID, rawMailboxID, rawName, rawContent)
 	if !ok {
 		return
+	}
+	isDefault := existing.IsDefault
+	if req.IsDefault != nil {
+		isDefault = *req.IsDefault
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	tx, err := a.db.BeginTx(r.Context(), nil)
@@ -341,14 +358,14 @@ func (a *App) handleUpdateSignature(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	if req.IsDefault {
+	if isDefault {
 		if _, err := tx.ExecContext(r.Context(), `UPDATE mail_signatures SET is_default=0, updated_at=? WHERE user_id=? AND mailbox_id=?`, now, user.ID, mailboxID); err != nil {
 			respondError(w, http.StatusInternalServerError, "failed to update default signature")
 			return
 		}
 	}
 	if _, err := tx.ExecContext(r.Context(), `UPDATE mail_signatures SET mailbox_id=?, name=?, content=?, is_default=?, updated_at=? WHERE id=? AND user_id=?`,
-		mailboxID, name, content, boolInt(req.IsDefault), now, id, user.ID); err != nil {
+		mailboxID, name, content, boolInt(isDefault), now, id, user.ID); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to update signature")
 		return
 	}
