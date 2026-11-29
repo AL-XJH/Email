@@ -59,7 +59,10 @@ export function inlineImageSources(
   message: MailMessage,
   hrefFor?: (attachment: Attachment) => string
 ): Record<string, string> {
-  const sources: Record<string, string> = {}
+  // 用无原型对象：Content-ID 是发件人可控的字符串，`constructor`、
+  // `__proto__` 这类键在普通对象上会命中原型属性，把正文里的
+  // cid:constructor 改写成 "function Object() { [native code] }" 之类的垃圾 src。
+  const sources: Record<string, string> = Object.create(null)
   for (const attachment of message.attachments || []) {
     const contentID = (attachment.contentId || "").trim()
     if (!contentID) continue

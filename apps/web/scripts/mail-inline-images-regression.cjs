@@ -208,6 +208,12 @@ async function main() {
       const html = drafts[0].html || ""
       assert.ok(!html.includes("cid:"), "引用块把 cid: 带进了出站正文")
       assert.ok(html.includes("Hello inline"), "引用正文丢失")
+      // 只摘 src、不删整颗 <img>：纯图片邮件/表格 spacer 删掉就是一片空白，
+      // 留占位时 alt 还在。
+      assert.ok(
+        /alt="logo"/.test(html),
+        "引用块应保留内嵌图占位（只清 src），整颗删除会让纯图片邮件变成空白"
+      )
       await page.getByRole("button", { name: "取消", exact: true }).click()
     })
 

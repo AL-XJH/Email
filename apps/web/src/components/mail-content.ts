@@ -61,8 +61,9 @@ function stripInlineCIDImages(html: string) {
   doc.querySelectorAll("img").forEach((img) => {
     const src = (img.getAttribute("src") || "").trim()
     if (/^cid:/i.test(src)) {
-      img.remove()
-      return
+      // 只摘掉 src 而不是删掉整颗 <img>：纯图片邮件、表格 spacer 里
+      // 一删就是一片空白，保留元素还能靠 alt/宽高占住位置。
+      img.removeAttribute("src")
     }
     if (/cid:/i.test(img.getAttribute("srcset") || "")) img.removeAttribute("srcset")
   })
