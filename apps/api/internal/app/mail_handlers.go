@@ -1818,10 +1818,15 @@ func (a *App) handleScheduledSends(w http.ResponseWriter, r *http.Request) {
 	// payload_json 里带着附件 base64，一封就可能是几十 MB。以前 200 行一起
 	// 装进内存，一个用户随手排几封大附件就能把进程顶爆。现在先只取元数据，
 	// 关掉游标后再逐封点查 payload、解析完立刻释放。
+	// 列表上限 200 行，而失败行没有任何清理任务（只有 sent/cancelled 会被清）。
+	// 只按 send_at 排序时，失败行的 send_at 永远是过去时间 → 200 条历史失败会
+	// 把仍在排期里的任务整段挤出窗口，用户既看不到也取消不了。待发送/发送中的
+	// 行必须排在前面，失败行只占尾部。
 	rows, err := a.db.QueryContext(r.Context(), `SELECT id,mailbox_id,draft_id,send_at,status,error,created_at,updated_at,sent_at
 		FROM scheduled_sends
 		WHERE user_id=? AND mailbox_id=? AND status IN ('pending','sending','failed')
-		ORDER BY send_at ASC, created_at DESC LIMIT 200`, user.ID, mb.ID)
+		ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'sending' THEN 0 ELSE 1 END,
+			send_at ASC, created_at DESC LIMIT 200`, user.ID, mb.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load scheduled sends")
 		return
