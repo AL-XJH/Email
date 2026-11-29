@@ -4305,7 +4305,9 @@ function SendQueueRow({
 
   const recipients = item.recipients?.length ? item.recipients.join(", ") : "未记录收件人"
   const failure = item.lastError || item.error || item.failureReason || ""
-  const canRetry = item.status === "failed"
+  // 只有报文还在、且上次不是「结果未知」时才允许手动重试；否则点了必然 409。
+  const canRetry = item.status === "failed" && item.retryable !== false
+  const retryScheduled = item.status === "failed" && item.retryState === "scheduled"
   const canCancel = item.status === "queued" || item.status === "failed"
   return (
     <div
@@ -4320,7 +4322,7 @@ function SendQueueRow({
         )}
       >
         <div className="flex items-center justify-between gap-3">
-          <SendQueueStatusBadge status={item.status} />
+          <SendQueueStatusBadge status={item.status} retrying={retryScheduled} />
           <span className="text-xs text-muted-foreground xl:hidden">
             {formatDateTime(item.updatedAt || item.createdAt)}
           </span>
@@ -4375,7 +4377,15 @@ function SendQueueRow({
             {uiText("尝试 {0}/{1}", [item.attemptCount, item.maxAttempts])}
           </div>
           {item.status === "failed" ? (
-            <div className="mt-1 text-muted-foreground">{uiText("已停止自动重试")}</div>
+            <div className="mt-1 text-muted-foreground">
+              {retryScheduled && item.nextAttemptAt ? (
+                <span title={formatDateTime(item.nextAttemptAt)}>
+                  {uiText("将于 {0} 自动重试", [formatDateTime(item.nextAttemptAt)])}
+                </span>
+              ) : (
+                uiText("已停止自动重试")
+              )}
+            </div>
           ) : item.nextAttemptAt ? (
             <div
               className="mt-1 truncate text-muted-foreground"
@@ -4453,7 +4463,14 @@ function SendQueueRow({
   )
 }
 
-function SendQueueStatusBadge({ status }: { status: SendQueueStatus }) {
+function SendQueueStatusBadge({
+  status,
+  retrying,
+}: {
+  status: SendQueueStatus
+  /** failed 但退避重试已排期：文案要与「已停止自动重试」区分开。 */
+  retrying?: boolean
+}) {
   useUiLanguage()
 
   const label =
@@ -4464,7 +4481,9 @@ function SendQueueStatusBadge({ status }: { status: SendQueueStatus }) {
         : status === "delivered"
           ? "已投递"
           : status === "failed"
-            ? "发送失败"
+            ? retrying
+              ? "等待重试"
+              : "发送失败"
             : "已取消"
   const styles =
     status === "queued"
@@ -4474,7 +4493,9 @@ function SendQueueStatusBadge({ status }: { status: SendQueueStatus }) {
         : status === "delivered"
           ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
           : status === "failed"
-            ? "border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300"
+            ? retrying
+              ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300"
+              : "border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300"
             : "border-zinc-200 bg-zinc-100 text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400"
   return (
     <Badge

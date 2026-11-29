@@ -365,6 +365,11 @@ export type SendQueueItem = {
   attemptCount: number
   maxAttempts: number
   nextAttemptAt?: string
+  /** scheduled = 还会自动退避重试；terminal = 不会再自动尝试；非 failed 行为空。 */
+  retryState?: "scheduled" | "terminal"
+  /** 与后端手动重试接口的守卫一致：报文还在、且上次不是「结果未知」。 */
+  retryable?: boolean
+  payloadAvailable?: boolean
   lastError?: string
   error?: string
   failureReason?: string
