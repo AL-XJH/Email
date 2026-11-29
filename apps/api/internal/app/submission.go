@@ -112,22 +112,52 @@ type submissionBackend struct {
 
 func (b submissionBackend) NewSession(conn *smtpserver.Conn) (smtpserver.Session, error) {
 	remoteIP := ""
+	var raw net.Conn
 	if conn != nil && conn.Conn() != nil {
-		remoteIP = conn.Conn().RemoteAddr().String()
+		raw = conn.Conn()
+		remoteIP = raw.RemoteAddr().String()
 		if host, _, err := net.SplitHostPort(remoteIP); err == nil {
 			remoteIP = host
 		}
 	}
-	return &submissionSession{app: b.app, remoteIP: remoteIP}, nil
+	return &submissionSession{app: b.app, remoteIP: remoteIP, conn: raw}, nil
 }
 
 type submissionSession struct {
 	app        *App
 	remoteIP   string
+	conn       net.Conn
 	user       *User
 	mailbox    *Mailbox
 	mailFrom   string
 	recipients []string
+}
+
+// go-smtp 只在读命令行时设置一次 ReadTimeout（45s），DATA 期间逐字节读取不再续期。
+// 于是那 45 秒成了整封报文的传输窗口：35 MiB 需要持续 6.5 Mbit/s 上行，家用宽带
+// 或手机上稍慢一点，合法的 10–20 MB 附件就会被 451 掐断。这里按「每次读」续期，
+// 用空闲超时替代整体超时，同时保留一个总上限，避免慢速连接长期占住提交槽位。
+const (
+	submissionDataIdleTimeout  = time.Minute
+	submissionDataTotalTimeout = 15 * time.Minute
+)
+
+type submissionDeadlineReader struct {
+	r        io.Reader
+	conn     net.Conn
+	idle     time.Duration
+	deadline time.Time
+}
+
+func (d submissionDeadlineReader) Read(p []byte) (int, error) {
+	if d.conn != nil && d.idle > 0 {
+		limit := time.Now().Add(d.idle)
+		if !d.deadline.IsZero() && d.deadline.Before(limit) {
+			limit = d.deadline
+		}
+		_ = d.conn.SetReadDeadline(limit)
+	}
+	return d.r.Read(p)
 }
 
 // SMTP 会话本身没有 context，但每个命令背后都是数据库查询和网络往返。
@@ -177,15 +207,25 @@ func (s *submissionSession) Mail(from string, _ *smtpserver.MailOptions) error {
 	if s.user == nil || s.mailbox == nil {
 		return smtpserver.ErrAuthRequired
 	}
+	// 每个 MAIL FROM 都开始一个新事务。以前只有授权成功才清空，被拒的
+	// MAIL 会把上一封信的 envelope 留在会话里，随后 DATA 仍能发出去。
+	s.Reset()
 	from = normalizeEmail(from)
 	ctx, cancel := submissionContext()
 	defer cancel()
 	authorized, _, err := s.app.authorizedSender(ctx, s.mailbox, from)
-	if err != nil || from == "" || from != authorized {
+	if err != nil {
+		// 只有「这个身份没被授权」是永久错误；数据库/上下文故障重试可能成功，
+		// 回 553 会让客户端把信直接退掉。
+		if errors.Is(err, errSenderNotAuthorized) {
+			return smtpError(553, smtpserver.EnhancedCode{5, 7, 1}, "sender must match authenticated mailbox")
+		}
+		return smtpError(451, smtpserver.EnhancedCode{4, 3, 0}, "sender authorization check failed")
+	}
+	if from == "" || from != authorized {
 		return smtpError(553, smtpserver.EnhancedCode{5, 7, 1}, "sender must match authenticated mailbox")
 	}
 	s.mailFrom = from
-	s.recipients = nil
 	return nil
 }
 
@@ -193,8 +233,10 @@ func (s *submissionSession) Rcpt(to string, _ *smtpserver.RcptOptions) error {
 	if s.user == nil || s.mailbox == nil {
 		return smtpserver.ErrAuthRequired
 	}
-	to = normalizeEmail(to)
-	if to == "" || !strings.Contains(to, "@") {
+	// 外域收件人的 local part 原样保留（只归一化域）；无效地址在 RCPT 就拒绝，
+	// 不能 250 收下再让队列把它丢掉——那等于告诉客户端「已接受」然后静默丢信。
+	to = normalizeRecipientAddress(to)
+	if to == "" || !validRecipientAddress(to) {
 		return smtpError(501, smtpserver.EnhancedCode{5, 1, 3}, "invalid recipient")
 	}
 	// The same cap the compose paths apply, refused at RCPT so the client never gets
@@ -205,7 +247,11 @@ func (s *submissionSession) Rcpt(to string, _ *smtpserver.RcptOptions) error {
 	if strings.TrimSpace(s.app.config().SMTPHost) == "" {
 		ctx, cancel := submissionContext()
 		defer cancel()
-		if !s.app.isLocalDomainAddress(ctx, to) {
+		local, err := s.app.localDomainIsActive(ctx, to)
+		if err != nil {
+			return smtpError(451, smtpserver.EnhancedCode{4, 3, 0}, "recipient lookup failed")
+		}
+		if !local {
 			// 没配中继时不能假装接受外域收件人：以前会回 250，然后静默丢掉。
 			return smtpError(550, smtpserver.EnhancedCode{5, 7, 1}, "relay not configured for this domain")
 		}
@@ -233,7 +279,16 @@ func (s *submissionSession) Data(r io.Reader) error {
 	}
 	ctx, cancel := submissionContext()
 	defer cancel()
-	if err := s.app.submitSMTPMessage(ctx, s.user, s.mailbox, s.mailFrom, s.recipients, r); err != nil {
+	body := io.Reader(r)
+	if s.conn != nil {
+		body = submissionDeadlineReader{
+			r:        r,
+			conn:     s.conn,
+			idle:     submissionDataIdleTimeout,
+			deadline: time.Now().Add(submissionDataTotalTimeout),
+		}
+	}
+	if err := s.app.submitSMTPMessage(ctx, s.user, s.mailbox, s.mailFrom, s.recipients, body); err != nil {
 		var smtpErr *smtpserver.SMTPError
 		if errors.As(err, &smtpErr) {
 			return smtpErr
@@ -295,15 +350,32 @@ func (a *App) submitSMTPMessage(ctx context.Context, user *User, mb *Mailbox, ma
 	if err != nil {
 		return err
 	}
+	msg.MailboxID = mb.ID
+	// 同一封邮件（Message-ID 相同）再次提交、且上一轮已经入队/投递成功，属于
+	// 客户端没收到 250 后的重投，不能扣配额：日限额 1 的用户重投会直接吃 452，
+	// 而队列里其实已经有那封信。新邮件与失败重发仍照常计费。
+	duplicateSubmission := false
+	if msg.MessageID != "" {
+		if sentFolderID, ferr := a.ensureFolder(ctx, mb.ID, "Sent"); ferr == nil {
+			if existingID, qerr := sentMessageIDByMessageID(ctx, a.db, mb.ID, sentFolderID, msg.MessageID); qerr == nil && existingID != "" {
+				needRequeue, rerr := a.smtpResubmitNeedsRequeue(ctx, existingID)
+				if rerr != nil {
+					return rerr
+				}
+				duplicateSubmission = !needRequeue
+			}
+		}
+	}
 	// 配额只在内容真的可发送之后才扣：以前先扣再解析，From 不匹配/超限的
 	// 反复重试会把一天额度烧光，正常发信全被 452。
-	if err := a.recordSMTPRate(ctx, user, mb, len(recipients)); err != nil {
-		if errors.Is(err, errSMTPRateLimited) {
-			return smtpError(452, smtpserver.EnhancedCode{4, 7, 0}, err.Error())
+	if !duplicateSubmission {
+		if err := a.recordSMTPRate(ctx, user, mb, len(recipients)); err != nil {
+			if errors.Is(err, errSMTPRateLimited) {
+				return smtpError(452, smtpserver.EnhancedCode{4, 7, 0}, err.Error())
+			}
+			return err
 		}
-		return err
 	}
-	msg.MailboxID = mb.ID
 	sentID, insertedSent, err := a.insertSentMessageOnce(ctx, msg, attachments)
 	if err != nil {
 		return err
@@ -317,7 +389,6 @@ func (a *App) submitSMTPMessage(ctx context.Context, user *User, mb *Mailbox, ma
 			return err
 		}
 	}
-	a.recordSendAudit(ctx, sendAuditAccepted, sendQueueStatusQueued, sendAuditInput{UserID: user.ID, MailboxID: mb.ID, SentMessageID: sentID, Source: sendSourceSubmission, MailFrom: mailFrom, HeaderFrom: msg.From, Recipients: recipients})
 	// 同一封邮件（Message-ID 相同）在 SMTP 上再来一次，常见原因是客户端没收到
 	// 250 响应后的自动重投，而不是用户想重发。已经投递成功/还在队列里的，
 	// 直接当成功处理；只有上一轮失败或被取消才真的重新入队。
@@ -338,6 +409,9 @@ func (a *App) submitSMTPMessage(ctx context.Context, user *User, mb *Mailbox, ma
 			}
 			return err
 		}
+		// 审计只在真的入队后写：以前写在 enqueue 之前，入队失败会留下一条
+		// 从未进过队列的 accepted 记录，重复提交还会重复计数。
+		a.recordSendAudit(ctx, sendAuditAccepted, sendQueueStatusQueued, sendAuditInput{UserID: user.ID, MailboxID: mb.ID, SentMessageID: sentID, Source: sendSourceSubmission, MailFrom: mailFrom, HeaderFrom: msg.From, Recipients: recipients})
 	}
 	if sentID != "" && strings.TrimSpace(a.config().SMTPHost) == "" {
 		return a.deliverLocalRecipients(ctx, sentID, recipients, msg, attachments)
@@ -351,11 +425,19 @@ func (a *App) prepareSubmittedMessage(ctx context.Context, user *User, raw []byt
 		return nil, storedMessage{}, nil, smtpError(554, smtpserver.EnhancedCode{5, 6, 0}, "invalid message")
 	}
 	fromAddress, fromName, ok := singleHeaderAddress(header.Get("From"))
-	if !ok || fromAddress == "" {
+	// serializeMessage 会把同名字段的所有值都写出来，只检查第一个值等于放行
+	// 第二个任意 From 地址（Postfix 不会重写）。
+	if !ok || fromAddress == "" || len(header.Values("From")) != 1 {
 		return nil, storedMessage{}, nil, smtpError(550, smtpserver.EnhancedCode{5, 7, 1}, "From header must contain exactly one address")
 	}
 	authAddress, fromName, err := a.authorizedSender(ctx, mb, fromAddress)
-	if err != nil || normalizeEmail(mailFrom) != authAddress || normalizeEmail(fromAddress) != authAddress {
+	if err != nil {
+		if errors.Is(err, errSenderNotAuthorized) {
+			return nil, storedMessage{}, nil, smtpError(553, smtpserver.EnhancedCode{5, 7, 1}, "sender must match authenticated mailbox")
+		}
+		return nil, storedMessage{}, nil, smtpError(451, smtpserver.EnhancedCode{4, 3, 0}, "sender authorization check failed")
+	}
+	if normalizeEmail(mailFrom) != authAddress || normalizeEmail(fromAddress) != authAddress {
 		return nil, storedMessage{}, nil, smtpError(553, smtpserver.EnhancedCode{5, 7, 1}, "sender must match authenticated mailbox")
 	}
 	now := a.now().UTC()

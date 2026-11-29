@@ -352,6 +352,48 @@ func normalizeEmail(s string) string {
 	return normalizeLocalPart(parts[0]) + "@" + normalizeDomain(parts[1])
 }
 
+// normalizeRecipientAddress prepares an envelope recipient for delivery.
+//
+// Only the domain is normalized. normalizeEmail strips every character outside
+// [a-z0-9._%+-] from the local part, which is right for our own mailbox names but
+// silently redirects mail addressed to an external person: o'brien@example.com
+// became obrien@example.com, and `"john doe"@example.com` lost its quoting.
+// RFC 5322 local parts are case and syntax sensitive, so the envelope keeps them
+// exactly as the sender wrote them.
+func normalizeRecipientAddress(s string) string {
+	s = strings.TrimSpace(s)
+	for len(s) >= 2 && strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">") {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", ""), "\n", ""))
+	at := strings.LastIndex(s, "@")
+	if at <= 0 || at == len(s)-1 {
+		return s
+	}
+	return s[:at] + "@" + normalizeDomain(s[at+1:])
+}
+
+// dedupeRecipientAddresses validates and de-duplicates envelope recipients while
+// keeping external local parts intact. Duplicates are detected case-insensitively
+// because every real MTA treats the pair as the same mailbox.
+func dedupeRecipientAddresses(items []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		email := normalizeRecipientAddress(recipientAddress(item))
+		if !validRecipientAddress(email) {
+			continue
+		}
+		key := strings.ToLower(email)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, email)
+	}
+	return out
+}
+
 // recipientAddress turns a header-style recipient ("Support" <support@example.com>)
 // into the bare address. The webmail To field is free text and Reply-To headers are
 // stored verbatim, so both can carry a display name; normalizing the whole string

@@ -2626,13 +2626,23 @@ func (a *App) cancelScheduledSendIDs(ctx context.Context, ids []string, message 
 }
 
 func (a *App) isLocalDomainAddress(ctx context.Context, address string) bool {
+	local, err := a.localDomainIsActive(ctx, address)
+	return err == nil && local
+}
+
+// localDomainIsActive is isLocalDomainAddress with the query error propagated.
+// SMTP submission must not turn a database blip into "relay not configured",
+// which is a permanent 550 for the client.
+func (a *App) localDomainIsActive(ctx context.Context, address string) (bool, error) {
 	parts := strings.Split(normalizeEmail(address), "@")
 	if len(parts) != 2 || parts[1] == "" {
-		return false
+		return false, nil
 	}
 	var count int
-	_ = a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM domains WHERE name=? AND status='active'`, parts[1]).Scan(&count)
-	return count > 0
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM domains WHERE name=? AND status='active'`, parts[1]).Scan(&count); err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 func (a *App) handleMarkRead(w http.ResponseWriter, r *http.Request) {

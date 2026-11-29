@@ -83,7 +83,7 @@ func (a *App) enqueueSend(ctx context.Context, in sendQueueInput) (string, error
 	id := newID("snd")
 	messageID := strings.TrimSpace(in.MessageID)
 	mimeBase64 := base64.StdEncoding.EncodeToString(in.MIMEBytes)
-	recipientsJSON := jsonEncode(dedupeEmails(in.Recipients))
+	recipientsJSON := jsonEncode(dedupeRecipientAddresses(in.Recipients))
 	query := insertIgnoreSQL(databaseDriverSQLite, `INSERT INTO send_queue(id,user_id,mailbox_id,sent_message_id,message_id,source,mail_from,header_from,recipients_json,mime_base64,status,next_attempt_at,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, `(mailbox_id,source,message_id) WHERE message_id<>''`)
 	_, err := a.db.ExecContext(ctx, query,
@@ -472,7 +472,7 @@ func (a *App) recordSendAudit(ctx context.Context, event, status string, in send
 	}
 	id := newID("audit")
 	createdAt := a.now().UTC()
-	item := SendAuditEvent{ID: id, QueueID: in.QueueID, MailboxID: in.MailboxID, SentMessageID: in.SentMessageID, Source: source, Event: event, Status: status, MailFrom: normalizeEmail(in.MailFrom), HeaderFrom: normalizeEmail(in.HeaderFrom), Recipients: dedupeEmails(in.Recipients), Error: in.Error, CreatedAt: createdAt}
+	item := SendAuditEvent{ID: id, QueueID: in.QueueID, MailboxID: in.MailboxID, SentMessageID: in.SentMessageID, Source: source, Event: event, Status: status, MailFrom: normalizeEmail(in.MailFrom), HeaderFrom: normalizeEmail(in.HeaderFrom), Recipients: dedupeRecipientAddresses(in.Recipients), Error: in.Error, CreatedAt: createdAt}
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		a.log.Warn("failed to start send audit transaction", "event", event, "error", err)
