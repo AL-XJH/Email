@@ -84,6 +84,7 @@ type App struct {
 	maildirHealth                  *maildirSyncHealthTracker
 	maildirSyncMu                  sync.Mutex
 	maildirDirs                    map[string]maildirDirectorySignature
+	maildirSkippedFolders          map[string]bool
 	maildirRuns                    uint64
 	syncEventsMu                   sync.Mutex
 	syncEventClients               map[chan struct{}]string

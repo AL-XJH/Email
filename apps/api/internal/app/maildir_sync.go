@@ -394,6 +394,22 @@ func (a *App) discoverMaildirFolders(ctx context.Context, mailboxID, base string
 		if name == "" || strings.HasPrefix(strings.ToLower(name), "dovecot") {
 			continue
 		}
+		// 与 API 建文件夹同一套校验。保留名（已删除/已发送/收件箱…）以前会被
+		// 直接 ensureFolder 入库：侧栏多出一个「已删除」，点开却是 400
+		// 「文件夹名称与系统文件夹冲突」，里面的邮件在 webmail 永远读不到。
+		// 名字规范化后与目录名不一致同样跳过，否则扫描路径会指向不存在的目录。
+		normalized, err := normalizeCustomFolderName(name)
+		if err != nil || normalized != name {
+			if a.maildirSkippedFolders == nil {
+				a.maildirSkippedFolders = map[string]bool{}
+			}
+			key := mailboxID + "\x00" + name
+			if !a.maildirSkippedFolders[key] {
+				a.maildirSkippedFolders[key] = true
+				a.log.Warn("skipping imap-created maildir folder with a reserved or unusable name", "mailbox", mailboxID, "folder", name)
+			}
+			continue
+		}
 		key := strings.ToLower(name)
 		if existing[key] {
 			continue

@@ -70,6 +70,53 @@ func TestMaildirScanImportsFoldersCreatedByImapClients(t *testing.T) {
 	}
 }
 
+// IMAP 客户端建保留名目录（.已删除 / .Sent Messages）：以前直接 ensureFolder
+// 入库，侧栏出现第二个「已删除」，点开 GET 却 400「文件夹名称与系统文件夹
+// 冲突」，里面的邮件在 webmail 永远读不到。现在这类目录不进库，只记一次日志。
+func TestMaildirScanSkipsReservedFolderNames(t *testing.T) {
+	a, mb, dir := prepareIncrementalMaildirTest(t)
+	ctx := context.Background()
+	base := filepath.Dir(dir)
+	reserved := filepath.Join(base, ".已删除", "cur")
+	if err := os.MkdirAll(reserved, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeIncrementalMaildirMessage(t, reserved, "reserved-1", "<imap-reserved-1@example.test>")
+	// 正常名字仍然要被采纳，证明跳过的是名字而不是整个发现逻辑。
+	projects := filepath.Join(base, ".Projects", "cur")
+	if err := os.MkdirAll(projects, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeIncrementalMaildirMessage(t, projects, "projects-1", "<imap-folder-1@example.test>")
+
+	counts, err := a.syncMaildirOnceDetailed(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.Imported != 1 {
+		t.Fatalf("imported = %d, want 1 (only the normal folder; counts=%+v)", counts.Imported, counts)
+	}
+	var reservedFolders, reservedMessages, projectsFolders int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM folders WHERE mailbox_id=? AND name=?`, mb.ID, "已删除").Scan(&reservedFolders); err != nil {
+		t.Fatal(err)
+	}
+	if reservedFolders != 0 {
+		t.Fatalf("reserved folder rows = %d, want 0", reservedFolders)
+	}
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE mailbox_id=? AND message_id=?`, mb.ID, "<imap-reserved-1@example.test>").Scan(&reservedMessages); err != nil {
+		t.Fatal(err)
+	}
+	if reservedMessages != 0 {
+		t.Fatalf("reserved folder messages = %d, want 0", reservedMessages)
+	}
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM folders WHERE mailbox_id=? AND lower(name)=lower(?)`, mb.ID, "Projects").Scan(&projectsFolders); err != nil {
+		t.Fatal(err)
+	}
+	if projectsFolders != 1 {
+		t.Fatalf("Projects folder rows = %d, want 1", projectsFolders)
+	}
+}
+
 // Dovecot keeps its own bookkeeping next to the maildirs. Those entries must not
 // be turned into user folders.
 func TestMaildirScanSkipsDovecotBookkeeping(t *testing.T) {
