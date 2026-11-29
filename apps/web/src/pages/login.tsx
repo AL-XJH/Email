@@ -24,6 +24,9 @@ export function LoginPage() {
   const [params, setParams] = useSearchParams()
   const publicSettings = useQuery({ queryKey: ["public-settings"], queryFn: api.publicSettings })
   const [turnstileToken, setTurnstileToken] = React.useState("")
+  // Turnstile token 是一次性的：密码错/请求失败后旧 token 已被消费，必须换一个新的
+  // widget，否则用户看到「验证成功」，但下一次提交必然带失效 token 被人机验证拒绝。
+  const [turnstileResetKey, setTurnstileResetKey] = React.useState(0)
   const [challengeToken, setChallengeToken] = React.useState("")
   const login = useMutation({
     mutationFn: (form: FormData) =>
@@ -44,7 +47,14 @@ export function LoginPage() {
       startAuthSession(qc)
       await qc.fetchQuery({ queryKey: ["me"], queryFn: api.me, staleTime: 0 })
     },
-    onError: (e) => toast({ title: "登录失败", description: errorMessage(e) }),
+    onError: (e) => {
+      // token 已被后端消费/拒绝；换一个 widget，清掉旧 token，下一次提交才可能过。
+      if (publicSettings.data?.turnstileEnabled) {
+        setTurnstileToken("")
+        setTurnstileResetKey((key) => key + 1)
+      }
+      toast({ title: "登录失败", description: errorMessage(e) })
+    },
   })
   const linuxDoTwoFactorRequired = params.get("linuxdo") === "2fa"
   const linuxDoTwoFactor = useMutation({
@@ -164,6 +174,7 @@ export function LoginPage() {
             )}
             {!challengeToken && !linuxDoTwoFactorRequired && turnstileRequired && (
               <TurnstileBox
+                key={turnstileResetKey}
                 siteKey={publicSettings.data?.turnstileSiteKey || ""}
                 onToken={setTurnstileToken}
               />
