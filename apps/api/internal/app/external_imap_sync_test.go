@@ -21,7 +21,7 @@ func (c *externalIMAPSyncTestClient) ListFolders(context.Context) ([]externalIMA
 	return nil, nil
 }
 
-func (c *externalIMAPSyncTestClient) FetchSummaries(context.Context, string, string, string, int) ([]externalIMAPRemoteMessage, string, int, error) {
+func (c *externalIMAPSyncTestClient) FetchSummaries(context.Context, string, string, string, int, string) ([]externalIMAPRemoteMessage, string, int, error) {
 	return nil, "", 0, nil
 }
 

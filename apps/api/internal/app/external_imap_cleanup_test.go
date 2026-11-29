@@ -494,7 +494,7 @@ func (c pickUsernameFakeClient) ListFolders(ctx context.Context) ([]externalIMAP
 	}
 	return []externalIMAPRemoteFolder{{Name: "INBOX", Role: "inbox"}}, nil
 }
-func (c pickUsernameFakeClient) FetchSummaries(ctx context.Context, folder string, query string, cursor string, limit int) ([]externalIMAPRemoteMessage, string, int, error) {
+func (c pickUsernameFakeClient) FetchSummaries(ctx context.Context, folder string, query string, cursor string, limit int, filter string) ([]externalIMAPRemoteMessage, string, int, error) {
 	return nil, "", 0, nil
 }
 func (c pickUsernameFakeClient) FetchNew(ctx context.Context, folder string, afterUID uint32, limit int) ([]externalIMAPRemoteMessage, error) {

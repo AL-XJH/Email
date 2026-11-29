@@ -21,6 +21,7 @@ async function main() {
   const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } })
   const errors = []
   const markReadRequests = []
+  const messageFilters = []
   await ctx.route("**/api/**", async (route) => {
     const req = route.request()
     const p = new URL(req.url()).pathname
@@ -101,7 +102,8 @@ async function main() {
           { name: "INBOX", displayName: "收件箱", role: "inbox", totalCount: 1, unreadCount: 1 },
         ],
       })
-    if (p === `/api/mail/external-accounts/${ACCOUNT}/messages`)
+    if (p === `/api/mail/external-accounts/${ACCOUNT}/messages`) {
+      messageFilters.push(new URL(req.url()).searchParams.get("filter") || "")
       return json(200, {
         items: [
           {
@@ -113,7 +115,7 @@ async function main() {
             fromName: "Sender",
             to: ["a@example.test"],
             isRead: false,
-            isStarred: false,
+            isStarred: true,
             hasAttachments: false,
             snippet: "远端正文",
             receivedAt: "2026-11-29T00:00:00Z",
@@ -123,6 +125,7 @@ async function main() {
         nextCursor: "",
         totalCount: 1,
       })
+    }
     if (p.includes("/mark-read")) {
       markReadRequests.push(p)
       // 与真实服务端一致：remote + 关闭同步已读状态 → 400。
@@ -148,6 +151,17 @@ async function main() {
       0,
       "远端直连模式的邮件行不该渲染「更多操作」"
     )
+
+    // 远端模式没有本地副本，「有附件」筛选无法用 IMAP SEARCH 表达，不该出现。
+    await page.getByRole("button", { name: "筛选" }).click()
+    assert.equal(await page.getByText("有附件").count(), 0, "远端直连模式不该提供「有附件」筛选")
+    await page.getByRole("menuitem", { name: "星标邮件" }).click()
+    await page.waitForTimeout(500)
+    assert.ok(
+      messageFilters.includes("starred"),
+      `筛选未下推到服务端：filter 请求序列为 ${JSON.stringify(messageFilters)}`
+    )
+    await page.getByText("远端邮件一").first().waitFor({ timeout: 10000 })
 
     // 打开未读邮件：关闭「同步已读状态」时不该再打 mark-read，也不该弹错误。
     await page.getByText("远端邮件一").first().click()

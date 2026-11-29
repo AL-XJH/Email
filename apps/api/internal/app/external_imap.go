@@ -68,7 +68,7 @@ type externalIMAPClientFactory interface {
 type externalIMAPClient interface {
 	Close() error
 	ListFolders(ctx context.Context) ([]externalIMAPRemoteFolder, error)
-	FetchSummaries(ctx context.Context, folder string, query string, cursor string, limit int) ([]externalIMAPRemoteMessage, string, int, error)
+	FetchSummaries(ctx context.Context, folder string, query string, cursor string, limit int, filter string) ([]externalIMAPRemoteMessage, string, int, error)
 	FetchNew(ctx context.Context, folder string, afterUID uint32, limit int) ([]externalIMAPRemoteMessage, error)
 	FetchRaw(ctx context.Context, folder string, uid uint32) ([]byte, externalIMAPRemoteMessage, error)
 	FetchAttachments(ctx context.Context, folder string, uid uint32) ([]Attachment, error)
@@ -105,6 +105,8 @@ type externalIMAPRemoteMessage struct {
 	ReceivedAt  time.Time
 	Snippet     string
 	IsRead      bool
+	// IsStarred 只对远端直连列表有意义：来自 FETCH FLAGS 的 \\Flagged。
+	IsStarred   bool
 	SizeBytes   int64
 	Raw         []byte
 	Attachments []Attachment
@@ -1110,7 +1112,8 @@ func (a *App) handleExternalIMAPMessages(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer client.Close()
-	remote, next, totalCount, err := client.FetchSummaries(r.Context(), folder, query, cursor, limit)
+	filter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("filter")))
+	remote, next, totalCount, err := client.FetchSummaries(r.Context(), folder, query, cursor, limit, filter)
 	if err != nil {
 		respondError(w, http.StatusBadRequest, "failed to load remote messages")
 		return
@@ -3276,6 +3279,7 @@ func externalRemoteMessageToMailMessage(account externalIMAPAccountRecord, msg e
 		ReceivedAt:        msg.ReceivedAt,
 		Snippet:           msg.Snippet,
 		IsRead:            msg.IsRead,
+		IsStarred:         msg.IsStarred,
 		SizeBytes:         msg.SizeBytes,
 		HasAttachments:    includeBody,
 		ExternalAccountID: account.ID,
@@ -3629,7 +3633,7 @@ func mailboxHasNoSelect(attrs []imap.MailboxAttr) bool {
 	return mailboxHasAttr(attrs, imap.MailboxAttrNoSelect) || mailboxHasAttr(attrs, imap.MailboxAttrNonExistent)
 }
 
-func (c *goExternalIMAPClient) FetchSummaries(ctx context.Context, folder string, query string, cursor string, limit int) ([]externalIMAPRemoteMessage, string, int, error) {
+func (c *goExternalIMAPClient) FetchSummaries(ctx context.Context, folder string, query string, cursor string, limit int, filter string) ([]externalIMAPRemoteMessage, string, int, error) {
 	selected, err := c.client.Select(folder, nil).Wait()
 	if err != nil {
 		return nil, "", 0, err
@@ -3652,21 +3656,21 @@ func (c *goExternalIMAPClient) FetchSummaries(ctx context.Context, folder string
 		maxUID = uint32(selected.UIDNext - 1)
 	}
 	query = strings.TrimSpace(query)
+	base := externalIMAPSummarySearchCriteria(query, filter)
 	totalCount := int(selected.NumMessages)
-	if query != "" {
-		totalData, err := c.client.UIDSearch(&imap.SearchCriteria{Text: []string{query}}, c.uidSearchAllOptions()).Wait()
+	// 计数必须与列表用同一套条件：只看 Text 会让「未读/星标」筛选后的总数
+	// 仍是整箱数量，页脚出现不存在的页。
+	if query != "" || len(base.Flag) > 0 || len(base.NotFlag) > 0 {
+		totalData, err := c.client.UIDSearch(base, c.uidSearchAllOptions()).Wait()
 		if err != nil {
 			return nil, "", 0, err
 		}
 		totalCount = staticUIDSetCount(totalData.All)
 	}
-	criteria := &imap.SearchCriteria{}
+	criteria := base
 	var uidRange imap.UIDSet
 	uidRange.AddRange(1, imap.UID(maxUID))
 	criteria.UID = []imap.UIDSet{uidRange}
-	if query != "" {
-		criteria.Text = []string{query}
-	}
 	data, err := c.client.UIDSearch(criteria, c.uidSearchAllOptions()).Wait()
 	if err != nil {
 		return nil, "", 0, err
@@ -4200,18 +4204,44 @@ func externalIMAPNeedsHeaderFetch(host string) bool {
 	return false
 }
 
+// externalIMAPMessageFlags 从 FETCH FLAGS 取已读/星标。远端直连列表以前只认
+// \\Seen，星标视图与列表上的星号永远是空的。
+func externalIMAPMessageFlags(flags []imap.Flag) (isRead, isStarred bool) {
+	for _, flag := range flags {
+		switch flag {
+		case imap.FlagSeen:
+			isRead = true
+		case imap.FlagFlagged:
+			isStarred = true
+		}
+	}
+	return isRead, isStarred
+}
+
+// externalIMAPSummarySearchCriteria 把列表筛选翻成 IMAP SEARCH 条件。远端直连
+// 模式原来完全不读 filter，星标/附件筛选只能过滤当前页，未读也只过滤当前页。
+// 附件数无法用 SEARCH 表达（要 BODYSTRUCTURE），由前端在远端模式不提供该项。
+func externalIMAPSummarySearchCriteria(query, filter string) *imap.SearchCriteria {
+	criteria := &imap.SearchCriteria{}
+	if q := strings.TrimSpace(query); q != "" {
+		criteria.Text = []string{q}
+	}
+	switch strings.ToLower(strings.TrimSpace(filter)) {
+	case "unread":
+		criteria.NotFlag = []imap.Flag{imap.FlagSeen}
+	case "starred":
+		criteria.Flag = []imap.Flag{imap.FlagFlagged}
+	}
+	return criteria
+}
+
 func fetchBufferHeadersToExternalMessage(folder string, uidValidity uint32, msg *imapclient.FetchMessageBuffer, header []byte) externalIMAPRemoteMessage {
 	out := externalIMAPRemoteMessage{Folder: folder, UIDValidity: uidValidity, UID: uint32(msg.UID), ReceivedAt: time.Now().UTC()}
 	if !msg.InternalDate.IsZero() {
 		out.ReceivedAt = msg.InternalDate
 	}
 	out.SizeBytes = msg.RFC822Size
-	for _, flag := range msg.Flags {
-		if flag == imap.FlagSeen {
-			out.IsRead = true
-			break
-		}
-	}
+	out.IsRead, out.IsStarred = externalIMAPMessageFlags(msg.Flags)
 	if len(header) > 0 {
 		if parsed, err := mail.ReadMessage(bytes.NewReader(header)); err == nil {
 			decoder := new(mime.WordDecoder)
@@ -4263,12 +4293,7 @@ func fetchBufferToExternalMessage(folder string, uidValidity uint32, msg *imapcl
 		out.ReceivedAt = msg.InternalDate
 	}
 	out.SizeBytes = msg.RFC822Size
-	for _, flag := range msg.Flags {
-		if flag == imap.FlagSeen {
-			out.IsRead = true
-			break
-		}
-	}
+	out.IsRead, out.IsStarred = externalIMAPMessageFlags(msg.Flags)
 	if len(raw) > 0 {
 		if stored, _, err := parseExternalIMAPRawForSnippet(raw); err == nil {
 			if out.Subject == "" {

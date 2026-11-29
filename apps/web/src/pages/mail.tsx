@@ -3065,11 +3065,20 @@ export function MailPage() {
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  {(Object.keys(filterLabels) as MailFilter[]).map((value) => (
-                    <DropdownMenuItem key={value} onSelect={() => setMailFilter(value)}>
-                      {uiText(filterLabels[value])}
-                    </DropdownMenuItem>
-                  ))}
+                  {(Object.keys(filterLabels) as MailFilter[])
+                    // 远端直连模式没有本地副本，附件数也无法用 IMAP SEARCH 表达；
+                    // 这项留着只会永远筛出空列表。
+                    .filter(
+                      (value) =>
+                        value !== "attachments" ||
+                        mailView !== "external" ||
+                        externalMessagesStoredLocally
+                    )
+                    .map((value) => (
+                      <DropdownMenuItem key={value} onSelect={() => setMailFilter(value)}>
+                        {uiText(filterLabels[value])}
+                      </DropdownMenuItem>
+                    ))}
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
