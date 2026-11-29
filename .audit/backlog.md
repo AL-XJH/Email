@@ -1360,3 +1360,52 @@
 1. 若要继续修：优先第 9 条（webhook outbox 终态吞错，独立小改 + 取消 ctx 回归）与第 7 条（空响应形状）。
 2. 第 1/2/3 条都涉及文件夹/规则语义，需先定产品口径；第 4 条需定星标视图口径。
 3. 设计级与需产品决定的项（membership、移出回收站还原原文件夹、远端成功本地失败补偿、备份保留策略、草稿并发、stats 未读口径）继续不碰。
+
+## 2026-11-30 本轮进展（e0aee9f / beb0978 / e5d8419；outbox 状态写库 + 空列表形状 + inline 图片字节校验 + maildir 保留名）
+
+- 只在 DE-Bero 构建/测试并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：每个 commit 前跑 `gofmt -l .`（空）+ `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（internal/app 233.9s / 224.5s / 233.2s）。本轮无前端改动，未跑 `pnpm check`。
+- 红绿：三个新用例都复制到 `git worktree add --detach /tmp/lq-red-wh HEAD` 旧树上跑红，修复树跑绿。
+- 两个只读子代理分别审「discoverMaildirFolders 新链路」与「cid 内嵌图全链路」，主线程逐条读码复核；只落能写红绿且生产可达的项，其余见下。
+
+### e0aee9f 空文件夹列表补 totalCount + webhook outbox 状态写库失败不再静默
+
+- 根因①：不存在的文件夹（深链/已删除）`GET /api/mail/messages?folder=X` 返回 `{items:[],nextCursor:""}`，缺 `totalCount`，前端分页退化成「第 N 页」；正常列表与外部列表都带该字段。
+- 根因②：`status_webhook_outbox` 的三处终态/重试 UPDATE 用 `_, _ =` 丢弃错误。投递成功后 `delivered_at` 写失败（DB 抖动、停机时 worker ctx 已取消）→ outbox 仍算未投递，下一轮重复 POST（最多 10 次）。
+- 修：空列表补 `totalCount:0`；抽出 `persistStatusWebhookOutbox` 用 `context.WithoutCancel` + 5s 预算写库并记 warn 日志。
+- 证据：`TestMailMessageListUnknownFolderKeepsTotalCount`（旧树 `missing totalCount: map[items:[] nextCursor:]`）、`TestStatusWebhookLogsOutboxStateWriteFailure`（旧树日志为空；用触发器只让写 delivered_at 的 UPDATE 失败）、`TestStatusWebhookOutcomeSurvivesCanceledWorkerContext`。
+
+### beb0978 附件 `?inline=1` 按字节验证真实图片格式（P1 加固）
+
+- 根因：只信 `attachments.content_type`（发件人声明）。HTML/SVG 字节标成 `image/png` 时 `?inline=1` 返回 **200 + inline 处置**，只剩浏览器行为阻止它被当文档渲染；代码注释/测试宣称「SVG/HTML 一律 404」只对诚实 Content-Type 成立。
+- 修：新增 `inlineImageDetectedType` / `inlineImageFileType`：声明类型必须是允许的图片类型，且读前 512 字节做 magic 识别（PNG/JPEG/GIF/WebP/BMP/AVIF）；不是真图片 → 404（普通下载仍 200 attachment）。响应 Content-Type 改用字节识别结果：发件方把真实 JPEG 标成 image/png 仍能 inline 显示（不会因严格声明比较而碎图）。webmail/admin 共用的 `serveAttachmentFile` 与外部邮箱本地 inline 分支都生效。
+- 证据：`TestInlineAttachmentRejectsSpoofedImageBytes` 旧树 200（HTML 原样 inline 下发）、新树 404；同一用例断言错标真实 JPEG 仍 200 且 `Content-Type: image/jpeg`。既有 `TestInlineAttachmentFlagOnlyServesImagesInline` 的 PNG 夹具补全 8 字节签名后仍绿。
+
+### e5d8419 IMAP 客户端建的保留名目录不再变成「点开 400」的文件夹
+
+- 根因：`discoverMaildirFolders` 直接 `ensureFolder`，绕过 `normalizeCustomFolderName`。客户端建 `.已删除` / `.Sent Messages` 这类目录时 folders 多一行、侧栏出现第二个「已删除」，点开 `normalizeFolderNameForUser` 直接 400「文件夹名称与系统文件夹冲突」；其中的邮件已在库里但 webmail 永远读不到。名字规范化后与目录名不一致（首尾/连续空格、点开头）时还会把扫描路径指向不存在的目录。
+- 修：采纳前跑同一套名称校验；校验失败或 `normalized != name` 就跳过，并按 (mailbox,name) 只记一次 warn 日志（`maildirSkippedFolders`）。
+- 证据：`TestMaildirScanSkipsReservedFolderNames` 旧树 `imported=2`（把 .已删除 也采纳并导入），新树 imported=1、保留名文件夹 0 行、其中邮件不入库、正常 `.Projects` 仍被采纳；既有 adoption/dovecot 用例保持绿。
+- 行为变化：客户端直接建的保留名/非法名文件夹不再出现在 webmail（IMAP 客户端仍可见），与 API 建文件夹的规则一致。
+
+### 只读审计发现、本轮未落代码（按生产可达性）
+
+1. **maildir 采纳是单向的（P2，主路径脏态）**：客户端删除文件夹后 `folders` 行与 messages 行永久保留（`cleanupMissingMaildirMessages` 要求父目录存在才删行），侧栏幽灵文件夹、附件 404、每 5 秒 `maildir directory stat failed` 日志。需要「目录消失 → 移回 Inbox / 标记缺失」的产品口径，未动。
+2. **大小写变体目录被静默忽略（P2，窄条件）**：`.Work` 与 `.work` 同时存在时只有第一个被采纳，另一个永不导入且无日志。修法需要按目录名建模（UNIQUE 区分大小写但 ensureFolder 用 lower 查询），未动。
+3. **`..Name`/首尾空格目录路径错位（P3，窄条件）**：`TrimPrefix` 只去一个点，行名 `.Name` 时 `maildirFolderPath` 再剥一次点 → 扫描路径与实际目录不符；本轮 `normalized != name` 守卫顺带挡住点开头与空格差异，不再入库。
+4. **`ensureFolder` check-then-insert 与扫描器并发（P3）**：可能插出仅大小写不同的两行；扫描器有 `maildirSyncMu` 串行，窗口只在 HTTP 侧同时建同名文件夹，未动。
+5. **外部账号删除残留 maildir 目录会被重新采纳（P2，需先有外部镜像目录）**：`deleteExternalIMAPLocalData` 只删 folders/efs 行不删目录；残留名为「外部 · X · 已删除邮件」的目录若被采纳，`isTrashFolderName` 会按回收站处理。生产三个外部账号均 local 且有镜像文件夹，账号删除后可能有此类残留；属账号删除路径的既有缺口，未动。
+6. **cid 迁移在单封解析/附件解码失败时仍写 marker（P2 功能缺口）**：`migrateInlineImageContentIDs` 对 `parseMaildirMessage`/`contentBytes` 失败静默 continue，marker 照写 v1 → 那封邮件永久不修且无日志。只有 raw 读不到才计入 deferred；反过来永久缺失的 raw 会让 marker 永不写、每次启动全扫（生产 197 封，量级不成立）。建议 parse/decode 失败也记日志并计数，再决定 marker 语义。
+7. **cid 迁移的正文重写条件过宽（P3）**：只按整封原文是否含 `content-id:` 子串决定候选，可能重写与 cid 无关的旧邮件；重写只更新 `body_html`，不更新 `body_text/snippet/size_bytes/updated_at`，也没走 `validUTF8`。
+8. **迁移按 filename+size 给附件补 content_id 可能错配（P3）**：`attachments` 查询无 ORDER BY，同名同大小的两个内嵌图可能把 content_id 分配给错误的行 → 正文图片串位。生产 51 个附件，未出现。
+9. **引用剥离整颗删除 cid `<img>`（P3 UX）**：alt/宽高占位/表格 spacer 一起消失，纯图片邮件转发引用块可能空白；`<a href="cid:...">`、`<source srcset="cid:...">`、CSS `image-set("cid:...")` 未剥。另：服务端 compose 仍用允许 cid 的 policy，而 `BuildMIME` 不写 Content-ID，旧缓存前端/API 调用方仍可能把 cid 带进出站邮件。
+10. **raw MIME 重建不保留 Content-ID（P2，IMAP 客户端读草稿/Sent 时碎图）**：`attachmentInputsForMessageRaw` 不填 ContentID、`BuildMIME` 不写 `Content-ID`，Web 阅读器用 DB 仍正常，但 Dovecot/IMAP 客户端读重建后的 raw（草稿保存、Sent 刷新、raw 缺失重建）会看到正文 cid 引用而无对应附件头。
+11. **`inlineImageSources` 用普通对象做 cid 映射（P3）**：`cid:constructor`/`cid:__proto__` 会命中原型属性产生异常 src；重复 Content-ID 后者覆盖前者；`cid:<id>` 角括号不匹配。不是 XSS，属健壮性。
+12. **远端直连模式（storage_mode=remote）仍不支持下内嵌图**：remote 分支忽略 `?inline=1` 且附件转换不带 ContentID；生产三个账号均 local，不可达。
+13. 旧项仍在：`applyRuleToExistingMessages` 不排除 Trash/Spam、stats「未读」口径、草稿并发版本校验、队列租约续租、membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿、备份保留策略（均需产品决定或设计级）。
+
+### 下一轮 resume
+
+1. 先做第 6/10 条（cid 迁移 marker 语义、raw 重建保留 Content-ID）：都是 cid 功能的完整性缺口，可各自写红绿。
+2. 第 1/5 条（文件夹删除传播、外部账号残留目录）需先定产品口径；第 9 条引用剥离改为清 src 而非删整颗，属 UX 小改。
+3. 其余设计级/产品决定项继续不碰。
