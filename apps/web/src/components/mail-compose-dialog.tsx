@@ -135,7 +135,7 @@ import {
   splitQuotedComposerHtml,
 } from "@/lib/composer-helpers"
 import { draftPayloadKey } from "@/lib/draft-payload-key"
-import { separateRecipientPayloads } from "@/lib/compose-recipients"
+import { separateRecipientPayloads, splitEmails } from "@/lib/compose-recipients"
 import {
   type InsertDialogState,
   type InsertDialogValue,
@@ -382,7 +382,7 @@ export function ComposeDialog({
       }
       return sent
     },
-    onSuccess: async (_, payloads) => {
+    onSuccess: async (sent, payloads) => {
       // 用 ref 而不是渲染时的 draftId：发送期间可能有一次自动保存刚把 id 换掉。
       if (draftIdRef.current) {
         try {
@@ -394,7 +394,11 @@ export function ComposeDialog({
       }
       toast({
         title:
-          payloads.length > 1 ? uiMessage("已分别发送 {0} 封邮件", [payloads.length]) : "发送成功",
+          payloads.length > 1
+            ? sent.length > 0
+              ? uiMessage("已分别发送 {0} 封邮件", [sent.length])
+              : "没有需要重新发送的收件人"
+            : "发送成功",
       })
       sentRecipientsRef.current.clear()
       setFiles([])
@@ -2116,46 +2120,6 @@ function ToolbarButton({
       {children}
     </Button>
   )
-}
-
-function splitEmails(s: string) {
-  // 不能按空白直接 split：`John Doe <john@example.com>` 会被拆成三段。
-  // 逗号/分号永远分隔；空白只在当前已是一整个地址时才分隔。
-  const out: string[] = []
-  let current = ""
-  let quote = false
-  let angle = 0
-  const push = () => {
-    const value = current.trim()
-    if (value) out.push(value)
-    current = ""
-  }
-  for (const ch of s) {
-    if (ch === '"') {
-      quote = !quote
-      current += ch
-      continue
-    }
-    if (!quote && ch === "<") angle += 1
-    if (!quote && ch === ">" && angle > 0) angle -= 1
-    if (!quote && angle === 0 && (ch === "," || ch === ";" || ch === "，")) {
-      push()
-      continue
-    }
-    if (!quote && angle === 0 && /\s/.test(ch)) {
-      if (!current.includes("@")) {
-        current += " "
-      } else if (current.includes(">") || !current.includes("<")) {
-        push()
-      } else {
-        current += " "
-      }
-      continue
-    }
-    current += ch
-  }
-  push()
-  return out
 }
 
 function attachmentLimitBytes(limits?: PermissionLimits) {

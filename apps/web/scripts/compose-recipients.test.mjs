@@ -3,7 +3,7 @@ import test from "node:test"
 import { sourceLoader } from "./i18n-test-loader.mjs"
 
 const load = sourceLoader({})
-const { separateRecipientPayloads } = load("src/lib/compose-recipients.ts")
+const { separateRecipientPayloads, splitEmails } = load("src/lib/compose-recipients.ts")
 
 const base = {
   mailboxId: "mbx_1",
@@ -39,4 +39,43 @@ test("normal sends keep a single payload with all recipients", () => {
   assert.equal(payloads[0].to.join(","), base.to.join(","))
   assert.equal(payloads[0].cc.join(","), base.cc.join(","))
   assert.equal(payloads[0].clientToken, "token-1")
+})
+
+// 中文输入法很容易打出全角「；」「、」。以前只认 , ; ，，整串会被当成一个地址
+// 交给后端，后端按无效地址静默丢弃 → 少发收件人但界面仍提示成功。
+test("splitEmails accepts Chinese full-width separators", () => {
+  assert.equal(
+    splitEmails("a@example.test；b@example.test").join("|"),
+    "a@example.test|b@example.test"
+  )
+  assert.equal(
+    splitEmails("a@example.test、b@example.test").join("|"),
+    "a@example.test|b@example.test"
+  )
+  assert.equal(
+    splitEmails("张三 <zhang@example.test>；李四 <li@example.test>").join("|"),
+    "张三 <zhang@example.test>|李四 <li@example.test>"
+  )
+  // 显示名里的空格仍不能把地址拆开
+  assert.equal(
+    splitEmails("John Doe <john@example.test>").join("|"),
+    "John Doe <john@example.test>"
+  )
+})
+
+// To 用「张三 <a@x>」、Cc 用「A@x」是同一个人；分别发送按显示名原样去重会
+// 给同一个人发两封，后端对单封内的重复地址却是合并的。
+test("separate send deduplicates recipients by address", () => {
+  const payloads = separateRecipientPayloads(
+    {
+      ...base,
+      to: ["张三 <A@example.test>"],
+      cc: ["a@example.test"],
+      bcc: ["A@EXAMPLE.TEST"],
+    },
+    true,
+    "token-1"
+  )
+  assert.equal(payloads.length, 1)
+  assert.equal(payloads[0].to[0], "张三 <A@example.test>")
 })
