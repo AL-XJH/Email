@@ -219,7 +219,13 @@ export const api = {
     }),
   updateApiToken: (
     id: string,
-    payload: { name?: string; expiresAt?: string; disabled?: boolean; scopes?: string[] }
+    payload: {
+      name?: string
+      expiresAt?: string
+      disabled?: boolean
+      scopes?: string[]
+      currentPassword?: string
+    }
   ) =>
     request<APIToken>(`/api/me/api-tokens/${id}`, {
       method: "POST",

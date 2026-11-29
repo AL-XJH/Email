@@ -470,7 +470,13 @@ export function ProfilePage() {
       payload,
     }: {
       id: string
-      payload: { name?: string; expiresAt?: string; disabled?: boolean; scopes?: string[] }
+      payload: {
+        name?: string
+        expiresAt?: string
+        disabled?: boolean
+        scopes?: string[]
+        currentPassword?: string
+      }
     }) => api.updateApiToken(id, payload),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["api-tokens"] })
@@ -2999,6 +3005,13 @@ function toggleApiTokenScope(current: string[], value: string, checked: boolean)
   return current.filter((scope) => scope !== value)
 }
 
+function apiTokenScopesEqual(a: string[], b: string[]) {
+  if (a.length !== b.length) return false
+  const sortedA = [...a].sort()
+  const sortedB = [...b].sort()
+  return sortedA.every((scope, index) => scope === sortedB[index])
+}
+
 function ApiTokensSection({
   items,
   loading,
@@ -3019,7 +3032,13 @@ function ApiTokensSection({
   }) => Promise<{ token: string; item: APIToken }>
   onUpdate: (
     id: string,
-    payload: { name?: string; expiresAt?: string; disabled?: boolean; scopes?: string[] }
+    payload: {
+      name?: string
+      expiresAt?: string
+      disabled?: boolean
+      scopes?: string[]
+      currentPassword?: string
+    }
   ) => void
   onDelete: (id: string) => void
   onCopy: (text: string) => void
@@ -3031,6 +3050,19 @@ function ApiTokensSection({
   const [scopes, setScopes] = React.useState<string[]>(["messages:send", "messages:read"])
   const [editingToken, setEditingToken] = React.useState<APIToken | null>(null)
   const [editingScopes, setEditingScopes] = React.useState<string[]>([])
+  const [editingPassword, setEditingPassword] = React.useState("")
+  const [enablingToken, setEnablingToken] = React.useState<APIToken | null>(null)
+  const [enablePassword, setEnablePassword] = React.useState("")
+  const editingScopesChanged = React.useMemo(
+    () =>
+      editingToken
+        ? !apiTokenScopesEqual(
+            editingScopes,
+            editingToken.scopes?.length ? editingToken.scopes : ["*"]
+          )
+        : false,
+    [editingToken, editingScopes]
+  )
   const defaultExpiresAt = React.useMemo(
     () => dateInputValue(new Date(Date.now() + 90 * 24 * 60 * 60 * 1000)),
     []
@@ -3190,7 +3222,14 @@ function ApiTokensSection({
                     disabled={pending}
                     onClick={() => {
                       setEditingToken(item)
-                      setEditingScopes(item.scopes?.includes("*") ? ["*"] : item.scopes || [])
+                      setEditingScopes(
+                        item.scopes?.length
+                          ? item.scopes.includes("*")
+                            ? ["*"]
+                            : item.scopes
+                          : ["*"]
+                      )
+                      setEditingPassword("")
                     }}
                   >
                     {uiText("编辑权限")}
@@ -3200,7 +3239,14 @@ function ApiTokensSection({
                     variant="outline"
                     size="sm"
                     disabled={pending || expired}
-                    onClick={() => onUpdate(item.id, { disabled: !item.disabled })}
+                    onClick={() => {
+                      if (item.disabled) {
+                        setEnablePassword("")
+                        setEnablingToken(item)
+                      } else {
+                        onUpdate(item.id, { disabled: true })
+                      }
+                    }}
                   >
                     {item.disabled ? uiText("启用") : uiText("禁用")}
                   </Button>
@@ -3263,19 +3309,85 @@ function ApiTokensSection({
               </label>
             ))}
           </div>
+          <Field label={uiText("当前密码")}>
+            <Input
+              type="password"
+              autoComplete="current-password"
+              value={editingPassword}
+              onChange={(event) => setEditingPassword(event.target.value)}
+            />
+          </Field>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setEditingToken(null)}>
               {uiText("取消")}
             </Button>
             <Button
               type="button"
-              disabled={pending || editingScopes.length === 0}
+              disabled={
+                pending || editingScopes.length === 0 || (editingScopesChanged && !editingPassword)
+              }
               onClick={() => {
-                if (editingToken) onUpdate(editingToken.id, { scopes: editingScopes })
+                if (editingToken)
+                  onUpdate(editingToken.id, {
+                    scopes: editingScopes,
+                    currentPassword: editingPassword,
+                  })
                 setEditingToken(null)
+                setEditingPassword("")
               }}
             >
               {uiText("保存权限")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={!!enablingToken}
+        onOpenChange={(open) => {
+          if (!open) {
+            setEnablingToken(null)
+            setEnablePassword("")
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{uiText("重新启用 Token")}</DialogTitle>
+          </DialogHeader>
+          <Field label={uiText("当前密码")}>
+            <Input
+              type="password"
+              autoComplete="current-password"
+              value={enablePassword}
+              onChange={(event) => setEnablePassword(event.target.value)}
+            />
+          </Field>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setEnablingToken(null)
+                setEnablePassword("")
+              }}
+            >
+              {uiText("取消")}
+            </Button>
+            <Button
+              type="button"
+              disabled={pending || !enablePassword}
+              onClick={() => {
+                if (enablingToken)
+                  onUpdate(enablingToken.id, {
+                    disabled: false,
+                    currentPassword: enablePassword,
+                  })
+                setEnablingToken(null)
+                setEnablePassword("")
+              }}
+            >
+              {uiText("启用")}
             </Button>
           </DialogFooter>
         </DialogContent>

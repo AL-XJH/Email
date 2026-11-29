@@ -149,10 +149,11 @@ func (a *App) handleUpdateAPIToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name      *string   `json:"name"`
-		ExpiresAt *string   `json:"expiresAt"`
-		Disabled  *bool     `json:"disabled"`
-		Scopes    *[]string `json:"scopes"`
+		Name            *string   `json:"name"`
+		ExpiresAt       *string   `json:"expiresAt"`
+		Disabled        *bool     `json:"disabled"`
+		Scopes          *[]string `json:"scopes"`
+		CurrentPassword string    `json:"currentPassword"`
 	}
 	if err := decodeAuthJSON(r, &req); err != nil {
 		badRequest(w, err)
@@ -205,6 +206,49 @@ func (a *App) handleUpdateAPIToken(w http.ResponseWriter, r *http.Request) {
 			badRequest(w, err)
 			return
 		}
+	}
+	// 改权限、延长有效期、重新启用都是把一枚已存在的 token 变得更强；
+	// 只凭会话就能做等于绕过 .171 给创建路径加的再认证：被盗会话可以把
+	// 一枚已泄露的低权 token 升成 "*" 或让已撤销的 token 复活。降权、
+	// 改名、禁用是纯收敛操作，不要求密码。
+	expiryChanged := false
+	if req.ExpiresAt != nil {
+		currentExpiry := ""
+		if current.ExpiresAt != nil {
+			currentExpiry = current.ExpiresAt.UTC().Format(time.RFC3339Nano)
+		}
+		nextExpiry := ""
+		if expiresValue != nil {
+			nextExpiry = expiresValue.(string)
+		}
+		expiryChanged = currentExpiry != nextExpiry
+	}
+	needsReauth := expiryChanged
+	if req.Scopes != nil && !sameAPITokenScopeSet(scopes, current.Scopes) {
+		needsReauth = true
+	}
+	if req.Disabled != nil && current.Disabled && !disabled {
+		needsReauth = true
+	}
+	if needsReauth {
+		clientIP := r.RemoteAddr
+		if err := a.beginReauth(r.Context(), user.Email, clientIP); err != nil {
+			if errors.Is(err, errReauthRateLimited) {
+				respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+				return
+			}
+			respondError(w, http.StatusInternalServerError, "failed to check rate limit")
+			return
+		}
+		if err := a.verifyCurrentPassword(r.Context(), user.ID, req.CurrentPassword); err != nil {
+			if recordErr := a.recordReauthFailure(r.Context(), user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
+				respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+				return
+			}
+			respondError(w, http.StatusUnauthorized, "当前密码错误")
+			return
+		}
+		_ = a.clearLoginAccountFailures(r.Context(), user.Email)
 	}
 	res, err := a.db.ExecContext(r.Context(), `UPDATE api_tokens SET name=?,expires_at=?,disabled=?,scopes_json=?,updated_at=? WHERE id=? AND user_id=?`,
 		name, expiresValue, boolInt(disabled), jsonEncode(scopes), a.now().UTC().Format(time.RFC3339Nano), id, user.ID)
@@ -288,6 +332,28 @@ func normalizeAPITokenScopes(scopes []string) ([]string, error) {
 		return nil, errors.New("wildcard scope cannot be combined with other scopes")
 	}
 	return out, nil
+}
+
+func sameAPITokenScopeSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	counts := make(map[string]int, len(a))
+	for _, scope := range a {
+		counts[scope]++
+	}
+	for _, scope := range b {
+		counts[scope]--
+		if counts[scope] < 0 {
+			return false
+		}
+	}
+	for _, n := range counts {
+		if n != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func parseOptionalFutureTime(value string, now time.Time) (*time.Time, error) {
