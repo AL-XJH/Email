@@ -1263,8 +1263,12 @@ type ruleMessage struct {
 	Snippet         string
 	BodyText        string
 	AttachmentNames string
-	SizeBytes       int64
-	ReceivedAt      time.Time
+	// AttachmentValues 是逐个附件（文件名、MIME）候选。精确运算符必须按单个
+	// 值比较：拼成「invoice.pdf application/pdf」后 equals 永远不命中，
+	// not-equals 对带该附件的邮件也返回 true。
+	AttachmentValues []string
+	SizeBytes        int64
+	ReceivedAt       time.Time
 }
 
 func (a *App) ruleMessageByID(ctx context.Context, messageID string) (ruleMessage, bool) {
@@ -1280,7 +1284,8 @@ func (a *App) ruleMessageByID(ctx context.Context, messageID string) (ruleMessag
 	}
 	msg = ruleMessageWithAddressFields(msg, fromAddr, fromName, toAddrs, ccAddrs)
 	msg.ReceivedAt = parseTime(receivedAt)
-	msg.AttachmentNames = a.ruleAttachmentNames(ctx, messageID)
+	msg.AttachmentValues = a.ruleAttachmentValues(ctx, messageID)
+	msg.AttachmentNames = strings.Join(msg.AttachmentValues, " ")
 	return msg, true
 }
 
@@ -1335,21 +1340,26 @@ func ruleAddressText(raw string) string {
 	return raw
 }
 
-func (a *App) ruleAttachmentNames(ctx context.Context, messageID string) string {
+func (a *App) ruleAttachmentValues(ctx context.Context, messageID string) []string {
 	rows, err := a.db.QueryContext(ctx, `SELECT filename,content_type FROM attachments WHERE message_id=? ORDER BY filename`, messageID)
 	if err != nil {
-		return ""
+		return nil
 	}
 	defer rows.Close()
-	parts := []string{}
+	values := []string{}
 	for rows.Next() {
 		var filename, contentType string
 		if err := rows.Scan(&filename, &contentType); err != nil {
-			return strings.Join(parts, " ")
+			return values
 		}
-		parts = append(parts, filename, contentType)
+		if filename != "" {
+			values = append(values, filename)
+		}
+		if contentType != "" {
+			values = append(values, contentType)
+		}
 	}
-	return strings.Join(parts, " ")
+	return values
 }
 
 func normalizeRuleConditions(items []MailRuleCondition, legacyFrom, legacySubject string) []MailRuleCondition {
@@ -1550,6 +1560,11 @@ func ruleConditionMatches(condition MailRuleCondition, msg ruleMessage) bool {
 			return ruleAddressMatches(msg.ToAddrs, operator, condition.Value)
 		case "cc":
 			return ruleAddressMatches(msg.CCAddrs, operator, condition.Value)
+		case "attachment":
+			// 附件名/MIME 也要逐个比较。拼串后 "equals invoice.pdf" 永远不命中，
+			// "not-equals invoice.pdf" 对带该附件的邮件也为真；配 move Trash +
+			// 应用到现有邮件会把整个邮箱搬进回收站。
+			return ruleAddressMatches(msg.AttachmentValues, operator, condition.Value)
 		}
 	}
 	switch field {
@@ -1962,18 +1977,19 @@ func (a *App) ruleMessagesByIDs(ctx context.Context, ids []string) ([]ruleMessag
 	}
 	rows.Close()
 
-	names, err := a.ruleAttachmentNamesByMessages(ctx, ids)
+	values, err := a.ruleAttachmentValuesByMessages(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
 	for i := range messages {
-		messages[i].AttachmentNames = names[messages[i].ID]
+		messages[i].AttachmentValues = values[messages[i].ID]
+		messages[i].AttachmentNames = strings.Join(messages[i].AttachmentValues, " ")
 	}
 	return messages, nil
 }
 
-func (a *App) ruleAttachmentNamesByMessages(ctx context.Context, ids []string) (map[string]string, error) {
-	result := make(map[string]string, len(ids))
+func (a *App) ruleAttachmentValuesByMessages(ctx context.Context, ids []string) (map[string][]string, error) {
+	result := make(map[string][]string, len(ids))
 	if len(ids) == 0 {
 		return result, nil
 	}
@@ -1992,20 +2008,11 @@ func (a *App) ruleAttachmentNamesByMessages(ctx context.Context, ids []string) (
 		if err := rows.Scan(&messageID, &filename, &contentType); err != nil {
 			return nil, err
 		}
-		parts := []string{}
 		if filename != "" {
-			parts = append(parts, filename)
+			result[messageID] = append(result[messageID], filename)
 		}
 		if contentType != "" {
-			parts = append(parts, contentType)
-		}
-		if len(parts) == 0 {
-			continue
-		}
-		if existing := result[messageID]; existing != "" {
-			result[messageID] = existing + " " + strings.Join(parts, " ")
-		} else {
-			result[messageID] = strings.Join(parts, " ")
+			result[messageID] = append(result[messageID], contentType)
 		}
 	}
 	if err := rows.Err(); err != nil {
