@@ -2714,14 +2714,34 @@ func (a *App) insertExternalIMAPMessageOnce(ctx context.Context, account externa
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
+	committed := false
+	createdMessageID := ""
+	defer func() {
+		if committed {
+			return
+		}
+		_ = tx.Rollback()
+		if createdMessageID == "" {
+			return
+		}
+		// 事务回滚会连 attachments 行一起抹掉，deleteMessageFiles 之后就查不到
+		// 路径了；这里用本次生成的 id 直接回收附件目录，否则磁盘上会永久留下
+		// 没有任何行引用的文件（external import 是唯一会写文件的失败路径）。
+		if err := os.RemoveAll(filepath.Join(a.config().DataDir, "attachments", createdMessageID)); err != nil && a.log != nil {
+			a.log.Warn("failed to remove attachment files after external import rollback", "message", createdMessageID, "error", err)
+		}
+	}()
 	query := insertIgnoreSQL(databaseDriverSQLite, `INSERT INTO external_imap_messages(account_id,remote_folder,uid_validity,uid,message_id,is_read,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`, `(account_id,remote_folder,uid_validity,uid)`)
 	res, err := tx.ExecContext(ctx, query, account.ID, folder, item.UIDValidity, item.UID, msg.MessageID, boolInt(item.IsRead), now, now)
 	if err != nil {
 		return "", err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return "", tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return "", err
+		}
+		committed = true
+		return "", nil
 	}
 	if msg.MessageID != "" {
 		// Gmail 的标签和「所有邮件」是同一封信的不同视图，第一次同步时哪个
@@ -2739,7 +2759,11 @@ func (a *App) insertExternalIMAPMessageOnce(ctx context.Context, account externa
 				existingID, now, account.ID, folder, item.UIDValidity, item.UID); err != nil {
 				return "", err
 			}
-			return "", tx.Commit()
+			if err := tx.Commit(); err != nil {
+				return "", err
+			}
+			committed = true
+			return "", nil
 		case !errors.Is(err, sql.ErrNoRows):
 			return "", err
 		}
@@ -2755,7 +2779,11 @@ func (a *App) insertExternalIMAPMessageOnce(ctx context.Context, account externa
 					anyID, now, account.ID, folder, item.UIDValidity, item.UID); err != nil {
 					return "", err
 				}
-				return "", tx.Commit()
+				if err := tx.Commit(); err != nil {
+					return "", err
+				}
+				committed = true
+				return "", nil
 			case !errors.Is(err, sql.ErrNoRows):
 				return "", err
 			}
@@ -2772,7 +2800,11 @@ func (a *App) insertExternalIMAPMessageOnce(ctx context.Context, account externa
 					sameFolderID, now, account.ID, folder, item.UIDValidity, item.UID); err != nil {
 					return "", err
 				}
-				return "", tx.Commit()
+				if err := tx.Commit(); err != nil {
+					return "", err
+				}
+				committed = true
+				return "", nil
 			case !errors.Is(err, sql.ErrNoRows):
 				return "", err
 			}
@@ -2782,11 +2814,17 @@ func (a *App) insertExternalIMAPMessageOnce(ctx context.Context, account externa
 	if err != nil {
 		return "", err
 	}
+	// 附件文件已经落盘；从这里往后任何失败都要由 defer 回收它们。
+	createdMessageID = id
 	_, err = tx.ExecContext(ctx, `UPDATE external_imap_messages SET local_message_id=?,updated_at=? WHERE account_id=? AND remote_folder=? AND uid_validity=? AND uid=?`, id, now, account.ID, folder, item.UIDValidity, item.UID)
 	if err != nil {
 		return "", err
 	}
-	return id, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	committed = true
+	return id, nil
 }
 
 func (a *App) finishExternalIMAPRun(ctx context.Context, run ExternalIMAPSyncRun, status string, err error) (ExternalIMAPSyncRun, error) {
