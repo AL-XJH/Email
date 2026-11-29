@@ -131,6 +131,37 @@ func TestBackupDraftRebuildUsesFrozenDatabaseAndCapturedAttachments(t *testing.T
 	}
 }
 
+// 从备份恢复的草稿必须保留密送与线程头：BuildMIME 不写 Bcc（那是给收件人的
+// 副本），而 storedMessageByIDWithQuery 不带 .177 新增列，不补齐就会丢。
+func TestBackupDraftRebuildPreservesBccAndThreadHeaders(t *testing.T) {
+	f := backupDraftFixture(t, func(db *sql.DB, _ string) {
+		for _, stmt := range []string{
+			`ALTER TABLE messages ADD COLUMN reply_to TEXT DEFAULT ''`,
+			`ALTER TABLE messages ADD COLUMN in_reply_to TEXT DEFAULT ''`,
+			`ALTER TABLE messages ADD COLUMN msg_references TEXT DEFAULT ''`,
+			`UPDATE messages SET reply_to='support@example.test',in_reply_to='<orig@example.test>',msg_references='<root@example.test> <orig@example.test>'`,
+		} {
+			if _, err := db.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	raw, err := rebuildBackupDraft(t.Context(), f.frozen, backupDraftFixtureID, f.dataDir, f.staged, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Bcc: hidden@example.test",
+		"Reply-To: support@example.test",
+		"In-Reply-To: <orig@example.test>",
+		"References: <root@example.test> <orig@example.test>",
+	} {
+		if !bytes.Contains(raw, []byte(want)) {
+			t.Fatalf("rebuilt draft lost %q\n%s", want, raw[:min(len(raw), 1024)])
+		}
+	}
+}
+
 func TestBackupDraftRebuildRejectsNonlocalAndInvalidFrozenState(t *testing.T) {
 	for _, scenario := range []string{"inbox", "wrong-role", "external-message", "external-folder", "invalid-addresses", "missing-date", "foreign-path", "other-message-path", "size-mismatch", "header-injection", "oversized-body", "oversized-attachment"} {
 		t.Run(scenario, func(t *testing.T) {

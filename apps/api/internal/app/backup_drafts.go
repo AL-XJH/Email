@@ -69,6 +69,13 @@ func rebuildBackupDraft(ctx context.Context, frozen backupSnapshotQuery, message
 	if err != nil {
 		return nil, errBackupDraftInvalid
 	}
+	// storedMessageByIDWithQuery 是给旧 schema 用的公共查询，不带 .177 之后新增的
+	// 线程头与 Reply-To。单独取一次并允许失败：旧冻结库没有这些列时只是不写这几个
+	// 头，不能因此把整份草稿判无效。不补齐会让从备份恢复的回复草稿丢掉会话线索。
+	var replyTo, inReplyTo, references string
+	if err := frozen.QueryRowContext(ctx, `SELECT COALESCE(reply_to,''),COALESCE(in_reply_to,''),COALESCE(msg_references,'') FROM messages WHERE id=?`, messageID).Scan(&replyTo, &inReplyTo, &references); err == nil {
+		msg.ReplyTo, msg.InReplyTo, msg.References = replyTo, inReplyTo, references
+	}
 	// The normal getter deliberately tolerates malformed address JSON. A backup
 	// must fail instead of silently losing draft recipients during reconstruction.
 	var addresses [3]string
@@ -141,10 +148,14 @@ func rebuildBackupDraft(ctx context.Context, frozen backupSnapshotQuery, message
 		return nil, err
 	}
 	result, err := BuildMIME(MIMEMessage{From: msg.From, FromName: msg.FromName, To: msg.To, CC: msg.CC, BCC: msg.BCC,
-		Subject: msg.Subject, Text: msg.BodyText, HTML: msg.BodyHTML, MessageID: msg.MessageID, Date: date, Attachments: attachments})
+		Subject: msg.Subject, Text: msg.BodyText, HTML: msg.BodyHTML, MessageID: msg.MessageID, Date: date,
+		ReplyTo: msg.ReplyTo, InReplyTo: msg.InReplyTo, References: msg.References, Attachments: attachments})
 	if err != nil {
 		return nil, errBackupDraftInvalid
 	}
+	// 草稿必须保留密送收件人：BuildMIME 不写 Bcc（收件人副本不能带），
+	// 与写 maildir 的 buildPrivateMIME 一致，在这里补到私有副本上。
+	result = privateMIMECopy(result, msg.BCC)
 	if int64(len(result)) > maxMIMEBytes {
 		return nil, errBackupDraftLimit
 	}
