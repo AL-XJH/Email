@@ -151,6 +151,15 @@ async function main() {
       // 保存成功后弹窗关闭；旧代码 400 时弹窗留在原地。
       await page.getByRole("dialog").waitFor({ state: "detached", timeout: 8000 })
     })
+    await record("folder-settings-save-disabled-when-folders-missing", async () => {
+      // 文件夹列表拉不到（mock 返回空）时保存会把已有的隐藏设置/排序清空。
+      await card.getByRole("button", { name: "文件夹显示" }).click()
+      const dialog = page.getByRole("dialog")
+      await dialog.waitFor({ timeout: 10000 })
+      const save = dialog.getByRole("button", { name: "保存" })
+      assert.equal(await save.isDisabled(), true, "文件夹列表为空时保存必须禁用")
+      await dialog.getByRole("button", { name: "取消" }).click()
+    })
     assert.deepEqual(errors, [], "页面不应有未捕获异常：" + errors.join("; "))
   } catch (e) {
     results.push({ name: "setup", pass: false, error: e.message })

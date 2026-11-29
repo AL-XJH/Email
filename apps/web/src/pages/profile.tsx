@@ -2712,7 +2712,11 @@ function ExternalFolderVisibilityDialog({
           </Button>
           <Button
             type="button"
-            disabled={save.isPending || folders.isLoading}
+            // 文件夹列表没加载成功（网络错误/账号停用）时不能保存：此时 order 为空，
+            // 保存等于把用户已有的隐藏设置和排序清空。列表为空也不允许保存。
+            disabled={
+              save.isPending || folders.isLoading || !folders.isSuccess || allItems.length === 0
+            }
             onClick={() => save.mutate()}
           >
             {save.isPending ? uiText("保存中...") : uiText("保存")}
