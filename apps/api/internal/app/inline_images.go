@@ -67,7 +67,7 @@ func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
 	rows.Close()
 
 	updatedMessages, updatedAttachments := 0, 0
-	deferred := 0
+	deferred, skipped := 0, 0
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	for _, item := range candidates {
 		if ok, err := a.pathIsUnderMaildirRoot(item.rawPath); err != nil || !ok {
@@ -87,6 +87,13 @@ func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
 		}
 		parsed, attachments, err := a.parseMaildirMessage(raw, "")
 		if err != nil {
+			// 文件读得到、但 MIME 解析不了：重试也不会变好，因此不拦 marker，
+			// 但必须留痕——以前这里静默 continue，那封信的内嵌图修不回来也
+			// 查不出原因。
+			skipped++
+			if a.log != nil {
+				a.log.Warn("inline image migration skipped unparsable message", "message", item.id, "path", item.rawPath, "error", err)
+			}
 			continue
 		}
 		if parsed.BodyHTML != "" && parsed.BodyHTML != item.body {
@@ -126,6 +133,10 @@ func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
 			}
 			decoded, err := attachment.contentBytes()
 			if err != nil {
+				skipped++
+				if a.log != nil {
+					a.log.Warn("inline image migration skipped undecodable attachment", "message", item.id, "attachment", attachment.Filename, "error", err)
+				}
 				continue
 			}
 			name := sanitizeAttachmentFilename(attachment.Filename)
@@ -153,8 +164,8 @@ func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, inlineImageMigrationMarker, "v1", now); err != nil {
 		return err
 	}
-	if a.log != nil && updatedMessages+updatedAttachments > 0 {
-		a.log.Info("inline image content ids migrated", "messages", updatedMessages, "attachments", updatedAttachments)
+	if a.log != nil && (updatedMessages+updatedAttachments > 0 || skipped > 0) {
+		a.log.Info("inline image content ids migrated", "messages", updatedMessages, "attachments", updatedAttachments, "skipped", skipped)
 	}
 	return nil
 }
