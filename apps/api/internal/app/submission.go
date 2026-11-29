@@ -343,6 +343,13 @@ func (a *App) submitSMTPMessage(ctx context.Context, user *User, mb *Mailbox, ma
 	if err != nil {
 		return err
 	}
+	// DATA 的正文是客户端上传的，可能持续几分钟（deadline reader 允许空闲 1
+	// 分钟、总计 15 分钟），而调用方给的命令上下文只有 90 秒。整封读完之后
+	// 再拿原 ctx 查库必然 deadline exceeded：客户端把 20MB 传完才收到 451。
+	// 正文读完后重新起一个命令预算（保留 ctx 里的值），数据库与入队阶段
+	// 才拿到完整的 90 秒。
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), submissionCommandTimeout)
+	defer cancel()
 	if err := validateOutboundMessageSize(*a.config(), int64(len(raw))); err != nil {
 		return smtpError(552, smtpserver.EnhancedCode{5, 3, 4}, err.Error())
 	}
