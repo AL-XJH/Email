@@ -1243,7 +1243,7 @@ func (a *App) handleExternalIMAPAttachment(w http.ResponseWriter, r *http.Reques
 			w.Header().Set("Content-Type", safeAttachmentContentType(contentType))
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			if inline {
-				mediaType, ok := inlineImageContentType(contentType)
+				mediaType, ok := inlineImageFileType(f, contentType)
 				if !ok {
 					respondError(w, http.StatusNotFound, "attachment not found")
 					return

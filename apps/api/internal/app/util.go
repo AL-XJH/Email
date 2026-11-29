@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -9,11 +10,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net"
 	"net/http"
 	netmail "net/mail"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -165,6 +168,59 @@ func inlineImageContentType(value string) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// inlineImageHeaderBytes bounds how much of a file we inspect to prove its real
+// format; every format's magic number lives in the first few bytes.
+const inlineImageHeaderBytes = 512
+
+// inlineImageDetectedType returns the image type proven by the file's magic
+// bytes, restricted to the formats we are willing to serve inline.
+func inlineImageDetectedType(header []byte) string {
+	switch {
+	case bytes.HasPrefix(header, []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}):
+		return "image/png"
+	case len(header) >= 3 && header[0] == 0xff && header[1] == 0xd8 && header[2] == 0xff:
+		return "image/jpeg"
+	case bytes.HasPrefix(header, []byte("GIF87a")) || bytes.HasPrefix(header, []byte("GIF89a")):
+		return "image/gif"
+	case len(header) >= 12 && string(header[0:4]) == "RIFF" && string(header[8:12]) == "WEBP":
+		return "image/webp"
+	case len(header) >= 2 && header[0] == 'B' && header[1] == 'M':
+		return "image/bmp"
+	case len(header) >= 12 && string(header[4:8]) == "ftyp" &&
+		(bytes.Contains(header[8:], []byte("avif")) || bytes.Contains(header[8:], []byte("avis"))):
+		// ftyp box carrying an avif/avis brand (major or compatible).
+		return "image/avif"
+	}
+	return ""
+}
+
+// inlineImageFileType proves an attachment is really an image before it is
+// served inline. ?inline=1 used to trust the Content-Type recorded at import
+// time, so HTML/SVG bytes labelled image/png were served with 200 + inline
+// disposition; only browser behaviour kept them from rendering as a document.
+// The declared type must still be an allowed image type (so an attachment
+// declared text/html never qualifies), but the response uses the type proven by
+// the bytes — senders that mislabel a real JPEG as image/png keep displaying.
+func inlineImageFileType(f *os.File, declared string) (string, bool) {
+	if _, ok := inlineImageContentType(declared); !ok {
+		return "", false
+	}
+	header := make([]byte, inlineImageHeaderBytes)
+	n, err := f.Read(header)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", false
+	}
+	// http.ServeContent needs the file rewound to the start.
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", false
+	}
+	detected := inlineImageDetectedType(header[:n])
+	if detected == "" {
+		return "", false
+	}
+	return detected, true
 }
 
 func writeInlineImageHeaders(w http.ResponseWriter, contentType, filename string) {

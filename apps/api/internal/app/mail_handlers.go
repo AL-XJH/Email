@@ -2954,7 +2954,7 @@ func (a *App) handleAttachment(w http.ResponseWriter, r *http.Request) {
 // by webmail, admin and external-mailbox attachment endpoints.
 func serveAttachmentFile(w http.ResponseWriter, r *http.Request, f *os.File, info os.FileInfo, filename, contentType string, inline bool) {
 	if inline {
-		mediaType, ok := inlineImageContentType(contentType)
+		mediaType, ok := inlineImageFileType(f, contentType)
 		if !ok {
 			respondError(w, http.StatusNotFound, "attachment not found")
 			return

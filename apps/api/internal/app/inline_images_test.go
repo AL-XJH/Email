@@ -73,7 +73,7 @@ func TestInlineAttachmentFlagOnlyServesImagesInline(t *testing.T) {
 		}
 		return id
 	}
-	imageID := insertAttachment("logo.png", "image/png", []byte{0x89, 'P', 'N', 'G'})
+	imageID := insertAttachment("logo.png", "image/png", []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a})
 	htmlID := insertAttachment("page.html", "text/html", []byte("<script>alert(1)</script>"))
 
 	var ownerID string
@@ -122,6 +122,73 @@ func TestInlineAttachmentFlagOnlyServesImagesInline(t *testing.T) {
 }
 
 var _ = time.Now
+
+// ?inline=1 以前只看 DB 里发件人声明的 Content-Type：把 HTML/SVG 字节标成
+// image/png 就能拿到 200 + inline 处置，只剩浏览器行为在挡。现在必须字节
+// 真正符合声明格式才 inline 下发，否则按 404 处理（普通下载不受影响）。
+func TestInlineAttachmentRejectsSpoofedImageBytes(t *testing.T) {
+	a, ctx, mailboxID := invariantFixture(t)
+	messageID, _, _ := insertInboxMessage(t, a, ctx, mailboxID, "<inline-spoof@example.test>", true)
+	dir := filepath.Join(a.config().DataDir, "attachments", messageID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	insertAttachment := func(name, contentType string, body []byte) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		id := newID("att")
+		if _, err := a.db.ExecContext(ctx, `INSERT INTO attachments (id,message_id,filename,content_type,size_bytes,storage_path,created_at) VALUES (?,?,?,?,?,?,?)`,
+			id, messageID, name, contentType, len(body), path, now); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	htmlAsPNG := insertAttachment("fake.png", "image/png", []byte("<!doctype html><script>alert(1)</script>"))
+	svgAsGIF := insertAttachment("fake.gif", "image/gif", []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>`))
+	// 发件方把真实 JPEG 标成 image/png：字节是真图片，仍应 inline 显示，
+	// 只是响应类型按字节识别成 image/jpeg。
+	mislabeledJPEG := insertAttachment("photo.png", "image/png", []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F'})
+
+	var ownerID string
+	if err := a.db.QueryRowContext(ctx, `SELECT user_id FROM mailboxes WHERE id=?`, mailboxID).Scan(&ownerID); err != nil {
+		t.Fatal(err)
+	}
+	user := &User{ID: ownerID}
+	fetch := func(id string, inline bool) *httptest.ResponseRecorder {
+		target := "/api/mail/attachments/" + id
+		if inline {
+			target += "?inline=1"
+		}
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req = withChiParam(req, "id", id)
+		req = req.WithContext(context.WithValue(req.Context(), userContextKey, user))
+		rec := httptest.NewRecorder()
+		a.handleAttachment(rec, req)
+		return rec
+	}
+	for _, id := range []string{htmlAsPNG, svgAsGIF} {
+		if rec := fetch(id, true); rec.Code != http.StatusNotFound {
+			t.Fatalf("spoofed image inline status=%d body=%s, want 404", rec.Code, rec.Body.String())
+		}
+		rec := fetch(id, false)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("normal download status=%d, want 200", rec.Code)
+		}
+		if got := rec.Header().Get("Content-Disposition"); !strings.HasPrefix(got, "attachment") {
+			t.Fatalf("download Content-Disposition=%q, want attachment", got)
+		}
+	}
+	rec := fetch(mislabeledJPEG, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mislabeled real JPEG inline status=%d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "image/jpeg" {
+		t.Fatalf("mislabeled JPEG served as %q, want image/jpeg (type must follow the bytes)", got)
+	}
+}
 
 // 历史邮件：旧消毒器已经把 cid 引用删掉、attachments 也没有 content_id。
 // 启动迁移必须能从 raw MIME 把两者补回来，否则老邮件永远是碎图。
