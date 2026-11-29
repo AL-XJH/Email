@@ -4392,29 +4392,40 @@ func (a *App) deleteExternalIMAPLocalData(ctx context.Context, accountID, userID
 		}
 	}
 
-	folderRows, err := a.db.QueryContext(ctx, `SELECT fs.local_folder_id FROM external_imap_folder_states fs
+	folderRows, err := a.db.QueryContext(ctx, `SELECT fs.local_folder_id, COALESCE(f.mailbox_id,''), COALESCE(f.name,'') FROM external_imap_folder_states fs
 		JOIN external_imap_accounts ea ON ea.id=fs.account_id
+		LEFT JOIN folders f ON f.id=fs.local_folder_id
 		WHERE fs.account_id=? AND ea.user_id=? AND fs.local_folder_id<>''`, accountID, userID)
 	if err != nil {
 		a.log.Warn("failed to list external imap local folders", "account", accountID, "error", err)
 		return err
 	}
-	folderIDs := []string{}
+	type externalMirrorFolder struct{ id, mailboxID, name string }
+	var mirrorFolders []externalMirrorFolder
 	for folderRows.Next() {
-		var id string
-		if err := folderRows.Scan(&id); err == nil && id != "" {
-			folderIDs = append(folderIDs, id)
+		var folder externalMirrorFolder
+		if err := folderRows.Scan(&folder.id, &folder.mailboxID, &folder.name); err == nil && folder.id != "" {
+			mirrorFolders = append(mirrorFolders, folder)
 		}
 	}
 	folderRows.Close()
 	if err := folderRows.Err(); err != nil {
 		return err
 	}
-	for _, id := range folderIDs {
+	for _, folder := range mirrorFolders {
 		// 只删空文件夹：里面如果还有用户自己拖进去的邮件，保留更安全。
-		if _, err := a.db.ExecContext(ctx, `DELETE FROM folders WHERE id=? AND NOT EXISTS (SELECT 1 FROM messages WHERE folder_id=?)`, id, id); err != nil {
-			a.log.Warn("failed to delete external imap local folder", "folder", id, "error", err)
+		result, err := a.db.ExecContext(ctx, `DELETE FROM folders WHERE id=? AND NOT EXISTS (SELECT 1 FROM messages WHERE folder_id=?)`, folder.id, folder.id)
+		if err != nil {
+			a.log.Warn("failed to delete external imap local folder", "folder", folder.id, "error", err)
+			continue
 		}
+		if removed, _ := result.RowsAffected(); removed == 0 {
+			continue
+		}
+		// 文件夹行删了还要把磁盘目录一起删：maildir 扫描会把残留的
+		// `.外部 · Gmail · 收件箱` 目录当成 IMAP 客户端新建的文件夹重新采纳，
+		// 侧栏于是出现一个永远空着的幽灵文件夹（账号都删了它还挂在上面）。
+		a.removeExternalMirrorMaildirDir(ctx, folder.mailboxID, folder.name)
 	}
 	// UID 游标必须一起清：换服务器/换账号后如果沿用旧 last_uid，
 	// 新服务器 UID 更低的所有邮件都会被永久跳过。
@@ -4447,6 +4458,32 @@ func (a *App) deleteExternalIMAPLocalData(ctx context.Context, accountID, userID
 		a.log.Warn("failed to clear external imap folder snapshot", "account", accountID, "error", err)
 	}
 	return deleteErr
+}
+
+// removeExternalMirrorMaildirDir 删掉某镜像文件夹对应的 Maildir++ 目录。
+// 只有文件夹行已经被删掉（没有邮件引用它）时才调用：残留目录会被
+// maildir 扫描当成客户端新建的文件夹重新采纳，账号删掉后侧栏仍挂着一个
+// 永远空着的「外部 · X · Y」。
+func (a *App) removeExternalMirrorMaildirDir(ctx context.Context, mailboxID, folderName string) {
+	root := strings.TrimSpace(a.config().MaildirRoot)
+	if root == "" || strings.TrimSpace(mailboxID) == "" || strings.TrimSpace(folderName) == "" {
+		return
+	}
+	mb, err := a.maildirMailboxByID(ctx, mailboxID)
+	if err != nil {
+		a.log.Warn("failed to resolve mailbox for mirror folder cleanup", "mailbox", mailboxID, "error", err)
+		return
+	}
+	base := filepath.Join(root, mb.Domain, mb.LocalPart, "Maildir")
+	dir := maildirFolderPath(base, folderName)
+	// maildirFolderPath 对收件箱返回 base 本身；pathIsUnderRoot 会拒绝相等路径，
+	// 所以共享的邮箱根目录不可能被删。
+	if ok, err := pathIsUnderRoot(base, dir); err != nil || !ok {
+		return
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		a.log.Warn("failed to remove external mirror maildir directory", "folder", folderName, "dir", dir, "error", err)
+	}
 }
 
 // externalIMAPMaxMessageBytes 是单封外部邮件允许整封载入内存的上限。
