@@ -139,6 +139,11 @@ import {
   senderDisplayName,
   senderTitle,
 } from "@/lib/mail-format"
+import {
+  externalActionAllowed,
+  externalMoveTargetAllowed,
+  externalRoleSet,
+} from "@/lib/external-organize"
 import { CompactMessageRow, MessageRow } from "@/components/mail-message-row"
 
 import type { ComposeDraft } from "@/lib/compose-types"
@@ -437,6 +442,14 @@ export function MailPage() {
     staleTime: 60_000,
   })
   const externalMessagesStoredLocally = selectedExternalAccount?.storageMode === "local"
+  // 外部导入件的整理动作只能落到该账号的镜像文件夹；后端按角色解析，账号没有
+  // Archive 角色时（Gmail / QQ）「归档」必然 400。按远端文件夹快照里真实存在的
+  // 角色决定菜单项，避免摆一排点了就报错的动作。
+  const externalMirrorRoles = React.useMemo(
+    () => externalRoleSet(externalFolders.data?.items),
+    [externalFolders.data?.items]
+  )
+  const externalArchiveAvailable = mailView !== "external" || externalMirrorRoles.has("archive")
   const selectedMailbox = React.useMemo(() => {
     const items = mailboxList.data?.items || []
     return items.find((item) => item.id === selectedMailboxId) || items[0]
@@ -2971,6 +2984,8 @@ export function MailPage() {
       labels={labelItems}
       labelPending={addLabel.isPending || removeLabel.isPending}
       folders={folders.data?.items || []}
+      externalRoles={externalMirrorRoles}
+      archiveAvailable={externalArchiveAvailable}
       folderLabel={(item) =>
         folderLabels[item.name] ? uiText(folderLabels[item.name]) : item.name
       }
@@ -3119,6 +3134,7 @@ export function MailPage() {
                     pending={bulkPending}
                     onAction={runBulkAction}
                     currentFolder={currentBulkFolder}
+                    archiveAvailable={externalArchiveAvailable}
                   />
                 )}
                 {canOrganizeCurrentView && (
@@ -3310,6 +3326,8 @@ export function MailPage() {
                     )}
                     {(mailView !== "external" || externalMessagesStoredLocally) &&
                       canOrganizeSelectedMailbox &&
+                      (mailView !== "external" ||
+                        externalActionAllowed("archive", selected.folder, externalMirrorRoles)) &&
                       (isArchiveFolder(selected.folder) ? (
                         <Button
                           variant="outline"
@@ -3548,6 +3566,7 @@ export function MailPage() {
         state={messageContextMenu}
         labels={labelItems}
         folders={folders.data?.items || []}
+        externalRoles={externalMirrorRoles}
         canManageBlocked={canManageBlocked}
         canSend={canSendSelectedMailbox}
         canOrganize={canOrganizeSelectedMailbox}
@@ -4623,10 +4642,12 @@ function BulkActionMenu({
   pending,
   onAction,
   currentFolder,
+  archiveAvailable = true,
 }: {
   pending: boolean
   onAction: (action: BulkAction) => void
   currentFolder: string
+  archiveAvailable?: boolean
 }) {
   useUiLanguage()
   const inTrash = isTrashFolder(currentFolder)
@@ -4648,7 +4669,9 @@ function BulkActionMenu({
         <DropdownMenuItem onSelect={() => onAction("unstar")}>
           {uiText("取消星标")}
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => onAction("archive")}>{uiText("归档")}</DropdownMenuItem>
+        {archiveAvailable && (
+          <DropdownMenuItem onSelect={() => onAction("archive")}>{uiText("归档")}</DropdownMenuItem>
+        )}
         <DropdownMenuItem onSelect={() => onAction(inTrash ? "untrash" : "trash")}>
           {inTrash ? uiText("移出回收站") : uiText("移入回收站")}
         </DropdownMenuItem>
@@ -4912,6 +4935,7 @@ function MessageContextMenu({
   state,
   labels,
   folders,
+  externalRoles,
   canSend,
   canOrganize,
   canManageBlocked,
@@ -4926,6 +4950,7 @@ function MessageContextMenu({
   state: MessageContextMenuState | null
   labels: MailLabel[]
   folders: MailFolder[]
+  externalRoles: ReadonlySet<string>
   canSend: boolean
   canOrganize: boolean
   canManageBlocked: boolean
@@ -4982,6 +5007,11 @@ function MessageContextMenu({
   const { message } = state
   const position = contextMenuPosition(state.x, state.y)
   const draft = message.folder === "Drafts"
+  const external = Boolean(message.externalAccountId)
+  // 外部导入件的整理动作由后端按镜像角色解析；账号没有该角色时（Gmail/QQ 的
+  // Archive）不能出现在菜单里，点了必然 400。
+  const actionAllowed = (action: "archive" | "trash" | "spam") =>
+    !external || externalActionAllowed(action, message.folder, externalRoles)
   const itemClass = "h-auto w-full justify-start rounded-lg px-3 py-2 text-left font-normal"
 
   function item(
@@ -5012,9 +5042,11 @@ function MessageContextMenu({
     onMoveToFolder(message, folderName)
     onClose()
   }
-  const movableFolders = folders.filter(
-    (folder) => folder.name !== message.folder && folder.name !== "Drafts"
-  )
+  const movableFolders = folders.filter((folder) => {
+    if (folder.name === message.folder || folder.name === "Drafts") return false
+    if (external) return externalMoveTargetAllowed(folder.role, externalRoles)
+    return true
+  })
 
   return (
     <div
@@ -5055,17 +5087,20 @@ function MessageContextMenu({
             />,
             "star"
           )}
-          {item(
-            isArchiveFolder(message.folder) ? uiText("取消归档") : uiText("归档"),
-            <Archive className="h-4 w-4" />,
-            "archive"
-          )}
-          {isTrashFolder(message.folder)
-            ? item(uiText("移出回收站"), <Inbox className="h-4 w-4" />, "untrash")
-            : item(uiText("移入回收站"), <Trash2 className="h-4 w-4" />, "trash")}
-          {isSpamFolder(message.folder)
-            ? item(uiText("移出垃圾邮件"), <Inbox className="h-4 w-4" />, "notspam")
-            : item(uiText("移入垃圾邮件"), <Trash2 className="h-4 w-4" />, "spam")}
+          {actionAllowed("archive") &&
+            item(
+              isArchiveFolder(message.folder) ? uiText("取消归档") : uiText("归档"),
+              <Archive className="h-4 w-4" />,
+              "archive"
+            )}
+          {actionAllowed("trash") &&
+            (isTrashFolder(message.folder)
+              ? item(uiText("移出回收站"), <Inbox className="h-4 w-4" />, "untrash")
+              : item(uiText("移入回收站"), <Trash2 className="h-4 w-4" />, "trash"))}
+          {actionAllowed("spam") &&
+            (isSpamFolder(message.folder)
+              ? item(uiText("移出垃圾邮件"), <Inbox className="h-4 w-4" />, "notspam")
+              : item(uiText("移入垃圾邮件"), <Trash2 className="h-4 w-4" />, "spam"))}
           {canManageBlocked && (
             <Button
               type="button"
@@ -5428,6 +5463,8 @@ function CompactMailView({
   labels,
   labelPending,
   folders,
+  externalRoles,
+  archiveAvailable,
   folderLabel,
   canManageBlocked,
   onOrganizeAction,
@@ -5488,6 +5525,8 @@ function CompactMailView({
   labels: MailLabel[]
   labelPending: boolean
   folders: MailFolder[]
+  externalRoles: ReadonlySet<string>
+  archiveAvailable: boolean
   folderLabel: (folder: MailFolder) => string
   canManageBlocked: boolean
   onOrganizeAction: (action: "trash" | "spam" | "notspam" | "untrash", message: MailMessage) => void
@@ -5560,6 +5599,7 @@ function CompactMailView({
         onMoveToFolder={onMoveToFolder}
         onAllowSender={onAllowSender}
         folders={folders}
+        externalRoles={externalRoles}
         folderLabel={folderLabel}
         canSend={canSend}
         canOrganize={canOrganize}
@@ -5598,6 +5638,7 @@ function CompactMailView({
                   pending={bulkPending}
                   onAction={onBulkAction}
                   currentFolder={currentFolder}
+                  archiveAvailable={archiveAvailable}
                 />
               )}
             </>

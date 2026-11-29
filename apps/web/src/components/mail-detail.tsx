@@ -44,6 +44,7 @@ import { api } from "@/lib/api"
 import type { MailFolder, MailLabel, MailMessage } from "@/lib/api-types"
 import { uiText, type Language, useLanguage as useUiLanguage } from "@/lib/language"
 import { isArchiveFolder, isSpamFolder, isTrashFolder } from "@/lib/mail-format"
+import { externalActionAllowed, externalMoveTargetAllowed } from "@/lib/external-organize"
 import { useToast } from "@/hooks/use-toast"
 import { errorMessage } from "@/lib/ui-errors"
 import {
@@ -70,6 +71,7 @@ type DetailOrganizeAction = "trash" | "spam" | "notspam" | "untrash"
 function MessageOrganizeMenuItems({
   message,
   folders,
+  externalRoles,
   folderLabel,
   canManageBlocked,
   onOrganizeAction,
@@ -78,6 +80,7 @@ function MessageOrganizeMenuItems({
 }: {
   message: MailMessage
   folders: MailFolder[]
+  externalRoles: ReadonlySet<string>
   folderLabel: (folder: MailFolder) => string
   canManageBlocked: boolean
   onOrganizeAction: (action: DetailOrganizeAction, message: MailMessage) => void
@@ -86,39 +89,40 @@ function MessageOrganizeMenuItems({
 }) {
   useUiLanguage()
   const external = Boolean(message.externalAccountId)
+  const actionAllowed = (action: "trash" | "spam") =>
+    !external || externalActionAllowed(action, message.folder, externalRoles)
   const movableFolders = folders.filter((folder) => {
     if (folder.name === message.folder || folder.name === "Drafts") return false
-    if (external) {
-      const role = (folder.role || "").toLowerCase()
-      if (!["inbox", "archive", "spam", "trash"].includes(role)) return false
-    }
+    if (external) return externalMoveTargetAllowed(folder.role, externalRoles)
     return true
   })
   return (
     <>
       <div role="separator" className="-mx-1 my-1 h-px bg-border" />
-      {isTrashFolder(message.folder) ? (
-        <DropdownMenuItem onSelect={() => onOrganizeAction("untrash", message)}>
-          <Inbox className="h-4 w-4" />
-          {uiText("移出回收站")}
-        </DropdownMenuItem>
-      ) : (
-        <DropdownMenuItem onSelect={() => onOrganizeAction("trash", message)}>
-          <Trash2 className="h-4 w-4" />
-          {uiText("移入回收站")}
-        </DropdownMenuItem>
-      )}
-      {isSpamFolder(message.folder) ? (
-        <DropdownMenuItem onSelect={() => onOrganizeAction("notspam", message)}>
-          <Inbox className="h-4 w-4" />
-          {uiText("移出垃圾邮件")}
-        </DropdownMenuItem>
-      ) : (
-        <DropdownMenuItem onSelect={() => onOrganizeAction("spam", message)}>
-          <Trash2 className="h-4 w-4" />
-          {uiText("移入垃圾邮件")}
-        </DropdownMenuItem>
-      )}
+      {actionAllowed("trash") &&
+        (isTrashFolder(message.folder) ? (
+          <DropdownMenuItem onSelect={() => onOrganizeAction("untrash", message)}>
+            <Inbox className="h-4 w-4" />
+            {uiText("移出回收站")}
+          </DropdownMenuItem>
+        ) : (
+          <DropdownMenuItem onSelect={() => onOrganizeAction("trash", message)}>
+            <Trash2 className="h-4 w-4" />
+            {uiText("移入回收站")}
+          </DropdownMenuItem>
+        ))}
+      {actionAllowed("spam") &&
+        (isSpamFolder(message.folder) ? (
+          <DropdownMenuItem onSelect={() => onOrganizeAction("notspam", message)}>
+            <Inbox className="h-4 w-4" />
+            {uiText("移出垃圾邮件")}
+          </DropdownMenuItem>
+        ) : (
+          <DropdownMenuItem onSelect={() => onOrganizeAction("spam", message)}>
+            <Trash2 className="h-4 w-4" />
+            {uiText("移入垃圾邮件")}
+          </DropdownMenuItem>
+        ))}
       {canManageBlocked && (
         <DropdownMenuItem onSelect={() => onAllowSender(message)}>
           <ShieldCheck className="h-4 w-4" />
@@ -171,6 +175,7 @@ export function CompactMessageDetail({
   onMoveToFolder,
   onAllowSender,
   folders,
+  externalRoles,
   folderLabel,
   canSend,
   canOrganize,
@@ -202,6 +207,7 @@ export function CompactMessageDetail({
   onMoveToFolder: (message: MailMessage, folderName: string) => void
   onAllowSender: (message: MailMessage) => void
   folders: MailFolder[]
+  externalRoles: ReadonlySet<string>
   folderLabel: (folder: MailFolder) => string
   canSend: boolean
   canOrganize: boolean
@@ -211,6 +217,8 @@ export function CompactMessageDetail({
   language: Language
 }) {
   useUiLanguage()
+  const archiveAllowed =
+    !selected?.externalAccountId || externalActionAllowed("archive", selected.folder, externalRoles)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -279,7 +287,7 @@ export function CompactMessageDetail({
                         {uiText("投递时间线")}
                       </DropdownMenuItem>
                     )}
-                    {canOrganize && (
+                    {canOrganize && archiveAllowed && (
                       <DropdownMenuItem onSelect={() => onArchive(selected)}>
                         <Archive className="h-4 w-4" />
                         {isArchiveFolder(selected.folder) ? uiText("取消归档") : uiText("归档")}
@@ -289,6 +297,7 @@ export function CompactMessageDetail({
                       <MessageOrganizeMenuItems
                         message={selected}
                         folders={folders}
+                        externalRoles={externalRoles}
                         folderLabel={folderLabel}
                         canManageBlocked={canManageBlocked}
                         onOrganizeAction={onOrganizeAction}
@@ -365,7 +374,7 @@ export function CompactMessageDetail({
                     {uiText("投递时间线")}
                   </Button>
                 )}
-                {selected && canOrganize && (
+                {selected && canOrganize && archiveAllowed && (
                   <Button variant="outline" size="sm" onClick={() => onArchive(selected)}>
                     {isArchiveFolder(selected.folder) ? uiText("取消归档") : uiText("归档")}
                   </Button>
@@ -381,6 +390,7 @@ export function CompactMessageDetail({
                       <MessageOrganizeMenuItems
                         message={selected}
                         folders={folders}
+                        externalRoles={externalRoles}
                         folderLabel={folderLabel}
                         canManageBlocked={canManageBlocked}
                         onOrganizeAction={onOrganizeAction}
