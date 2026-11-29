@@ -890,8 +890,10 @@ func (a *App) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "mailbox not found")
 		return
 	}
+	var detached detachedMailboxFiles
 	if userID != existingMailbox.UserID {
-		if err := a.detachMailboxOwnerArtifactsTx(r.Context(), tx, id, stamp); err != nil {
+		detached, err = a.detachMailboxOwnerArtifactsTx(r.Context(), tx, id, stamp)
+		if err != nil {
 			respondError(w, http.StatusInternalServerError, "failed to detach mailbox owner artifacts")
 			return
 		}
@@ -900,6 +902,7 @@ func (a *App) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to update mailbox")
 		return
 	}
+	a.removeDetachedMailboxFiles(detached)
 	m, err := a.mailboxByID(r.Context(), id)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load mailbox")
@@ -1461,49 +1464,121 @@ func (a *App) ensureFolder(ctx context.Context, mailboxID, folder string) (strin
 	return id, err
 }
 
+// detachedMailboxFiles lists on-disk files that belonged to the previous owner of a
+// mailbox. Rows are removed inside the ownership-change transaction, but the MIME
+// files must be removed after it commits: otherwise the next maildir scan finds
+// them again and re-imports the old owner's external mail into the new owner's
+// mailbox (the folder rows survive while the account rows are gone).
+type detachedMailboxFiles struct {
+	maildir     []string
+	attachments []string
+}
+
 // 邮箱换主人时，围绕旧主人建立的东西必须一起收回：
 //   - external_imap_accounts 里是旧主人的第三方邮箱凭据，留着等于把别人的邮箱
 //     接到新主人名下；
-//   - mailbox_shares 是旧主人签发的授权，易主后不应继续生效。
+//   - mailbox_shares 是旧主人签发的授权，易主后不应继续生效；
+//   - 旧主人外部导入的邮件文件和附件行都要清掉，否则下一轮 maildir 扫描会把
+//     文件重新导入给新主人。
 //
 // 管理端与 OpenAPI 两条改归属的路径都要调用它，少一处就是一个权限残留。
-func (a *App) detachMailboxOwnerArtifactsTx(ctx context.Context, tx *sql.Tx, mailboxID, stamp string) error {
+func (a *App) detachMailboxOwnerArtifactsTx(ctx context.Context, tx *sql.Tx, mailboxID, stamp string) (detachedMailboxFiles, error) {
+	var files detachedMailboxFiles
 	// 先把旧主人通过外部 IMAP 导入的本地邮件删掉。external_imap_accounts 的
 	// 级联只清 marker，不清 messages；marker 一没，新主人就能在收件箱里读到
 	// 旧主人的 Gmail/Outlook 邮件。
-	rows, err := tx.QueryContext(ctx, `SELECT em.local_message_id FROM external_imap_messages em
+	//
+	// raw_path 必须在 DELETE 之前收集：行删掉后就没有地方能查到文件在哪了。
+	rows, err := tx.QueryContext(ctx, `SELECT em.local_message_id, COALESCE(m.raw_path,'') FROM external_imap_messages em
 		JOIN external_imap_accounts ea ON ea.id=em.account_id
+		LEFT JOIN messages m ON m.id=em.local_message_id
 		WHERE ea.mailbox_id=? AND em.local_message_id<>''`, mailboxID)
 	if err != nil {
-		return err
+		return files, err
 	}
 	externalMessageIDs := []string{}
+	seenIDs := map[string]bool{}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err == nil && id != "" {
-			externalMessageIDs = append(externalMessageIDs, id)
+		var id, rawPath string
+		if err := rows.Scan(&id, &rawPath); err == nil && id != "" {
+			if !seenIDs[id] {
+				seenIDs[id] = true
+				externalMessageIDs = append(externalMessageIDs, id)
+			}
+			if strings.TrimSpace(rawPath) != "" {
+				files.maildir = append(files.maildir, rawPath)
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return err
+		return files, err
 	}
 	rows.Close()
+	// 附件文件同样在行删除前按 mailbox 归属收集；attachment 行级联删除后
+	// storage_path 不可再查。
+	attachmentRows, err := tx.QueryContext(ctx, `SELECT at.storage_path FROM attachments at
+		JOIN messages m ON m.id=at.message_id
+		JOIN external_imap_messages em ON em.local_message_id=m.id
+		JOIN external_imap_accounts ea ON ea.id=em.account_id
+		WHERE ea.mailbox_id=? AND at.storage_path<>''`, mailboxID)
+	if err != nil {
+		return files, err
+	}
+	for attachmentRows.Next() {
+		var path string
+		if err := attachmentRows.Scan(&path); err == nil && strings.TrimSpace(path) != "" {
+			files.attachments = append(files.attachments, path)
+		}
+	}
+	if err := attachmentRows.Err(); err != nil {
+		attachmentRows.Close()
+		return files, err
+	}
+	attachmentRows.Close()
 	for _, id := range externalMessageIDs {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE id=?`, id); err != nil {
-			return err
+			return files, err
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE scheduled_sends SET status='cancelled',payload_json='',error='mailbox ownership changed',updated_at=? WHERE mailbox_id=? AND status IN ('pending','failed')`, stamp, mailboxID); err != nil {
-		return err
+		return files, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM external_imap_accounts WHERE mailbox_id=?`, mailboxID); err != nil {
-		return err
+		return files, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE mailbox_shares SET revoked_at=?,updated_at=? WHERE mailbox_id=? AND revoked_at IS NULL`, stamp, stamp, mailboxID); err != nil {
-		return err
+		return files, err
 	}
-	return nil
+	return files, nil
+}
+
+// removeDetachedMailboxFiles deletes the files collected before an ownership
+// change. Every path is re-validated against its root: the path came from the
+// database, and a corrupt row must not turn this into an arbitrary unlink.
+func (a *App) removeDetachedMailboxFiles(files detachedMailboxFiles) {
+	maildirRoot := a.config().MaildirRoot
+	attachmentsRoot := filepath.Join(a.config().DataDir, "attachments")
+	removePath := func(root, path, kind string) {
+		ok, err := pathIsUnderRoot(root, path)
+		if err != nil || !ok {
+			if a.log != nil {
+				a.log.Warn("refusing to delete detached mailbox file outside root", "kind", kind, "path", path)
+			}
+			return
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			if a.log != nil {
+				a.log.Warn("failed to delete detached mailbox file", "kind", kind, "path", path, "error", err)
+			}
+		}
+	}
+	for _, path := range files.maildir {
+		removePath(maildirRoot, path, "maildir")
+	}
+	for _, path := range files.attachments {
+		removePath(attachmentsRoot, path, "attachment")
+	}
 }
 
 // adminTargetGuard 拦住「有管理员权限但不是超级管理员」的人去操作管理员账号。

@@ -1,8 +1,12 @@
 package app
 
 import (
+	"context"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 // 邮箱换主人时，旧主人挂在这个邮箱上的外部 IMAP 账号（存着第三方邮箱凭据）
@@ -48,6 +52,93 @@ func TestAdminMailboxOwnershipChangeRevokesAttachments(t *testing.T) {
 	}
 	if revoked == "" {
 		t.Fatal("share was not revoked after ownership change")
+	}
+}
+
+// 换主人只删 messages 行不删文件时，下一轮 maildir 扫描会把旧主人外部邮箱的
+// 邮件重新导入到新主人名下（文件夹还在、账号没了，文件就是孤儿）。
+func TestAdminMailboxOwnershipChangeRemovesExternalMaildirAndAttachmentFiles(t *testing.T) {
+	a, admin, _, owner, domain := setupQuotaTest(t)
+	newOwnerID := createHandoverUser(t, admin)
+	maildirRoot := filepath.Join(t.TempDir(), "vhosts")
+	a.updateConfig(func(cfg *Config) { cfg.MaildirRoot = maildirRoot })
+
+	mailbox := createTestMailbox(t, admin, domain.ID, "extfiles", "Ext files", "", map[string]any{
+		"userId": owner.ID,
+	})
+	folderID, err := a.ensureFolder(context.Background(), mailbox.ID, "Inbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawPath := filepath.Join(maildirRoot, domain.Name, "extfiles", "Maildir", "new", "external-message")
+	if err := os.MkdirAll(filepath.Dir(rawPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rawPath, []byte("Subject: old owner\r\n\r\nbody"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	msgID, err := a.insertMessage(context.Background(), storedMessage{
+		MailboxID:  mailbox.ID,
+		FolderID:   folderID,
+		MessageUID: newID("uid"),
+		MessageID:  "<ext-files@example.test>",
+		Subject:    "old owner external mail",
+		From:       "someone@example.test",
+		To:         []string{mailbox.Address},
+		SentAt:     now,
+		ReceivedAt: now,
+		Snippet:    "body",
+		BodyText:   "body",
+		RawPath:    rawPath,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachPath := filepath.Join(a.config().DataDir, "attachments", msgID, "invoice.pdf")
+	if err := os.MkdirAll(filepath.Dir(attachPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(attachPath, []byte("%PDF-synthetic"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO attachments(id,message_id,filename,content_type,size_bytes,storage_path,created_at)
+		VALUES('att_extfiles',?,'invoice.pdf','application/pdf',13,?,?)`, msgID, attachPath, now.Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO external_imap_accounts(id,user_id,mailbox_id,name,host,port,tls_mode,username,password_ciphertext,created_at,updated_at)
+		VALUES('ext_files',?,?,'gmail','imap.gmail.com',993,'tls','someone@gmail.com','cipher','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+		owner.ID, mailbox.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO external_imap_messages(account_id,remote_folder,uid_validity,uid,message_id,local_message_id,is_read,created_at,updated_at)
+		VALUES('ext_files','INBOX',1,7,'<ext-files@example.test>',?,0,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, msgID); err != nil {
+		t.Fatal(err)
+	}
+
+	if code := admin.do("POST", "/api/admin/mailboxes/"+mailbox.ID, map[string]any{
+		"displayName": "Ext files",
+		"quotaMb":     1024,
+		"status":      "active",
+		"userId":      newOwnerID,
+	}, nil); code != http.StatusOK {
+		t.Fatalf("update mailbox code=%d", code)
+	}
+
+	for _, path := range []string{rawPath, attachPath} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("file %s still exists after ownership change (err=%v)", path, err)
+		}
+	}
+	var messages, attachments int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE id=?`, msgID).Scan(&messages); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM attachments WHERE message_id=?`, msgID).Scan(&attachments); err != nil {
+		t.Fatal(err)
+	}
+	if messages != 0 || attachments != 0 {
+		t.Fatalf("rows left after ownership change: messages=%d attachments=%d", messages, attachments)
 	}
 }
 

@@ -404,8 +404,10 @@ func (a *App) handleOpenAPIUpdateMailbox(w http.ResponseWriter, r *http.Request)
 		respondError(w, http.StatusNotFound, "mailbox not found")
 		return
 	}
+	var detached detachedMailboxFiles
 	if ownerChanged {
-		if err := a.detachMailboxOwnerArtifactsTx(r.Context(), tx, id, stamp); err != nil {
+		detached, err = a.detachMailboxOwnerArtifactsTx(r.Context(), tx, id, stamp)
+		if err != nil {
 			respondError(w, http.StatusInternalServerError, "failed to detach mailbox owner artifacts")
 			return
 		}
@@ -414,6 +416,7 @@ func (a *App) handleOpenAPIUpdateMailbox(w http.ResponseWriter, r *http.Request)
 		respondError(w, http.StatusInternalServerError, "failed to update mailbox")
 		return
 	}
+	a.removeDetachedMailboxFiles(detached)
 	mailbox, err := a.mailboxByID(r.Context(), id)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load mailbox")

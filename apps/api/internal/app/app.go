@@ -2350,6 +2350,12 @@ func (a *App) createMailboxWithPasswordHash(ctx context.Context, userID, domainI
 	return id, nil
 }
 
+// internalCatchAllLocalPart is the synthetic mailbox name the maildir scanner and
+// Postfix/Dovecot catch-all maps use for unregistered recipients. It must never
+// become a real mailbox: a real one would share the directory, so its owner could
+// read every catch-all message and deleting it would wipe that directory.
+const internalCatchAllLocalPart = "__unregistered__"
+
 // createMailboxWithPasswordHashTx is the single funnel every mailbox creation
 // goes through, which is why the lifetime counter is incremented here rather
 // than at the call sites.
@@ -2363,6 +2369,9 @@ func (a *App) createMailboxWithPasswordHashTx(ctx context.Context, tx *sql.Tx, u
 	localPart = normalizeLocalPart(localPart)
 	if localPart == "" {
 		return "", errors.New("invalid local part")
+	}
+	if localPart == internalCatchAllLocalPart {
+		return "", errors.New("localPart is reserved")
 	}
 	if quotaMB <= 0 {
 		quotaMB = 1024
