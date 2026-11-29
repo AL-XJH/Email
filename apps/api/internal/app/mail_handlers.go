@@ -433,7 +433,9 @@ func (a *App) handleMailMessages(w http.ResponseWriter, r *http.Request) {
 	var folderID string
 	err = a.db.QueryRowContext(r.Context(), `SELECT id FROM folders WHERE mailbox_id=? AND lower(name)=lower(?)`, mb.ID, folder).Scan(&folderID)
 	if errors.Is(err, sql.ErrNoRows) {
-		respondJSON(w, http.StatusOK, map[string]any{"items": []MailMessage{}, "nextCursor": ""})
+		// 响应形状必须与正常列表一致：少了 totalCount 时前端分页会退化成
+		// 「第 N 页」（拿不到总数），深链到已删除文件夹时尤其明显。
+		respondJSON(w, http.StatusOK, map[string]any{"items": []MailMessage{}, "nextCursor": "", "totalCount": 0})
 		return
 	}
 	if err != nil {

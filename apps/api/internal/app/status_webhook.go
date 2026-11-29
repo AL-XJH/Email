@@ -102,17 +102,32 @@ func (a *App) processDueStatusWebhooks(ctx context.Context) error {
 		if err := a.deliverStatusWebhook(ctx, value.id, []byte(value.payload)); err != nil {
 			now := a.now().UTC()
 			if errors.Is(err, errStatusWebhookPermanent) {
-				_, _ = a.db.ExecContext(ctx, `UPDATE status_webhook_outbox SET last_error=?,updated_at=?,delivered_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND delivered_at IS NULL AND lease_token=?`, truncateWebhookError(err.Error()), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), value.id, value.leaseToken)
+				a.persistStatusWebhookOutbox(ctx, `UPDATE status_webhook_outbox SET last_error=?,updated_at=?,delivered_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND delivered_at IS NULL AND lease_token=?`, truncateWebhookError(err.Error()), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), value.id, value.leaseToken)
 				continue
 			}
 			next := now.Add(sendRetryDelay(value.attempt))
-			_, _ = a.db.ExecContext(ctx, `UPDATE status_webhook_outbox SET next_attempt_at=?,last_error=?,updated_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND delivered_at IS NULL AND lease_token=?`, next.Format(time.RFC3339Nano), truncateWebhookError(err.Error()), now.Format(time.RFC3339Nano), value.id, value.leaseToken)
+			a.persistStatusWebhookOutbox(ctx, `UPDATE status_webhook_outbox SET next_attempt_at=?,last_error=?,updated_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND delivered_at IS NULL AND lease_token=?`, next.Format(time.RFC3339Nano), truncateWebhookError(err.Error()), now.Format(time.RFC3339Nano), value.id, value.leaseToken)
 			continue
 		}
 		now := a.now().UTC().Format(time.RFC3339Nano)
-		_, _ = a.db.ExecContext(ctx, `UPDATE status_webhook_outbox SET last_error='',updated_at=?,delivered_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND delivered_at IS NULL AND lease_token=?`, now, now, value.id, value.leaseToken)
+		a.persistStatusWebhookOutbox(ctx, `UPDATE status_webhook_outbox SET last_error='',updated_at=?,delivered_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND delivered_at IS NULL AND lease_token=?`, now, now, value.id, value.leaseToken)
 	}
 	return nil
+}
+
+// persistStatusWebhookOutbox records the outcome of one delivery attempt. It
+// detaches from the worker context on purpose: the context is canceled when the
+// worker shuts down, and losing the UPDATE that marks a delivered event makes
+// the next start POST the same webhook again (up to statusWebhookMaxAttempts
+// times). Failures are logged instead of silently dropped.
+func (a *App) persistStatusWebhookOutbox(parent context.Context, query string, args ...any) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+	defer cancel()
+	if _, err := a.db.ExecContext(ctx, query, args...); err != nil {
+		if a.log != nil {
+			a.log.Warn("failed to persist status webhook outbox state", "error", err)
+		}
+	}
 }
 
 func (a *App) claimStatusWebhook(ctx context.Context, id string) (statusWebhookOutboxItem, error) {
