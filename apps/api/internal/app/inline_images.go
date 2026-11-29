@@ -67,13 +67,18 @@ func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
 	rows.Close()
 
 	updatedMessages, updatedAttachments := 0, 0
+	deferred := 0
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	for _, item := range candidates {
 		if ok, err := a.pathIsUnderMaildirRoot(item.rawPath); err != nil || !ok {
+			// 路径暂时不可判定（根目录挂载未就绪/配置不一致）时不能写 marker，
+			// 否则这批邮件的内嵌图引用永久修不回来。
+			deferred++
 			continue
 		}
 		raw, err := os.ReadFile(item.rawPath)
 		if err != nil {
+			deferred++
 			continue
 		}
 		// Content-ID 头大小写由发件端决定，查找时不区分大小写。
@@ -138,6 +143,12 @@ func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
 		}
 	}
 
+	if deferred > 0 {
+		if a.log != nil {
+			a.log.Warn("inline image migration deferred", "messages", deferred)
+		}
+		return nil
+	}
 	if _, err := a.db.ExecContext(ctx, `INSERT INTO system_settings(key,value,updated_at) VALUES(?,?,?)
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, inlineImageMigrationMarker, "v1", now); err != nil {
 		return err

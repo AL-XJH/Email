@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"net/textproto"
@@ -14,6 +15,37 @@ import (
 )
 
 const replyToHeaderLimit = 64 << 10
+
+// persistedMaildirRoot returns the maildir root saved in system_settings.
+// Startup migrations run before loadPersistedSystemSettings, so a root changed
+// from the admin UI must not lose to the stale env/default value: repairs
+// would then treat every real message path as "outside the maildir" and skip
+// the whole batch while still writing their once-only markers.
+func (a *App) persistedMaildirRoot(ctx context.Context) string {
+	configured := strings.TrimSpace(a.config().MaildirRoot)
+	var value string
+	err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key='maildirRoot'`).Scan(&value)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) && a.log != nil {
+			a.log.Warn("read persisted maildir root", "error", err)
+		}
+		return configured
+	}
+	if value = strings.TrimSpace(value); value != "" {
+		return value
+	}
+	return configured
+}
+
+// applyPersistedMaildirRoot makes maildir-dependent startup repairs use the
+// same root the app will use once settings are loaded.
+func (a *App) applyPersistedMaildirRoot(ctx context.Context) {
+	root := a.persistedMaildirRoot(ctx)
+	if root == "" || root == strings.TrimSpace(a.config().MaildirRoot) {
+		return
+	}
+	a.updateConfig(func(cfg *Config) { cfg.MaildirRoot = root })
+}
 
 // backfillMessageReplyTo repairs historical rows without reading message bodies.
 // Missing/unreadable files are retried on the next startup. Successful reads

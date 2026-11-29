@@ -39,7 +39,7 @@ func (a *App) ensureMessageSearchFTS(ctx context.Context) error {
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(sql,'') FROM sqlite_master WHERE type='table' AND name='messages_fts'`).Scan(&schemaSQL); err != nil {
 			return err
 		}
-		if !strings.Contains(schemaSQL, "cc_addrs") {
+		if !strings.Contains(schemaSQL, "cc_addrs") || !strings.Contains(schemaSQL, "bcc_addrs") {
 			if _, err := tx.ExecContext(ctx, `DROP TABLE messages_fts`); err != nil {
 				return fmt.Errorf("drop legacy message search index: %w", err)
 			}
@@ -47,12 +47,13 @@ func (a *App) ensureMessageSearchFTS(ctx context.Context) error {
 		}
 	}
 	var triggerCount int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='messages_fts_ai'`).Scan(&triggerCount); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('messages_fts_ai','messages_fts_ad','messages_fts_au')`).Scan(&triggerCount); err != nil {
 		return err
 	}
 	// messages 表被重建过（迁移 DROP TABLE）时 FTS 表和旧 rowid 还在，
-	// 触发器却随表一起没了。只补触发器不够，必须整表 rebuild。
-	needsRebuild := created || triggerCount == 0
+	// 触发器却随表一起没了。只数 ai 触发器会漏掉 ad/au 缺失的情况：缺失期间
+	// 发生的更新/删除会永久留在索引里，搜索出来的是已经不存在的旧词。
+	needsRebuild := created || triggerCount < 3
 	if created {
 		_, err := tx.ExecContext(ctx, `CREATE VIRTUAL TABLE messages_fts USING fts5(
 			`+messageFTSTableColumns+`,

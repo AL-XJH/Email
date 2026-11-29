@@ -212,3 +212,51 @@ func TestMessageDetailExposesAttachmentContentID(t *testing.T) {
 		t.Fatalf("attachments=%+v, want one with content id", detail.Attachments)
 	}
 }
+
+// 原始文件暂时读不到（挂载未就绪、临时 IO 错误）时不能写「已完成」标记：
+// 一旦写下，这批邮件的 cid 引用就永久修不回来了。
+func TestInlineImageMigrationDefersMarkerUntilEveryRawFileIsReadable(t *testing.T) {
+	a, ctx, mailboxID := invariantFixture(t)
+	messageID, _, _ := insertInboxMessage(t, a, ctx, mailboxID, "<deferred-inline@example.test>", true)
+	var rawPath string
+	if err := a.db.QueryRowContext(ctx, `SELECT raw_path FROM messages WHERE id=?`, messageID).Scan(&rawPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.ExecContext(ctx, `UPDATE messages SET has_attachments=1,body_html='<html><body><img alt="logo"></body></html>' WHERE id=?`, messageID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(rawPath); err != nil {
+		t.Fatalf("remove raw: %v", err)
+	}
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM system_settings WHERE key=?`, inlineImageMigrationMarker); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.migrateInlineImageContentIDs(ctx); err != nil {
+		t.Fatalf("first migration: %v", err)
+	}
+	var markerRows int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM system_settings WHERE key=?`, inlineImageMigrationMarker).Scan(&markerRows); err != nil {
+		t.Fatal(err)
+	}
+	if markerRows != 0 {
+		t.Fatalf("marker written while a raw file was unreadable")
+	}
+
+	if err := os.WriteFile(rawPath, []byte(inlineImageRawMail), 0o644); err != nil {
+		t.Fatalf("restore raw: %v", err)
+	}
+	if err := a.migrateInlineImageContentIDs(ctx); err != nil {
+		t.Fatalf("second migration: %v", err)
+	}
+	var body, marker string
+	if err := a.db.QueryRowContext(ctx, `SELECT body_html FROM messages WHERE id=?`, messageID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, `src="cid:logo@example.test"`) {
+		t.Fatalf("cid reference not restored after retry: %q", body)
+	}
+	if err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key=?`, inlineImageMigrationMarker).Scan(&marker); err != nil || marker != "v1" {
+		t.Fatalf("marker=%q err=%v", marker, err)
+	}
+}

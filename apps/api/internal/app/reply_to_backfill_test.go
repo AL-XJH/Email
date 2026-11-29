@@ -121,6 +121,52 @@ func (c *replyToCountReader) Read(p []byte) (int, error) {
 	c.n += n
 	return n, err
 }
+
+// 启动迁移早于 loadPersistedSystemSettings；maildirRoot 也可能在后台改过。
+// 只看 env 默认值会把真实邮件路径判成越界并整批跳过，修复永远不执行。
+func TestStartupRepairUsesPersistedMaildirRoot(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	persisted := t.TempDir()
+	// 模拟 env/默认值与会话里的库值不同：真实文件只在 persisted 下。
+	a.updateConfig(func(c *Config) { c.MaildirRoot = t.TempDir() })
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	if _, err := a.db.Exec(`INSERT INTO system_settings(key,value,updated_at) VALUES('maildirRoot',?,?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, persisted, now); err != nil {
+		t.Fatalf("persist maildir root: %v", err)
+	}
+	_, mb := defaultAdminUserAndMailbox(t, a)
+	folder, err := a.ensureFolder(t.Context(), mb.ID, "Inbox")
+	if err != nil {
+		t.Fatalf("ensure inbox: %v", err)
+	}
+	raw := filepath.Join(persisted, "persisted-reply-to")
+	if err := os.WriteFile(raw, []byte("From: sender@example.test\r\nReply-To: Support\r\n <support@example.test>\r\nSubject: persisted\r\n\r\nbody"), 0600); err != nil {
+		t.Fatalf("write raw: %v", err)
+	}
+	id, err := a.insertMessage(t.Context(), storedMessage{
+		MailboxID: mb.ID, FolderID: folder, MessageUID: newID("uid"),
+		MessageID: "<persisted-reply-to@example.test>", From: "sender@example.test",
+		To: []string{mb.Address}, Subject: "persisted", BodyText: "body",
+		RawPath: raw, SentAt: a.now(), ReceivedAt: a.now(),
+	}, nil)
+	if err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	if err := a.migrate(t.Context()); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	var reply string
+	if err := a.db.QueryRow(`SELECT reply_to FROM messages WHERE id=?`, id).Scan(&reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply != "Support <support@example.test>" {
+		t.Fatalf("reply_to=%q, want header from persisted maildir root", reply)
+	}
+}
+
 func TestReplyToHeaderReadIsBounded(t *testing.T) {
 	body := &replyToCountReader{source: strings.NewReader("Reply-To: support@example.test\r\n\r\n" + strings.Repeat("b", 1<<20))}
 	header, err := readReplyToHeader(body)
