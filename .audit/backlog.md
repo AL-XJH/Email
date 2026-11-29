@@ -1094,3 +1094,45 @@
 1. 定时发送失败保留 subject/to 摘要（`summary_json` 或只剥离附件 blob）与失败行保留期，属数据保留策略，需产品决定后才能落代码。
 2. 第 2/4 条都是「状态与错误对管理员/用户说谎」，可各自独立修。
 3. 设计级与需产品决定的项继续不碰。
+
+## 2026-11-29 本轮进展（菜单动作 ↔ handler 对照；6 个 commit）
+
+- 只在 DE-Bero 构建/测试并 push GitHub（2ca5683 / a2f8771 / 36931ba / 2e8703a / 951ab09 / 7270a5b），未构建镜像、未碰生产。
+- 门禁：`gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`api-gate.log`、`api-gate2.log`）；前端 `pnpm run check` 通过（`webcheck-b/c/d.log`）；Playwright 用 18096（旧构建）/18098（新构建）对照。
+- 两个只读子代理分别审 mail-detail/邮件动作链与管理端 admin.tsx；结论已由主线程按 file:line 复核，未落代码的项见下。
+
+### 2ca5683 / a2f8771（本段之前）
+- 外部导入件按账号真实文件夹角色过滤整理动作；投递失败展示对方服务器真实拒收原因。
+
+### 36931ba 规则附件精确运算符（后端 P1）
+- 规则引擎把文件名+MIME 拼成一个字符串交给 equals/not-equals：`attachment equals invoice.pdf` 永不命中，`not-equals` 对带该附件的邮件反而为真；配 move Trash + 应用到已有邮件可整箱搬进回收站。
+- 修：ruleMessage 增加 AttachmentValues（单封与批量两条路径都填），精确运算符改走 ruleAddressMatches；contains 等仍用拼接文本。
+- 证据：`TestRuleAttachmentExactOperatorsUsePerAttachmentValues` 旧 HEAD 红（equals=false/not-equals=true），修复后绿。
+
+### 2e8703a 筛选下禁用全部已读 + 回收站删除确认（前端 P1/P2）
+- 星标/附件筛选下「全部已读」仍调 read-all（服务端只按文件夹），会清掉筛选之外；现在禁用并提示「清空筛选后才能全部已读」，未读筛选保持可用。
+- 回收站内的删除是永久删除（行+文件+附件），确认框却与「移入回收站」同文案；单封与批量按 isTrashFolder 区分「彻底删除/无法恢复」。
+- 证据：`mail-read-all-scope-regression.cjs` 新增用例旧包红（按钮仍可点）新包绿；`mail-delete-confirm-scope-regression.cjs` 旧包红新包绿。
+
+### 951ab09 回复外部账号「已发送」里的邮件（前后端 P1）
+- 根因：openReply/openReplyAll 只用 mailboxAddress 判断自己；本地导入件是**本邮箱地址**、远端直连带的是账号**显示名**，都不是外部账号地址。回复自己 Sent 里的信时 To 填成账号自己。
+- 修：backend `externalRemoteMessageToMailMessage` 的 mailboxAddress 改用账号 username（空回退 Name）；前端新增 `replySelfAddresses`/`firstRecipientOutsideSelf`，把 mailboxAddress、当前邮箱、账号 username/oauthEmail 一起算「自己」；全部回复先归一化地址再比较，并处理收件人全是自己的兜底。
+- 证据：`scripts/mail-reply-self.test.mjs` 3/3；Playwright 外部整理回归新增「回复 Gmail 已发送」断言（mock mailboxAddress 为本邮箱、From 为账号地址），新构建绿 To=bob@example.test。
+
+### 7270a5b 停用主人的邮箱仍可编辑 + 已取消任务不再显示取消（后端/前端 P1/P2）
+- `handleUpdateMailbox` 无条件检查当前 owner disabled：用户停用后超管连显示名都改不了（400），前端下拉还把该 owner 过滤掉显示空值。现在只有换归属才要求新 owner 启用；下拉保留当前 owner 并标注「已停用」。
+- 投递队列只按 `status !== delivered` 渲染「取消」，已取消行必然 409；改为 send(pending/failed) / webhook+telegram(pending)。
+- 证据：`TestAdminUpdateMailboxWhenOwnerDisabled` 旧 HEAD 红（400），修复后绿（改名 200、换归属给停用用户仍 400）。
+
+### 子代理审计发现、本轮未落代码（按生产可达性）
+1. **外部导入件的标签只写不读**：local 模式桌面详情可加标签，但 label/starred 视图 SQL 排除 `external_imap_messages`，点标签列表为空（紧凑详情已隐藏标签控件，桌面没隐藏）。最小修法：桌面沿用 compact 的判断隐藏，或让标签视图纳入导入件（改 includeExternal）。需产品口径，下一轮先做「隐藏」。
+2. **外部邮件详情伪 `.eml` 附件**：无真实附件时后端造 `{id:"raw", message/rfc822}`，详情显示「不支持预览」，转发会把整封原信当附件（远端大信还会 413 让转发直接失败）。最小修法：`attachmentFilesFromMessage` 跳过 `id==="raw"`，详情把「下载原件」单列。
+3. **移动到当前文件夹=假成功**：外部镜像收件箱里「移动到→收件箱」按角色解析成同一文件夹，前后端都早退，仍弹「已移动」。最小修法：前端 movableFolders 过滤当前系统角色，后端同文件夹回 409。
+4. **编辑邮箱配额填 0 静默无效**：`req.QuotaMB > 0` 才写库，0=不限在这种语义下应允许，但需确认 UI 是否把空值当 0。
+5. **危险操作缺确认/文案与行为相反**：模板「恢复默认」无确认；管理员 role 变更一键生效；域名删除文案称「邮箱/邮件可能受影响」，实际有邮箱直接 400。单超管可达，属安全 UX，建议下轮做 ConfirmDialog + 文案。
+6. **委派管理员大量「可见但必然 403」**（编辑/停用/重置超管、改邮箱归属、系统权限组、超管专属注册开关、`admin.messages.read` 缺失时的查看按钮）：当前生产只有一个超管，不可达；记录备用。
+7. 其它 P2：标签删除用精确 key 写幽灵缓存；标签 mutation onSettled 不失效详情；外部星标不推远端；`/api/admin/users` 对 mailboxes.view 返回全量权限位；概览页无 settings.view 时把开关显示成「已关闭」。
+
+### 下一轮 resume
+1. 先做 1/2/3（都是前端小改动 + 现有 mock 可复现），再评估 4/5。
+2. 6/7 保持记录，不因审计报告自动落代码。
