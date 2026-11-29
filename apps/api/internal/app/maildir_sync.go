@@ -1160,6 +1160,11 @@ func (a *App) cleanupMissingMaildirMessages(ctx context.Context, seenFiles, scan
 		if changed, _ := res.RowsAffected(); changed == 0 {
 			continue
 		}
+		// 外部导入件：文件消失等价于用户在这台机器上的 IMAP 客户端里删掉了它。
+		// 这里必须同时写远端 UID 墓碑并摘掉映射，否则下一轮 prune 会把该文件夹
+		// 的 last_uid 归零重扫，同一封信被当成「没导入过」又拉回来（删掉的信
+		// 过几秒自己回来），每删一封还会触发一次整文件夹重扫。
+		a.recordExternalIMAPDeletion(ctx, it.ID)
 		a.cancelScheduledSendIDs(ctx, scheduledIDs, "草稿文件已删除，定时发送已取消")
 		a.deleteMessageFiles(ctx, it.ID)
 		if it.FolderID != "" {
