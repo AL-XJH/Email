@@ -97,3 +97,21 @@ export function isArchiveFolder(folder: string) {
   const leaf = mailFolderLeaf(folder)
   return ["archive", "archives", "归档", "存档", "已归档"].includes(leaf)
 }
+
+// 外部账号的垃圾邮件/回收站同样是镜像名（「外部 · Gmail · 垃圾邮件」），
+// 判断时只看最后一段，避免把用户自建的「垃圾邮件备份」误判成系统文件夹。
+export function isSpamFolder(folder: string) {
+  const leaf = mailFolderLeaf(folder)
+  return leaf === "spam" || leaf === "junk" || leaf.includes("垃圾邮件")
+}
+
+export function isTrashFolder(folder: string) {
+  const leaf = mailFolderLeaf(folder)
+  return (
+    leaf === "trash" ||
+    leaf === "deleted" ||
+    leaf.startsWith("deleted ") ||
+    leaf === "bin" ||
+    leaf.includes("已删除")
+  )
+}

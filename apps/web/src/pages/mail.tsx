@@ -132,6 +132,8 @@ import {
   cleanAccountName,
   extractAddress,
   isArchiveFolder,
+  isSpamFolder,
+  isTrashFolder,
   labelDotColor,
   senderAddress,
   senderDisplayName,
@@ -189,24 +191,7 @@ const folderLabels: Record<string, string> = {
 }
 
 // 外部账号的垃圾邮件文件夹名是「外部 · Gmail · 垃圾邮件」这种镜像名，
-// 不能只跟 "Spam" 字面量比，否则在垃圾邮件里右键还会出现「移入垃圾邮件」。
-function isSpamFolder(folder: string) {
-  const name = (folder || "").trim().toLowerCase()
-  return name === "spam" || name === "junk" || name.includes("垃圾邮件")
-}
-
-// 回收站同理：外部账号叫「外部 · Gmail · 已删除邮件」/「外部 · QQ邮箱 · 已删除邮件」，
-// 不能只跟 "Trash" 字面量比。
-function isTrashFolder(folder: string) {
-  const name = (folder || "").trim().toLowerCase()
-  return (
-    name === "trash" ||
-    name === "deleted" ||
-    name.startsWith("deleted ") ||
-    name === "bin" ||
-    name.includes("已删除")
-  )
-}
+// 判断统一放在 lib/mail-format（isSpamFolder / isTrashFolder），这里不再重复实现。
 
 type MailFilter = "all" | "unread" | "starred" | "attachments"
 type MailView = "folder" | "starred" | "label" | "scheduled" | "sendQueue" | "external"
@@ -2278,6 +2263,37 @@ export function MailPage() {
     // 这里不能再写「兜底 = 删除」：以前新增菜单项漏分支时会静默落到删除
     // （notspam 就踩过）。未知 action 应当什么都不做。
   }
+  function moveMessageToFolder(message: MailMessage, folderName: string) {
+    move.mutate({
+      id: message.id,
+      folder: folderName,
+      // 外部视图移动必须带账号，后端才会把 Spam/Trash/Archive 解析成
+      // 该账号的镜像文件夹；漏了会落到普通文件夹并从外部视图消失。
+      externalAccountId:
+        message.externalAccountId ||
+        (mailView === "external" ? selectedExternalAccountId || "" : undefined),
+    })
+  }
+  function allowSender(message: MailMessage) {
+    const email = senderAddress(message)
+    if (!email) {
+      toast({ title: uiText("无法识别发件人地址") })
+      return
+    }
+    void api
+      .createAllowedSender({
+        mailboxId: activeMailboxId || selectedMailbox?.id || "",
+        email,
+        reason: "",
+      })
+      .then(() => {
+        toast({ title: uiText("已加入白名单"), description: email })
+        void qc.invalidateQueries({ queryKey: ["allowed-senders"] })
+      })
+      .catch((error) =>
+        toast({ title: uiText("加入白名单失败"), description: errorMessage(error) })
+      )
+  }
   function openSendQueue() {
     setSelectedExternalAccountId("")
     setMailView("sendQueue")
@@ -2943,6 +2959,29 @@ export function MailPage() {
       threadMessages={thread.data?.items || []}
       labels={labelItems}
       labelPending={addLabel.isPending || removeLabel.isPending}
+      folders={folders.data?.items || []}
+      folderLabel={(item) =>
+        folderLabels[item.name] ? uiText(folderLabels[item.name]) : item.name
+      }
+      canManageBlocked={canManageBlocked}
+      onOrganizeAction={runMessageContextAction}
+      onMoveToFolder={moveMessageToFolder}
+      onAllowSender={allowSender}
+      onMarkAllRead={() => markAllRead.mutate(allMessages)}
+      markAllReadPending={markAllRead.isPending}
+      markAllReadDisabled={
+        !activeMailboxId ||
+        markAllRead.isPending ||
+        (mailView === "folder" && query.trim() !== "") ||
+        (mailView !== "folder" && unreadCount === 0)
+      }
+      markAllReadTitle={
+        mailView === "folder" && query.trim() !== ""
+          ? uiText("清空搜索后才能全部已读")
+          : mailView === "folder"
+            ? uiText("全部已读")
+            : uiText("当前页标为已读")
+      }
       onSelect={openMessage}
       onSelectAll={toggleCompactSelectAll}
       onToggleSelected={toggleCompactSelect}
@@ -3501,41 +3540,14 @@ export function MailPage() {
         onAction={runMessageContextAction}
         onMoveToFolder={(message, folderName) => {
           closeMessageContextMenu()
-          move.mutate({
-            id: message.id,
-            folder: folderName,
-            // 外部视图右键移动必须带账号，后端才会把 Spam/Trash/Archive 解析成
-            // 该账号的镜像文件夹；漏了会落到普通文件夹并从外部视图消失。
-            externalAccountId:
-              message.externalAccountId ||
-              (mailView === "external" ? selectedExternalAccountId || "" : undefined),
-          })
+          moveMessageToFolder(message, folderName)
         }}
         onToggleLabel={(message, label) => {
           const active = (message.labels || []).some((item) => item.id === label.id)
           if (active) removeLabel.mutate({ id: message.id, labelId: label.id })
           else addLabel.mutate({ id: message.id, label })
         }}
-        onAllowSender={(message) => {
-          const email = senderAddress(message)
-          if (!email) {
-            toast({ title: uiText("无法识别发件人地址") })
-            return
-          }
-          void api
-            .createAllowedSender({
-              mailboxId: activeMailboxId || selectedMailbox?.id || "",
-              email,
-              reason: "",
-            })
-            .then(() => {
-              toast({ title: uiText("已加入白名单"), description: email })
-              void qc.invalidateQueries({ queryKey: ["allowed-senders"] })
-            })
-            .catch((error) =>
-              toast({ title: uiText("加入白名单失败"), description: errorMessage(error) })
-            )
-        }}
+        onAllowSender={allowSender}
       />
       <SidebarContextMenu
         state={sidebarContextMenu}
@@ -5377,6 +5389,16 @@ function CompactMailView({
   detailLoading,
   labels,
   labelPending,
+  folders,
+  folderLabel,
+  canManageBlocked,
+  onOrganizeAction,
+  onMoveToFolder,
+  onAllowSender,
+  onMarkAllRead,
+  markAllReadPending,
+  markAllReadDisabled,
+  markAllReadTitle,
   onSelect,
   onSelectAll,
   onToggleSelected,
@@ -5427,6 +5449,16 @@ function CompactMailView({
   detailLoading: boolean
   labels: MailLabel[]
   labelPending: boolean
+  folders: MailFolder[]
+  folderLabel: (folder: MailFolder) => string
+  canManageBlocked: boolean
+  onOrganizeAction: (action: "trash" | "spam" | "notspam" | "untrash", message: MailMessage) => void
+  onMoveToFolder: (message: MailMessage, folderName: string) => void
+  onAllowSender: (message: MailMessage) => void
+  onMarkAllRead: () => void
+  markAllReadPending: boolean
+  markAllReadDisabled: boolean
+  markAllReadTitle: string
   onSelect: (id: string | null) => void
   onSelectAll: (checked: boolean) => void
   onToggleSelected: (id: string, checked: boolean) => void
@@ -5486,9 +5518,15 @@ function CompactMailView({
         onToggleRead={onToggleRead}
         onAddLabel={onAddLabel}
         onRemoveLabel={onRemoveLabel}
+        onOrganizeAction={onOrganizeAction}
+        onMoveToFolder={onMoveToFolder}
+        onAllowSender={onAllowSender}
+        folders={folders}
+        folderLabel={folderLabel}
         canSend={canSend}
         canOrganize={canOrganize}
         canManageLabels={canManageLabels}
+        canManageBlocked={canManageBlocked}
         canDownloadAttachments={canDownloadAttachments}
         language={language}
       />
@@ -5526,11 +5564,26 @@ function CompactMailView({
               )}
             </>
           ) : (
-            <div className="text-sm text-muted-foreground">
-              {typeof total === "number"
-                ? uiText("{0} / {1} 封", [messages.length, total])
-                : uiText("{0} 封", [messages.length])}
-            </div>
+            <>
+              {canOrganize && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-8 flex-none text-muted-foreground"
+                  aria-label={uiText("全部已读")}
+                  onClick={onMarkAllRead}
+                  disabled={markAllReadDisabled || markAllReadPending}
+                  title={markAllReadTitle}
+                >
+                  <MailCheck className={cn("h-4 w-4", markAllReadPending && "animate-pulse")} />
+                </Button>
+              )}
+              <div className="text-sm text-muted-foreground">
+                {typeof total === "number"
+                  ? uiText("{0} / {1} 封", [messages.length, total])
+                  : uiText("{0} 封", [messages.length])}
+              </div>
+            </>
           )}
         </div>
       </div>

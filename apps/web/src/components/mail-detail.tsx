@@ -3,13 +3,16 @@ import {
   ArrowLeft,
   Archive,
   Ellipsis,
+  FolderInput,
   Forward,
   History,
+  Inbox,
   MailCheck,
   PencilLine,
   Plus,
   Reply,
   ReplyAll,
+  ShieldCheck,
   Star,
   Trash2,
   X,
@@ -27,6 +30,9 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
@@ -35,9 +41,9 @@ import { Separator } from "@/components/ui/separator"
 import { SidebarMenuButton } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api } from "@/lib/api"
-import type { MailLabel, MailMessage } from "@/lib/api-types"
+import type { MailFolder, MailLabel, MailMessage } from "@/lib/api-types"
 import { uiText, type Language, useLanguage as useUiLanguage } from "@/lib/language"
-import { isArchiveFolder } from "@/lib/mail-format"
+import { isArchiveFolder, isSpamFolder, isTrashFolder } from "@/lib/mail-format"
 import { useToast } from "@/hooks/use-toast"
 import { errorMessage } from "@/lib/ui-errors"
 import {
@@ -54,6 +60,91 @@ import {
 } from "@/lib/mail-format"
 import { shouldOfferTranslation } from "@/lib/translation-offer"
 import { cn, formatBytes, formatDate, formatDateTime } from "@/lib/utils"
+
+type DetailOrganizeAction = "trash" | "spam" | "notspam" | "untrash"
+
+// 触屏端没有右键菜单；详情页里的⋯菜单必须能完成列表右键里的整理动作。
+// 文件夹只列可移动的目标：外部导入件只能进该账号的镜像文件夹，后端按角色解析，
+// 任意本地自定义文件夹会被 400 拒绝，所以这里直接不展示。
+function MessageOrganizeMenuItems({
+  message,
+  folders,
+  folderLabel,
+  canManageBlocked,
+  onOrganizeAction,
+  onMoveToFolder,
+  onAllowSender,
+}: {
+  message: MailMessage
+  folders: MailFolder[]
+  folderLabel: (folder: MailFolder) => string
+  canManageBlocked: boolean
+  onOrganizeAction: (action: DetailOrganizeAction, message: MailMessage) => void
+  onMoveToFolder: (message: MailMessage, folderName: string) => void
+  onAllowSender: (message: MailMessage) => void
+}) {
+  useUiLanguage()
+  const external = Boolean(message.externalAccountId)
+  const movableFolders = folders.filter((folder) => {
+    if (folder.name === message.folder || folder.name === "Drafts") return false
+    if (external) {
+      const role = (folder.role || "").toLowerCase()
+      if (!["inbox", "archive", "spam", "trash"].includes(role)) return false
+    }
+    return true
+  })
+  return (
+    <>
+      <div role="separator" className="-mx-1 my-1 h-px bg-border" />
+      {isTrashFolder(message.folder) ? (
+        <DropdownMenuItem onSelect={() => onOrganizeAction("untrash", message)}>
+          <Inbox className="h-4 w-4" />
+          {uiText("移出回收站")}
+        </DropdownMenuItem>
+      ) : (
+        <DropdownMenuItem onSelect={() => onOrganizeAction("trash", message)}>
+          <Trash2 className="h-4 w-4" />
+          {uiText("移入回收站")}
+        </DropdownMenuItem>
+      )}
+      {isSpamFolder(message.folder) ? (
+        <DropdownMenuItem onSelect={() => onOrganizeAction("notspam", message)}>
+          <Inbox className="h-4 w-4" />
+          {uiText("移出垃圾邮件")}
+        </DropdownMenuItem>
+      ) : (
+        <DropdownMenuItem onSelect={() => onOrganizeAction("spam", message)}>
+          <Trash2 className="h-4 w-4" />
+          {uiText("移入垃圾邮件")}
+        </DropdownMenuItem>
+      )}
+      {canManageBlocked && (
+        <DropdownMenuItem onSelect={() => onAllowSender(message)}>
+          <ShieldCheck className="h-4 w-4" />
+          {uiText("加入白名单")}
+        </DropdownMenuItem>
+      )}
+      {movableFolders.length > 0 && (
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>
+            <FolderInput className="h-4 w-4" />
+            {uiText("移动到")}
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="max-h-64 overflow-y-auto">
+            {movableFolders.map((folder) => (
+              <DropdownMenuItem
+                key={folder.id}
+                onSelect={() => onMoveToFolder(message, folder.name)}
+              >
+                {folderLabel(folder)}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+      )}
+    </>
+  )
+}
 
 export function CompactMessageDetail({
   selected,
@@ -75,9 +166,15 @@ export function CompactMessageDetail({
   onToggleRead,
   onAddLabel,
   onRemoveLabel,
+  onOrganizeAction,
+  onMoveToFolder,
+  onAllowSender,
+  folders,
+  folderLabel,
   canSend,
   canOrganize,
   canManageLabels,
+  canManageBlocked,
   canDownloadAttachments,
   language,
 }: {
@@ -100,9 +197,15 @@ export function CompactMessageDetail({
   onToggleRead: (message: MailMessage) => void
   onAddLabel: (message: MailMessage, label: MailLabel) => void
   onRemoveLabel: (message: MailMessage, labelId: string) => void
+  onOrganizeAction: (action: DetailOrganizeAction, message: MailMessage) => void
+  onMoveToFolder: (message: MailMessage, folderName: string) => void
+  onAllowSender: (message: MailMessage) => void
+  folders: MailFolder[]
+  folderLabel: (folder: MailFolder) => string
   canSend: boolean
   canOrganize: boolean
   canManageLabels: boolean
+  canManageBlocked: boolean
   canDownloadAttachments: boolean
   language: Language
 }) {
@@ -182,6 +285,17 @@ export function CompactMessageDetail({
                       </DropdownMenuItem>
                     )}
                     {canOrganize && (
+                      <MessageOrganizeMenuItems
+                        message={selected}
+                        folders={folders}
+                        folderLabel={folderLabel}
+                        canManageBlocked={canManageBlocked}
+                        onOrganizeAction={onOrganizeAction}
+                        onMoveToFolder={onMoveToFolder}
+                        onAllowSender={onAllowSender}
+                      />
+                    )}
+                    {canOrganize && (
                       <DropdownMenuItem onSelect={() => onToggleRead(selected)}>
                         <MailCheck className="h-4 w-4" />
                         {selected.isRead ? uiText("标为未读") : uiText("标为已读")}
@@ -254,6 +368,26 @@ export function CompactMessageDetail({
                   <Button variant="outline" size="sm" onClick={() => onArchive(selected)}>
                     {isArchiveFolder(selected.folder) ? uiText("取消归档") : uiText("归档")}
                   </Button>
+                )}
+                {selected && canOrganize && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="outline" size="sm" aria-label={uiText("更多操作")}>
+                        <Ellipsis className="h-4 w-4" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <MessageOrganizeMenuItems
+                        message={selected}
+                        folders={folders}
+                        folderLabel={folderLabel}
+                        canManageBlocked={canManageBlocked}
+                        onOrganizeAction={onOrganizeAction}
+                        onMoveToFolder={onMoveToFolder}
+                        onAllowSender={onAllowSender}
+                      />
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 )}
                 {selected && canOrganize && (
                   <Button variant="outline" size="sm" onClick={() => onToggleRead(selected)}>
