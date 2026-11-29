@@ -1825,7 +1825,9 @@ export function MailPage() {
     const intent = ++composeOpenIntentRef.current
     const full = await withFullBody(message)
     if (intent !== composeOpenIntentRef.current) return
-    const self = (full.mailboxAddress || "").toLowerCase()
+    // 详情接口会返回 mailboxAddress；外部账号的远端读取不带这个字段时回退到
+    // 当前邮箱地址，否则「自己」判定恒为空，回复自己 Sent 里的信会发给自己。
+    const self = (full.mailboxAddress || selectedMailbox?.address || "").toLowerCase()
     // Reply-To 头部可能是 `"Support" <support@example.com>`；直接把整串塞进
     // To 会被后端按地址校验丢弃，回复就发不出去。这里只取尖括号里的地址。
     let to = extractAddress(full.replyTo || full.from) || (full.replyTo || full.from).trim()
@@ -1850,7 +1852,7 @@ export function MailPage() {
     const intent = ++composeOpenIntentRef.current
     const full = await withFullBody(message)
     if (intent !== composeOpenIntentRef.current) return
-    const self = (full.mailboxAddress || "").toLowerCase()
+    const self = (full.mailboxAddress || selectedMailbox?.address || "").toLowerCase()
     const primary = extractAddress(full.replyTo || full.from) || (full.replyTo || full.from).trim()
     const to = Array.from(
       new Set([primary, ...(full.to || [])].filter((address) => address.toLowerCase() !== self))
@@ -4331,14 +4333,16 @@ function SendQueueRow({
           <div className="mt-1 text-muted-foreground">
             {uiText("尝试 {0}/{1}", [item.attemptCount, item.maxAttempts])}
           </div>
-          {item.nextAttemptAt && (
+          {item.status === "failed" ? (
+            <div className="mt-1 text-muted-foreground">{uiText("已停止自动重试")}</div>
+          ) : item.nextAttemptAt ? (
             <div
               className="mt-1 truncate text-muted-foreground"
               title={formatDateTime(item.nextAttemptAt)}
             >
               {uiText("下次 {0}", [formatDateTime(item.nextAttemptAt)])}
             </div>
-          )}
+          ) : null}
         </div>
         <div className="hidden min-w-0 text-xs xl:block">
           <div className="font-medium text-foreground">

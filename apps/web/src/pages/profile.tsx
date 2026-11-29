@@ -570,6 +570,7 @@ export function ProfilePage() {
       qc.invalidateQueries({ queryKey: ["rules"] })
       qc.invalidateQueries({ queryKey: ["messages"] })
       qc.invalidateQueries({ queryKey: ["mail-stats"] })
+      qc.invalidateQueries({ queryKey: ["mail-stats-full"] })
       qc.invalidateQueries({ queryKey: ["labels"] })
       setRuleDialogOpen(false)
       const applied = rule.appliedExistingCount ?? 0
@@ -690,6 +691,7 @@ export function ProfilePage() {
       api.cleanupMail({ mailboxId, target }),
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["mail-stats"] })
+      qc.invalidateQueries({ queryKey: ["mail-stats-full"] })
       qc.invalidateQueries({ queryKey: ["folders"] })
       qc.invalidateQueries({ queryKey: ["messages"] })
       toast({ title: uiMessage("已处理 {0} 封邮件", [res.affected]) })
@@ -2029,7 +2031,10 @@ function MailboxManagement({
                       )}
                       <ExternalImapDialog
                         account={account}
-                        mailboxId={selectedMailboxId}
+                        // 编辑必须提交账号自己的归属邮箱：列表不按当前选中邮箱
+                        // 过滤，把 selectedMailboxId 写回去会把账号改绑到另一个
+                        // 邮箱并删掉已同步的邮件。
+                        mailboxId={account.mailboxId || selectedMailboxId}
                         pending={externalPending}
                         onSubmit={(payload) => onUpdateExternal(account.id, payload)}
                       />
