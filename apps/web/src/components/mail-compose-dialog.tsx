@@ -182,6 +182,12 @@ export function ComposeDialog({
   const { toast } = useToast()
   const qc = useQueryClient()
   const [files, setFiles] = React.useState<File[]>(draft?.files || [])
+  // 草稿/原邮件里下载失败的附件名；用户重新添加同名文件后提示自动消失。
+  const missingAttachments = React.useMemo(
+    () =>
+      (draft?.missingAttachments || []).filter((name) => !files.some((file) => file.name === name)),
+    [draft?.missingAttachments, files]
+  )
   const [attachmentsTouched, setAttachmentsTouched] = React.useState(
     !draft?.id && Boolean(draft?.files?.length)
   )
@@ -566,6 +572,11 @@ export function ComposeDialog({
       warnings.push("正文还是空的。")
     if (/(附件|附上|见附件|attached|attachment)/i.test(normalizedBody) && attachmentsCount === 0)
       warnings.push("正文提到了附件，但还没有添加附件。")
+    // 打开草稿/转发时下载失败的附件不在 files 里，发送出去就是缺件；确认框必须说出来。
+    if (missingAttachments.length > 0)
+      warnings.push(
+        `${missingAttachments.length} 个附件无法加载，发送时不会包含：${missingAttachments.join("、")}。`
+      )
     return warnings
   }
 
@@ -954,6 +965,7 @@ export function ComposeDialog({
                 setQuotedText("")
               }}
               files={files}
+              missingAttachments={missingAttachments}
               signatureText={signatureText}
               maxAttachmentText={maxAttachmentText}
               onChange={setBody}
@@ -1097,6 +1109,7 @@ function MailBodyComposer({
   quotedText,
   onRemoveQuote,
   files,
+  missingAttachments,
   signatureText,
   maxAttachmentText,
   onChange,
@@ -1110,6 +1123,7 @@ function MailBodyComposer({
   quotedText?: string
   onRemoveQuote?: () => void
   files: File[]
+  missingAttachments: string[]
   signatureText: string
   maxAttachmentText: string
   onChange: (value: ComposerValue) => void
@@ -1770,6 +1784,15 @@ function MailBodyComposer({
               bodyText={quotedText || ""}
               minHeight={60}
             />
+          </div>
+        </div>
+      )}
+      {missingAttachments.length > 0 && (
+        <div className="border-t px-4 py-3 sm:px-6">
+          <div role="alert" className="text-sm text-destructive">
+            {missingAttachments.length} 个附件无法加载，发送时不会包含：
+            {missingAttachments.join("、")}
+            。请重新添加后再发送。
           </div>
         </div>
       )}

@@ -1964,7 +1964,8 @@ export function MailPage() {
     try {
       const full = await withFullBody(message)
       // 转发必须带上原附件；只复制正文会让「转发发票」变成一封没有发票的信。
-      const files = await attachmentFilesFromMessage(full)
+      // 个别附件下载失败时仍然打开编辑器并提示缺了哪些，而不是整封转发失败。
+      const { files, missing } = await attachmentFilesFromMessage(full)
       if (intent !== composeOpenIntentRef.current) return
       openCompose(
         {
@@ -1972,6 +1973,7 @@ export function MailPage() {
           subject: withPrefix(full.subject, "Fwd:"),
           ...quoteMessage(full, "forward"),
           files,
+          missingAttachments: missing,
         },
         intent
       )
@@ -1990,7 +1992,7 @@ export function MailPage() {
     }
     try {
       const detail = await api.message(message.id, { markRead: false })
-      const files = await attachmentFilesFromMessage(detail)
+      const { files, missing } = await attachmentFilesFromMessage(detail)
       if (intent !== composeOpenIntentRef.current) return
       openCompose(
         {
@@ -2006,6 +2008,7 @@ export function MailPage() {
           inReplyTo: detail.inReplyTo,
           references: detail.references,
           files,
+          missingAttachments: missing,
           isDraft: true,
         },
         intent
@@ -6002,16 +6005,17 @@ function quoteMessage(message: MailMessage, mode: "reply" | "forward" = "reply")
   }
   return quotedComposerValue(headers, message.bodyText || message.snippet || "")
 }
+// 缺附件不能拖垮整封邮件：草稿里只要有一个附件文件在服务器上丢了（恢复不完整、
+// 磁盘清理），旧的 Promise.all 会让「打开草稿」直接失败——正文和其余附件都打不开，
+// 用户也没法把坏附件去掉。这里逐个下载，成功的进编辑器，失败的只记名字，由编辑器
+// 明确提示「发送时不会包含」。
 async function attachmentFilesFromMessage(message: MailMessage) {
   // 外部邮件没有真实附件时，后端会合成一条 id="raw" 的 message/rfc822 供
   // 「下载原件」。它不是附件，转发时带上等于把整封原信再塞一遍（远端大信还会
   // 因 GetPart 上限 413 让转发直接失败）。
-  // 外部邮件没有真实附件时，后端会合成一条 id="raw" 的 message/rfc822 供
-  // 「下载原件」。它不是附件，转发时带上等于把整封原信再塞一遍（远端大信还会
-  // 因 GetPart 上限 413 让转发直接失败）。
   const attachments = (message.attachments || []).filter((attachment) => attachment.id !== "raw")
-  if (!attachments.length) return []
-  return Promise.all(
+  if (!attachments.length) return { files: [] as File[], missing: [] as string[] }
+  const settled = await Promise.allSettled(
     attachments.map(async (attachment) => {
       const response = await fetch(attachmentHref(message, attachment.id), {
         credentials: "include",
@@ -6026,4 +6030,11 @@ async function attachmentFilesFromMessage(message: MailMessage) {
       })
     })
   )
+  const files: File[] = []
+  const missing: string[] = []
+  settled.forEach((result, index) => {
+    if (result.status === "fulfilled") files.push(result.value)
+    else missing.push(attachments[index].filename || "未命名附件")
+  })
+  return { files, missing }
 }
