@@ -134,6 +134,8 @@ import {
   selectedImageAttributes,
   splitQuotedComposerHtml,
 } from "@/lib/composer-helpers"
+import { draftPayloadKey } from "@/lib/draft-payload-key"
+import { separateRecipientPayloads } from "@/lib/compose-recipients"
 import {
   type InsertDialogState,
   type InsertDialogValue,
@@ -207,6 +209,9 @@ export function ComposeDialog({
   const pendingSaveRef = React.useRef(false)
   const maxWaitTimerRef = React.useRef<number | null>(null)
   const dirtyRef = React.useRef(false)
+  // 打开草稿/回信时编辑器会把 HTML 规范化（例如丢掉空的 <p><br></p>），这不
+  // 是用户编辑。只有用户真的改过输入后，payload 差异才应该触发自动保存。
+  const userEditedRef = React.useRef(false)
   const [showCc, setShowCc] = React.useState(Boolean(draft?.cc))
   const [showBcc, setShowBcc] = React.useState(Boolean(draft?.bcc))
   const [sendSeparately, setSendSeparately] = React.useState(false)
@@ -292,7 +297,7 @@ export function ComposeDialog({
     if (!open || !canManageDrafts || sendStartedRef.current) return
     const latest = latestDraftRef.current
     if (!latest || !latest.hasContent) return
-    const key = JSON.stringify({ ...latest.payload, draftId: draftIdRef.current })
+    const key = draftPayloadKey(latest.payload, draftIdRef.current)
     if (
       key === lastSavedPayloadRef.current &&
       (!latest.attachmentFiles || latest.attachmentFiles === lastSavedFilesRef.current)
@@ -322,7 +327,7 @@ export function ComposeDialog({
       }
       draftIdRef.current = saved.id
       setDraftId(saved.id)
-      lastSavedPayloadRef.current = JSON.stringify({ ...latest.payload, draftId: saved.id })
+      lastSavedPayloadRef.current = draftPayloadKey(latest.payload, saved.id)
       // 附件这一刻已经随着草稿落到服务端了：把「动过附件」的标记清掉，之后只改正文
       // 的保存就省略 attachments 字段（服务端保留原附件）。不清的话每敲几个字都会把
       // 整份附件重新 base64 编码再 POST 一遍——10 MB 附件就是每次十几 MB。
@@ -404,11 +409,19 @@ export function ComposeDialog({
     },
   })
   const scheduleSend = useMutation({
-    mutationFn: (payload: SendPayload & { draftId?: string; sendAt: string }) =>
-      api.scheduleSend(payload),
+    mutationFn: (payloads: (SendPayload & { draftId?: string; sendAt: string })[]) =>
+      Promise.all(payloads.map((payload) => api.scheduleSend(payload))),
     onSuccess: (scheduled) => {
       sendStartedRef.current = true
-      toast({ title: uiMessage("已定时发送 {0}", [{ date: scheduled.sendAt }]) })
+      toast({
+        title:
+          scheduled.length > 1
+            ? uiMessage("已分别定时发送 {0} 封（{1}）", [
+                scheduled.length,
+                { date: scheduled[0].sendAt },
+              ])
+            : uiMessage("已定时发送 {0}", [{ date: scheduled[0].sendAt }]),
+      })
       setScheduleDialogOpen(false)
       setFiles([])
       void Promise.all([
@@ -449,18 +462,8 @@ export function ComposeDialog({
       window.clearTimeout(maxWaitTimerRef.current)
       maxWaitTimerRef.current = null
     }
-    lastSavedPayloadRef.current = JSON.stringify({
-      mailboxId: draft?.mailboxId || mailbox?.id || "",
-      to: splitEmails(draft?.to || ""),
-      cc: nextShowCc ? splitEmails(draft?.cc || "") : [],
-      bcc: nextShowBcc ? splitEmails(draft?.bcc || "") : [],
-      subject: draft?.subject || "",
-      text: nextQuotedText ? `${nextBody.text}\n\n${nextQuotedText}` : nextBody.text,
-      html: [nextBody.html || plainTextToHtml(nextBody.text), nextQuotedHtml]
-        .filter(Boolean)
-        .join(""),
-      draftId: draft?.id || "",
-    })
+    lastSavedPayloadRef.current = ""
+    userEditedRef.current = false
     setDraftId(draft?.id || "")
     setToValue(draft?.to || "")
     setCcValue(draft?.cc || "")
@@ -500,12 +503,15 @@ export function ComposeDialog({
       attachmentFiles: attachmentsTouched ? files : undefined,
     }
     if (!hasDraftContent || !canManageDrafts || sendStartedRef.current) return
-    const payloadKey = JSON.stringify({ ...composePayload, draftId: draftIdRef.current })
-    if (
-      payloadKey === lastSavedPayloadRef.current &&
-      (!attachmentsTouched || files === lastSavedFilesRef.current)
-    )
+    const payloadKey = draftPayloadKey(composePayload, draftIdRef.current)
+    const attachmentsUnchanged = !attachmentsTouched || files === lastSavedFilesRef.current
+    if (!userEditedRef.current && attachmentsUnchanged) {
+      // 还没动过任何输入：这一步只可能是编辑器对 draft HTML 的规范化
+      // （空段落、引用块往返）。把它当成新基线，不触发保存。
+      lastSavedPayloadRef.current = payloadKey
       return
+    }
+    if (payloadKey === lastSavedPayloadRef.current && attachmentsUnchanged) return
     dirtyRef.current = true
     // 连续打字会不断重置 5 秒防抖，以前可以一整天不落盘；这里加一条
     // 从第一次未保存改动起算的硬上限，最多 15 秒一定存一次。
@@ -691,18 +697,7 @@ export function ComposeDialog({
       attachments,
       clientToken: draftClientTokenRef.current,
     }
-    const separateRecipients = Array.from(new Set([...to, ...cc, ...bcc]))
-    const payloads =
-      sendSeparately && separateRecipients.length > 0
-        ? separateRecipients.map((recipient): SendPayload => ({
-            ...payload,
-            to: [recipient],
-            cc: [],
-            bcc: [],
-            // 每个收件人独立幂等键，否则第二个人会被服务端当成重放。
-            clientToken: `${draftClientTokenRef.current}:${recipient}`,
-          }))
-        : [payload]
+    const payloads = separateRecipientPayloads(payload, sendSeparately, draftClientTokenRef.current)
     confirmOrRun({
       title: "确认发送这封邮件？",
       confirmText: sendSeparately && payloads.length > 1 ? "继续分别发送" : "继续发送",
@@ -745,7 +740,7 @@ export function ComposeDialog({
   async function scheduleAtPrepared(sendAt: string) {
     if (!mailbox) return
     const attachments = await Promise.all(files.map(fileToAttachment))
-    const payload: SendPayload & { draftId?: string; sendAt: string } = {
+    const payload: SendPayload = {
       mailboxId: mailbox.id,
       to: splitEmails(toValue),
       // 折叠只是隐藏输入框，不是清空收件人。按显示状态决定 payload 会把
@@ -758,21 +753,31 @@ export function ComposeDialog({
       inReplyTo: draft?.inReplyTo,
       references: draft?.references,
       attachments,
+      clientToken: draftClientTokenRef.current,
+    }
+    // 分别发送 + 定时：每个收件人排一条。draftId 只挂在第一条上——第一条
+    // 发送后草稿就被移走，其余排期若也引用它会被「草稿已不在」闸门取消。
+    const payloads = separateRecipientPayloads(
+      payload,
+      sendSeparately,
+      draftClientTokenRef.current
+    ).map((item, index) => ({
+      ...item,
       // 用 ref 而不是 state：附件 base64 编码期间自动保存可能刚把草稿 ID 换掉，
       // state 闭包里还是旧值，排程后会把那份已经作废的草稿一起带进 payload。
-      draftId: draftIdRef.current || undefined,
+      draftId: index === 0 ? draftIdRef.current || undefined : undefined,
       sendAt,
-    }
+    }))
     confirmOrRun({
-      title: "确认定时发送？",
-      confirmText: "继续定时发送",
+      title: payloads.length > 1 ? "确认分别定时发送？" : "确认定时发送？",
+      confirmText: payloads.length > 1 ? "继续分别定时发送" : "继续定时发送",
       defaultDescription: uiMessage("发送时间：{0}", [{ date: sendAt }]),
       warnings: buildSendWarnings(attachments.length),
       onConfirm: () => {
         if (sendStartedRef.current) return
         sendStartedRef.current = true
         setSendIntent(null)
-        scheduleSend.mutate(payload)
+        scheduleSend.mutate(payloads)
       },
     })
   }
@@ -869,7 +874,10 @@ export function ComposeDialog({
                 name="to"
                 placeholder={uiText("name@example.com，多个地址用逗号或空格分隔")}
                 value={toValue}
-                onChange={(event) => setToValue(event.target.value)}
+                onChange={(event) => {
+                  userEditedRef.current = true
+                  setToValue(event.target.value)
+                }}
                 required
                 className="h-10 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
               />
@@ -880,7 +888,10 @@ export function ComposeDialog({
                   name="cc"
                   placeholder="cc@example.com"
                   value={ccValue}
-                  onChange={(event) => setCcValue(event.target.value)}
+                  onChange={(event) => {
+                    userEditedRef.current = true
+                    setCcValue(event.target.value)
+                  }}
                   className="h-10 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
                 />
               </ComposeField>
@@ -891,7 +902,10 @@ export function ComposeDialog({
                   name="bcc"
                   placeholder="bcc@example.com"
                   value={bccValue}
-                  onChange={(event) => setBccValue(event.target.value)}
+                  onChange={(event) => {
+                    userEditedRef.current = true
+                    setBccValue(event.target.value)
+                  }}
                   className="h-10 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
                 />
               </ComposeField>
@@ -901,7 +915,10 @@ export function ComposeDialog({
                 name="subject"
                 placeholder={uiText("输入主题")}
                 value={subjectValue}
-                onChange={(event) => setSubjectValue(event.target.value)}
+                onChange={(event) => {
+                  userEditedRef.current = true
+                  setSubjectValue(event.target.value)
+                }}
                 className="h-10 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
               />
             </ComposeField>
@@ -911,6 +928,7 @@ export function ComposeDialog({
               quotedHtml={quotedHtml}
               quotedText={quotedText}
               onRemoveQuote={() => {
+                userEditedRef.current = true
                 setQuotedHtml("")
                 setQuotedText("")
               }}
@@ -918,6 +936,9 @@ export function ComposeDialog({
               signatureText={signatureText}
               maxAttachmentText={maxAttachmentText}
               onChange={setBody}
+              onUserEdit={() => {
+                userEditedRef.current = true
+              }}
               onPickFiles={addFiles}
               onRemoveFile={(index) => {
                 setAttachmentsTouched(true)
@@ -1058,6 +1079,7 @@ function MailBodyComposer({
   signatureText,
   maxAttachmentText,
   onChange,
+  onUserEdit,
   onPickFiles,
   onRemoveFile,
 }: {
@@ -1070,6 +1092,7 @@ function MailBodyComposer({
   signatureText: string
   maxAttachmentText: string
   onChange: (value: ComposerValue) => void
+  onUserEdit?: () => void
   onPickFiles: (files: File[]) => void
   onRemoveFile: (index: number) => void
 }) {
@@ -1143,6 +1166,7 @@ function MailBodyComposer({
     },
     onUpdate({ editor }) {
       dirtyRef.current = true
+      onUserEdit?.()
       const next = composerValueFromEditor(editor)
       onChange(next)
       setEmpty(!next.text.trim() && !htmlContainsMeaningfulContent(next.html))

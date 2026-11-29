@@ -125,6 +125,23 @@ async function scenario(name, run) {
     headless: true,
     args: ["--no-sandbox"],
   })
+  await scenario("reply-open-close-without-edits-saves-no-draft", async () => {
+    const f = await fixture(browser)
+    try {
+      await f.page.locator(".mail-list-row").first().click({ button: "right" })
+      await f.page.getByRole("menu").getByRole("menuitem", { name: "回复", exact: true }).click()
+      await f.page.getByRole("dialog").locator("input[name=subject]").waitFor()
+      await delay(6000)
+      assert.equal(f.drafts.length, 0, "opening a reply rewrote a draft without edits")
+      await f.page.getByRole("button", { name: "取消", exact: true }).click()
+      await delay(800)
+      assert.equal(f.drafts.length, 0, "cancelling a reply created a draft")
+      assert.deepEqual(f.state.errors, [])
+      return { draftCount: 0 }
+    } finally {
+      await f.context.close()
+    }
+  })
   await scenario("forward-first-autosave", async () => {
     const f = await fixture(browser)
     try {
