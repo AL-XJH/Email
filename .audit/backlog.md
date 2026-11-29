@@ -1180,11 +1180,11 @@
 - 修：复用 ConfirmDialog，提权/降权分别写明后果（全部管理权限 / 失去全部管理权限），确认后才提交。
 - 证据：仅前端交互，`pnpm run check` 通过；未新增管理页 Playwright（需要整套 admin mock）。后端 `handleUpdateUser` 本来就要求操作者 `role=admin` 才能提权，降权受 `ensureAdminRemains`/protected 保护，本轮只补 UI 防误触。
 
-## 2026-11-29 本轮进展（486c6d7 / 002022b / 1966c20 / d17c9f5 / 24b0b1f / 7ecdbf7；submission 超时 + 定时取消双写 + 管理端守卫 + 重投回执 + 设置校验 + 队列分页）
+## 2026-11-29 本轮进展（486c6d7 / 002022b / 1966c20 / d17c9f5 / 24b0b1f / 7ecdbf7 / 5f71b4e；submission 超时与重投幂等 + 定时取消双写 + 管理端守卫 + 重投回执 + 设置校验 + 队列分页）
 
 - 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
-- 门禁：后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 197.9–213.3s，install 6.4–6.8s，其余包全绿；本轮共跑三轮全量，末轮日志 `/tmp/gofull-resubmit.log`）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化改动的 TS/TSX）多次通过（末次 `/tmp/webcheck-adminq2.log`）。
-- 红绿：新用例复制到 `git worktree add --detach /tmp/lq-red-ctx HEAD` 的旧树上跑红（submission 超时、定时取消、清理、install、重投回执全部红），修复后同用例全绿。
+- 门禁：后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 197.9–216.0s，install 6.4–8.1s，其余包全绿；本轮共跑四轮全量，末轮日志 `/tmp/gofull-idem.log`）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化改动的 TS/TSX）多次通过（末次 `/tmp/webcheck-adminq2.log`）。
+- 红绿：新用例复制到 `git worktree add --detach /tmp/lq-red-* HEAD` 的旧树上跑红（submission 超时、定时取消、清理、install、重投回执、Sent 移走后重投全部红），修复后同用例全绿。
 
 ### 486c6d7 DATA 正文读完后重新开始命令超时（P1，慢速上行必失败）
 
@@ -1227,10 +1227,17 @@
 - 修：查询移进 `AdminDeliveryQueueSection`，`useInfiniteQuery` 按当前筛选请求服务端分页（50/页），底部「加载更多」并显示「已显示最近 N 条，共 M 条」；空状态按筛选结果判断。`invalidateQueries(["admin","delivery-queue"])` 前缀失效仍然有效。
 - 证据：前端 `pnpm run check` 通过；未加管理页 Playwright（整套 admin mock 依赖多，且本轮无浏览器回归）。服务端筛选/分页由既有 `delivery_queue_handlers_test.go` 覆盖。
 
+### 5f71b4e Sent 副本被移动后同一 Message-ID 重投会重复投递（P1，收件人收两封）
+
+- 根因：`submitSMTPMessage`/`insertSentMessageOnce` 判断「这封信是否已发出」只查本邮箱 Sent 目录。客户端没收到 250 的重投若发生在用户把 Sent 副本移到存档/回收站或删除之后，`sentMessageIDByMessageID` 查不到，去重键被当孤儿刷新，插入第二份 Sent；`enqueueSend` 看到该 Message-ID 的队列行已 delivered，又把它改回 queued，收件人收到两封。
+- 修：Sent 目录没有时再按 `(mailbox_id,message_id)` 查 `send_queue` 的 delivered/queued/sending 行与「结果未知」的 failed 行（`sendQueueStateForMessage`）。命中则按已处理返回：不插新 Sent、不重新入队、不扣 SMTP 日限额；正常 failed/取消仍允许重发。
+- 证据：`TestResubmissionAfterSentCopyMovedDoesNotResend`（旧树红：`resubmit created 2 copies`，队列回到 queued；新树绿：1 份、队列仍 delivered）。
+- 行为变化：已投递（或结果未知）的 Message-ID 即使 Sent 副本被删/移走，再用同一 Message-ID 提交会当重投忽略；要重发请让客户端生成新的 Message-ID。
+
 ### 子代理只读审计发现、本轮未复核/未落代码（下一轮按此顺序）
 
 1. **同一 Message-ID 重投时 Sent 副本不刷新**（子代理在仓库副本里实测，主线程未复核）：`insertSentMessageOnce` 命中 Message-ID 直接返回旧 id；失败后重投会用新正文/新收件人刷新 `send_queue`，但 Sent 里仍是第一次的正文与收件人。可达（465/587 开启、客户端编辑草稿同 Message-ID 重发），属归档失真，不重复投递。要修需「命中后更新 Sent 消息 + maildir 重写」或拒绝改内容重投。
-2. **Sent 副本被移出 Sent 后重投会再发一次**（子代理实测，未复核）：去重查询只在本邮箱 Sent 目录里找；客户端没收到 250 的重试窗口内用户若已把该行移走，会新插 Sent 行并重新入队 → 收件人收两封。窗口窄，先记录。
+2. ~~Sent 副本被移出 Sent 后重投会再发一次~~ → 5f71b4e 已修（按队列行识别已处理的重投，回归 `TestResubmissionAfterSentCopyMovedDoesNotResend`）。
 3. **定时发送入队即标 `sent`**：`processScheduledSend` 只代表已进 `send_queue`；队列 5xx/结果未知时排期列表仍显示「已发送」，无 queue id 关联。属状态口径，需产品决定是否引入 `queued_failed` 关联。
 4. ~~重投复用同一 queue 行时旧 `delivery_events` 不清~~ → d17c9f5 已修（重投前按 queue_id 清旧回执，回归 `TestResubmittedQueueRowClearsStaleDeliveryEvents`）。
 5. ~~管理端投递队列仍是 100 行客户端过滤窗口~~ → 7ecdbf7 已改服务端筛选 + 加载更多。
@@ -1240,6 +1247,6 @@
 
 ### 下一轮 resume
 
-1. 先复核第 1/2 条（Sent 副本与重投幂等），写出红绿再决定修法。
+1. 复核第 1 条（失败重投时 Sent 副本不刷新），写出红绿再决定修法（更新 Sent 正文或拒绝改内容重投）。
 2. 第 3 条（定时发送入队即标 sent）与第 7 条（委派管理员 UI gating）需产品口径。
 3. 设计级老项继续不碰。
