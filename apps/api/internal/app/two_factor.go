@@ -386,7 +386,7 @@ func (a *App) handleTwoFactorEnable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if current.TwoFactorEnabled {
-		respondJSON(w, http.StatusOK, map[string]any{"user": current})
+		a.respondMePayload(w, r, current)
 		return
 	}
 	if strings.TrimSpace(secret) == "" {
@@ -427,7 +427,7 @@ func (a *App) handleTwoFactorEnable(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to load user")
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"user": updated})
+	a.respondMePayload(w, r, updated)
 }
 
 func (a *App) handleTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
@@ -459,7 +459,7 @@ func (a *App) handleTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !current.TwoFactorEnabled && strings.TrimSpace(secret) == "" {
-		respondJSON(w, http.StatusOK, map[string]any{"user": current})
+		a.respondMePayload(w, r, current)
 		return
 	}
 	if err := a.verifyCurrentPassword(r.Context(), user.ID, req.CurrentPassword); err != nil {
@@ -490,7 +490,7 @@ func (a *App) handleTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to load user")
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"user": updated})
+	a.respondMePayload(w, r, updated)
 }
 
 // verifyCurrentPassword re-authenticates the signed-in user.

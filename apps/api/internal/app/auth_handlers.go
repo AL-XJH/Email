@@ -409,12 +409,19 @@ func (a *App) userPreferences(ctx context.Context, userID string) (UserPreferenc
 }
 
 func (a *App) handleMe(w http.ResponseWriter, r *http.Request) {
-	preferences, err := a.userPreferences(r.Context(), currentUser(r).ID)
+	a.respondMePayload(w, r, currentUser(r))
+}
+
+// respondMePayload 输出与 GET /api/me 完全同形的响应（user 带头像 URL，
+// 外加 preferences）。个人页的「启用/关闭双因素」会把这个响应整体写进
+// ["me"] 查询缓存，少任何一个字段都会把头像与「显示远程图片」偏好覆盖成空。
+func (a *App) respondMePayload(w http.ResponseWriter, r *http.Request, user *User) {
+	preferences, err := a.userPreferences(r.Context(), user.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load preferences")
 		return
 	}
-	u := *currentUser(r)
+	u := *user
 	u.AvatarURL = a.userAvatarURL(u.ID)
 	respondJSON(w, http.StatusOK, map[string]any{"user": u, "preferences": preferences})
 }
