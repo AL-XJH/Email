@@ -554,7 +554,11 @@ export function MailPage() {
   const mailRefreshInterval = publicSettings.data?.mailAutoRefresh
     ? Math.max(publicSettings.data.mailRefreshMs || 30000, 5000)
     : false
-  const isPlainInboxView = mailView === "folder" && folder === "Inbox" && query.trim() === ""
+  // 只有「未筛选的纯收件箱」才能直接拿列表首屏做新邮件通知源。
+  // 带筛选（星标/有附件）时列表里没有新到邮件，必须回退到不带筛选的探针，
+  // 否则筛选期间的新邮件不会触发声音/toast/系统通知。
+  const isPlainInboxView =
+    mailView === "folder" && folder === "Inbox" && query.trim() === "" && mailFilter === "all"
   // 批量菜单按当前文件夹切换「移入/移出」语义；外部视图用远端文件夹名。
   const currentBulkFolder = mailView === "external" ? externalFolder : folder
   React.useEffect(() => {
