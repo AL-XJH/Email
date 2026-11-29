@@ -2294,6 +2294,11 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 		Attachments []AttachmentInput `json:"attachments"`
 		DraftID     string            `json:"draftId"`
 		SendAt      string            `json:"sendAt"`
+		// 前端写信窗口的 SendPayload 始终带 clientToken（/mail/send 的幂等键）。
+		// 排程接口按 (邮箱, sendAt, payload) 去重，不消费这个键，但必须显式接住：
+		// decodeComposeJSON 用 DisallowUnknownFields，少一个字段就是每次定时发送
+		// 都 400（「定时发送失败 / 请检查输入内容」），用户完全无法定时。
+		ClientToken string `json:"clientToken"`
 	}
 	if err := a.decodeComposeJSON(r, &req); err != nil {
 		badRequest(w, err)

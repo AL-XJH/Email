@@ -58,6 +58,51 @@ func TestScheduleSendDedupesIdenticalRetry(t *testing.T) {
 	}
 }
 
+// web 写信窗口的 SendPayload 始终带 clientToken（幂等键）。排程接口如果不认这个
+// 字段，decodeComposeJSON 的 DisallowUnknownFields 会把每一次定时发送打成 400，
+// 界面只显示「定时发送失败 / 请检查输入内容后重试」。这里锁住「带 clientToken 也能排程」。
+func TestScheduleSendAcceptsClientToken(t *testing.T) {
+	a := newTestApp(t)
+	ts := httptest.NewServer(a.Router())
+	defer ts.Close()
+	admin := &testClient{t: t, server: ts}
+	var login map[string]any
+	if code := admin.do("POST", "/api/auth/login", map[string]string{"email": "admin@lanqin.local", "password": "ChangeMe123!"}, &login); code != http.StatusOK {
+		t.Fatalf("admin login code=%d", code)
+	}
+	var domains struct {
+		Items []Domain `json:"items"`
+	}
+	if code := admin.do("GET", "/api/admin/domains", nil, &domains); code != http.StatusOK || len(domains.Items) == 0 {
+		t.Fatalf("domains code=%d", code)
+	}
+	sender := createTestMailbox(t, admin, domains.Items[0].ID, "token-sender", "Token", "Password123!", nil)
+	alice := &testClient{t: t, server: ts}
+	if code := alice.do("POST", "/api/auth/login", map[string]string{"email": sender.Address, "password": "Password123!"}, &login); code != http.StatusOK {
+		t.Fatalf("sender login code=%d", code)
+	}
+	var created ScheduledSend
+	code := alice.do("POST", "/api/mail/schedule-send", map[string]any{
+		"mailboxId":   sender.ID,
+		"to":          []string{"recipient@example.test"},
+		"subject":     "scheduled with token",
+		"text":        "body",
+		"html":        "<p>body</p>",
+		"clientToken": "token-from-composer",
+		"sendAt":      time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second).Format(time.RFC3339Nano),
+	}, &created)
+	if code != http.StatusCreated {
+		t.Fatalf("schedule with clientToken code=%d, want 201", code)
+	}
+	var count int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM scheduled_sends WHERE mailbox_id=? AND status='pending'`, sender.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("pending scheduled sends=%d, want 1", count)
+	}
+}
+
 // 排程到点会直接走 sendMailNow；收件人上限必须在这里挡，否则排上了到点才失败。
 func TestScheduleSendRejectsTooManyRecipients(t *testing.T) {
 	a := newTestApp(t)
