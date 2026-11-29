@@ -1452,3 +1452,40 @@
 2. maildir 采纳是单向的（客户端删文件夹→幽灵行 + 每 5 秒 stat 失败日志）、大小写变体目录只采纳一个：需产品口径（移回 Inbox / 标记缺失 / 按目录名建模）。
 3. 剩余 cid 项：远端直连模式内嵌图与 filter（生产三账号均 local，不可达）；`<a href="cid:">`/`<source srcset>`/CSS `image-set("cid:")` 未剥（窄条件）；迁移只更新 `body_html`、不更新 `body_text/snippet`（P3）。
 4. 模块 9（同步引擎）与模块 10（性能）可再开一轮真数据验证；设计级老项（membership、移出回收站还原原文件夹、远端成功本地失败补偿）继续不碰。
+
+## 2026-11-30 本轮进展（540eb49 / bfb43c8 / 1b6b927；模块 9 子代理只读审计后修 2 条）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：`gofmt -l .`（空）+ `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 217.4s）；前端 `pnpm run check` 通过。
+- 子代理只读审计外部 IMAP 同步引擎（结论主线程按 file:line 复核），只落能写出红绿的两条；其余见下。
+
+### 540eb49 引用块不再带 cid: 链接与 picture/srcset 引用
+
+- `<a href="cid:…">` 被 DOMPurify 默认放行（默认允许 cid scheme），随引用正文出站，收件人点开是个打不开的链接；`<picture><source srcset>` 里的 cid 同样出站。现在 a/area 的 cid href 只摘地址、保留链接文字，img/source 的 srcset 含 cid 时整条去掉。
+- 证据：`mail-inline-images-regression.cjs` 新增 cid 链接用例，旧构建红（引用正文含 `cid:`）、新构建 4/4 绿。
+
+### bfb43c8 同 Message-ID 的其它账号/已发送副本不再被连带删除（P1 远端误删）
+
+- 根因：`applyMessageDelete` 对 `(mailbox_id, message_id)` 的所有其它行逐一 `applyMessageDeleteOne`。同一封信发给两个外部地址时两个账号各导入一行、本地 Sent 也可能有一份：删 A 账号的邮件会对 B 账号的远端做 MOVE/EXPUNGE（不可逆），并把本地已发送副本搬进回收站。
+- 修：只有同文件夹、映射到同一账号、或旧去重缺陷留下的普通本地副本才一起处理；映射到别的账号一律跳过；已发送/草稿/发件箱里的同 ID 邮件（`userAuthoredFolderName`）不当作重复副本。既有「同账号 INBOX + 所有邮件两份」与「批量彻底删除带旧副本」行为保留。
+- 证据：`TestApplyMessageDeleteLeavesUnrelatedSameMessageIDRows` 旧树红（`local Sent copy to "Trash"`），新树绿；`TestApplyMessageDeleteRemovesExternalTwins`、`TestBulkPermanentDeleteHandlesTwinCopies` 保持绿。
+
+### 1b6b927 拿不到 UIDVALIDITY 时不再覆盖成 0
+
+- 根因：Outlook 的 LIST-STATUS 被拒后走逐文件夹 STATUS，单次失败该文件夹 `UIDValidity` 留 0；`syncExternalIMAPFolder` 的 upsert 无条件写 `uid_validity=excluded.uid_validity`，把库里非 0 值覆盖成 0。之后墓碑集合恒空（删过的信会回来）、pending 重试选不中、`uidValidityChanged` 永远 false（真变更时游标卡死、新邮件漏导），不可自愈。
+- 修：服务器没给出 UIDVALIDITY 时沿用库里已知值，下游（墓碑/pending/变更检测/upsert）全部一致。
+- 证据：`TestSyncKeepsKnownUIDValidityWhenServerOmitsIt` 旧树红（`stored uid_validity=0`），新树绿。
+
+### 子代理只读审计已复核、本轮未落代码（按严重度）
+
+1. **UIDVALIDITY 变更后旧映射行不清**：同一 `(account, remote_folder)` 同时存在旧/新 uid_validity 两行，`externalIMAPPrimaryMapping`/`handleExternalIMAPMarkRead` 的 `LIMIT 1` 取到旧行，MOVE/DELETE/SetRead 会用旧 UID 作用到新空间里另一封信上。需在 UIDVALIDITY 变更时清旧映射（或全部读写路径带 uid_validity 过滤），属同步引擎改造，需设计。
+2. **UIDVALIDITY 变更 + 文件夹 >100 封会重复入库**：`externalIMAPSyncMaxPerRun=100`，变化那轮只去重前 100 封，下一轮 `uidValidityChanged=false` 后 101 封起按新 UID 再插一份。与第 1 条同一改造面。
+3. **maildir 文件消失→删行不写墓碑→prune 归零游标→整文件夹重扫**：用户在其它 IMAP 客户端删掉镜像文件夹里的信会先删文件；`cleanupMissingMaildirMessages` 只删行不记墓碑，下一轮 prune 删映射并把 `last_uid` 置 0。需要「文件消失 = 用户删除」的口径（可参考 `applyMessageDeleteLocal` 写墓碑）。
+4. **远端子文件夹名含 `/` 时镜像目录被拆成多级 `MkdirAll`**，中间层被 `discoverMaildirFolders` 采纳成幽灵文件夹；删掉后每 5 秒又被建回来。修法：镜像名在 `externalIMAPLocalFolderName` 处替换 `/`（会影响已有映射的文件夹名，需迁移策略）。
+5. 设计取舍（非缺陷）：同步是只增不减的镜像，远端删除/归档不回写本地，外部视图计数会随时间偏离服务端；没有 UID 对账路径。
+
+### 下一轮 resume
+
+1. 第 1/2 条（UIDVALIDITY 映射清理 + 变化轮去重）一起做，是本轮唯一「会造成远端误删/重复入库」的剩余面。
+2. 第 3 条需先定「maildir 文件消失」的口径；第 4 条需要镜像文件夹改名迁移方案。
+3. 备份保留策略（restore 暂存 8 个上限、远端 `.index.json`、本地 artifacts）仍是待决项。
