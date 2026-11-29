@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -21,10 +22,27 @@ type legacyInlineImageRow struct {
 }
 
 type legacyAttachmentRow struct {
-	id       string
-	filename string
-	size     int64
-	used     bool
+	id          string
+	filename    string
+	size        int64
+	storagePath string
+	used        bool
+}
+
+// attachmentFileMatchesBytes 比对磁盘上的附件与刚从原文解出的字节。
+// 迁移的候选只能按 filename+size 缩小范围（旧库没有 content_id），
+// 同名同大小的两张内嵌图必须再比内容才不会张冠李戴。
+// 路径先过附件根目录校验：数据库里的路径写脏时不能拿来做任意文件读取。
+func (a *App) attachmentFileMatchesBytes(storagePath string, want []byte) (bool, error) {
+	root := filepath.Join(a.config().DataDir, "attachments")
+	if ok, err := pathIsUnderRoot(root, storagePath); err != nil || !ok {
+		return false, errors.New("attachment path outside attachments root")
+	}
+	have, err := os.ReadFile(storagePath)
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(have, want), nil
 }
 
 // migrateInlineImageContentIDs 修复旧版本留下的两类内嵌图数据：
@@ -105,14 +123,14 @@ func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
 		if len(attachments) == 0 {
 			continue
 		}
-		attRows, err := a.db.QueryContext(ctx, `SELECT id,filename,size_bytes FROM attachments WHERE message_id=? AND COALESCE(content_id,'')=''`, item.id)
+		attRows, err := a.db.QueryContext(ctx, `SELECT id,filename,size_bytes,storage_path FROM attachments WHERE message_id=? AND COALESCE(content_id,'')=''`, item.id)
 		if err != nil {
 			return err
 		}
 		var existing []legacyAttachmentRow
 		for attRows.Next() {
 			var row legacyAttachmentRow
-			if err := attRows.Scan(&row.id, &row.filename, &row.size); err != nil {
+			if err := attRows.Scan(&row.id, &row.filename, &row.size, &row.storagePath); err != nil {
 				attRows.Close()
 				return err
 			}
@@ -142,6 +160,19 @@ func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
 			name := sanitizeAttachmentFilename(attachment.Filename)
 			for i := range existing {
 				if existing[i].used || existing[i].filename != name || existing[i].size != int64(len(decoded)) {
+					continue
+				}
+				// 同名同大小的两张内嵌图（两个 logo.png、表格 spacer）只有
+				// 比对字节才能分清；按顺序分配会把 Content-ID 张冠李戴，
+				// 正文里的图串位。
+				same, err := a.attachmentFileMatchesBytes(existing[i].storagePath, decoded)
+				if err != nil {
+					if a.log != nil {
+						a.log.Warn("inline image migration could not compare attachment bytes", "message", item.id, "attachment", existing[i].id, "error", err)
+					}
+					continue
+				}
+				if !same {
 					continue
 				}
 				if _, err := a.db.ExecContext(ctx, `UPDATE attachments SET content_id=? WHERE id=?`, contentID, existing[i].id); err != nil {
