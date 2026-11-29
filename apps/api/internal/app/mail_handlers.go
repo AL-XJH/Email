@@ -2857,6 +2857,7 @@ func (a *App) handleAttachment(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", safeAttachmentContentType(contentType))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Disposition", attachmentDisposition(filename))
+	w.Header().Set("Cache-Control", "private, no-store")
 	// ServeContent 负责 Content-Length / Range / If-Modified-Since：大附件可以断点续传、
 	// 音视频能拖动进度，失败重下不必从头再来。不要自己先写 Content-Length——206
 	// 响应的长度会与实际字节数不符。
@@ -2890,6 +2891,7 @@ func (a *App) handleAdminAttachment(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", safeAttachmentContentType(contentType))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Disposition", attachmentDisposition(filename))
+	w.Header().Set("Cache-Control", "private, no-store")
 	// ServeContent 负责 Content-Length / Range / If-Modified-Since：大附件可以断点续传、
 	// 音视频能拖动进度，失败重下不必从头再来。不要自己先写 Content-Length——206
 	// 响应的长度会与实际字节数不符。

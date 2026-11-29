@@ -138,6 +138,10 @@ func writeAttachmentHeaders(w http.ResponseWriter, contentType, filename string,
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Disposition", attachmentDisposition(filename))
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	// 附件是登录用户私有内容：不要留在共享缓存/浏览器磁盘缓存里。
+	// 以前只有 Content-Type/Disposition，前置缓存与「退出登录后从缓存打开」
+	// 都缺一条拒绝缓存的依据。
+	w.Header().Set("Cache-Control", "private, no-store")
 }
 
 type HTMLPolicy struct{ policy *bluemonday.Policy }

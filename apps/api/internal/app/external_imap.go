@@ -1203,6 +1203,7 @@ func (a *App) handleExternalIMAPAttachment(w http.ResponseWriter, r *http.Reques
 			w.Header().Set("Content-Type", safeAttachmentContentType(contentType))
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
+			w.Header().Set("Cache-Control", "private, no-store")
 			// ServeContent 支持 Range：大附件能续传、音视频能拖动，也不会
 			// 像 os.ReadFile 那样把整份文件读进内存。
 			http.ServeContent(w, r, filename, info.ModTime(), f)
@@ -1233,6 +1234,7 @@ func (a *App) handleExternalIMAPAttachment(w http.ResponseWriter, r *http.Reques
 		w.Header().Set("Content-Type", "message/rfc822")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Disposition", attachmentDisposition(safeExternalEMLFilename(subject)))
+		w.Header().Set("Cache-Control", "private, no-store")
 		http.ServeContent(w, r, safeExternalEMLFilename(subject), info.ModTime(), f)
 		return
 	}

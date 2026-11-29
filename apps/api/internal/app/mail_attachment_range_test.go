@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -142,4 +143,70 @@ func withChiParam(r *http.Request, key, value string) *http.Request {
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add(key, value)
 	return r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
+}
+
+// 附件下载是登录用户私有内容：响应必须带 Cache-Control: private, no-store，
+// 且 HEAD 要由路由接住（以前 chi 只注册 GET，HEAD 直接 405）。
+func TestAttachmentDownloadIsPrivateAndSupportsHead(t *testing.T) {
+	a, ctx, mailboxID := invariantFixture(t)
+	id, _, _ := insertInboxMessage(t, a, ctx, mailboxID, "<cache@example.test>", true)
+	dir := filepath.Join(a.config().DataDir, "attachments", id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "hello.txt")
+	if err := os.WriteFile(path, []byte("hello world"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	attID := newID("att")
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO attachments (id,message_id,filename,content_type,size_bytes,storage_path,created_at) VALUES (?,?,?,?,?,?,?)`,
+		attID, id, "hello.txt", "text/plain", 11, path, now); err != nil {
+		t.Fatal(err)
+	}
+
+	ts := httptest.NewServer(a.Router())
+	defer ts.Close()
+	client := &testClient{t: t, server: ts}
+	var login map[string]any
+	if code := client.do("POST", "/api/auth/login", map[string]string{"email": "admin@lanqin.local", "password": "ChangeMe123!"}, &login); code != http.StatusOK {
+		t.Fatalf("login code=%d", code)
+	}
+	fetch := func(method string) (*http.Response, []byte) {
+		t.Helper()
+		req, err := http.NewRequest(method, ts.URL+"/api/mail/attachments/"+attID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(client.cookie)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, body
+	}
+
+	getResp, getBody := fetch(http.MethodGet)
+	if getResp.StatusCode != http.StatusOK || string(getBody) != "hello world" {
+		t.Fatalf("GET status=%d body=%q", getResp.StatusCode, string(getBody))
+	}
+	if got := getResp.Header.Get("Cache-Control"); got != "private, no-store" {
+		t.Fatalf("GET Cache-Control=%q, want private, no-store", got)
+	}
+
+	headResp, headBody := fetch(http.MethodHead)
+	if headResp.StatusCode != http.StatusOK {
+		t.Fatalf("HEAD status=%d, want 200", headResp.StatusCode)
+	}
+	if len(headBody) != 0 {
+		t.Fatalf("HEAD returned %d body bytes", len(headBody))
+	}
+	if got := headResp.Header.Get("Content-Length"); got != "11" {
+		t.Fatalf("HEAD Content-Length=%q, want 11", got)
+	}
+	if got := headResp.Header.Get("Cache-Control"); got != "private, no-store" {
+		t.Fatalf("HEAD Cache-Control=%q, want private, no-store", got)
+	}
 }
