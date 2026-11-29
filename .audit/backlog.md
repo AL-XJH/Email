@@ -1512,3 +1512,58 @@
 2. 第 4 条：远端子文件夹名含 `/` 时镜像目录拆成多级、中间层被 `discoverMaildirFolders` 采纳成幽灵文件夹；改名需要迁移方案。
 3. 备份保留策略（restore 暂存 8 个上限、远端 `.index.json`、本地 artifacts）仍是待决项。
 4. 其余设计级/产品决定项照旧不碰。
+
+## 2026-11-30 本轮进展（a5b45d1 / 4250ca9 / 04f63ca；同步清理墓碑、游标持久化、访问地址默认端口）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：每个 commit 前 `gofmt -l .`（空）+ `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`golog/full-cleanup.log`、`full-cursor.log`、`full-port.log`）；本轮无前端改动，未跑 `pnpm check`。
+- 两个只读子代理分别审「列表/搜索/线程」与「设置页」，结论由主线程按 file:line 复核；只落能写红绿的三条（模块 9 两条是主线程自己按 resume 清单做的）。
+
+### a5b45d1 IMAP 客户端删信时给外部导入件留墓碑（模块 9 第 3 条）
+
+- 根因：用户在第三方 IMAP 客户端删掉镜像文件夹里的信 → Dovecot 只删 maildir 文件 → `cleanupMissingMaildirMessages` 删 `messages` 行，但 `external_imap_messages` 里没有外键、映射留成孤儿，也没有墓碑。下一轮 `pruneOrphanExternalIMAPMessages` 看到孤儿映射把该文件夹 `last_uid` 归零重扫，同一封信被当成「没导入过」拉回来（删掉的信过几秒自己回来），且每删一封都触发一次整文件夹重扫。
+- 修：条件删除成功后先 `recordExternalIMAPDeletion`（与 `deleteMessage` / `applyMessageDeleteLocal` 同一语义：写远端 UID 墓碑 + 摘映射），再删附件、推进 modseq。放在 `RowsAffected>0` 之后，避免把扫描窗口里刚被移走的活邮件误判成删除。
+- 证据：`TestMaildirCleanupTombstonesDroppedExternalImport` —— 旧码墓碑 0 行（红），新码墓碑 1 行、映射 0 行、`last_uid` 保持 42（prune 不再归零）。既有 `TestMaildirSyncDeletesMissingMessage`、`TestRecordExternalIMAPDeletionLeavesTombstone`、`TestPruneOrphanExternalIMAPResetsOnlyAffectedFolder` 保持绿。
+- 行为变化：IMAP 客户端在镜像文件夹里删掉的导入件不会自动回来（与网页永久删除一致）；远端该邮件仍在，UIDVALIDITY 变更后重扫才会重新出现。
+
+### 4250ca9 同步预算用尽后游标仍要落库并留痕
+
+- 根因：`syncDueExternalIMAPAccounts` 给每个账号 2 分钟预算；扫到一半预算用尽是正常路径（界面显示「同步时间用尽，剩余邮件下一轮继续」），但游标 upsert 跟着调用方 ctx 且错误被丢弃 —— ctx 过期时本轮已推进的 `last_uid` 整段丢失，下一轮从旧位置重扫；写失败也完全没有日志。
+- 修：抽出 `saveExternalIMAPFolderState`，用 `context.WithoutCancel` + 5s 预算写库，失败记 warn（account/folder/last_uid）。
+- 证据：`TestExternalIMAPFolderCursorSurvivesSyncDeadline`（旧码业务账号下 `sql: no rows`，新码 123/7 落库）、`TestExternalIMAPFolderCursorWriteFailureIsLogged`（旧码日志为空）。UIDVALIDITY 相关的 `TestUIDValidityRescan*`、`TestSyncKeepsKnownUIDValidity*`、pending fetch 三例保持绿。
+
+### 04f63ca 访问地址带默认端口不再锁死所有写请求（模块 6，子代理发现）
+
+- 根因：管理员把「访问地址」写成 `https://mail.example.com:443` 时旧代码把 `:443` 原样存库；CSRF 守卫拿浏览器 Origin（永远省略默认端口）逐字比较，之后所有带 Origin 的写请求（含 `/api/auth/login`）403，DB 值启动覆盖 env、重启不自愈 —— 与 `.176` 结尾斜杠那次锁死同类。
+- 修：保存时 `publicBaseURLOrigin` 去掉 443/80 默认端口（非默认端口保留，IPv6 保留方括号）；`originMatchesHTTPOrigin` 比较前按 scheme 补齐缺省端口，老配置里已存的 `:443` 也能登录。
+- 证据：`TestSettingsNormalizesDefaultPortInPublicBaseURL`（旧码存 `https://…:443`、同源登录 403；新码存无端口地址、同源登录放行、`:8443` 仍保留且只认带端口的 Origin）、`TestCrossSiteGuardAcceptsLegacyBaseURLWithDefaultPort`（旧码 403）。
+
+## 2026-11-30 本轮续（9fd672b / f2cb61a；2FA 响应形状 + 邮箱主机名校验）
+
+- 门禁：同上（`golog/full-me.log`），本轮仍无前端改动。
+
+### 2FA 响应与 GET /api/me 同形（模块 6，子代理发现）
+
+- 根因：个人页「启用/关闭双因素」`qc.setQueryData(["me"], data)` 整体替换缓存，而 `/api/me/2fa/{enable,disable}` 只回 `{user}`（`loadUserAuthByID` 不填 `avatarUrl`，也没有 `preferences`）。启用/关闭 2FA 后头像立刻变回字母占位、「默认显示远程图片」偏好回到关闭，直到下次重新拉 `/api/me`。
+- 修：抽出 `respondMePayload`（`user` 带头像 URL + `preferences`），`handleMe` 与 2FA 的四个响应点共用。
+- 证据：`TestTwoFactorResponsesMatchMePayload` —— 旧码 enable 响应 `user.avatarUrl` 为空（红）；新码 enable/disable 响应都带头像 URL 与 `preferences.showRemoteImages=true`。既有 `TestEnablingTwoFactorRevokesOtherSessions`、`TestAvatarUploadServeAndDelete` 保持绿。
+
+### 邮箱主机名保存时校验格式（模块 6，子代理发现）
+
+- 根因：`publicHostname` 只做 `normalizeHostname`（去 scheme/路径），`mail.example.test:25`、带空格/`@`/中文/空标签的值都能落库并提示已保存。该值直接进 EHLO、出站 `Message-ID: <…@host:25>` 与域名管理页的 DNS 记录名，问题要到收件方退信才暴露。
+- 修：新增 `publicHostnameProblem`，保存时拒绝端口冒号、路径分隔符、空白、`@`、非 ASCII 与空标签（253 字符上限）；IP 字面量（内网部署）与下划线主机名仍放行。
+- 证据：`TestSettingsRejectsHostnameWithPortOrSpaces` —— HEAD 旧树上 `mail.example.test:25` 返回 200（红），新码 5 个非法值全 400 且配置未变、正常域名与 `192.0.2.10` 仍 200。
+
+### 子代理发现、本轮未落代码（按生产可达性）
+
+1. **列表页码不随后端页数收缩复位（P2，生产可达）**：`mail.tsx:1571-1582` 的复位 effect 只在「当前页 0 条」时递减；在末页批量删除后 `messagePages.length` 变小但 `messagePageIndex` 不变，页脚出现「31–30 / 30」「2 / 1」、第 2 页起重复第 1 页内容。修法：effect 把 index clamp 到 `length-1`。下一轮配 Playwright（mock 两页→删完一页）做红绿。
+2. **深链/会话面板打开不在当前页的邮件不标已读（P2）**：`mail.tsx:1295`、`2382-2391`（详情固定 `markRead:false`）。Telegram 深链或紧凑/移动端「同会话邮件」打开未读邮件后正文已读、角标不减。修法：详情加载后按 `detail.data.isRead` 补一次 markRead（外部本地件走 markExternalRead）。
+3. **Inbox 筛选期间新邮件通知被抑制（P3）**：`isPlainInboxView`（`mail.tsx:556/605-615`）只看 folder+query，忽略 `mailFilter`，选「星标/有附件」后新邮件不触发声音/toast/系统通知，清掉筛选才补发。修法：`isPlainInboxView` 加 `mailFilter === "all"`，或通知固定用不带 filter 的 probe。
+4. **`/api/mail/threads` 静默 200 条截断（P3，仅 API）**：`mail_handlers.go:463-495` 无 `nextCursor/totalCount`，Web UI 未调用；需要时按 `(received_at,id)` keyset 分页。
+5. **委派管理员的设置面（生产 0 委派，不可达）**：`linuxDoSSOEnabled`/`linuxDoRegistrationEnabled`/`linuxDoClientId`/`linuxDoClientSecret`、`turnstileSiteKey/SecretKey`、`twoFactorEnabled`、`externalImapAllowPrivateHosts` 不在 `.196` 那批超管门槛里；只持 `admin.settings.update` 的人可开第三条注册通道、关全站 2FA 或打开内网 IMAP。前端这些开关也没按 `isSuperAdmin` 隐藏（改动后整表保存 403，其它字段一起丢）。需要先把「哪些设置必须超管」定成完整清单再一次性加门槛。
+
+### 下一轮 resume
+
+1. 先做上面第 1/2/3 条（都是前端小改，配 Playwright 红绿；第 3 条与已有通知探针逻辑相邻，注意别把「后台标签页不轮询」改回去）。
+2. 第 4 条只在需要 `/threads` 分页时做；第 5 条等委派场景或用户明确要求再动。
+3. 设计级老项（membership 建模、移出回收站还原原文件夹、远端成功本地失败补偿、备份保留策略）继续不碰。
