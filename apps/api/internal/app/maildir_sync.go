@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/ianaindex"
@@ -1290,6 +1291,10 @@ func transferReader(encoding string, r io.Reader) io.Reader {
 
 // sanitizeAttachmentFilename 同时挡 / 和 \\：Windows 上反斜杠是分隔符，
 // 只过 filepath.Base 会把 "..\\..\\x" 原样留下。
+// 另外按字节截断：文件名来自发件人，超过文件系统 NAME_MAX 会让落盘失败，
+// 连带整封邮件入库回滚（webmail 里那封信直接消失）。
+const maxAttachmentFilenameBytes = 200
+
 func sanitizeAttachmentFilename(name string) string {
 	name = strings.ReplaceAll(strings.TrimSpace(name), "\\", "/")
 	name = strings.ReplaceAll(name, "\x00", "")
@@ -1297,7 +1302,27 @@ func sanitizeAttachmentFilename(name string) string {
 	if name == "." || name == ".." || name == "" {
 		return "attachment.bin"
 	}
-	return name
+	return truncateAttachmentFilename(name, maxAttachmentFilenameBytes)
+}
+
+// truncateAttachmentFilename 按字节截断但保留扩展名，并保证结果仍是合法 UTF-8，
+// 避免在多字节字符中间切开后 Dovecot/客户端看到乱码名。
+func truncateAttachmentFilename(name string, limit int) string {
+	if len(name) <= limit {
+		return name
+	}
+	ext := filepath.Ext(name)
+	if len(ext) > 16 || len(ext) >= limit {
+		ext = ""
+	}
+	prefix := name[:limit-len(ext)]
+	for len(prefix) > 0 && !utf8.ValidString(prefix) {
+		prefix = prefix[:len(prefix)-1]
+	}
+	if prefix == "" {
+		return "attachment" + ext
+	}
+	return prefix + ext
 }
 
 func partFilename(header textproto.MIMEHeader) string {

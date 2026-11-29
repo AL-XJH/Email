@@ -1582,21 +1582,22 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to load drafts folder")
 		return
 	}
-	if draftID == "" {
-		clientToken := strings.TrimSpace(req.ClientToken)
-		if clientToken != "" {
-			var existingID string
-			err := a.db.QueryRowContext(r.Context(), `SELECT id FROM messages WHERE mailbox_id=? AND draft_token=? LIMIT 1`, mb.ID, clientToken).Scan(&existingID)
-			if err == nil {
-				msg, _ := a.messageByID(r.Context(), existingID, true)
-				respondJSON(w, http.StatusOK, msg)
-				return
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				respondError(w, http.StatusInternalServerError, "failed to save draft")
-				return
-			}
+	clientToken := strings.TrimSpace(req.ClientToken)
+	if draftID == "" && clientToken != "" {
+		var existingID string
+		err := a.db.QueryRowContext(r.Context(), `SELECT id FROM messages WHERE mailbox_id=? AND draft_token=? LIMIT 1`, mb.ID, clientToken).Scan(&existingID)
+		switch {
+		case err == nil:
+			// 同一个写信会话的重试。客户端可能已经继续编辑（首次保存的响应丢了/
+			// 超时，自动保存仍在用创建接口），所以不能直接返回旧草稿——那样这次
+			// 的新正文和新附件会被静默丢弃。落到下面的更新分支写进去。
+			draftID = existingID
+		case !errors.Is(err, sql.ErrNoRows):
+			respondError(w, http.StatusInternalServerError, "failed to save draft")
+			return
 		}
+	}
+	if draftID == "" {
 		messageID := fmt.Sprintf("<%s@%s>", newID("draft"), strings.Split(mb.Address, "@")[1])
 		attachments := []AttachmentInput{}
 		if req.Attachments != nil {
