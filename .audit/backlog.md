@@ -836,6 +836,31 @@
 
 ### 仍未做 / 下一轮 resume
 
-1. 模块 8 剩余：移动端详情页 ⋯ 菜单没有「移动到文件夹 / 移入垃圾邮件 / 标签」（要退回列表用行菜单）；侧栏标签已核对——分组头的铅笔按钮进入编辑模式，触屏可上移/下移/删除；长按手势未做。真实触屏设备未实测。
-2. 上一轮列表仍有效：远端直连模式忽略 filter（生产全 local）、草稿并发无版本校验、SMTP 同 Message-ID 重投 Sent 副本、队列租约不续租、统计「未读」口径含 Trash/Spam/草稿、after/before 按 UTC 日界、共享邮箱 threadCount、签名更新非部分更新、换主人后镜像 folders 残留。
+1. 模块 8 剩余：移动端详情页 ⋯ 菜单已补「移动到/移入垃圾邮件/移出回收站/移出垃圾邮件/加入白名单」，紧凑列表头已补「全部已读」（见本轮进展）；仍未做真实触屏设备与长按手势验证。
+2. 上一轮列表仍有效：远端直连模式忽略 filter（生产全 local）、草稿并发无版本校验、SMTP 同 Message-ID 重投 Sent 副本、队列租约不续租、统计「未读」口径含 Trash/Spam/草稿、after/before 按 UTC 日界、共享邮箱 threadCount、签名更新非部分更新（本轮已修）、换主人后镜像 folders 残留。
 3. cid: 内联图三重断裂、membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿、备份保留策略：设计级，仍未动。
+
+## 2026-11-29 本轮进展（b534f63 / 6bcc887；紧凑详情整理入口 + 签名部分更新）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化 3 个改动文件）通过；后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 216.5s）。
+
+### b534f63 紧凑/触屏详情补齐整理动作 + 紧凑列表头「全部已读」
+
+- 根因：触屏布局用全屏详情替换列表，详情⋯菜单只有回复/归档/已读/星标/删除；「移动到文件夹 / 移入垃圾邮件 / 移出垃圾邮件 / 移出回收站 / 加入白名单」只能退回列表点行内⋯。紧凑（移动端与窄桌面）列表头也没有「全部已读」，手机端唯一完全不可达的邮件路由是 `POST /api/mail/read-all`。
+- 修：抽出 `MessageOrganizeMenuItems`（回收站/垃圾邮件切换、加入白名单、移动到子菜单）同时用于触屏⋯菜单与紧凑桌面工具栏；移动/白名单动作复用列表右键的 `moveMessageToFolder`/`allowSender`（外部视图带 `externalAccountId`）。外部导入件的移动目标只列 Inbox/Archive/Spam/Trash 角色，避免后端 `.179` 的 400。紧凑列表头补与桌面工具栏同条件的「全部已读」，`isSpamFolder/isTrashFolder` 移到 `lib/mail-format` 并只看末段名，供两处共用。
+- 证据：新增 `apps/web/scripts/mail-compact-detail-actions-regression.cjs`（390×844、mock API，3 条用例）。`.207` 镜像红 3/3（找不到「全部已读」、详情菜单无「移入垃圾邮件」、无「移出回收站」）；新构建绿 3/3（read-all 带 `folder=Inbox`、移动到 Receipts 发出一次 move、回收站详情移出到 Inbox）。既有 `mail-mobile-actions-regression.cjs`、`mail-menu-keyboard-regression.cjs`（6 条）、`mail-mobile-folder-actions-regression.cjs` 在新构建上全绿。
+- 未验证：真实 iOS/Android 触屏与安全区；长按手势未做（入口仍是显式按钮）。
+
+### 6bcc887 签名更新改为部分更新
+
+- 根因：`handleUpdateSignature` 用非指针字段解码；只改名字的请求因 content 缺失被 400，而带全字段但省略 `isDefault` 的请求会把默认签名静默清成 0（省略 `mailboxId` 则把邮箱签名改成全局签名）。UI 每次都回填四个字段，所以只有 API/脚本可达。
+- 修：省略字段保留原值；显式空 `mailboxId` 仍表示全局，显式空 `name`/`content` 仍 400。`isDefault` 为真时仍先清同范围默认再写本行。
+- 证据：`TestUpdateSignatureIsPartialUpdate` 在 HEAD 旧树上红（只传 name → 400），修复后绿（改名保留 content/mailbox/default、只改 content 保留 name、显式 false 清默认、显式空 mailboxId 转全局、空 name 400）；既有 `TestUserMailSignaturesDefaultResolution` 仍绿。
+- 未验证：没有用真实 API token/脚本调用一次生产 `/api/me/signatures/{id}`（不做写操作）。
+
+### 下一轮 resume
+
+1. 先做模块 8 的真实触屏验证或长按手势；其余可做项按生产可达性排序。
+2. 仍未决：规则删除文件夹联动、stats「未读」口径、`after/before` UTC 日界、共享 `threadCount`、队列租约续租、SMTP 重投 Sent 副本。
+3. 设计级：cid: 内联图、membership 建模、移出回收站还原原文件夹、远端成功本地失败补偿、备份保留策略。
