@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	netmail "net/mail"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -84,6 +85,14 @@ func safeAttachmentContentType(value string) string {
 // Do not use mime.QEncoding here: RFC 2047 encoded-words are an email header
 // construct and browsers render them literally in HTTP responses.
 func attachmentDisposition(filename string) string {
+	return contentDisposition("attachment", filename)
+}
+
+func inlineDisposition(filename string) string {
+	return contentDisposition("inline", filename)
+}
+
+func contentDisposition(kind, filename string) string {
 	filename = strings.TrimSpace(filename)
 	if filename == "" {
 		filename = "attachment"
@@ -107,7 +116,7 @@ func attachmentDisposition(filename string) string {
 	if ascii == "" {
 		ascii = "attachment"
 	}
-	return `attachment; filename="` + ascii + `"; filename*=UTF-8''` + rfc5987Escape(filename)
+	return kind + `; filename="` + ascii + `"; filename*=UTF-8''` + rfc5987Escape(filename)
 }
 
 // rfc5987Escape percent-encodes everything outside the unreserved set, which is
@@ -144,10 +153,47 @@ func writeAttachmentHeaders(w http.ResponseWriter, contentType, filename string,
 	w.Header().Set("Cache-Control", "private, no-store")
 }
 
+// inlineImageContentType reports whether an attachment may be served inline as
+// an <img> subresource. SVG is deliberately excluded: it is an XML document
+// that can execute script, and opening the URL directly would run it on our
+// origin. Only raster formats are safe to render from the app's own origin.
+func inlineImageContentType(value string) (string, bool) {
+	mediaType := strings.ToLower(safeAttachmentContentType(value))
+	switch mediaType {
+	case "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "image/avif":
+		return mediaType, true
+	default:
+		return "", false
+	}
+}
+
+func writeInlineImageHeaders(w http.ResponseWriter, contentType, filename string) {
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", inlineDisposition(filename))
+	// 即使有人把图片 URL 直接粘到地址栏（inline 响应会被当页面渲染），
+	// 也不允许这份附件执行任何脚本或加载任何子资源。
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.Header().Set("Cache-Control", "private, no-store")
+}
+
 type HTMLPolicy struct{ policy *bluemonday.Policy }
 
 func NewHTMLPolicy() *HTMLPolicy {
 	p := bluemonday.UGCPolicy()
+	// 内嵌图片引用（cid:…）在入库时必须留着：阅读器会把它映射到附件接口
+	// （?inline=1）才能真正显示。以前 UGCPolicy 直接删掉 src，正文永远碎图。
+	// 只放行 cid 协议本身，前端仍会把 <a href="cid:…"> 摘掉，不会变成可点链接。
+	p.AllowURLSchemeWithCustomPolicy("cid", func(u *url.URL) bool {
+		if u == nil || !strings.EqualFold(u.Scheme, "cid") {
+			return false
+		}
+		id := strings.TrimSpace(u.Opaque)
+		if id == "" || len(id) > 512 {
+			return false
+		}
+		return !strings.ContainsAny(id, "\r\n	")
+	})
 	p.AllowElements("html", "head", "body", "center", "font")
 	p.AllowAttrs("style").Globally()
 	p.AllowAttrs("class").Matching(bluemonday.SpaceSeparatedTokens).Globally()

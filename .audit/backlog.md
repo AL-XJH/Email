@@ -864,3 +864,35 @@
 1. 先做模块 8 的真实触屏验证或长按手势；其余可做项按生产可达性排序。
 2. 仍未决：规则删除文件夹联动、stats「未读」口径、`after/before` UTC 日界、共享 `threadCount`、队列租约续租、SMTP 重投 Sent 副本。
 3. 设计级：cid: 内联图、membership 建模、移出回收站还原原文件夹、远端成功本地失败补偿、备份保留策略。
+
+## 2026-11-29 本轮进展（内嵌图 cid: 全链路，1 个 commit）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：后端 `gofmt -l .`（空）+ `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 212.5s，其余包全绿）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化 6 个改动文件）通过。
+- 红绿：旧构建用 `.207` 镜像起 nginx，新构建挂 `apps/web/dist`；`mail-inline-images-regression.cjs` 旧 1/4 绿、新 4/4 绿。
+
+### cid: 内嵌图三重断裂（P1 功能缺口，本轮补齐）
+
+- 根因①：`NewHTMLPolicy` 用 bluemonday UGCPolicy，`<img src="cid:…">` 的 src 在入库时被整条删除。实测探针输出：输入 `<p>hi</p><img src="cid:logo@example.test">` → 输出 `<p>hi</p>`；带 alt 时留下 `<img alt="logo">`，永远碎图。
+- 根因②：`attachments` 表没有 Content-ID 列，正文里的 cid 无法映射回具体附件。
+- 根因③：前端没有 cid→URL 改写，iframe 里的 `cid:` 也根本解析不到任何资源。
+- 修：
+  - `HTMLPolicy` 增加 `AllowURLSchemeWithCustomPolicy("cid", …)`（只放行 cid scheme，长度 ≤512，拒绝控制字符）；`<a href="cid:…">` 仍由前端链接分类逻辑摘掉。
+  - `parseMailPart` 读取并规范化 `Content-ID`（去尖括号/空白、限长）；`attachments.content_id` 新列（启动 `ALTER TABLE` + `(message_id,content_id)` 索引）；`storeAttachmentBytesWithDB` 落库、`attachmentsForMessage` 与 `Attachment` JSON 带 `contentId`。
+  - 新增 `GET 附件?inline=1`（webmail / admin / 外部邮箱本地模式三个端点共用 `serveAttachmentFile`）：只允许 jpeg/png/gif/webp/bmp/avif，SVG/HTML 等一律 404；响应 `Content-Disposition: inline` + `X-Content-Type-Options: nosniff` + `Content-Security-Policy: default-src 'none'; sandbox`，即使直接打开 URL 也不会执行附件内容。
+  - 前端 `inlineImageSources()` 按 `message.attachments[].contentId` 建 cid→附件地址映射（含小写别名），`buildMailFrameSrcDoc` 在 iframe 文档里把 `img[src^=cid:]` 改成 `?inline=1` 地址；`blockRemoteCSP` 的 `img-src` 增加 `'self'`。没有对应附件的 cid 保持原样（不发起任何请求）。
+  - 引用/回复：`sanitizeQuotedMailHtml` 删除引用块里的 cid 图片，避免把原邮件的 Content-ID 带进出站正文（出站 MIME 没有这些 Content-ID，收件人只会看到碎图）。
+  - 历史邮件：启动迁移 `migrateInlineImageContentIDs`（marker `system_settings.inlineImageCIDs=v1`）重读有附件的 raw MIME，把 body_html 换回保留 cid 的版本，并按 filename+size 给缺 content_id 的附件行补值；单封坏信只跳过。
+- 证据：`TestParseInlineImageKeepsCIDReference`（旧码红：body html 丢失 `src="cid:logo@example.test"`，新码绿且附件 ContentID 正确）、`TestInlineAttachmentFlagOnlyServesImagesInline`（旧码红：`Content-Disposition=attachment`；新码图片 200 inline + CSP，HTML 附件 `?inline=1` 404、普通下载 200）、`TestInlineImageMigrationRepairsLegacyRows`（旧库 body 已丢 cid、附件无 content_id → 迁移后两者都恢复，marker 写入、二次执行不再改）、`TestMessageDetailExposesAttachmentContentID`。
+- Playwright `apps/web/scripts/mail-inline-images-regression.cjs`（mock API）：`.207` 旧构建红（`cid` 图 `naturalWidth=0`；引用块把 `cid:` 带进草稿 html），新构建绿（ifimg src=`/api/mail/attachments/att_logo?inline=1`、`naturalWidth>0`；未匹配 cid 保持原样；远程 tracker 0 请求；回复草稿 html 不含 `cid:` 且引用正文仍在）。
+- 未验证/边界：
+  - 没有在真实 Gmail/QQ 邮件上打开一封带内嵌图的信（不做真实邮箱实验）；Playwright 用 mock 覆盖到 iframe 真实解码。
+  - `storageMode=remote` 的外部账号没有本地附件行，内嵌图仍不显示（生产三个账号均 local）。
+  - 历史邮件修复依赖 raw MIME 仍在 maildir；已删除/仅远程模式的邮件无法恢复。
+  - 转发邮件仍不会重新内嵌原图（附件以普通附件形式带出）；这是既有行为，未改。
+
+### 下一轮 resume
+
+1. 外部远端模式（remote）内嵌图：需要按 partId 拉取并流式返回，或直接在前端禁用。
+2. 仍待产品决定：`applyRuleToExistingMessages` 不排除 Trash/Spam；stats「未读」口径；after/before UTC 日界；共享 threadCount。
+3. 设计级：membership 建模、移出回收站还原原文件夹、远端成功本地失败补偿、备份保留策略。

@@ -1,0 +1,149 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"strings"
+	"time"
+)
+
+// inlineImageMigrationMarker 记录内嵌图修复是否已经跑过。历史邮件需要重读
+// 原始 MIME 才能把丢掉的 cid: 引用补回来，这个动作只做一次。
+const inlineImageMigrationMarker = "inlineImageCIDs"
+
+type legacyInlineImageRow struct {
+	id      string
+	rawPath string
+	body    string
+}
+
+type legacyAttachmentRow struct {
+	id       string
+	filename string
+	size     int64
+	used     bool
+}
+
+// migrateInlineImageContentIDs 修复旧版本留下的两类内嵌图数据：
+//
+//  1. 旧的 HTML 消毒器把 <img src="cid:…"> 的 src 整条删掉，正文里的内嵌图
+//     引用在入库时就已经丢失；
+//  2. attachments 表没有 content_id，阅读器无法把 cid 映射到具体附件。
+//
+// 只处理 raw_path 非空且有附件的邮件：重新解析原始 MIME，把 body_html 换回
+// 保留 cid 的版本，并按 filename+size 给缺失 content_id 的附件行补值。
+// marker 写入后不再执行；单封坏信只跳过该封，不阻塞启动。
+func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
+	var marker string
+	err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key=?`, inlineImageMigrationMarker).Scan(&marker)
+	if err == nil && marker == "v1" {
+		return nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+
+	rows, err := a.db.QueryContext(ctx, `SELECT id,raw_path,COALESCE(body_html,'') FROM messages
+		WHERE COALESCE(raw_path,'')<>'' AND has_attachments=1`)
+	if err != nil {
+		return err
+	}
+	var candidates []legacyInlineImageRow
+	for rows.Next() {
+		var item legacyInlineImageRow
+		if err := rows.Scan(&item.id, &item.rawPath, &item.body); err != nil {
+			rows.Close()
+			return err
+		}
+		candidates = append(candidates, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	updatedMessages, updatedAttachments := 0, 0
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	for _, item := range candidates {
+		if ok, err := a.pathIsUnderMaildirRoot(item.rawPath); err != nil || !ok {
+			continue
+		}
+		raw, err := os.ReadFile(item.rawPath)
+		if err != nil {
+			continue
+		}
+		// Content-ID 头大小写由发件端决定，查找时不区分大小写。
+		if !bytes.Contains(bytes.ToLower(raw), []byte("content-id:")) {
+			continue
+		}
+		parsed, attachments, err := a.parseMaildirMessage(raw, "")
+		if err != nil {
+			continue
+		}
+		if parsed.BodyHTML != "" && parsed.BodyHTML != item.body {
+			if _, err := a.db.ExecContext(ctx, `UPDATE messages SET body_html=? WHERE id=?`, parsed.BodyHTML, item.id); err != nil {
+				return err
+			}
+			updatedMessages++
+		}
+		if len(attachments) == 0 {
+			continue
+		}
+		attRows, err := a.db.QueryContext(ctx, `SELECT id,filename,size_bytes FROM attachments WHERE message_id=? AND COALESCE(content_id,'')=''`, item.id)
+		if err != nil {
+			return err
+		}
+		var existing []legacyAttachmentRow
+		for attRows.Next() {
+			var row legacyAttachmentRow
+			if err := attRows.Scan(&row.id, &row.filename, &row.size); err != nil {
+				attRows.Close()
+				return err
+			}
+			existing = append(existing, row)
+		}
+		if err := attRows.Err(); err != nil {
+			attRows.Close()
+			return err
+		}
+		attRows.Close()
+		if len(existing) == 0 {
+			continue
+		}
+		for _, attachment := range attachments {
+			contentID := strings.TrimSpace(attachment.ContentID)
+			if contentID == "" {
+				continue
+			}
+			decoded, err := attachment.contentBytes()
+			if err != nil {
+				continue
+			}
+			name := sanitizeAttachmentFilename(attachment.Filename)
+			for i := range existing {
+				if existing[i].used || existing[i].filename != name || existing[i].size != int64(len(decoded)) {
+					continue
+				}
+				if _, err := a.db.ExecContext(ctx, `UPDATE attachments SET content_id=? WHERE id=?`, contentID, existing[i].id); err != nil {
+					return err
+				}
+				existing[i].used = true
+				updatedAttachments++
+				break
+			}
+		}
+	}
+
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO system_settings(key,value,updated_at) VALUES(?,?,?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, inlineImageMigrationMarker, "v1", now); err != nil {
+		return err
+	}
+	if a.log != nil && updatedMessages+updatedAttachments > 0 {
+		a.log.Info("inline image content ids migrated", "messages", updatedMessages, "attachments", updatedAttachments)
+	}
+	return nil
+}

@@ -100,7 +100,7 @@ function stripRemoteContent(html: string): { html: string; count: number } {
 // 即使有漏网的 URL，sandbox 里的浏览器也不会去请求。
 function blockRemoteCSP(html: string) {
   const meta =
-    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: cid:; style-src 'unsafe-inline'; font-src data:;\">"
+    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: cid: 'self'; style-src 'unsafe-inline'; font-src data:;\">"
   if (/<head[^>]*>/i.test(html)) return html.replace(/<head([^>]*)>/i, `<head$1>${meta}`)
   return meta + html
 }
@@ -110,11 +110,14 @@ export function MailHtmlFrame({
   bodyText,
   className,
   minHeight = 180,
+  cidImages,
 }: {
   bodyHtml?: string
   bodyText?: string
   className?: string
   minHeight?: number
+  /** cid: → 附件内嵌地址映射；由调用方按 Message.attachments 构建。 */
+  cidImages?: Record<string, string>
 }) {
   const [language] = useLanguage()
   const me = useMe()
@@ -132,12 +135,12 @@ export function MailHtmlFrame({
   React.useEffect(() => setShowRemote(defaultShowRemote), [bodyHtml, defaultShowRemote])
   const activeHtml = showRemote ? bodyHtml || "" : blocked.html
   const srcDoc = React.useMemo(() => {
-    const built = buildMailFrameSrcDoc(activeHtml, bodyText || "", language)
+    const built = buildMailFrameSrcDoc(activeHtml, bodyText || "", language, cidImages || {})
     // 只要用户没有允许远程内容，就无条件注入 CSP。以前按 blocked.count>0 决定，
     // 一旦 stripRemoteContent 漏掉某种标签（<svg><image>、<video poster>…），
     // 整封邮件就完全没有 CSP，打开即外连。宁可多一层永远在的兜底。
     return showRemote ? built : blockRemoteCSP(built)
-  }, [activeHtml, bodyText, language, showRemote])
+  }, [activeHtml, bodyText, language, showRemote, cidImages])
 
   const rafRef = React.useRef<number | null>(null)
 

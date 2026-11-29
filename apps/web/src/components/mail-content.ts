@@ -32,7 +32,7 @@ export function quotedComposerValue(headers: string, body: string): ComposerValu
  * 这里的白名单要和后端 HTMLPolicy 对得上，否则「收到的」和「转出去的」不是一个东西。
  */
 export function sanitizeQuotedMailHtml(value: string) {
-  return DOMPurify.sanitize(value || "", {
+  const clean = DOMPurify.sanitize(value || "", {
     ADD_TAGS: ["style", "center", "font", "colgroup", "col", "thead", "tbody", "tfoot"],
     ADD_ATTR: [
       "align",
@@ -49,6 +49,24 @@ export function sanitizeQuotedMailHtml(value: string) {
       "role",
     ],
   })
+  // 阅读器会把 cid: 内嵌图映射到附件接口，但引用块是「发出去的内容」：
+  // 出站 MIME 不会带着原邮件的 Content-ID，留着 cid 只会在收件人那边变碎图。
+  // 保持改动前的语义：引用里不带内嵌图。
+  return stripInlineCIDImages(clean)
+}
+
+function stripInlineCIDImages(html: string) {
+  if (!/cid:/i.test(html)) return html
+  const doc = new DOMParser().parseFromString(html, "text/html")
+  doc.querySelectorAll("img").forEach((img) => {
+    const src = (img.getAttribute("src") || "").trim()
+    if (/^cid:/i.test(src)) {
+      img.remove()
+      return
+    }
+    if (/cid:/i.test(img.getAttribute("srcset") || "")) img.removeAttribute("srcset")
+  })
+  return doc.body.innerHTML
 }
 
 export function quotedHtmlComposerValue(
@@ -163,27 +181,31 @@ export function escapeHtml(value: string) {
 export function buildMailFrameSrcDoc(
   bodyHtml: string,
   bodyText: string,
-  language: Language = "zh-CN"
+  language: Language = "zh-CN",
+  cidImages: Record<string, string> = {}
 ) {
   const rawBody = bodyHtml.trim() ? bodyHtml : `<pre>${escapeHtml(bodyText || "")}</pre>`
-  const sanitized = foldMailQuotes(
-    DOMPurify.sanitize(rawBody, {
-      ADD_ATTR: [
-        "style",
-        "type",
-        "align",
-        "valign",
-        "bgcolor",
-        "border",
-        "cellpadding",
-        "cellspacing",
-        "width",
-        "height",
-      ],
-      ADD_TAGS: ["html", "head", "body", "style", "center", "font"],
-      WHOLE_DOCUMENT: /<html[\s>]/i.test(rawBody) || /<body[\s>]/i.test(rawBody),
-    }),
-    language
+  const sanitized = rewriteCIDImages(
+    foldMailQuotes(
+      DOMPurify.sanitize(rawBody, {
+        ADD_ATTR: [
+          "style",
+          "type",
+          "align",
+          "valign",
+          "bgcolor",
+          "border",
+          "cellpadding",
+          "cellspacing",
+          "width",
+          "height",
+        ],
+        ADD_TAGS: ["html", "head", "body", "style", "center", "font"],
+        WHOLE_DOCUMENT: /<html[\s>]/i.test(rawBody) || /<body[\s>]/i.test(rawBody),
+      }),
+      language
+    ),
+    cidImages
   )
   if (/<html[\s>]/i.test(sanitized) || /<body[\s>]/i.test(sanitized)) {
     const hasHead = /<head[\s>]/i.test(sanitized)
@@ -283,6 +305,33 @@ function foldMailQuotes(html: string, language: Language) {
     if (hasContentBefore(quote)) fold(quote)
   }
   linkifyBareURLsInDocument(doc)
+  return wholeDocument ? doc.documentElement.outerHTML : doc.body.innerHTML
+}
+
+function rewriteCIDImages(html: string, sources: Record<string, string>) {
+  if (!html || Object.keys(sources).length === 0 || !/cid:/i.test(html)) return html
+  const wholeDocument = /<html[\s>]|<body[\s>]/i.test(html)
+  const doc = new DOMParser().parseFromString(html, "text/html")
+  const lookup = (value: string) => {
+    let decoded = value
+    try {
+      decoded = decodeURIComponent(value)
+    } catch {
+      // 坏转义（如 cid:%E0%A4%A）保持原样，查不到就不改 src。
+    }
+    return (
+      sources[value] ||
+      sources[decoded] ||
+      sources[value.toLowerCase()] ||
+      sources[decoded.toLowerCase()]
+    )
+  }
+  doc.querySelectorAll("img[src]").forEach((img) => {
+    const src = (img.getAttribute("src") || "").trim()
+    if (!/^cid:/i.test(src)) return
+    const target = lookup(src.slice(4).trim())
+    if (target) img.setAttribute("src", target)
+  })
   return wholeDocument ? doc.documentElement.outerHTML : doc.body.innerHTML
 }
 

@@ -1255,6 +1255,7 @@ func parseMailPart(header textproto.MIMEHeader, body io.Reader, parsed *parsedMa
 	if err != nil {
 		return err
 	}
+	contentID := normalizeContentID(header.Get("Content-ID"))
 	filename := partFilename(header)
 	if filename != "" || (!strings.HasPrefix(strings.ToLower(mediaType), "text/") && len(decoded) > 0) {
 		if filename == "" {
@@ -1263,6 +1264,7 @@ func parseMailPart(header textproto.MIMEHeader, body io.Reader, parsed *parsedMa
 		parsed.Attachments = append(parsed.Attachments, AttachmentInput{
 			Filename:       filename,
 			ContentType:    mediaType,
+			ContentID:      contentID,
 			decodedContent: decoded,
 			contentDecoded: true,
 		})
@@ -1357,6 +1359,24 @@ func partFilename(header textproto.MIMEHeader) string {
 		}
 	}
 	return ""
+}
+
+// normalizeContentID 把 Content-ID 头部规范成可直接与正文 cid: 比较的形式：
+// 去掉 RFC 2045 允许的尖括号与空白，只保留第一个 token，并限制长度。
+func normalizeContentID(value string) string {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "<") {
+		if end := strings.Index(value, ">"); end > 0 {
+			value = value[1:end]
+		}
+	} else if fields := strings.Fields(value); len(fields) > 0 {
+		value = fields[0]
+	}
+	value = strings.TrimSpace(value)
+	if runes := []rune(value); len(runes) > 512 {
+		value = string(runes[:512])
+	}
+	return value
 }
 
 func firstAddressParts(value string) (string, string) {

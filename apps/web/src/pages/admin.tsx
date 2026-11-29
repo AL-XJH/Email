@@ -6,6 +6,7 @@ import { uiMessage, type UiText, uiText, useLanguage as useUiLanguage } from "@/
 import { errorMessage } from "@/lib/ui-errors"
 import { formHasUnsavedChanges } from "@/lib/form-dirty"
 import { copyToClipboard } from "@/lib/clipboard"
+import { inlineImageSources } from "@/lib/mail-format"
 import { useDebouncedValue } from "@/lib/use-debounced-value"
 
 import * as React from "react"
@@ -3929,6 +3930,16 @@ function AdminMessageDialog({
   onOpenChange: (open: boolean) => void
 }) {
   useUiLanguage()
+  const cidImages = React.useMemo(
+    () =>
+      message
+        ? inlineImageSources(
+            message,
+            (attachment) => `/api/admin/attachments/${encodeURIComponent(attachment.id)}?inline=1`
+          )
+        : {},
+    [message]
+  )
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -3958,6 +3969,7 @@ function AdminMessageDialog({
               <MailHtmlFrame
                 bodyHtml={message.bodyHtml}
                 bodyText={message.bodyText || message.snippet}
+                cidImages={cidImages}
               />
             </div>
             {message.attachments && message.attachments.length > 0 && (

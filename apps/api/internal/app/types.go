@@ -219,6 +219,9 @@ type Attachment struct {
 	ContentType string    `json:"contentType"`
 	SizeBytes   int64     `json:"sizeBytes"`
 	CreatedAt   time.Time `json:"createdAt"`
+	// ContentID 非空表示这是正文 cid: 引用的内嵌资源，阅读器用它建立
+	// cid→附件 URL 映射。历史附件行的 Content-ID 由启动迁移补齐。
+	ContentID string `json:"contentId,omitempty"`
 }
 
 type DNSRecord struct {

@@ -49,6 +49,9 @@ type AttachmentInput struct {
 	Filename      string `json:"filename"`
 	ContentType   string `json:"contentType"`
 	ContentBase64 string `json:"contentBase64"`
+	// ContentID 是 MIME 的 Content-ID（去掉尖括号），只对内嵌图有意义：
+	// 正文里的 cid: 引用靠它映射到附件行。客户端请求不能伪造这个字段。
+	ContentID string `json:"-"`
 
 	decodedContent []byte `json:"-"`
 	contentDecoded bool   `json:"-"`
@@ -2811,6 +2814,7 @@ func (a *App) handleDeleteMessage(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleAttachment(w http.ResponseWriter, r *http.Request) {
 	attID := chi.URLParam(r, "id")
+	inline := r.URL.Query().Get("inline") == "1"
 	// 一条查询同时拿到附件、所属邮箱和「是不是外部账号导入件」。以前是
 	// SELECT 附件 → loadMessageForReadRequest → 再 COUNT 一次外部映射，
 	// 打开一个附件要跑 3~4 次库。
@@ -2854,6 +2858,22 @@ func (a *App) handleAttachment(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "attachment file missing")
 		return
 	}
+	serveAttachmentFile(w, r, f, info, filename, contentType, inline)
+}
+
+// serveAttachmentFile centralises the download/inline response contract shared
+// by webmail, admin and external-mailbox attachment endpoints.
+func serveAttachmentFile(w http.ResponseWriter, r *http.Request, f *os.File, info os.FileInfo, filename, contentType string, inline bool) {
+	if inline {
+		mediaType, ok := inlineImageContentType(contentType)
+		if !ok {
+			respondError(w, http.StatusNotFound, "attachment not found")
+			return
+		}
+		writeInlineImageHeaders(w, mediaType, filename)
+		http.ServeContent(w, r, filename, info.ModTime(), f)
+		return
+	}
 	w.Header().Set("Content-Type", safeAttachmentContentType(contentType))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Disposition", attachmentDisposition(filename))
@@ -2866,6 +2886,7 @@ func (a *App) handleAttachment(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleAdminAttachment(w http.ResponseWriter, r *http.Request) {
 	attID := chi.URLParam(r, "id")
+	inline := r.URL.Query().Get("inline") == "1"
 	row := a.db.QueryRowContext(r.Context(), `SELECT filename,content_type,size_bytes,storage_path FROM attachments WHERE id=?`, attID)
 	var filename, contentType, path string
 	var size int64
@@ -2888,14 +2909,7 @@ func (a *App) handleAdminAttachment(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "attachment file missing")
 		return
 	}
-	w.Header().Set("Content-Type", safeAttachmentContentType(contentType))
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Disposition", attachmentDisposition(filename))
-	w.Header().Set("Cache-Control", "private, no-store")
-	// ServeContent 负责 Content-Length / Range / If-Modified-Since：大附件可以断点续传、
-	// 音视频能拖动进度，失败重下不必从头再来。不要自己先写 Content-Length——206
-	// 响应的长度会与实际字节数不符。
-	http.ServeContent(w, r, filename, info.ModTime(), f)
+	serveAttachmentFile(w, r, f, info, filename, contentType, inline)
 }
 
 // maxSSEConnectionsPerUser bounds how many event streams one account may hold.
@@ -3304,14 +3318,14 @@ func (a *App) storeAttachmentBytesWithDB(ctx context.Context, db dbExecutor, mes
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return "", err
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO attachments(id,message_id,filename,content_type,size_bytes,storage_path,created_at) VALUES(?,?,?,?,?,?,?)`, id, messageID, filename, contentType, len(data), path, a.now().UTC().Format(time.RFC3339Nano)); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO attachments(id,message_id,filename,content_type,size_bytes,storage_path,content_id,created_at) VALUES(?,?,?,?,?,?,?,?)`, id, messageID, filename, contentType, len(data), path, input.ContentID, a.now().UTC().Format(time.RFC3339Nano)); err != nil {
 		return path, err
 	}
 	return path, nil
 }
 
 func (a *App) attachmentsForMessage(ctx context.Context, messageID string) ([]Attachment, error) {
-	rows, err := a.db.QueryContext(ctx, `SELECT id,message_id,filename,content_type,size_bytes,created_at FROM attachments WHERE message_id=? ORDER BY filename`, messageID)
+	rows, err := a.db.QueryContext(ctx, `SELECT id,message_id,filename,content_type,size_bytes,created_at,COALESCE(content_id,'') FROM attachments WHERE message_id=? ORDER BY filename`, messageID)
 	if err != nil {
 		return nil, err
 	}
@@ -3320,7 +3334,7 @@ func (a *App) attachmentsForMessage(ctx context.Context, messageID string) ([]At
 	for rows.Next() {
 		var item Attachment
 		var created string
-		if err := rows.Scan(&item.ID, &item.MessageID, &item.Filename, &item.ContentType, &item.SizeBytes, &created); err != nil {
+		if err := rows.Scan(&item.ID, &item.MessageID, &item.Filename, &item.ContentType, &item.SizeBytes, &created, &item.ContentID); err != nil {
 			return nil, err
 		}
 		item.CreatedAt = parseTime(created)

@@ -1,6 +1,6 @@
 import DOMPurify from "dompurify"
 
-import type { MailMessage } from "@/lib/api-types"
+import type { Attachment, MailMessage } from "@/lib/api-types"
 import type { Language } from "@/lib/language"
 import { decodeMimeHeader, generateLabelColor } from "@/lib/utils"
 
@@ -36,6 +36,43 @@ export function attachmentHref(message: MailMessage, attachmentId: string) {
     return `/api/mail/external-accounts/${encodeURIComponent(message.externalAccountId)}/attachments/${encodeURIComponent(message.id)}/${encodeURIComponent(attachmentId)}`
   }
   return `/api/mail/attachments/${attachmentId}`
+}
+
+// 内嵌图只能以 <img> 子资源形式渲染：附件接口带 ?inline=1 时只放行位图，
+// SVG/HTML 一律 404，避免把附件变成同源页面执行。contentType 可能带参数。
+const inlineImageTypes = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/gif",
+  "image/webp",
+  "image/bmp",
+  "image/avif",
+])
+
+export function inlineImageHref(message: MailMessage, attachmentId: string) {
+  return `${attachmentHref(message, attachmentId)}?inline=1`
+}
+
+// 建立 Content-ID → 内嵌图 URL 映射。正文里的 cid: 引用在入库时保留，
+// 由阅读器在构建 iframe 文档时替换成这里给出的地址。
+export function inlineImageSources(
+  message: MailMessage,
+  hrefFor?: (attachment: Attachment) => string
+): Record<string, string> {
+  const sources: Record<string, string> = {}
+  for (const attachment of message.attachments || []) {
+    const contentID = (attachment.contentId || "").trim()
+    if (!contentID) continue
+    const mediaType = (attachment.contentType || "").split(";")[0].trim().toLowerCase()
+    if (!inlineImageTypes.has(mediaType)) continue
+    const href = hrefFor ? hrefFor(attachment) : inlineImageHref(message, attachment.id)
+    sources[contentID] = href
+    // RFC 里 Content-ID 区分大小写，但邮件客户端生成的 id 混用大小写很常见，
+    // 正文里写小写、头部是大写时会匹配不到，补一份小写别名。
+    const lower = contentID.toLowerCase()
+    if (!sources[lower]) sources[lower] = href
+  }
+  return sources
 }
 
 export function normalizeTranslationLanguage(language: Language) {

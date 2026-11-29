@@ -50,6 +50,7 @@ import {
   accountInitial,
   attachmentHref,
   extractAddress,
+  inlineImageSources,
   labelDotColor,
   normalizeTranslationLanguage,
   senderAddress,
@@ -558,6 +559,7 @@ export function TranslatableMailBody({
     [message.bodyHtml, message.bodyText, message.snippet]
   )
   const shouldShow = targetLanguage && shouldOfferTranslation(sourceText, language)
+  const cidImages = React.useMemo(() => inlineImageSources(message), [message])
   const translatedMessage = React.useMemo<MailMessage>(
     () => ({ ...message, bodyText: translatedText, bodyHtml: translatedHtml }),
     [message, translatedHtml, translatedText]
@@ -642,7 +644,11 @@ export function TranslatableMailBody({
           bodyText={translatedMessage.bodyText}
         />
       ) : (
-        <MailHtmlFrame bodyHtml={message.bodyHtml} bodyText={message.bodyText} />
+        <MailHtmlFrame
+          bodyHtml={message.bodyHtml}
+          bodyText={message.bodyText}
+          cidImages={cidImages}
+        />
       )}
     </>
   )

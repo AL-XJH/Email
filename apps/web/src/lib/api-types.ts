@@ -242,6 +242,7 @@ export type Attachment = {
   contentType: string
   sizeBytes: number
   createdAt: string
+  contentId?: string
 }
 export type MailLabel = {
   id: string

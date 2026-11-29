@@ -1198,6 +1198,7 @@ func (a *App) handleExternalIMAPAttachment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	partID := chi.URLParam(r, "partId")
+	inline := r.URL.Query().Get("inline") == "1"
 	if account.StorageMode == externalIMAPStorageLocal {
 		messageID := chi.URLParam(r, "remoteId")
 		var exists int
@@ -1233,6 +1234,16 @@ func (a *App) handleExternalIMAPAttachment(w http.ResponseWriter, r *http.Reques
 			}
 			w.Header().Set("Content-Type", safeAttachmentContentType(contentType))
 			w.Header().Set("X-Content-Type-Options", "nosniff")
+			if inline {
+				mediaType, ok := inlineImageContentType(contentType)
+				if !ok {
+					respondError(w, http.StatusNotFound, "attachment not found")
+					return
+				}
+				writeInlineImageHeaders(w, mediaType, filename)
+				http.ServeContent(w, r, filename, info.ModTime(), f)
+				return
+			}
 			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
 			w.Header().Set("Cache-Control", "private, no-store")
 			// ServeContent 支持 Range：大附件能续传、音视频能拖动，也不会

@@ -718,6 +718,7 @@ func (a *App) migrate(ctx context.Context) error {
 			content_type TEXT NOT NULL,
 			size_bytes INTEGER NOT NULL,
 			storage_path TEXT NOT NULL,
+			content_id TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_attachments_message_filename ON attachments(message_id, filename)`,
@@ -933,6 +934,11 @@ func (a *App) migrate(ctx context.Context) error {
 			return err
 		}
 	}
+	// 旧库的 attachments 没有 content_id；内嵌图映射依赖它，必须先 ALTER
+	// 再让后面的索引/迁移使用。
+	if err := a.ensureTableColumn(ctx, "attachments", "content_id", `ALTER TABLE attachments ADD COLUMN content_id TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
 	if err := a.migrateMessagesForUnregistered(ctx); err != nil {
 		return err
 	}
@@ -943,6 +949,9 @@ func (a *App) migrate(ctx context.Context) error {
 		return err
 	}
 	if err := a.migrateMessageReceivedAtUTC(ctx); err != nil {
+		return err
+	}
+	if err := a.migrateInlineImageContentIDs(ctx); err != nil {
 		return err
 	}
 	if err := a.migrateDraftTokens(ctx); err != nil {
@@ -2023,6 +2032,8 @@ func (a *App) migrateHotPathIndexes(ctx context.Context) error {
 		// 每个已认证请求都会按 user_id 查一次邮箱。
 		`CREATE INDEX IF NOT EXISTS idx_mailboxes_user ON mailboxes(user_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_attachments_message_size ON attachments(message_id, size_bytes)`,
+		// 内嵌图按 (message, content-id) 反查；content_id 为空的历史行不会命中。
+		`CREATE INDEX IF NOT EXISTS idx_attachments_message_content ON attachments(message_id, content_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_telegram_outbox_updated ON telegram_notification_outbox(updated_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_status_outbox_updated ON status_webhook_outbox(updated_at)`,
 		// 原来的 local_message_id 索引带 WHERE local_message_id<>''，而所有查询都写成
@@ -2179,6 +2190,8 @@ func messageIndexes() []string {
 		`CREATE INDEX IF NOT EXISTS idx_messages_mailbox_thread_received_id ON messages(mailbox_id, thread_id, received_at DESC, id DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_mailboxes_user ON mailboxes(user_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_attachments_message_size ON attachments(message_id, size_bytes)`,
+		// 内嵌图按 (message, content-id) 反查；content_id 为空的历史行不会命中。
+		`CREATE INDEX IF NOT EXISTS idx_attachments_message_content ON attachments(message_id, content_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_telegram_outbox_updated ON telegram_notification_outbox(updated_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_status_outbox_updated ON status_webhook_outbox(updated_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_external_imap_messages_local_all ON external_imap_messages(local_message_id)`,
