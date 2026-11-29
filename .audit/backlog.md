@@ -1250,3 +1250,23 @@
 1. 复核第 1 条（失败重投时 Sent 副本不刷新），写出红绿再决定修法（更新 Sent 正文或拒绝改内容重投）。
 2. 第 3 条（定时发送入队即标 sent）与第 7 条（委派管理员 UI gating）需产品口径。
 3. 设计级老项继续不碰。
+
+## 2026-11-29 本轮进展续（44008fa；启动迁移依赖库内 maildirRoot + FTS 触发器完整性）
+
+- 只读子代理审计 SQLite 启动迁移（migrate 顺序、ALTER/索引、FTS、回填 marker），主线程复核后修 2 条；只验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：`gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 213.5s，其余包全绿；日志 `/tmp/gofull-mig.log`）。本轮无前端改动，未跑 `pnpm run check`。
+
+### 44008fa 启动迁移忽略库内 maildirRoot、FTS 触发器缺项不重建（P2，升级/恢复后数据修复静默不执行）
+
+- 根因 1：`migrate()` 在 `loadPersistedSystemSettings` 之前执行，`migrateInlineImageContentIDs` 与 `backfillMessageReplyTo` 用 env/默认 `MaildirRoot` 判断路径；后台改过邮箱目录的部署会把整批真实邮件判成「越界」跳过，内嵌图迁移还会写下全局 `inlineImageCIDs=v1`，之后永不重试。`TestStartupRepairUsesPersistedMaildirRoot` 旧树红：`reply_to=""`；新树绿。
+- 根因 2：内嵌图迁移遇到原始文件暂时不可读（挂载未就绪/IO 错误）也写 marker。现改为记录 `deferred`，本轮不写 marker，下次启动重试。`TestInlineImageMigrationDefersMarkerUntilEveryRawFileIsReadable` 旧树红：`marker written while a raw file was unreadable`；新树绿（补文件后修回 cid + marker）。
+- 根因 3：FTS 启动检查只数 `messages_fts_ai`，`_ad`/`_au` 缺失时不 rebuild；缺失期间发生的 UPDATE/DELETE 会永久留下已删除的旧词（搜索能搜到不存在的正文）。同时只检查 `cc_addrs`，缺 `bcc_addrs` 的中间态表不会重建。`TestMessageSearchRebuildsWhenAnyTriggerIsMissing` 旧树红：`hits=0, want 1`；新树绿且三种触发器齐全。
+- 红绿方式：三个用例复制到 `git worktree add --detach /tmp/lq-red-mig e32cef9` 旧树跑红，修复树跑绿；相关既有用例 `TestInlineImageMigrationRepairsLegacyRows`、`TestReplyToBackfillStartupRetriesAndPreservesRows`、`TestReplyToHeaderReadIsBounded` 全绿。
+- 未落代码（子代理发现、复核后判为窄窗口/需设计）：① `mailboxes_created_total` 的 ALTER 与回填不在同一事务，进程恰好死在两步之间会永久 0；② `messageReceivedAtUTC` 迁移跳过无法解析的行仍写全局 marker；③ `reply_to` 回填为每封邮件写一行 `system_settings` 标记，随邮件数线性增长；④ 升级库的 `external_imap_hidden_folders` 没有 `ON DELETE CASCADE`（新库有），删账号可能留孤儿行；⑤ 旧库回填逐行 commit，大库升级慢（生产 197 封，量级不成立）。
+
+### 下一轮 resume（更新）
+
+1. 复核第 1 条（失败重投时 Sent 副本不刷新），写出红绿再决定修法（更新 Sent 正文或拒绝改内容重投）。
+2. 第 3 条（定时发送入队即标 sent）与第 7 条（委派管理员 UI gating）需产品口径。
+3. 上面 44008fa 段列的 ①–⑤ 只在有真实触发场景时再做，不主动开新一轮迁移重构。
+4. 设计级老项继续不碰。
