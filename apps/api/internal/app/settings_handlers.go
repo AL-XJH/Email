@@ -406,6 +406,18 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	next.InviteRegistrationEnabled = req.InviteRegistrationEnabled
 	next.TwoFactorEnabled = req.TwoFactorEnabled
 	next.TurnstileEnabled = req.TurnstileEnabled
+	// 注册入口与人机验证是实例级安全边界，不是普通设置项：只持有
+	// admin.settings.update 的委派管理员不能替整个站点打开开放注册、打开邀请
+	// 注册入口或关闭 Turnstile。与下面 Linux.do 注册组的既有约束同一口径。
+	if next.OpenRegistration != a.config().OpenRegistration ||
+		next.InviteRegistrationEnabled != a.config().InviteRegistrationEnabled ||
+		next.TurnstileEnabled != a.config().TurnstileEnabled {
+		actor := currentUser(r)
+		if actor == nil || actor.Role != "admin" {
+			respondError(w, http.StatusForbidden, "只有超级管理员可以修改注册入口与人机验证开关")
+			return
+		}
+	}
 	next.TurnstileSiteKey = strings.TrimSpace(req.TurnstileSiteKey)
 	if strings.TrimSpace(req.TurnstileSecretKey) != "" {
 		next.TurnstileSecretKey = strings.TrimSpace(req.TurnstileSecretKey)

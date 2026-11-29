@@ -2386,6 +2386,16 @@ func (a *App) createMailboxWithPasswordHashTx(ctx context.Context, tx *sql.Tx, u
 		return "", err
 	}
 	address := localPart + "@" + domain
+	// 登录邮箱与邮箱地址必须属于同一个人：authorizedSender 对 From==mb.Address
+	// 直接放行，如果允许创建「地址等于别人登录邮箱」的邮箱，持有 mailboxes:write
+	// 的委派管理员就能借这个地址冒名发信。建号与建邮箱是两步，登录账号可以先于
+	// 邮箱存在，所以必须按最终 address 单独校验，不能只靠 mailboxes.address 唯一约束。
+	var loginOwner string
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE email=? AND id<>? LIMIT 1`, address, userID).Scan(&loginOwner); err == nil {
+		return "", errMailboxAddressIsLogin
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
 	if displayName == "" {
 		displayName = address
 	}
@@ -2416,6 +2426,11 @@ func (a *App) createMailboxWithPasswordHashTx(ctx context.Context, tx *sql.Tx, u
 // the creation funnel rather than per entry point closes the registration path, which
 // accepted a client-supplied domainId without verifying its status.
 var errInactiveDomain = errors.New("domain is not active")
+
+// errMailboxAddressIsLogin means the requested mailbox address is already another
+// account's login email. authorizedSender trusts From==mailbox.Address, so the
+// overlap would let the mailbox owner send mail as that other account.
+var errMailboxAddressIsLogin = errors.New("该地址已被其他账号用作登录邮箱")
 
 // errMailboxCountLimitReached is returned when a self-service mailbox creation
 // would push the user past their permission group's mailbox count limit.

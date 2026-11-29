@@ -2693,13 +2693,13 @@ func (a *App) handleAttachment(w http.ResponseWriter, r *http.Request) {
 	// 一条查询同时拿到附件、所属邮箱和「是不是外部账号导入件」。以前是
 	// SELECT 附件 → loadMessageForReadRequest → 再 COUNT 一次外部映射，
 	// 打开一个附件要跑 3~4 次库。
-	row := a.db.QueryRowContext(r.Context(), `SELECT a.filename,a.content_type,a.size_bytes,a.storage_path,m.mailbox_id,
+	row := a.db.QueryRowContext(r.Context(), `SELECT a.filename,a.content_type,a.size_bytes,a.storage_path,m.mailbox_id,m.id,
 		EXISTS(SELECT 1 FROM external_imap_messages em WHERE em.local_message_id=a.message_id)
 		FROM attachments a JOIN messages m ON m.id=a.message_id WHERE a.id=?`, attID)
-	var filename, contentType, path, mailboxID string
+	var filename, contentType, path, mailboxID, messageID string
 	var size int64
 	var external int
-	if err := row.Scan(&filename, &contentType, &size, &path, &mailboxID, &external); err != nil {
+	if err := row.Scan(&filename, &contentType, &size, &path, &mailboxID, &messageID, &external); err != nil {
 		respondError(w, http.StatusNotFound, "attachment not found")
 		return
 	}
@@ -2709,6 +2709,12 @@ func (a *App) handleAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 	access, err := a.mailboxReadAccessWithID(r, mailboxID)
 	if err != nil || (!access.Owner && !access.AllowAttachments) {
+		respondError(w, http.StatusNotFound, "attachment not found")
+		return
+	}
+	// 附件必须和正文同一可见性：scope=custom 只共享了某些文件夹/标签时，
+	// 不能凭附件 id 下载未共享邮件里的文件。
+	if !a.mailboxShareCanReadMessage(r.Context(), access, messageID) {
 		respondError(w, http.StatusNotFound, "attachment not found")
 		return
 	}
@@ -2996,7 +3002,10 @@ func (a *App) mailboxByAddress(ctx context.Context, address string) (*Mailbox, e
 
 func (a *App) loadMessageForRequest(r *http.Request, id string, includeBody bool) (*MailMessage, error) {
 	user := currentUser(r)
-	row := a.db.QueryRowContext(r.Context(), `SELECT m.id FROM messages m JOIN mailboxes mb ON mb.id=m.mailbox_id WHERE m.id=? AND mb.user_id=?`, id, user.ID)
+	// 列表和正文读取都要求邮箱/域名 active；这里以前只校验归属，停用邮箱里
+	// 的邮件仍可按 id 标已读、星标、移动、删除，OpenAPI 单封读取也走这条路径。
+	row := a.db.QueryRowContext(r.Context(), `SELECT m.id FROM messages m JOIN mailboxes mb ON mb.id=m.mailbox_id JOIN domains d ON d.id=mb.domain_id
+		WHERE m.id=? AND mb.user_id=? AND mb.status='active' AND d.status='active'`, id, user.ID)
 	var messageID string
 	if err := row.Scan(&messageID); err != nil {
 		return nil, err

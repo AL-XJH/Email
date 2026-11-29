@@ -1195,6 +1195,22 @@ func isSendAuditEvent(event string) bool {
 	}
 }
 
+var errAliasSourceIsMailbox = errors.New("该地址已经是现有邮箱，不能作为别名来源")
+
+// 别名来源不能与现有邮箱地址重合：入站 localRecipientTargets 命中邮箱后仍会
+// 展开同名别名，一封信会投两份；出站 authorizedSender 还允许「来源别名 ->
+// 我的邮箱」的主人用该来源作为 From，等于可冒用任意现有邮箱地址发信。
+func (a *App) validateAliasSource(ctx context.Context, source string) error {
+	var count int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mailboxes WHERE LOWER(address)=?`, normalizeEmail(source)).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return errAliasSourceIsMailbox
+	}
+	return nil
+}
+
 func (a *App) handleCreateAlias(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		DomainID    string `json:"domainId"`
@@ -1226,6 +1242,14 @@ func (a *App) handleCreateAlias(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := a.collectionAliasAllowed(r.Context(), source, destination, enabled); err != nil {
 		respondCollectionGuardError(w, err)
+		return
+	}
+	if err := a.validateAliasSource(r.Context(), source); err != nil {
+		if errors.Is(err, errAliasSourceIsMailbox) {
+			respondError(w, http.StatusConflict, err.Error())
+			return
+		}
+		respondError(w, http.StatusInternalServerError, "failed to validate alias")
 		return
 	}
 	id := newID("als")
@@ -1275,6 +1299,14 @@ func (a *App) handleUpdateAlias(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := a.collectionAliasAllowed(r.Context(), source, destination, enabled); err != nil {
 		respondCollectionGuardError(w, err)
+		return
+	}
+	if err := a.validateAliasSource(r.Context(), source); err != nil {
+		if errors.Is(err, errAliasSourceIsMailbox) {
+			respondError(w, http.StatusConflict, err.Error())
+			return
+		}
+		respondError(w, http.StatusInternalServerError, "failed to validate alias")
 		return
 	}
 	_, err = a.db.ExecContext(r.Context(), `UPDATE aliases SET source=?,destination=?,enabled=?,updated_at=? WHERE id=?`,
