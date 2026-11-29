@@ -344,7 +344,7 @@ export type ScheduledSend = {
   to: string[]
   snippet: string
   sendAt: string
-  status: "pending" | "sending" | "sent" | "failed" | "cancelled"
+  status: "pending" | "sending" | "sent" | "failed" | "canceled" | "cancelled"
   error?: string
   createdAt: string
   updatedAt: string
@@ -413,6 +413,8 @@ export type AdminDeliveryQueueItem = {
   retryState?: "scheduled" | "terminal"
   /** send 队列的原始报文是否还在；7 天清理后为 false，重试必然 409。 */
   payloadAvailable?: boolean
+  /** 与重试接口守卫一致：failed、报文在、且上次不是「结果未知」才为 true。 */
+  retryable?: boolean
   lastError?: string
   createdAt: string
   updatedAt: string

@@ -132,17 +132,18 @@ func TestAdminDeliveryQueueDistinguishesRetryBackoff(t *testing.T) {
 	defer ts.Close()
 	user, mailbox := defaultAdminUserAndMailbox(t, a)
 	now := a.now().UTC()
-	insert := func(id, messageID, payload string, attempts, max int, next time.Time) {
+	insert := func(id, messageID, payload, lastError string, attempts, max int, next time.Time) {
 		t.Helper()
-		if _, err := a.db.Exec(`INSERT INTO send_queue(id,user_id,mailbox_id,message_id,source,mail_from,header_from,recipients_json,mime_base64,status,attempt_count,max_attempts,next_attempt_at,created_at,updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, user.ID, mailbox.ID, messageID, sendSourceWebmail, mailbox.Address, mailbox.Address, `["rcpt@example.test"]`, payload, sendQueueStatusFailed, attempts, max, next.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
+		if _, err := a.db.Exec(`INSERT INTO send_queue(id,user_id,mailbox_id,message_id,source,mail_from,header_from,recipients_json,mime_base64,status,attempt_count,max_attempts,next_attempt_at,last_error,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, user.ID, mailbox.ID, messageID, sendSourceWebmail, mailbox.Address, mailbox.Address, `["rcpt@example.test"]`, payload, sendQueueStatusFailed, attempts, max, next.Format(time.RFC3339Nano), lastError, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
 			t.Fatalf("insert %s: %v", id, err)
 		}
 	}
 	payload := "RnJvbTogc2VuZGVyQGV4YW1wbGUudGVzdA0KDQpib2R5"
-	insert("sq-admin-retry", "<admin-retry@example.test>", payload, 1, 5, now.Add(30*time.Second))
-	insert("sq-admin-terminal", "<admin-terminal@example.test>", payload, 5, 5, now.Add(30*time.Second))
-	insert("sq-admin-pruned", "<admin-pruned@example.test>", "", 1, 5, now.Add(365*24*time.Hour))
+	insert("sq-admin-retry", "<admin-retry@example.test>", payload, "", 1, 5, now.Add(30*time.Second))
+	insert("sq-admin-terminal", "<admin-terminal@example.test>", payload, "550 mailbox unavailable", 5, 5, now.Add(30*time.Second))
+	insert("sq-admin-pruned", "<admin-pruned@example.test>", "", "", 1, 5, now.Add(365*24*time.Hour))
+	insert("sq-admin-unknown", "<admin-unknown@example.test>", payload, "smtp: delivery outcome unknown", 1, 5, now.Add(365*24*time.Hour))
 
 	var listed struct {
 		Items []AdminDeliveryQueueItem `json:"items"`
@@ -154,13 +155,16 @@ func TestAdminDeliveryQueueDistinguishesRetryBackoff(t *testing.T) {
 	for _, item := range listed.Items {
 		byID[item.ID] = item
 	}
-	if got := byID["sq-admin-retry"]; got.RetryState != "scheduled" || !got.PayloadAvailable {
-		t.Fatalf("backoff row retryState=%q payloadAvailable=%v, want scheduled/true", got.RetryState, got.PayloadAvailable)
+	if got := byID["sq-admin-retry"]; got.RetryState != "scheduled" || !got.PayloadAvailable || !got.Retryable {
+		t.Fatalf("backoff row retryState=%q payloadAvailable=%v retryable=%v, want scheduled/true/true", got.RetryState, got.PayloadAvailable, got.Retryable)
 	}
-	if got := byID["sq-admin-terminal"]; got.RetryState != "terminal" || !got.PayloadAvailable {
-		t.Fatalf("terminal row retryState=%q payloadAvailable=%v, want terminal/true", got.RetryState, got.PayloadAvailable)
+	if got := byID["sq-admin-terminal"]; got.RetryState != "terminal" || !got.PayloadAvailable || !got.Retryable {
+		t.Fatalf("terminal row retryState=%q payloadAvailable=%v retryable=%v, want terminal/true/true", got.RetryState, got.PayloadAvailable, got.Retryable)
 	}
-	if got := byID["sq-admin-pruned"]; got.RetryState != "terminal" || got.PayloadAvailable {
-		t.Fatalf("pruned row retryState=%q payloadAvailable=%v, want terminal/false", got.RetryState, got.PayloadAvailable)
+	if got := byID["sq-admin-pruned"]; got.RetryState != "terminal" || got.PayloadAvailable || got.Retryable {
+		t.Fatalf("pruned row retryState=%q payloadAvailable=%v retryable=%v, want terminal/false/false", got.RetryState, got.PayloadAvailable, got.Retryable)
+	}
+	if got := byID["sq-admin-unknown"]; got.Retryable {
+		t.Fatalf("unknown-outcome row retryable=true; the retry endpoint would answer 409")
 	}
 }

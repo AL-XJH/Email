@@ -25,11 +25,15 @@ type AdminDeliveryQueueItem struct {
 	RetryState string `json:"retryState,omitempty"`
 	// PayloadAvailable 表示原始报文还在（send 队列被 7 天清理后为 false，
 	// 此时「重试」必然 409）。
-	PayloadAvailable bool   `json:"payloadAvailable"`
-	LastError        string `json:"lastError,omitempty"`
-	CreatedAt        string `json:"createdAt"`
-	UpdatedAt        string `json:"updatedAt"`
-	DeliveredAt      string `json:"deliveredAt,omitempty"`
+	PayloadAvailable bool `json:"payloadAvailable"`
+	// Retryable 与重试接口的守卫一致：只有 failed、报文还在、且上次不是
+	// 「结果未知」的发送行才能重试。管理端以前只看 status，结果未知的行
+	// 会渲染出一个点了必然 409 的按钮。
+	Retryable   bool   `json:"retryable"`
+	LastError   string `json:"lastError,omitempty"`
+	CreatedAt   string `json:"createdAt"`
+	UpdatedAt   string `json:"updatedAt"`
+	DeliveredAt string `json:"deliveredAt,omitempty"`
 }
 
 var (
@@ -136,6 +140,7 @@ func (a *App) handleAdminDeliveryQueue(w http.ResponseWriter, r *http.Request) {
 			// 「下次重试：2027-…」，看起来还在计划中。
 			if item.QueueType == "send" && item.Status == "failed" {
 				item.RetryState = sendQueueRetryState(sendQueueStatusFailed, item.AttemptCount, item.MaxAttempts, parseTime(item.NextAttemptAt), a.now().UTC())
+				item.Retryable = item.PayloadAvailable && !sendQueueFailureOutcomeUnknown(item.LastError)
 			}
 			merged = append(merged, item)
 		}

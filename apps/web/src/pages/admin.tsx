@@ -36,6 +36,7 @@ import {
 } from "lucide-react"
 import {
   api,
+  AdminDeliveryQueueItem,
   AdminUser,
   Alias,
   DNSRecord,
@@ -1293,6 +1294,7 @@ function DomainsSection({ domains }: { domains: Domain[] }) {
     mutationFn: ({ id, status }: { id: string; status: string }) =>
       api.updateDomain(id, { status }),
     onSuccess: () => {
+      setPendingConfirm(null)
       invalidateAdmin(qc)
       toast({ title: "域名已更新" })
     },
@@ -1343,12 +1345,21 @@ function DomainsSection({ domains }: { domains: Domain[] }) {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() =>
-                    update.mutate({
-                      id: domain.id,
-                      status: domain.status === "active" ? "disabled" : "active",
+                  onClick={() => {
+                    if (domain.status !== "active") {
+                      update.mutate({ id: domain.id, status: "active" })
+                      return
+                    }
+                    setPendingConfirm({
+                      title: "停用域名？",
+                      description: uiMessage(
+                        "停用后 {0} 下的所有邮箱将立即停止收信，已存在的邮件仍保留。重新启用后恢复收信。",
+                        [domain.name]
+                      ),
+                      confirmText: "停用域名",
+                      onConfirm: () => update.mutate({ id: domain.id, status: "disabled" }),
                     })
-                  }
+                  }}
                 >
                   {domain.status === "active" ? uiText("停用") : uiText("启用")}
                 </Button>
@@ -2157,6 +2168,7 @@ function AdminDeliveryQueueSection({
   const { toast } = useToast()
   const [type, setType] = React.useState("all")
   const [status, setStatus] = React.useState("failed")
+  const [confirmCancel, setConfirmCancel] = React.useState<AdminDeliveryQueueItem | null>(null)
   const filtered = items.filter(
     (item) =>
       (type === "all" || item.queueType === type) && (status === "all" || item.status === status)
@@ -2182,6 +2194,7 @@ function AdminDeliveryQueueSection({
       api.cancelAdminDeliveryQueue(item.queueType, item.id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["admin", "delivery-queue"] })
+      setConfirmCancel(null)
       toast({ title: "任务已取消" })
     },
     onError: (e) => toast({ title: "取消失败", description: errorMessage(e) }),
@@ -2269,7 +2282,7 @@ function AdminDeliveryQueueSection({
               <div className="mt-3 flex gap-2">
                 {canUpdate &&
                   item.status === "failed" &&
-                  (item.queueType !== "send" || item.payloadAvailable !== false) && (
+                  (item.queueType !== "send" || item.retryable !== false) && (
                     <Button
                       size="sm"
                       variant="outline"
@@ -2283,7 +2296,7 @@ function AdminDeliveryQueueSection({
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={() => cancel.mutate(item)}
+                    onClick={() => setConfirmCancel(item)}
                     disabled={cancel.isPending}
                   >
                     {uiText("取消")}
@@ -2356,7 +2369,7 @@ function AdminDeliveryQueueSection({
                     <div className="flex justify-end gap-1">
                       {canUpdate &&
                         item.status === "failed" &&
-                        (item.queueType !== "send" || item.payloadAvailable !== false) && (
+                        (item.queueType !== "send" || item.retryable !== false) && (
                           <Button
                             size="sm"
                             variant="outline"
@@ -2370,7 +2383,7 @@ function AdminDeliveryQueueSection({
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={() => cancel.mutate(item)}
+                          onClick={() => setConfirmCancel(item)}
                           disabled={cancel.isPending}
                         >
                           {uiText("取消")}
@@ -2385,6 +2398,24 @@ function AdminDeliveryQueueSection({
         </div>
         {filtered.length === 0 && <Empty text={uiText("暂无队列任务")} />}
       </CardContent>
+      <ConfirmDialog
+        open={!!confirmCancel}
+        title="取消这个任务？"
+        description={uiMessage(
+          confirmCancel?.queueType === "send"
+            ? "取消后这条排队中的邮件会被丢弃，无法再重试；已投递或正在投递的任务不受影响。"
+            : "取消后这条通知会被删除，不会再发送。"
+        )}
+        confirmText="取消任务"
+        destructive
+        pending={cancel.isPending}
+        onOpenChange={(open) => {
+          if (!open) setConfirmCancel(null)
+        }}
+        onConfirm={() => {
+          if (confirmCancel) cancel.mutate(confirmCancel)
+        }}
+      />
     </Card>
   )
 }
@@ -4968,11 +4999,11 @@ function EditMailboxDialog({
     setStatus(mailbox.status)
   }, [mailbox, open])
   const mut = useMutation({
-    mutationFn: (form: FormData) =>
+    mutationFn: ({ form, quotaMb }: { form: FormData; quotaMb: number }) =>
       api.updateMailbox(mailbox.id, {
         userId,
         displayName: String(form.get("displayName") || ""),
-        quotaMb: Number(form.get("quotaMb") || 1024),
+        quotaMb,
         status,
       }),
     onSuccess: () => {
@@ -4992,7 +5023,13 @@ function EditMailboxDialog({
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault()
-            mut.mutate(new FormData(e.currentTarget))
+            const form = new FormData(e.currentTarget)
+            const quotaMb = parseQuotaMb(form)
+            if (quotaMb === null) {
+              toast({ title: "配额无效", description: "配额请填 0 或正整数（0 为不限）" })
+              return
+            }
+            mut.mutate({ form, quotaMb })
           }}
         >
           <Field name="address" label={uiText("邮箱地址")} value={mailbox.address} readOnly />
@@ -5101,12 +5138,12 @@ function CreateMailboxDialog({ domains, users }: { domains: Domain[]; users: Adm
     }
   }, [domains, domainId, users, userId])
   const mut = useMutation({
-    mutationFn: (form: FormData) =>
+    mutationFn: ({ form, quotaMb }: { form: FormData; quotaMb: number }) =>
       api.createMailbox({
         domainId,
         localPart: String(form.get("localPart")),
         displayName: String(form.get("displayName")),
-        quotaMb: Number(form.get("quotaMb") || 1024),
+        quotaMb,
         userId: selectedUserId,
       }),
     onSuccess: () => {
@@ -5133,7 +5170,13 @@ function CreateMailboxDialog({ domains, users }: { domains: Domain[]; users: Adm
           onSubmit={(e) => {
             e.preventDefault()
             if (!selectedUserId) return
-            mut.mutate(new FormData(e.currentTarget))
+            const form = new FormData(e.currentTarget)
+            const quotaMb = parseQuotaMb(form)
+            if (quotaMb === null) {
+              toast({ title: "配额无效", description: "配额请填 0 或正整数（0 为不限）" })
+              return
+            }
+            mut.mutate({ form, quotaMb })
           }}
         >
           <DomainSelect domains={domains} value={domainId} onChange={setDomainId} />
@@ -5389,6 +5432,14 @@ function fieldNumber(form: FormData, name: string, fallback: number) {
   if (value === null) return fallback
   const n = Number(value)
   return Number.isFinite(n) && n > 0 ? n : fallback
+}
+// 配额 0 表示不限，必须原样提交；空值/小数/负数不能被静默改成默认 1024，
+// 否则用户清空输入框保存会得到「邮箱已更新」而配额其实变了。
+function parseQuotaMb(form: FormData): number | null {
+  const raw = String(form.get("quotaMb") ?? "").trim()
+  if (raw === "") return null
+  const n = Number(raw)
+  return Number.isInteger(n) && n >= 0 ? n : null
 }
 function SwitchRow({
   label,
