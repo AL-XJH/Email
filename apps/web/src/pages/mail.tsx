@@ -450,6 +450,17 @@ export function MailPage() {
   const canManageSelectedDrafts = canManageDrafts && selectedMailboxOwned
   const canScheduleSelectedMailbox = canScheduleMail && selectedMailboxOwned
   const canOrganizeSelectedMailbox = canOrganizeMail && selectedMailboxOwned
+  // 远端直连模式的邮件 id 是远端 UID，本地整理接口（移动/删除/星标/批量/全部已读）
+  // 在这里一律 handle 不了：要么 404，要么批量接口把 id 记进 missing 后仍回 200。
+  // 所以整理类入口必须按「当前视图可整理」统一判断，不能只看权限。
+  const canOrganizeCurrentView =
+    canOrganizeSelectedMailbox && (mailView !== "external" || externalMessagesStoredLocally)
+  // 远端直连 + 关闭「同步已读状态」时，服务端 mark-read 直接 400；打开邮件时不要
+  // 再去撞一次，否则每点开一封未读信都弹「操作失败」。
+  const externalReadStateWritable =
+    mailView !== "external" ||
+    externalMessagesStoredLocally ||
+    selectedExternalAccount?.syncReadState !== false
   const canManageSelectedLabels =
     canManageLabels &&
     selectedMailboxOwned &&
@@ -1729,7 +1740,7 @@ export function MailPage() {
     ])
   }
   async function runBulkAction(action: BulkAction) {
-    if (!canOrganizeSelectedMailbox) return
+    if (!canOrganizeCurrentView) return
     const ids = compactSelectedIds.filter((id) => visibleMessageIds.includes(id))
     if (ids.length === 0) return
     if (action === "delete") {
@@ -2325,7 +2336,7 @@ export function MailPage() {
       return
     }
     setSelectedId(messageId)
-    if (message && !message.isRead && canOrganizeSelectedMailbox) {
+    if (message && !message.isRead && canOrganizeSelectedMailbox && externalReadStateWritable) {
       if (mailView === "external" && selectedExternalAccountId)
         markExternalRead.mutate({ id: selectedExternalAccountId, remoteId: message.id, read: true })
       else markRead.mutate({ id: message.id, read: true })
@@ -3023,9 +3034,7 @@ export function MailPage() {
       onContextMenu={openMessageContextMenu}
       onActionsMenu={openMessageActionsMenu}
       canSend={canSendSelectedMailbox}
-      canOrganize={
-        canOrganizeSelectedMailbox && (mailView !== "external" || externalMessagesStoredLocally)
-      }
+      canOrganize={canOrganizeCurrentView}
       canManageLabels={canManageSelectedLabels && mailView !== "external"}
       canDownloadAttachments={canDownloadAttachments}
       language={language}
@@ -3068,7 +3077,7 @@ export function MailPage() {
           <div className="shrink-0 border-b border-border p-3 md:p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 flex-1 items-center gap-2">
-                {canOrganizeSelectedMailbox && (
+                {canOrganizeCurrentView && (
                   <Checkbox
                     aria-label={uiText("选择当前页邮件")}
                     checked={
@@ -3096,14 +3105,14 @@ export function MailPage() {
                     className={cn("h-4 w-4", (refreshing || autoRefreshing) && "animate-spin")}
                   />
                 </Button>
-                {selectedCountOnPage > 0 && canOrganizeSelectedMailbox && (
+                {selectedCountOnPage > 0 && canOrganizeCurrentView && (
                   <BulkActionMenu
                     pending={bulkPending}
                     onAction={runBulkAction}
                     currentFolder={currentBulkFolder}
                   />
                 )}
-                {canOrganizeSelectedMailbox && (
+                {canOrganizeCurrentView && (
                   <Button
                     variant="ghost"
                     size="icon"
@@ -3173,15 +3182,14 @@ export function MailPage() {
                 onCheckedChange={(checked) => toggleCompactSelect(m.id, checked)}
                 onClick={() => openMessage(m.id)}
                 onContextMenu={(event) => openMessageContextMenu(event, m)}
-                onMenu={(event) => openMessageActionsMenu(event, m)}
+                onMenu={
+                  canOrganizeCurrentView ? (event) => openMessageActionsMenu(event, m) : undefined
+                }
                 onStar={() => {
                   if (mailView !== "external" || externalMessagesStoredLocally)
                     star.mutate({ id: m.id, starred: !m.isStarred })
                 }}
-                canOrganize={
-                  canOrganizeSelectedMailbox &&
-                  (mailView !== "external" || externalMessagesStoredLocally)
-                }
+                canOrganize={canOrganizeCurrentView}
               />
             ))}
             {!(mailView === "external" ? externalMessages.isLoading : messages.isLoading) &&
@@ -5599,7 +5607,7 @@ function CompactMailView({
             onCheckedChange={(checked) => onToggleSelected(message.id, checked)}
             onClick={() => onSelect(message.id)}
             onContextMenu={(event) => onContextMenu(event, message)}
-            onMenu={(event) => onActionsMenu(event, message)}
+            onMenu={canOrganize ? (event) => onActionsMenu(event, message) : undefined}
             onStar={() => onStar(message)}
             canOrganize={canOrganize}
           />
