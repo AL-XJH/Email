@@ -1536,6 +1536,27 @@ func (a *App) detachMailboxOwnerArtifactsTx(ctx context.Context, tx *sql.Tx, mai
 		return files, err
 	}
 	attachmentRows.Close()
+	// 镜像文件夹行没有账号外键：external_imap_accounts 级联只会删 folder_states，
+	// 文件夹本身留在邮箱里，换主人后新主人侧栏会出现空的「外部 · 旧账号 · X」。
+	// 在账号删除前收集本地文件夹 id，等邮件行删完后再删空文件夹。
+	folderRows, err := tx.QueryContext(ctx, `SELECT fs.local_folder_id FROM external_imap_folder_states fs
+		JOIN external_imap_accounts ea ON ea.id=fs.account_id
+		WHERE ea.mailbox_id=? AND fs.local_folder_id<>''`, mailboxID)
+	if err != nil {
+		return files, err
+	}
+	mirrorFolderIDs := []string{}
+	for folderRows.Next() {
+		var id string
+		if err := folderRows.Scan(&id); err == nil && id != "" {
+			mirrorFolderIDs = append(mirrorFolderIDs, id)
+		}
+	}
+	if err := folderRows.Err(); err != nil {
+		folderRows.Close()
+		return files, err
+	}
+	folderRows.Close()
 	for _, id := range externalMessageIDs {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE id=?`, id); err != nil {
 			return files, err
@@ -1546,6 +1567,12 @@ func (a *App) detachMailboxOwnerArtifactsTx(ctx context.Context, tx *sql.Tx, mai
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM external_imap_accounts WHERE mailbox_id=?`, mailboxID); err != nil {
 		return files, err
+	}
+	for _, id := range mirrorFolderIDs {
+		// 只删空文件夹：用户自己拖进去的邮件还在时保留，避免换主人顺带删信。
+		if _, err := tx.ExecContext(ctx, `DELETE FROM folders WHERE id=? AND mailbox_id=? AND NOT EXISTS (SELECT 1 FROM messages WHERE folder_id=?)`, id, mailboxID, id); err != nil {
+			return files, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE mailbox_shares SET revoked_at=?,updated_at=? WHERE mailbox_id=? AND revoked_at IS NULL`, stamp, stamp, mailboxID); err != nil {
 		return files, err

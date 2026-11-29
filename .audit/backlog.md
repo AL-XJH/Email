@@ -839,7 +839,7 @@
 ### 仍未做 / 下一轮 resume
 
 1. 模块 8 剩余：移动端详情页 ⋯ 菜单已补「移动到/移入垃圾邮件/移出回收站/移出垃圾邮件/加入白名单」，紧凑列表头已补「全部已读」（见本轮进展）；仍未做真实触屏设备与长按手势验证。
-2. 上一轮列表仍有效：远端直连模式忽略 filter（生产全 local）、草稿并发无版本校验、SMTP 同 Message-ID 重投 Sent 副本、队列租约不续租、统计「未读」口径含 Trash/Spam/草稿、共享邮箱 threadCount、换主人后镜像 folders 残留。（after/before 日期边界已在 `fb3aa54` 之后单独修复）
+2. 上一轮列表仍有效：远端直连模式忽略 filter（生产全 local）、草稿并发无版本校验、SMTP 同 Message-ID 重投 Sent 副本、队列租约不续租、统计「未读」口径含 Trash/Spam/草稿、共享邮箱 threadCount。（after/before 日期边界、换主人后镜像 folders 残留均已修复，见下文）
 3. cid: 内联图三重断裂、membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿、备份保留策略：设计级，仍未动。
 
 ## 2026-11-29 本轮进展（b534f63 / 6bcc887；紧凑详情整理入口 + 签名部分更新）
@@ -917,6 +917,23 @@
 ### 复核：多用户守卫已存在（backlog 曾记为未做）
 
 - `createMailboxWithPasswordHashTx` 已有 `errMailboxAddressIsLogin`；`validateAliasSource` 已拒绝别名来源等于现有邮箱；设置页的开放注册/邀请注册/Turnstile 开关已要求 `role=admin`。生产 0 别名/0 委派，未新增测试。
+
+### 下一轮 resume
+
+1. 远端直连模式（`storageMode=remote`）内嵌图与 filter；生产三个账号均 local，属未验证面。
+2. 草稿并发更新无版本校验（多标签页后写覆盖先写）——需要决定冲突 UI 语义。
+3. 设计级：membership 建模、移出回收站还原原文件夹、远端成功本地失败补偿、备份保留策略。
+
+## 2026-11-29 本轮进展续（换主人后镜像文件夹清理）
+
+- 后端 `gofmt -l .`（空）+ `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 全绿，其余包同前）。
+
+### 修复：换邮箱主人后残留空的「外部 · 旧账号 · X」文件夹
+
+- 根因：`detachMailboxOwnerArtifactsTx` 删除 `external_imap_accounts`，级联只清 `external_imap_folder_states`；镜像文件夹本身是普通 `folders` 行，没有账号外键。换主人后新主人侧栏能看到旧账号的空文件夹，点进去永远没有邮件。
+- 修：删除账号前先收集 `external_imap_folder_states.local_folder_id`，邮件行删完后按 `id + mailbox_id + NOT EXISTS(messages)` 删除；用户自己拖进镜像文件夹的邮件还在时保留文件夹。
+- 证据：`TestAdminMailboxOwnershipChangeRemovesOrphanedMirrorFolders`（旧码红：`orphaned mirror folder still visible to the new owner`；新码绿：folders=0、folder_states=0），既有 `TestAdminMailboxOwnershipChangeRevokesAttachments` / `...RemovesExternalMaildirAndAttachmentFiles` 仍绿。
+- 未验证：没有在真实多邮箱实例上走一次「换主人」（生产单用户、0 次换主人记录）；由 HTTP 管理端用例覆盖。
 
 ### 下一轮 resume
 

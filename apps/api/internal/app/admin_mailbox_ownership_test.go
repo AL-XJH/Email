@@ -190,3 +190,49 @@ func testUserIDByEmail(t *testing.T, a *App, email string) string {
 	}
 	return id
 }
+
+// 换主人时 external_imap_accounts 级联删掉 folder_states，但本地镜像文件夹行
+// 不挂在账号上；不清就会在新主人的侧栏留下空的「外部 · 旧账号 · X」。
+func TestAdminMailboxOwnershipChangeRemovesOrphanedMirrorFolders(t *testing.T) {
+	a, admin, _, owner, domain := setupQuotaTest(t)
+	newOwnerID := createHandoverUser(t, admin)
+	mailbox := createTestMailbox(t, admin, domain.ID, "mirrorfolders", "Mirror folders", "", map[string]any{
+		"userId": owner.ID,
+	})
+	folderID, err := a.ensureFolder(context.Background(), mailbox.ID, "外部 · Gmail · 收件箱")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO external_imap_accounts(id,user_id,mailbox_id,name,host,port,tls_mode,username,password_ciphertext,created_at,updated_at)
+		VALUES('ext_mirror_folders',?,?,'gmail','imap.gmail.com',993,'tls','someone@gmail.com','cipher','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+		owner.ID, mailbox.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO external_imap_folder_states(account_id,remote_folder,local_folder_id,uid_validity,last_uid,created_at,updated_at)
+		VALUES('ext_mirror_folders','INBOX',?,1,10,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, folderID); err != nil {
+		t.Fatal(err)
+	}
+
+	if code := admin.do("POST", "/api/admin/mailboxes/"+mailbox.ID, map[string]any{
+		"displayName": "Mirror folders",
+		"quotaMb":     1024,
+		"status":      "active",
+		"userId":      newOwnerID,
+	}, nil); code != http.StatusOK {
+		t.Fatalf("update mailbox code=%d", code)
+	}
+
+	var folders, states int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM folders WHERE id=?`, folderID).Scan(&folders); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM external_imap_folder_states WHERE local_folder_id=?`, folderID).Scan(&states); err != nil {
+		t.Fatal(err)
+	}
+	if folders != 0 {
+		t.Fatalf("orphaned mirror folder still visible to the new owner")
+	}
+	if states != 0 {
+		t.Fatalf("folder state rows survived account deletion: %d", states)
+	}
+}
