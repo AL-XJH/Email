@@ -1292,6 +1292,7 @@
 
 - 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
 - 门禁：后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 203.1s，其余包全绿，日志 `/tmp/gofull-4.log`）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化 `profile.tsx`/`api.ts`）通过。
+- 三个新用例另跑 `go test -race`（`TestResubmitAfterFailure*`、`TestAPITokenUpdateRequiresCurrentPassword*`、`TestSMTPRelaySettingsRequireSuperAdmin`）：`ok ... 13.089s`。
 - 三个新用例都在 `git worktree add --detach /tmp/lq-red-* HEAD` 旧树上跑红，修复树跑绿。
 
 ### a2e10bc 同一 Message-ID 失败重发时刷新 Sent 副本（P2，归档失真）
