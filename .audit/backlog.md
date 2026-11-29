@@ -18,6 +18,8 @@
 
 ## 已知疑点（优先验证）
 
+- [x] 登录密码错误后 Turnstile token 已被后端消费，但前端 widget 仍显示「验证成功」且不重置，下一次提交必带失效 token 被人机验证拒绝 → `.207` 登录失败时清 token 并递增 `turnstileResetKey` 强制换 widget；浏览器实测第一次「邮箱或密码错误」后 token 清空并重新出 token，第二次提交仍返回「邮箱或密码错误」而不是「请先完成人机验证」。
+
 - [x] 外部回收站里再删一次：镜像名（「外部 · Gmail · 已删除邮件」）不是字面量 Trash，单封/批量/清空路径落到「移入」分支，接口 200 但空操作 → `.161` `isTrashFolderName`。
 - [x] 「所有邮件」仍显示镜像回收站/垃圾邮件里的信 → `.162` 读 folder_states 按镜像名排除；生产实测 Gmail 3 封、QQ 2 封会从列表消失。
 - [x] 归档动作 `message.folder === "Archive"` 精确判断，外部「存档」镜像不显示「取消归档」→ `.163` `isArchiveFolder`；紧凑阅读器/详情按钮补 externalAccountId。
