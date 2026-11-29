@@ -1005,3 +1005,34 @@
 1. 模块 2/3 的菜单动作 ↔ handler 一一对应再扫一轮（尤其外部视图 remote 模式：菜单仍展示整理动作但 handler 直接 return，生产三账号均 local，属未验证面）。
 2. 仍未决：`applyRuleToExistingMessages` 不排除 Trash/Spam、stats「未读」口径、草稿并发版本校验、队列租约续租、SMTP 同 Message-ID 重投 Sent 副本。
 3. 设计级：membership 建模、移出回收站还原原文件夹、远端成功本地失败补偿、备份保留策略。
+
+## 2026-11-29 本轮追加（webmail 收件人 local part + 管理端重试守卫，2 个 commit）
+
+- 两个只读子代理分别审「发信队列/定时发送」与「管理端/设置页/认证」，主线程逐条读码复核后落这两条；其余发现按生产可达性记在下面。
+- 门禁：`gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（日志 `/tmp/lq-full-final3.log`）。无前端改动。红绿都在 `git worktree add --detach /tmp/lq-red-recipient HEAD` 的旧树上跑过。
+
+### webmail/草稿/定时/规则转发保留外域 local part（P1 投错地址）
+
+- 根因：`dedupeEmails` 对整串跑 `normalizeEmail`，local part 只保留 `[a-z0-9._%+-]` 并小写。`o'brien@example.com` 变成 `obrien@example.com`（投给别人），`user&tag@` 变成 `usertag@`。6f743b8 只在 SMTP submission 的 RCPT/队列/审计改用 `normalizeRecipientAddress`，webmail send / 草稿 / 定时发送 / 规则转发仍走旧函数；生成 MIME 与 Sent 副本时地址已被改坏。
+- 修：`dedupeEmails` 直接委托 `dedupeRecipientAddresses`（只归一化域、local part 原样、大小写不敏感去重）；`normalizeRuleForwardAddress` 同样改用 `normalizeRecipientAddress` + `validRecipientAddress`。本地投递侧仍用 `normalizeEmail` 匹配内部邮箱，行为不变。
+- 证据：`TestDedupeEmailsPreservesExternalLocalPart`、`TestNormalizeRuleForwardAddressPreservesLocalPart`、`TestWebmailSendKeepsAtextLocalPart`（队列 `recipients_json` 与 `messages.to_addrs`）、`TestDraftAndScheduleKeepExternalLocalPart`（草稿 `to` 与 `scheduled_sends.payload_json.to`）。旧树红：`dedupeEmails[0]="obrien@…"`、`envelope recipients=["obrien@…"]`、`draft To=[obrien@…]`；新树全绿。
+- 行为变化：外域收件人不再被小写化/删符号；大小写不同视为同一地址去重（保留第一次写法）。带引号的 local part（`"john doe"@…`）仍会被 `validRecipientAddress` 拒绝（net/mail 解析时去掉引号），未扩大支持范围。
+- 未验证：没有向真实外域 `o'brien@` 发信；由 HTTP 用例与队列/MIME 字段断言覆盖。
+
+### 管理端投递重试不再绕过重复投递守卫（P2）
+
+- 根因：webmail 与 OpenAPI 的 retry 都拒绝 `errDeliveryUnknown`（正文写完但没读到 250）和报文已清理的行，管理端 `POST /api/admin/delivery-queue/send/{id}/retry` 却是裸 UPDATE，会把结果未知的信重新排队（重复投递）或发空信。
+- 修：管理端 retry 先读 `status/last_error/mime_base64`，非 failed、结果未知、报文为空一律 409。
+- 证据：`TestAdminDeliveryQueueRetryHonorsResendGuards`（旧树红：unknown-outcome 行 retry=200；新树两条均 409 且状态/错误不变）。
+
+### 子代理审计发现、本轮未落代码（按生产可达性）
+
+1. **定时发送是快照，之后编辑草稿不会生效且草稿会被删**（P2 语义，需产品决定）：`scheduled_sends.payload_json` 在排程时冻结；`handleSaveDraft` 不更新排期；到点发旧内容并 `deleteMessage(draftID)`。若产品要「以最新草稿为准」，需在保存草稿时刷新 payload 或取消排期；若坚持快照，应禁止编辑/给出提示。
+2. **失败定时发送清空 payload 后丢失主题/收件人**（P3）：`markScheduledSendFailed` 把 `payload_json` 置空，列表只剩「(no subject)」。建议持久化 subject/to 摘要列或只剥离附件 blob。
+3. **可重试的队列失败在 UI 显示为终态**（P2 文案）：`markSendQueueFailed` 对所有失败写 `status='failed'` + 未来 `next_attempt_at`，worker 会重试；webmail 却显示「已停止自动重试」。应区分「等待重试」与终态（或按 `next_attempt_at`/`attempt_count` 渲染）。
+4. **管理端建用户/重置口令/重置 2FA 不需要再认证**（P1 仅限管理员会话被盗）：可创建第二个 admin 或重置任意账号口令。API token 创建与备份恢复都已要求 currentPassword，管理端这三条没有。
+5. **`publicBaseUrl` 可保存成任意合法 host**：拼错即让所有带 Origin 的写请求（含登录）403，DB 值启动覆盖 env，重启不自愈。空值已拦（.194/.197），「合法但错误」未拦；需要产品决定是否要求与当前请求 Origin 一致或保留旧 Origin 宽限。
+6. **备份目的地 + 立即快照不需要再认证**（低-中，需 `BackupSecretKey` 已配置）：被盗会话可把目的地改成攻击者 S3/WebDAV 并触发全量上传；若从未设置备份密码，还可先设一个自己的密码。
+7. **API token 更新不需要再认证**：被盗会话可 `disabled=false` + 把 `expiresAt` 改到 2999（需要已知 token 明文）。
+8. **删用户/邮箱时磁盘删除失败仍返回 200**：DB 行已提交，文件留在 maildir/attachments 且无重试入口；只在权限/只读/换过 maildirRoot 时出现。
+9. 已复核无问题：send_queue 租约/claim/终态 token 守卫、部分收件人 5xx 处理、同 Message-ID 重投分流、payload 生命周期；单用户/单超管的邮箱归属与附件授权、2FA 登录挑战、密码/停用/2FA 开启时的会话撤销、设置部分更新与 null 语义、备份恢复隔离目录。
