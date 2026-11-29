@@ -1489,3 +1489,25 @@
 1. 第 1/2 条（UIDVALIDITY 映射清理 + 变化轮去重）一起做，是本轮唯一「会造成远端误删/重复入库」的剩余面。
 2. 第 3 条需先定「maildir 文件消失」的口径；第 4 条需要镜像文件夹改名迁移方案。
 3. 备份保留策略（restore 暂存 8 个上限、远端 `.index.json`、本地 artifacts）仍是待决项。
+
+## 2026-11-30 本轮进展（UIDVALIDITY 变更后的映射清理与跨轮重扫去重）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：`gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 227.6s，复跑日志 `/tmp/gofull-uidv3.log`）。
+- 红绿：三个新用例复制到 `git worktree add --detach /tmp/lq-red-uidv HEAD` 旧树上跑红（stale mappings 101≠0；primary 取到 7/42；SetRead 收到 [41 99]；另把 stale 断言去掉后 rescan 第二轮 imported=1，即重复入库）。
+
+### c1e9b41 UIDVALIDITY 变更：清旧 UID 映射/墓碑 + 跨轮重扫去重 + 远端操作只认当前 UID 空间
+
+- 根因①（P1 远端误操作）：UIDVALIDITY 变更只重置 `last_uid` 并清 pending，`external_imap_messages` 里旧 UID 空间的行原样保留；`externalIMAPPrimaryMapping`、标记已读、已读状态回写都只按 `remote_folder` 取映射，新旧同 UID 并存时按行序可能取到旧行，MOVE / EXPUNGE / STORE 会作用到新空间里编号相同的另一封信。
+- 根因②（P2 重复入库）：变化轮 `uidValidityChanged=true` 才按 Message-ID 去重，但单轮上限 100 封；文件夹 >100 封时第 101 封起在下一轮（`uidValidityChanged=false`）按新 UID 再插一份本地行（旧树实测 rescan run 2 imported=1）。
+- 修：变化时在同一事务里删该文件夹旧 uid_validity 的映射与墓碑，并写 `external_imap_folder_states.rescan_uid_validity=<新值>`（启动迁移 `ALTER TABLE` + 新建表同列 + PG/MySQL fresh schema）；重扫跨轮期间一直按 Message-ID 去重，直到某轮未被每轮上限截断、也没因配额/取信失败停下才清标记。远端操作侧再兜一层：`externalIMAPPrimaryMapping` / `externalIMAPDeleteMapping` / 本地模式标记已读 / `externalIMAPSyncReadStateNow` 只挑 UIDVALIDITY 与 folder_states 一致的映射（映射或 folder 状态为 0 时按未知处理，保持旧行为）；只剩旧行时移动返回 502「外部邮件同步状态已变化，请稍后重试」而不是假装成功。
+- 证据：`TestUIDValidityRescanKeepsSingleCopyAcrossRuns`（101 封 → 变化后两轮重扫 imported=0、messages 仍 101、旧映射与旧墓碑 0、标记 8→0、末封映射 8/301）、`TestPrimaryMappingIgnoresStaleUIDValidity`（7/42 与 8/17 并存取 8/17；只剩旧行返回 nil）、`TestReadStateSyncSkipsStaleUIDValidity`（SetRead 只收到 99，不再带旧 41）。旧树三项全红。
+- 行为变化：UIDVALIDITY 变更后重扫期间，尚未重挂映射的导入件暂时按「无远端映射」处理（移动/删除只做本地），重扫到它会按 Message-ID 复用本地行并挂上新 UID；邮件不会因此消失。
+- 未验证：没有真实账号上触发一次 UIDVALIDITY 变更（需要远端重建索引，不做破坏性实验）；状态机由上面的 101 封跨轮用例覆盖。
+
+### 下一轮 resume
+
+1. 模块 9 第 3 条：maildir 文件消失→删行不写墓碑→prune 归零游标→整文件夹重扫（用户在其他 IMAP 客户端删信会回来）。需先定「文件消失 = 用户删除」口径。
+2. 第 4 条：远端子文件夹名含 `/` 时镜像目录拆成多级、中间层被 `discoverMaildirFolders` 采纳成幽灵文件夹；改名需要迁移方案。
+3. 备份保留策略（restore 暂存 8 个上限、远端 `.index.json`、本地 artifacts）仍是待决项。
+4. 其余设计级/产品决定项照旧不碰。
