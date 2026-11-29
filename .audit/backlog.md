@@ -708,3 +708,54 @@
 1. 先做第 1 条（删文件夹清规则）——加不变量 + 单测，但要先定规则联动语义。
 2. 第 3/4 条是明确的静默失败/丢数据，可各自独立修。
 3. 设计级老项（membership、移出回收站还原原文件夹、远端成功本地失败补偿）与备份保留策略仍不碰，等产品决定。
+
+## 2026-11-29 本轮进展（规则引擎批处理 + 附件缓存/HEAD，5 个 commit）
+
+- 只在 DE-Bero 构建/测试并 push GitHub，未构建镜像、未碰生产。门禁：每个 commit 前跑 `gofmt -l .`（空）+ `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（日志 `golog/full-rule-batch.log`、`full-rule-fail.log`、`full-rule-target.log`、`full-attachment-cache.log`、`full-rule-order.log`）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）在 9ffc143 前通过。
+- 红绿方法：新用例先复制到 `git worktree add --detach /tmp/lq-red HEAD` 的旧树上跑红，再到主树跑绿；旧树只补了 `AppliedExistingFailed` 字段声明以便编译，没有行为改动。
+
+### 18311eb 规则「应用到已有邮件」批量路径不填地址字段（P0）
+
+- 根因：`ruleMessagesByIDs` 只把 from_addr 拼进 `From`，`FromAddress/FromName/ToAddrs/CCAddrs` 全零值；精确运算符 `ruleAddressMatches` 把空候选当「没有匹配」：`from equals` 永远 0 命中，`from not-equals` 对每一封返回 true。一条「发件人不等于 X → 移入回收站」勾上「应用于现有邮件」会把整个邮箱搬进回收站；入站单封路径（`ruleMessageByID`）在 dc02d7e 已修，批量路径漏了。
+- 修：抽出 `ruleMessageWithAddressFields`，两个读路径共用。
+- 证据：`TestApplyRuleToExistingHonorsAddressOperators` 旧码红（not-equals applied=4，want 3；alice 也被星标），新码绿（applied=3、alice 未动、equals/to-equals 正确）。
+
+### 9ffc143 动作失败不中止 + 批量失败计数（P1）
+
+- 根因①：`applyRuleActions` 第一个动作失败即 return，同一封规则里的 star/label/forward 全部静默跳过。拆出 `applyRuleAction`，逐个执行并 `errors.Join`。
+- 根因②：`applyRuleToExistingMessages` 第一封失败即中止整批，接口仍 201，只报已应用数量；失败只在日志可见。现在继续处理剩余邮件，响应新增 `appliedExistingFailed`，前端 toast 显示「N 封处理失败」。
+- 证据：`TestApplyRuleActionsContinueAfterOneActionFails`（旧码 star=0）、`TestApplyRuleToExistingContinuesAfterMessageFailureAndReportsFailures`（旧码 applied=0、无失败计数；新码 applied=1/failed=1，好邮件进 Receipts、坏邮件留在 Inbox）。失败注入方式：在目标 maildir 路径预建同名目录让 `os.Rename` 失败。
+
+### 93db637 拒绝会被静默改写成 Archive 的移动目标（P1）
+
+- 根因：`ruleTargetFolder` 对非法名（`/`、`\`、`:`、`..`、点开头、>48 字）和 Sent/Drafts 一律回退 Archive，建规则接口返回 201；用户填「2026/账单」或选「已发送」，摘要显示他填的名字，邮件实际全进 Archive。
+- 修：`validateRuleMoveTargets` 在建规则时用 `normalizeFolderNameForUser` 校验 move 目标，非法名与不能作为规则目标的系统文件夹 400。
+- 证据：`TestCreateRuleRejectsSilentlyRewrittenMoveTargets` 旧码 5 个拒绝子用例全部 201，新码 8/8（含 Receipts/Archive/Inbox 放行）。
+
+### 216a979 附件下载 private/no-store + HEAD（P2）
+
+- 四个下载端点（webmail、admin、外部本地、OpenAPI）都缺 `Cache-Control`；前置共享缓存没有拒缓存依据，浏览器也会启发式缓存私有附件。统一加 `private, no-store`（`writeAttachmentHeaders` 覆盖远端模式）。
+- 四条路由只注册 GET，chi 对 HEAD 返 405 且绕过路由级鉴权；补 `Head` 复用同一 handler。
+- 证据：`TestAttachmentDownloadIsPrivateAndSupportsHead` 旧码红（Cache-Control 空），新码 GET/HEAD 均 200 + 头齐全 + HEAD 空体。
+
+### aeb3fd6 规则列表按引擎执行顺序（P1 语义）
+
+- 根因：入站引擎 `ORDER BY created_at`（ASC）并用 `stop_processing` 截断，列表接口是 DESC：界面最上面的规则最后执行，新加的「停止处理」规则永远拦不住下面的旧规则。
+- 修：列表与引擎统一 `ORDER BY created_at, id`。
+- 证据：`TestListRulesFollowsExecutionOrder` 旧码红（顺序反了），新码绿。
+
+### 复核为误报 / 不改
+
+- 「邮件正文条件对纯 HTML 邮件永不命中」：误报。`maildir_sync.go:1183-1191` 在 bodyText 为空时先 `htmlToPlainText(bodyHTML)` 再 `stripTags(bodyHTML)`，外部导入复用同一解析结果；`ruleMessageByID`/`ruleMessagesByIDs` 都读 `body_text`。
+- 「Spam 里的信永不跑规则」：导入路径只在 Inbox 跑规则；Spam 只有在发件人在白名单时才先搬回 Inbox 再跑（`maildir_sync.go:720-731`）。这是「不拿垃圾邮件触发转发/打标」的有意语义，白名单后不回填历史 Spam 属产品取舍，暂不改。
+
+### 仍未做 / 下一轮 resume
+
+1. **cid: 内联图三重断裂**（P1 功能缺口，需要设计）：bluemonday UGCPolicy 在入库时就把 `src="cid:..."` 整条删掉（`maildir_sync.go:1182` + `util.go` 策略），attachments 表没有 content_id，也没有 inline 服务端点。修复要同时改入库 sanitizer（保留 cid）、加 content_id 映射、加按 message+content-id 取图的端点，前端再把 cid 改写为该端点。
+2. **外部远端模式附件整份进内存 + 无 Range**（`external_imap.go` 远端分支 `w.Write(data)`，峰值约 3–4× 附件大小，无每用户并发闸门）；当前生产三个账号都是 `storage_mode=local`，不可达。要修就把远端附件改流式/临时文件。
+3. **删除规则不撤销已入队的 forward / Telegram**（`send_queue` 的 rule source、`telegram_notification_outbox.rule_id`）；窗口只有几秒，删除队列项是否算数据丢失需产品决定。
+4. **apply-to-existing 同步跑在请求里**：客户端超时/断开会 partial apply 且无游标续跑，用户重试会重复建规则；大邮箱需要异步任务或幂等键。
+5. **签名更新不是部分更新**（省略 `isDefault` 会清默认签名，仅 API/脚本可达）。
+6. **黑/白名单查询错误被吞**（`senderBlocked`/`senderAllowed` 的 `_ = QueryRow.Scan`，DB 错误等价于未拉黑，无日志）。
+7. **apply-to-existing 不排除 Trash/Spam**、`stop_processing` 在批量应用里不生效（只应用单条规则，语义上可接受）。
+8. 设计级老项：membership 建模、移出回收站还原原文件夹、远端移动成功本地 maildir 失败的补偿、备份保留策略，仍未动。
