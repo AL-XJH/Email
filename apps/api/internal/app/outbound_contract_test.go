@@ -391,3 +391,34 @@ func TestDraftUpdateAllowsNonGrowingSaveOfLegacyOversizedDraft(t *testing.T) {
 		t.Fatalf("growing save=%d want413 response=%v", code, failure)
 	}
 }
+
+// 草稿预算必须和发送预算同口径：12+12 MiB 附件编码后约 33.7 MiB，两边都接受；
+// 14+14 MiB 编码后约 39 MiB，草稿与发送都必须 413。以前前者两边都过、后者草稿 201
+// 而发送 413，草稿会永远发不出去。
+func TestDraftAndSendAgreeOnAttachmentBudget(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	a.updateConfig(func(c *Config) { c.SMTPHost = "127.0.0.1"; c.SMTPPort = "1"; c.MaildirRoot = t.TempDir() })
+	client := audit118Client(t, a)
+	_, mb := defaultAdminUserAndMailbox(t, a)
+	input := func(mib int) map[string]any {
+		encoded := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("a"), mib<<20))
+		return map[string]any{"mailboxId": mb.ID, "to": []string{"recipient@example.test"}, "subject": "budget", "text": "body",
+			"attachments": []map[string]string{{"filename": "one.bin", "contentBase64": encoded}, {"filename": "two.bin", "contentBase64": encoded}}}
+	}
+	var draft MailMessage
+	if code := client.do("POST", "/api/mail/drafts", input(12), &draft); code != http.StatusCreated {
+		t.Fatalf("12+12 MiB draft=%d want201", code)
+	}
+	var sent MailMessage
+	if code := client.do("POST", "/api/mail/send", input(12), &sent); code != http.StatusCreated {
+		t.Fatalf("12+12 MiB send=%d want201", code)
+	}
+	var failure map[string]any
+	if code := client.do("POST", "/api/mail/drafts", input(14), &failure); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("14+14 MiB draft=%d want413 response=%v", code, failure)
+	}
+	if code := client.do("POST", "/api/mail/send", input(14), &failure); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("14+14 MiB send=%d want413 response=%v", code, failure)
+	}
+}
