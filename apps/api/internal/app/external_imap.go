@@ -149,19 +149,31 @@ type externalIMAPOAuthState struct {
 	ExpiresAt     int64  `json:"expiresAt"`
 }
 
-func (a *App) externalIMAPWorker(ctx context.Context) {
+// externalIMAPSyncInterval 每次调用都读当前配置，设置页改完后无需重启容器。
+func (a *App) externalIMAPSyncInterval() time.Duration {
 	interval := time.Duration(a.config().ExternalIMAPSyncSeconds) * time.Second
 	if interval <= 0 {
-		interval = 5 * time.Minute
+		return 5 * time.Minute
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	return interval
+}
+
+func (a *App) externalIMAPWorker(ctx context.Context) {
+	// 与原行为一致：启动后先等一个间隔再同步，不在进程启动时额外打一轮。
+	lastRun := time.Now()
+	wake := time.NewTicker(workerWakeInterval)
+	defer wake.Stop()
 	for {
+		// 每轮重新读配置：把「后台同步间隔秒数」从 300 改成 60 后，
+		// 不需要重启容器就会按新间隔调度。
+		if workerRunDue(lastRun, a.externalIMAPSyncInterval(), time.Now()) {
+			a.syncDueExternalIMAPAccounts(ctx)
+			lastRun = time.Now()
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			a.syncDueExternalIMAPAccounts(ctx)
+		case <-wake.C:
 		}
 	}
 }

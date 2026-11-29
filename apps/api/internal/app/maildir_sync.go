@@ -66,36 +66,40 @@ type maildirScanTarget struct {
 	Directory string
 }
 
+// maildirScanInterval 每次调用都读当前配置：管理页改完「Maildir 扫描秒数」
+// 后不需要重启容器，下一轮调度就按新值执行。
+func (a *App) maildirScanInterval() time.Duration {
+	interval := time.Duration(a.config().MaildirScanSeconds) * time.Second
+	if interval <= 0 {
+		return defaultMaildirScanSeconds * time.Second
+	}
+	return interval
+}
+
 func (a *App) maildirWorker(ctx context.Context) {
 	// 无论正常退出还是 panic 后 recover，都不能让健康检查继续显示「worker 已启动」。
 	defer a.maildirHealth.markWorkerStopped()
-	interval := time.Duration(a.config().MaildirScanSeconds) * time.Second
-	if interval <= 0 {
-		interval = defaultMaildirScanSeconds * time.Second
-	}
 	a.maildirHealth.markWorkerStarted(nil)
-	a.log.Info("maildir sync worker started", "root", a.config().MaildirRoot, "interval", interval.String())
-	if counts, err := a.syncMaildirOnceTracked(ctx, interval); err != nil {
-		a.log.Warn("initial maildir sync failed", "error", err)
-	} else if n := counts.total(); n > 0 {
-		a.log.Info("initial maildir sync processed messages", "count", n)
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	a.log.Info("maildir sync worker started", "root", a.config().MaildirRoot, "interval", a.maildirScanInterval().String())
+	var lastRun time.Time
+	wake := time.NewTicker(workerWakeInterval)
+	defer wake.Stop()
 	for {
+		// 每轮重新读配置，设置页修改间隔后无需重启（旧实现把间隔固化进 ticker）。
+		if workerRunDue(lastRun, a.maildirScanInterval(), time.Now()) {
+			counts, err := a.syncMaildirOnceTracked(ctx, a.maildirScanInterval())
+			lastRun = time.Now()
+			if err != nil {
+				a.log.Warn("maildir sync failed", "error", err)
+			} else if n := counts.total(); n > 0 {
+				a.log.Info("maildir sync processed messages", "count", n)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			a.log.Info("maildir sync worker stopped")
 			return
-		case <-ticker.C:
-			counts, err := a.syncMaildirOnceTracked(ctx, interval)
-			if err != nil {
-				a.log.Warn("maildir sync failed", "error", err)
-				continue
-			}
-			if n := counts.total(); n > 0 {
-				a.log.Info("maildir sync processed messages", "count", n)
-			}
+		case <-wake.C:
 		}
 	}
 }
