@@ -117,6 +117,7 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
+  SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarProvider,
@@ -2407,6 +2408,26 @@ export function MailPage() {
           </span>
         )}
       </SidebarMenuButton>
+      {item.type === "folder" && item.custom && canOrganizeSelectedMailbox && !sidebarCollapsed && (
+        <FolderActionsMenu
+          item={item}
+          canOrganize={canOrganizeSelectedMailbox}
+          pending={reorderFolders.isPending}
+          onOpen={() => activateSidebarItem(item)}
+          onRefresh={() => void refreshMail()}
+          onCreateFolder={() => setFolderDialogOpen(true)}
+          onMove={(action) => moveSidebarFolder(item, action)}
+          onDelete={() => confirmDeleteFolder(item)}
+        >
+          <SidebarMenuAction
+            showOnHover
+            aria-label={uiText("文件夹操作")}
+            title={uiText("文件夹操作")}
+          >
+            <Ellipsis className="h-4 w-4" />
+          </SidebarMenuAction>
+        </FolderActionsMenu>
+      )}
     </SidebarMenuItem>
   )
 
@@ -4618,9 +4639,17 @@ function SidebarContextMenu({
 
   React.useEffect(() => {
     if (!state) return
+    // 触发按钮可能刚被浏览器滚进可视区（focus/scrollIntoView），那个 scroll 事件
+    // 会晚一帧才到，立刻关菜单会表现成「点了⋯什么都没发生」。滚动关闭延后 250ms
+    // 生效，之后列表滚动仍会关掉菜单，避免菜单和锚点脱节。
+    let scrollArmed = false
+    const armTimer = window.setTimeout(() => {
+      scrollArmed = true
+    }, 250)
     const close = (event?: Event) => {
       // 菜单自己的文件夹/标签列表滚动时不能关菜单（capture 阶段会收到子元素 scroll）。
       if (event?.target instanceof Node && menuRef.current?.contains(event.target)) return
+      if (event?.type === "scroll" && !scrollArmed) return
       onClose()
     }
     const onKeyDown = (event: KeyboardEvent) => {
@@ -4631,6 +4660,7 @@ function SidebarContextMenu({
     window.addEventListener("scroll", close, true)
     window.addEventListener("keydown", onKeyDown)
     return () => {
+      window.clearTimeout(armTimer)
       window.removeEventListener("pointerdown", close)
       window.removeEventListener("resize", close)
       window.removeEventListener("scroll", close, true)
@@ -4641,9 +4671,17 @@ function SidebarContextMenu({
 
   if (!state) return null
   const item = state.item
-  const customFolder = item.type === "folder" && item.custom
   const position = contextMenuPosition(state.x, state.y)
   const itemClass = "h-auto w-full justify-start rounded px-2 py-1.5 text-left font-normal"
+  const entries = sidebarMenuEntries(item, {
+    canOrganize,
+    pending,
+    onOpen: () => onOpen(item),
+    onRefresh,
+    onCreateFolder,
+    onMove: (action) => onMove(item, action),
+    onDelete: () => onDelete(item),
+  })
   return (
     <div
       ref={menuRef}
@@ -4655,110 +4693,168 @@ function SidebarContextMenu({
       role="menu"
       aria-label={uiText("文件夹操作")}
     >
-      <Button
-        type="button"
-        variant="ghost"
-        role="menuitem"
-        tabIndex={-1}
-        className={itemClass}
-        onClick={() => onOpen(item)}
-      >
-        <Inbox className="h-4 w-4" />
-        {uiText("打开")}
-      </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        role="menuitem"
-        tabIndex={-1}
-        className={itemClass}
-        onClick={onRefresh}
-      >
-        <RefreshCcw className="h-4 w-4" />
-        {uiText("刷新")}
-      </Button>
-      {canOrganize && (
-        <Button
-          type="button"
-          variant="ghost"
-          role="menuitem"
-          tabIndex={-1}
-          className={itemClass}
-          onClick={onCreateFolder}
-        >
-          <Plus className="h-4 w-4" />
-          {uiText("新建文件夹")}
-        </Button>
-      )}
-      {canOrganize && customFolder && (
-        <>
-          <div role="separator" className="my-1 h-px bg-border" />
+      {entries.map((entry) => (
+        <React.Fragment key={entry.key}>
+          {entry.separatorBefore && <div role="separator" className="my-1 h-px bg-border" />}
           <Button
             type="button"
             variant="ghost"
             role="menuitem"
             tabIndex={-1}
-            className={itemClass}
-            disabled={pending}
-            onClick={() => onMove(item, "top")}
-          >
-            <ArrowLeft className="h-4 w-4 rotate-90" />
-            {uiText("移到最上")}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            role="menuitem"
-            tabIndex={-1}
-            className={itemClass}
-            disabled={pending}
-            onClick={() => onMove(item, "up")}
-          >
-            <ChevronDown className="h-4 w-4 rotate-180" />
-            {uiText("上移一位")}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            role="menuitem"
-            tabIndex={-1}
-            className={itemClass}
-            disabled={pending}
-            onClick={() => onMove(item, "down")}
-          >
-            <ChevronDown className="h-4 w-4" />
-            {uiText("下移一位")}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            role="menuitem"
-            tabIndex={-1}
-            className={itemClass}
-            disabled={pending}
-            onClick={() => onMove(item, "bottom")}
-          >
-            <ArrowLeft className="h-4 w-4 -rotate-90" />
-            {uiText("移到最下")}
-          </Button>
-          <div role="separator" className="my-1 h-px bg-border" />
-          <Button
-            type="button"
-            variant="ghost"
-            role="menuitem"
-            tabIndex={-1}
+            disabled={entry.disabled}
             className={cn(
               itemClass,
-              "text-destructive hover:bg-destructive/10 hover:text-destructive"
+              entry.destructive && "text-destructive hover:bg-destructive/10 hover:text-destructive"
             )}
-            onClick={() => onDelete(item)}
+            onClick={entry.onSelect}
           >
-            <Trash2 className="h-4 w-4" />
-            {uiText("删除文件夹")}
+            {entry.icon}
+            {uiText(entry.label)}
           </Button>
-        </>
-      )}
+        </React.Fragment>
+      ))}
     </div>
+  )
+}
+
+// 文件夹菜单的一份定义，同时喂给桌面右键的 fixed 菜单和触屏的 DropdownMenu，
+// 避免「右键有删除、⋯里没有」这类两套菜单走偏。
+type SidebarMenuEntry = {
+  key: string
+  label: string
+  icon: React.ReactNode
+  onSelect: () => void
+  destructive?: boolean
+  disabled?: boolean
+  separatorBefore?: boolean
+}
+
+function sidebarMenuEntries(
+  item: MailMenuItem,
+  actions: {
+    canOrganize: boolean
+    pending: boolean
+    onOpen: () => void
+    onRefresh: () => void
+    onCreateFolder: () => void
+    onMove: (action: "top" | "up" | "down" | "bottom") => void
+    onDelete: () => void
+  }
+): SidebarMenuEntry[] {
+  const entries: SidebarMenuEntry[] = [
+    { key: "open", label: "打开", icon: <Inbox className="h-4 w-4" />, onSelect: actions.onOpen },
+    {
+      key: "refresh",
+      label: "刷新",
+      icon: <RefreshCcw className="h-4 w-4" />,
+      onSelect: actions.onRefresh,
+    },
+  ]
+  if (actions.canOrganize) {
+    entries.push({
+      key: "new-folder",
+      label: "新建文件夹",
+      icon: <Plus className="h-4 w-4" />,
+      onSelect: actions.onCreateFolder,
+    })
+  }
+  if (actions.canOrganize && item.type === "folder" && item.custom) {
+    entries.push(
+      {
+        key: "move-top",
+        label: "移到最上",
+        icon: <ArrowLeft className="h-4 w-4 rotate-90" />,
+        onSelect: () => actions.onMove("top"),
+        disabled: actions.pending,
+        separatorBefore: true,
+      },
+      {
+        key: "move-up",
+        label: "上移一位",
+        icon: <ChevronDown className="h-4 w-4 rotate-180" />,
+        onSelect: () => actions.onMove("up"),
+        disabled: actions.pending,
+      },
+      {
+        key: "move-down",
+        label: "下移一位",
+        icon: <ChevronDown className="h-4 w-4" />,
+        onSelect: () => actions.onMove("down"),
+        disabled: actions.pending,
+      },
+      {
+        key: "move-bottom",
+        label: "移到最下",
+        icon: <ArrowLeft className="h-4 w-4 -rotate-90" />,
+        onSelect: () => actions.onMove("bottom"),
+        disabled: actions.pending,
+      },
+      {
+        key: "delete",
+        label: "删除文件夹",
+        icon: <Trash2 className="h-4 w-4" />,
+        onSelect: actions.onDelete,
+        destructive: true,
+        separatorBefore: true,
+      }
+    )
+  }
+  return entries
+}
+
+// 触屏入口：侧栏自定义文件夹行的「⋯」。用 DropdownMenu 而不是复用 fixed 菜单，
+// 因为移动端侧栏在 Radix Sheet（dialog）里，外部渲染的菜单会被 aria-hidden 且
+// 点不到；DropdownMenu 是 Radix 的嵌套层，弹层留在无障碍树里。
+function FolderActionsMenu({
+  item,
+  canOrganize,
+  pending,
+  onOpen,
+  onRefresh,
+  onCreateFolder,
+  onMove,
+  onDelete,
+  children,
+}: {
+  item: MailMenuItem
+  canOrganize: boolean
+  pending: boolean
+  onOpen: () => void
+  onRefresh: () => void
+  onCreateFolder: () => void
+  onMove: (action: "top" | "up" | "down" | "bottom") => void
+  onDelete: () => void
+  children: React.ReactNode
+}) {
+  useUiLanguage()
+  const entries = sidebarMenuEntries(item, {
+    canOrganize,
+    pending,
+    onOpen,
+    onRefresh,
+    onCreateFolder,
+    onMove,
+    onDelete,
+  })
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-48">
+        {entries.map((entry) => (
+          <React.Fragment key={entry.key}>
+            {entry.separatorBefore && <DropdownMenuSeparator />}
+            <DropdownMenuItem
+              disabled={entry.disabled}
+              onSelect={entry.onSelect}
+              className={cn("gap-2", entry.destructive && "text-destructive")}
+            >
+              {entry.icon}
+              {uiText(entry.label)}
+            </DropdownMenuItem>
+          </React.Fragment>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 
