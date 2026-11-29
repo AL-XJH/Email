@@ -1834,8 +1834,17 @@ export function MailPage() {
           ]),
           description: result.error || undefined,
         })
+      } else if (result.missing?.length) {
+        // missing = 提交时这些 id 已不在库里（另一端删了信、同步把它移走）。
+        // 以前按 ids.length 报「已处理 N 封」，用户以为全部成功。
+        toast({
+          title: uiMessage("已处理 {0} 封邮件", [result.updated]),
+          description: uiMessage("另有 {0} 封已不存在，可能已在其它客户端删除", [
+            result.missing.length,
+          ]),
+        })
       } else {
-        toast({ title: uiMessage("已处理 {0} 封邮件", [ids.length]) })
+        toast({ title: uiMessage("已处理 {0} 封邮件", [result.updated]) })
       }
     } catch (error) {
       toast({

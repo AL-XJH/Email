@@ -70,7 +70,7 @@ async function main() {
       if (p === '/api/mail/messages') return json(200, { items: state.inbox, total: state.inbox.length, page: 1, pageSize: 30 })
       if (p === '/api/mail/messages/bulk') {
         bulkCalls.push(JSON.parse(req.postData() || '{}'))
-        return json(200, { ok: true, updated: 1, failed: [B], missing: [] })
+        return json(200, state.bulkResponse || { ok: true, updated: 1, failed: [B], missing: [] })
       }
       if (p.endsWith('/move')) return json(500, { error: 'move exploded' })
       if (p.endsWith('/labels')) return json(500, { error: 'label exploded' })
@@ -163,6 +163,23 @@ async function main() {
     // 回滚的直接证据：菜单还开着，这一项必须仍未勾选（0->optimistic true->回滚 false）。
     const checked = await labelItem.getAttribute('aria-checked')
     assert.notEqual(checked, 'true', '接口失败后标签不能留在邮件上（复选框仍被勾选）')
+  })
+
+  // 4) 批量里有的 id 已被另一端删掉：不能按「勾了几封」报全部成功
+  await run('bulk-missing-items-are-reported', async ({ page, state }) => {
+    state.bulkResponse = { ok: true, updated: 1, failed: [], missing: [A] }
+    await open(page)
+    const checks = page.locator('button[aria-label="选择邮件"]')
+    assert.equal(await checks.count(), 2, 'fixture must render two rows')
+    await checks.nth(0).dispatchEvent('click')
+    await checks.nth(1).dispatchEvent('click')
+    await page.getByRole('button', { name: '批量操作' }).click()
+    await page.getByRole('menuitem', { name: '标为已读' }).click()
+    await page.waitForFunction(() => document.body.innerText.includes('已不存在'), null, {
+      timeout: 5000,
+    })
+    const body = await page.evaluate(() => document.body.innerText)
+    assert.ok(!body.includes('已处理 2 封邮件'), '不能把已被删除的邮件算成已处理')
   })
 
   await browser.close()
