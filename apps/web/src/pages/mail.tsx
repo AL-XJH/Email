@@ -450,6 +450,11 @@ export function MailPage() {
     [externalFolders.data?.items]
   )
   const externalArchiveAvailable = mailView !== "external" || externalMirrorRoles.has("archive")
+  // 「全部已读」走 POST /mail/read-all，服务端只按文件夹处理，不知道当前筛选。
+  // 星标/附件筛选下点它会把筛选之外的未读也一起清掉；搜索词的同类问题已在 .186
+  // 处理过，筛选维度当时漏了。unread 筛选与整文件夹操作同义，保持可用。
+  const readAllFilterBlocked =
+    mailView === "folder" && (mailFilter === "starred" || mailFilter === "attachments")
   const selectedMailbox = React.useMemo(() => {
     const items = mailboxList.data?.items || []
     return items.find((item) => item.id === selectedMailboxId) || items[0]
@@ -1757,12 +1762,14 @@ export function MailPage() {
     const ids = compactSelectedIds.filter((id) => visibleMessageIds.includes(id))
     if (ids.length === 0) return
     if (action === "delete") {
+      // 回收站里批量删除是永久删除；其它文件夹只是移入回收站。
+      const permanent = isTrashFolder(currentBulkFolder)
       setPendingConfirm({
-        title: "删除所选邮件？",
-        description: uiMessage("将删除当前选中的 {0} 封邮件，此操作无法从邮件列表中恢复。", [
-          ids.length,
-        ]),
-        confirmText: "删除邮件",
+        title: permanent ? "彻底删除所选邮件？" : "删除所选邮件？",
+        description: permanent
+          ? uiMessage("将彻底删除当前选中的 {0} 封邮件，无法恢复。", [ids.length])
+          : uiMessage("将把当前选中的 {0} 封邮件移入回收站。", [ids.length]),
+        confirmText: permanent ? "彻底删除" : "删除邮件",
         onConfirm: () => runConfirmedBulkAction("delete", ids),
       })
       return
@@ -1803,10 +1810,17 @@ export function MailPage() {
     }
   }
   function confirmDeleteMessage(message: MailMessage) {
+    // 回收站里的「删除」是永久删除（行 + maildir 文件 + 附件），其它文件夹只是
+    // 移入回收站。两者用同一句「将被删除」会让用户在不可恢复的操作前没有警觉。
+    const permanent = isTrashFolder(message.folder)
     setPendingConfirm({
-      title: "删除这封邮件？",
-      description: uiMessage("邮件“{0}”将被删除。", [message.subject || uiMessage("无主题")]),
-      confirmText: "删除邮件",
+      title: permanent ? "彻底删除这封邮件？" : "删除这封邮件？",
+      description: permanent
+        ? uiMessage("邮件“{0}”将从服务器永久删除，无法恢复。", [
+            message.subject || uiMessage("无主题"),
+          ])
+        : uiMessage("邮件“{0}”将移入回收站。", [message.subject || uiMessage("无主题")]),
+      confirmText: permanent ? "彻底删除" : "删除邮件",
       onConfirm: () => del.mutate(message.id),
     })
   }
@@ -2999,14 +3013,17 @@ export function MailPage() {
         !activeMailboxId ||
         markAllRead.isPending ||
         (mailView === "folder" && query.trim() !== "") ||
+        readAllFilterBlocked ||
         (mailView !== "folder" && unreadCount === 0)
       }
       markAllReadTitle={
         mailView === "folder" && query.trim() !== ""
           ? uiText("清空搜索后才能全部已读")
-          : mailView === "folder"
-            ? uiText("全部已读")
-            : uiText("当前页标为已读")
+          : readAllFilterBlocked
+            ? uiText("清空筛选后才能全部已读")
+            : mailView === "folder"
+              ? uiText("全部已读")
+              : uiText("当前页标为已读")
       }
       onSelect={openMessage}
       onSelectAll={toggleCompactSelectAll}
@@ -3148,14 +3165,17 @@ export function MailPage() {
                       !activeMailboxId ||
                       markAllRead.isPending ||
                       (mailView === "folder" && query.trim() !== "") ||
+                      readAllFilterBlocked ||
                       (mailView !== "folder" && unreadCount === 0)
                     }
                     title={
                       mailView === "folder" && query.trim() !== ""
                         ? uiText("清空搜索后才能全部已读")
-                        : mailView === "folder"
-                          ? uiText("全部已读")
-                          : uiText("当前页标为已读")
+                        : readAllFilterBlocked
+                          ? uiText("清空筛选后才能全部已读")
+                          : mailView === "folder"
+                            ? uiText("全部已读")
+                            : uiText("当前页标为已读")
                     }
                   >
                     <MailCheck className="h-4 w-4" />

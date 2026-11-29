@@ -150,8 +150,24 @@ async function main() {
       assert.equal(await readAllButton().isDisabled(), false, "清空搜索后按钮要恢复可用")
     })
 
+    await record("starred-filter-disables-read-all", async () => {
+      // 星标/附件筛选下 read-all 仍会清空整个文件夹（服务端不知道 filter）。
+      await page.getByRole("button", { name: "筛选", exact: true }).click()
+      await page.getByRole("menuitem", { name: "星标邮件", exact: true }).click()
+      await page.waitForTimeout(500)
+      assert.equal(await readAllButton().isDisabled(), true, "星标筛选下「全部已读」必须禁用")
+      assert.equal(await readAllTitle(), "清空筛选后才能全部已读", "星标筛选下按钮标题要说明原因")
+      await page.getByRole("button", { name: "筛选", exact: true }).click()
+      await page.getByRole("menuitem", { name: "全部邮件", exact: true }).click()
+      await page.waitForTimeout(500)
+      assert.equal(await readAllButton().isDisabled(), false, "切回全部筛选后按钮要恢复可用")
+    })
+
     await record("non-folder-view-title-is-page-scoped", async () => {
-      await page.getByRole("button", { name: /星标邮件/ }).first().click()
+      await page
+        .getByRole("button", { name: /星标邮件/ })
+        .first()
+        .click()
       await page.waitForSelector('[aria-label="Sender starred invoice"]', { timeout: 10000 })
       await page.waitForTimeout(200)
       assert.equal(
