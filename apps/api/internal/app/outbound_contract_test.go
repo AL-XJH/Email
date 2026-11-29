@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/mail"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -420,5 +421,47 @@ func TestDraftAndSendAgreeOnAttachmentBudget(t *testing.T) {
 	}
 	if code := client.do("POST", "/api/mail/send", input(14), &failure); code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("14+14 MiB send=%d want413 response=%v", code, failure)
+	}
+}
+
+// 草稿更新时旧附件行会先删；如果随后 maildir 重写失败，旧文件就没有任何行引用。
+// 不清掉它们，每次失败的保存都会在 DataDir/attachments 下留一份永久孤儿。
+func TestDraftRewriteFailureRemovesReplacedAttachmentFiles(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	a.updateConfig(func(c *Config) { c.MaildirRoot = t.TempDir() })
+	client := audit118Client(t, a)
+	_, mb := defaultAdminUserAndMailbox(t, a)
+	old := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("o"), 32<<10))
+	var draft MailMessage
+	if code := client.do("POST", "/api/mail/drafts", map[string]any{"mailboxId": mb.ID, "subject": "old", "text": "body",
+		"attachments": []map[string]string{{"filename": "old.bin", "contentBase64": old}}}, &draft); code != http.StatusCreated {
+		t.Fatalf("create draft=%d", code)
+	}
+	var oldPath string
+	if err := a.db.QueryRow(`SELECT storage_path FROM attachments WHERE message_id=?`, draft.ID).Scan(&oldPath); err != nil {
+		t.Fatal(err)
+	}
+	if oldPath == "" {
+		t.Fatal("draft attachment was not stored on disk")
+	}
+	// 让 maildir 重写必然失败：把 MaildirRoot 指到一个普通文件下面（ENOTDIR）。
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.updateConfig(func(c *Config) { c.MaildirRoot = filepath.Join(blocker, "maildir") })
+	replacement := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("n"), 16<<10))
+	var failure map[string]any
+	if code := client.do("POST", "/api/mail/drafts/"+draft.ID, map[string]any{"mailboxId": mb.ID, "subject": "new", "text": "body2",
+		"attachments": []map[string]string{{"filename": "new.bin", "contentBase64": replacement}}}, &failure); code != http.StatusInternalServerError {
+		t.Fatalf("update with broken maildir=%d want500 response=%v", code, failure)
+	}
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Fatalf("replaced attachment file left on disk with no row: %v", err)
+	}
+	var rows int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM attachments WHERE message_id=?`, draft.ID).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("attachments rows=%d want1 err=%v", rows, err)
 	}
 }

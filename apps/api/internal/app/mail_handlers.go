@@ -1712,9 +1712,17 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Attachments != nil {
 		// 新附件先写；失败就只清掉本次新写的，旧附件与正文都保持原样。
+		written := make([]string, 0, len(*req.Attachments))
 		for _, att := range *req.Attachments {
-			if err := a.storeAttachment(r.Context(), draftID, att); err != nil {
+			// storeAttachmentWithDB 失败时也会返回已经落盘的路径：DB 行插入失败的
+			// 文件没有任何行引用，deleteAttachmentsExcept 看不到它，必须自己收集。
+			path, err := a.storeAttachmentWithDB(r.Context(), a.db, draftID, att)
+			if path != "" {
+				written = append(written, path)
+			}
+			if err != nil {
 				a.deleteAttachmentsExcept(r.Context(), draftID, replacedAttachments)
+				a.removeUnreferencedAttachmentPaths(r.Context(), draftID, written)
 				respondError(w, http.StatusInternalServerError, "failed to store draft attachment")
 				return
 			}
@@ -1747,6 +1755,15 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := a.rewriteMessageMaildir(r.Context(), draftID); err != nil {
+		if req.Attachments != nil {
+			// 旧附件行在上一步已经删除；rewrite 失败后这些文件不再被任何行引用。
+			// 只删确认无引用且在附件根内的路径——行删除失败的那种必须留着。
+			paths := make([]string, 0, len(replacedAttachments))
+			for _, ref := range replacedAttachments {
+				paths = append(paths, ref.Path)
+			}
+			a.removeUnreferencedAttachmentPaths(r.Context(), draftID, paths)
+		}
 		respondError(w, http.StatusInternalServerError, "failed to update draft")
 		return
 	}
@@ -3626,6 +3643,47 @@ func validUTF8(value string) string {
 type attachmentFileRef struct {
 	ID   string
 	Path string
+}
+
+// removeUnreferencedAttachmentPaths 清理已经落盘但没有任何 attachments 行引用的
+// 文件。用于「附件写了一半 / 草稿 maildir 重写失败」：调用方先把行删掉，再把
+// 候选路径交过来，这里重新核对一次引用，避免把行删除失败、仍能下载的附件删掉。
+func (a *App) removeUnreferencedAttachmentPaths(ctx context.Context, messageID string, paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT storage_path FROM attachments WHERE message_id=?`, messageID)
+	if err != nil {
+		a.log.Warn("failed to list attachment references for cleanup", "message", messageID, "error", err)
+		return
+	}
+	referenced := map[string]bool{}
+	for rows.Next() {
+		var path string
+		if scanErr := rows.Scan(&path); scanErr == nil && path != "" {
+			referenced[filepath.Clean(path)] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		a.log.Warn("failed to read attachment references for cleanup", "message", messageID, "error", err)
+		return
+	}
+	rows.Close()
+	root := filepath.Join(a.config().DataDir, "attachments")
+	for _, path := range paths {
+		if path == "" || referenced[filepath.Clean(path)] {
+			continue
+		}
+		ok, pathErr := pathIsUnderRoot(root, path)
+		if pathErr != nil || !ok {
+			a.log.Warn("skipping unreferenced attachment file outside attachments root", "path", path, "error", pathErr)
+			continue
+		}
+		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			a.log.Warn("failed to remove unreferenced attachment file", "path", path, "error", rmErr)
+		}
+	}
 }
 
 // deleteAttachmentsExcept 删除某邮件下不在 keep 里的附件（行 + 文件）。
