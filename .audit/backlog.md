@@ -1554,9 +1554,16 @@
 - 修：新增 `publicHostnameProblem`，保存时拒绝端口冒号、路径分隔符、空白、`@`、非 ASCII 与空标签（253 字符上限）；IP 字面量（内网部署）与下划线主机名仍放行。
 - 证据：`TestSettingsRejectsHostnameWithPortOrSpaces` —— HEAD 旧树上 `mail.example.test:25` 返回 200（红），新码 5 个非法值全 400 且配置未变、正常域名与 `192.0.2.10` 仍 200。
 
+### 5c45fa5 列表页码随后端页数收缩复位（模块 3，子代理发现）
+
+- 根因：末页批量删除（或另一端删信后自动刷新）让 infinite query 的 `pages` 变短，而 `messagePageIndex` 留在旧值；`currentMessagePage = messagePages[index] || messagePages[0]` 回退去渲染第 1 页，页脚却按旧索引算 → 「31–30 / 30」「2 / 1」，第 2 页起重复第 1 页内容，`hasNextMessagePage` 因 `pages[0].nextCursor` 非空而永远可点。
+- 修：新增 `lib/mail-pagination.ts` 的 `clampPageIndex`（`pageCount<=0` 时保持原索引，避免切筛选/首屏加载把页码清零），`messagePages.length` 变化时用它夹住索引；`MailPagination` 渲染页脚也按夹过的索引算范围，收缩到 effect 生效之间不再闪出矛盾数字。
+- 证据：`apps/web/scripts/mail-pagination-clamp.test.mjs` 4/4（页数 2→1 归 0、无 pages 不清零、负数/NaN 归 0、「1–30 / 30」）；`pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）通过（`golog/web-pagination.log`）。
+- 未验证：没有端到端浏览器用例（要 mock 两页数据再触发删完末页）；索引收缩由纯函数用例与页脚算术用例锁定。
+
 ### 子代理发现、本轮未落代码（按生产可达性）
 
-1. **列表页码不随后端页数收缩复位（P2，生产可达）**：`mail.tsx:1571-1582` 的复位 effect 只在「当前页 0 条」时递减；在末页批量删除后 `messagePages.length` 变小但 `messagePageIndex` 不变，页脚出现「31–30 / 30」「2 / 1」、第 2 页起重复第 1 页内容。修法：effect 把 index clamp 到 `length-1`。下一轮配 Playwright（mock 两页→删完一页）做红绿。
+1. ~~列表页码不随后端页数收缩复位~~ → 5c45fa5 已修（见上）。
 2. **深链/会话面板打开不在当前页的邮件不标已读（P2）**：`mail.tsx:1295`、`2382-2391`（详情固定 `markRead:false`）。Telegram 深链或紧凑/移动端「同会话邮件」打开未读邮件后正文已读、角标不减。修法：详情加载后按 `detail.data.isRead` 补一次 markRead（外部本地件走 markExternalRead）。
 3. **Inbox 筛选期间新邮件通知被抑制（P3）**：`isPlainInboxView`（`mail.tsx:556/605-615`）只看 folder+query，忽略 `mailFilter`，选「星标/有附件」后新邮件不触发声音/toast/系统通知，清掉筛选才补发。修法：`isPlainInboxView` 加 `mailFilter === "all"`，或通知固定用不带 filter 的 probe。
 4. **`/api/mail/threads` 静默 200 条截断（P3，仅 API）**：`mail_handlers.go:463-495` 无 `nextCursor/totalCount`，Web UI 未调用；需要时按 `(received_at,id)` keyset 分页。
