@@ -647,9 +647,9 @@
 4. 设计级老项：membership 建模、移出回收站还原原文件夹、远端移动成功而本地 maildir 失败的补偿。
 5. 本轮并发注意：同一工作树有另一条前端修复线（175b7b9 / c0043a1）在提交，本轮的 commit 只显式暂存了 7 个 `apps/api` 文件，未卷入前端改动。
 
-## 2026-11-29 本轮进展（9cee036 / dc02d7e / c173d54；阅读器隐私 + 规则匹配 + 定时发送）
+## 2026-11-29 本轮进展（9cee036 / dc02d7e / c173d54 / e658076 / 01ea4e7；阅读器隐私 + 规则匹配 + 定时发送 + 外部镜像）
 
-- 只在 DE-Bero 构建/测试并 push GitHub，未构建/推送镜像、未碰生产。门禁：前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）通过；后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 204.6s，日志 `/tmp/full-backend-*.log`）。
+- 只在 DE-Bero 构建/测试并 push GitHub，未构建/推送镜像、未碰生产。门禁：前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）通过；后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 216.4s，日志 `/tmp/full-backend-20261129-2.log`）。
 - 三个只读子代理分别审「详情/附件渲染」「写信/队列」「规则/白名单/签名」，主线程逐条读码复核后只落能写红绿对照的项。红绿都在 `git worktree add --detach /tmp/lq-red HEAD` 的旧树上跑过。
 
 ### 9cee036 打开邮件即向发件人发请求（阅读回执）
