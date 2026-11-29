@@ -1036,3 +1036,48 @@
 7. **API token 更新不需要再认证**：被盗会话可 `disabled=false` + 把 `expiresAt` 改到 2999（需要已知 token 明文）。
 8. **删用户/邮箱时磁盘删除失败仍返回 200**：DB 行已提交，文件留在 maildir/attachments 且无重试入口；只在权限/只读/换过 maildirRoot 时出现。
 9. 已复核无问题：send_queue 租约/claim/终态 token 守卫、部分收件人 5xx 处理、同 Message-ID 重投分流、payload 生命周期；单用户/单超管的邮箱归属与附件授权、2FA 登录挑战、密码/停用/2FA 开启时的会话撤销、设置部分更新与 null 语义、备份恢复隔离目录。
+
+## 2026-11-29 本轮进展（远端直连模式整理入口 + 筛选下推 + 队列重试状态；4 个 commit）
+
+- 只在 DE-Bero 构建/测试并 push GitHub（b0abbeb / 9ce09e9 / 22595d4 / 8863987），未构建镜像、未碰生产。
+- 门禁：后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（日志 `/root/.hermes/cache/scratch/gofull-c.log`）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）通过；Playwright 红绿对照见下。
+- 两个只读子代理分别审「外部 IMAP 远端直连模式」与「发信队列/定时发送状态语义」，结论由主线程按 file:line 复核；子代理的探针都在仓库副本里跑（`/root/.hermes/cache/scratch/audit*`），仓库未被其修改。
+
+### b0abbeb 队列区分退避重试与终态失败（后端）
+
+- 根因：`markSendQueueFailed` 对所有失败都写 `status='failed'`，只有次数耗尽/永久 5xx/结果未知才把 `next_attempt_at` 推到 365 天后；前端只看 status，退避中的行被写成「已停止自动重试」，而报文被 7 天清理任务清掉的行仍渲染可点的「重试」（点了必然 409）。
+- 修：`SendQueueEntry` 增加 `retryState`(scheduled/terminal)/`retryable`/`payloadAvailable`；四处 `send_queue` 查询统一多带 `LENGTH(COALESCE(mime_base64,''))>0` 列（不读报文），由 `applySendQueueRetryState` + `sendQueueRetryState` 按调度器同一套条件计算（退避最长 6h、终态哨兵 365 天，分界 48h）。
+- 证据：`TestSendQueueRetryStateClassification`、`TestSendQueueListDistinguishesRetryBackoffFromTerminalFailure`（451 → scheduled/retryable，550 → terminal/retryable，清 payload → 都 false）、`TestSendQueueListMarksUnknownOutcomeNotRetryable`。
+- **中途踩坑**：`scanSendQueueEntry` 有 5 处调用，第一轮只改了 3 处查询，`TestOpenAPISendStatusAndMailboxMessages` 与 `TestOpenAPIV1ScopesIdempotencyAndDeliveryEvents` 立刻红（scan 少一列 → 回退到「只有 Sent 副本」分支，QueueID/Status 为空）。新增列时要 `grep -rn 'sq.delivered_at'` 全部对齐。
+
+### 9ce09e9 远端直连模式隐藏只能失败的整理入口（前端）
+
+- 根因：remote 模式的邮件 id 是远端 UID，移动/删除/星标/批量/全部已读都走本地接口（单封 404，批量把 id 记进 `missing` 却回 `ok:true`）。桌面列表头的全选、批量菜单、全部已读只判断权限，行内「更多操作」无条件渲染 → 「全选→删除→确认」弹「已处理 N 封」但一封没动；紧凑视图的「更多操作」同样是死按钮。
+- 修：`canOrganizeCurrentView`（权限 + 非远端直连）统一用于全选/批量/全部已读/行内菜单/`runBulkAction`；远端直连且 `syncReadState=false` 时打开未读邮件不再调用 mark-read（服务端固定 400，每次都弹「操作失败」）。
+- 证据：`apps/web/scripts/mail-external-remote-readonly-regression.cjs`，`.207` 镜像红（「选择当前页邮件」存在），新构建绿（全选/全部已读/更多操作都不渲染，打开未读邮件 0 次 mark-read、无错误 toast）。
+
+### 22595d4 队列 UI 按 retryState 显示（前端）
+
+- 证据：`apps/web/scripts/mail-send-queue-retry-state-regression.cjs`，`.207` 红（退避行徽章仍是「发送失败」），新构建绿（scheduled → 「等待重试」「将于 … 自动重试」，terminal → 「发送失败」「已停止自动重试」，pruned 行无重试按钮）。
+
+### 8863987 远端直连列表下推筛选 + 星标映射（后端/前端）
+
+- 根因：`handleExternalIMAPMessages` 的 remote 分支从不读 `filter`，`FetchSummaries` 只认 `\Seen`；星标/有附件筛选永远空、未读只过滤当前页、`isStarred` 恒 false（详情页又能拿到附件）。
+- 修：`FetchSummaries` 增加 filter 入参，`externalIMAPSummarySearchCriteria` 映射 `unread → NOT \Seen`、`starred → FLAGGED`，计数与分页同一 criteria；`externalIMAPMessageFlags` 同时映射 `\Seen`/`\Flagged`；远端模式前端不再提供「有附件」筛选（IMAP SEARCH 无法表达附件数）。
+- 证据：`TestExternalIMAPSummarySearchCriteriaMapsFilters`、`TestExternalIMAPRemoteListForwardsFilterAndStarredFlag`；Playwright 远端脚本新增断言（无「有附件」项、选星标必须带 `filter=starred` 重拉）。
+- 未验证：没有在真实 Gmail/QQ 上切一次「星标」筛选（生产三个账号都是 local 模式）。
+
+### 子代理审计发现但本轮未落代码（按生产可达性）
+
+1. **定时发送失败清 payload 后丢主题/收件人 + 草稿被永久锁 + 失败行挤满 200 条窗口**（`markScheduledSendFailed` 置 `payload_json=''`；列表 `ORDER BY send_at ASC LIMIT 200`，failed 行永不清理）。探针：200 条失败 + 1 条待发送 → 待发送那条根本不可见。要加 `summary_json` 或分状态分区，属数据保留策略，需产品决定。
+2. **管理端投递队列把 365 天哨兵当「下次重试」**（`delivery_queue_handlers.go` 原样返回 `next_attempt_at`，`admin.tsx` 渲染成 2027-…），且 `sending` 被合并成 `pending`。管理端要按 `retryState` 同口径渲染。
+3. **队列角标 `activeCount` 含终态 failed**：需先定「终态失败是待处理还是已结束」。
+4. **`errorMessage()` 把服务端英文错误吞成「操作未完成，请稍后重试」**：队列/定时/管理端的 `lastError` 渲染全部走它，SMTP 原文（550 no such user 等）用户看不到。
+5. **远端模式仍不支持星标/移动/删除**（UI 已隐藏，后端也无接口）；`totalCount` 现已随筛选变化。自动刷新 30s 每次新开 IMAP 连接也未做连接复用。
+6. 旧项仍在：`applyRuleToExistingMessages` 不排除 Trash/Spam（需产品决定）、管理端建用户/重置口令/重置 2FA 不再认证（需产品口径）、membership 建模、移出回收站还原原文件夹、备份保留策略。
+
+### 下一轮 resume
+
+1. 先做第 1 条（定时发送失败保留 subject/to 摘要 + 失败行不吃满列表窗口），这是唯一「用户看不到自己的排期」的确定缺陷。
+2. 第 2/4 条都是「状态与错误对管理员/用户说谎」，可各自独立修。
+3. 设计级与需产品决定的项继续不碰。
