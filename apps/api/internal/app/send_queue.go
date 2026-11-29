@@ -120,6 +120,12 @@ func (a *App) enqueueSend(ctx context.Context, in sendQueueInput) (string, error
 				if n, _ := res.RowsAffected(); n == 0 {
 					return "", errSendQueueInFlight
 				}
+				// 上一轮按收件人写的拒收回执（delivery_events 按 queue_id 关联）
+				// 已经描述不了这封信：留着会让状态接口把已全部投递的重投报成
+				// partial，也会给新收件人显示旧的拒收原因。
+				if _, err := a.db.ExecContext(ctx, `DELETE FROM delivery_events WHERE queue_id=?`, existingID); err != nil {
+					return "", err
+				}
 				a.deleteSendQueueDeliveredMarker(existingID)
 				a.recordSendAudit(ctx, sendAuditQueued, sendQueueStatusQueued, sendAuditInput{
 					QueueID:       existingID,
