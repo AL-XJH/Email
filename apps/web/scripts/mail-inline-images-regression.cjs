@@ -31,6 +31,7 @@ const message = {
   bodyHtml:
     '<p>Hello inline</p><img src="cid:logo@example.test" alt="logo">' +
     '<img src="cid:remote-only@example.test" alt="remote-only">' +
+    '<a href="cid:logo@example.test">参见附件</a>' +
     '<img src="https://tracker.example.test/pixel.png" alt="tracker">',
   bodyText: "Hello inline",
   attachments: [
@@ -71,8 +72,7 @@ async function main() {
       route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) })
     if (p === "/api/events") return route.abort()
     if (p === "/api/mail/drafts" || p.startsWith("/api/mail/drafts/")) {
-      if (req.method() === "POST" && req.postDataJSON())
-        drafts.push(req.postDataJSON())
+      if (req.method() === "POST" && req.postDataJSON()) drafts.push(req.postDataJSON())
       return json(200, { id: "draft-inline" })
     }
     if (p === "/api/mail/attachments/att_logo") {
@@ -214,6 +214,8 @@ async function main() {
         /alt="logo"/.test(html),
         "引用块应保留内嵌图占位（只清 src），整颗删除会让纯图片邮件变成空白"
       )
+      // cid: 链接保留文字、去掉打不开的地址。
+      assert.ok(html.includes("参见附件"), "引用块丢了 cid 链接的文字")
       await page.getByRole("button", { name: "取消", exact: true }).click()
     })
 

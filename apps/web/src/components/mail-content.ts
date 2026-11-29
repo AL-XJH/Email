@@ -65,7 +65,16 @@ function stripInlineCIDImages(html: string) {
       // 一删就是一片空白，保留元素还能靠 alt/宽高占住位置。
       img.removeAttribute("src")
     }
-    if (/cid:/i.test(img.getAttribute("srcset") || "")) img.removeAttribute("srcset")
+  })
+  // srcset（img 与 <picture><source>）里的 cid 候选同样不该出站：
+  // 收件人那边没有对应 Content-ID，只会请求失败。
+  doc.querySelectorAll("img[srcset],source[srcset]").forEach((node) => {
+    if (/cid:/i.test(node.getAttribute("srcset") || "")) node.removeAttribute("srcset")
+  })
+  // <a href="cid:…"> 保留链接文字、去掉地址：留着一个打不开的链接
+  // 比纯文本更让人困惑。
+  doc.querySelectorAll("a[href],area[href]").forEach((node) => {
+    if (/^cid:/i.test((node.getAttribute("href") || "").trim())) node.removeAttribute("href")
   })
   return doc.body.innerHTML
 }
