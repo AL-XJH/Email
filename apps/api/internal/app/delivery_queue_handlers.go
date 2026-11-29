@@ -183,6 +183,30 @@ func (a *App) adminDeliveryQueueMutation(w http.ResponseWriter, r *http.Request,
 	switch queueType {
 	case "send":
 		if retry {
+			// 与 webmail / OpenAPI 的「重试」入口共用同一套守卫：结果未知的
+			// 投递再发一次就是重复邮件；报文已被清理的重试只会发空信。
+			// 管理端以前直接 UPDATE，把这两条都绕过去了。
+			var status, lastError, payload string
+			if err := a.db.QueryRowContext(r.Context(), `SELECT status,COALESCE(last_error,''),COALESCE(mime_base64,'') FROM send_queue WHERE id=?`, id).Scan(&status, &lastError, &payload); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					respondError(w, http.StatusConflict, "delivery queue item is no longer eligible")
+					return
+				}
+				respondError(w, http.StatusInternalServerError, "failed to load delivery queue item")
+				return
+			}
+			if status != sendQueueStatusFailed {
+				respondError(w, http.StatusConflict, "delivery queue item is no longer eligible")
+				return
+			}
+			if sendQueueFailureOutcomeUnknown(lastError) {
+				respondError(w, http.StatusConflict, "delivery outcome unknown; refusing to resend")
+				return
+			}
+			if strings.TrimSpace(payload) == "" {
+				respondError(w, http.StatusConflict, "stored message payload is missing")
+				return
+			}
 			res, err = a.db.ExecContext(r.Context(), `UPDATE send_queue SET status='queued',attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status='failed' AND delivered_at IS NULL AND `+lease, now, now, id, now)
 		} else {
 			res, err = a.db.ExecContext(r.Context(), `UPDATE send_queue SET status='canceled',mime_base64='',last_error='',updated_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status IN ('queued','failed') AND delivered_at IS NULL AND `+lease, now, id, now)
