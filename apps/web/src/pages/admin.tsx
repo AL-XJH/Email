@@ -2659,7 +2659,14 @@ function SystemSettingsSection({
       key={formKey}
       onSubmit={(event) => {
         event.preventDefault()
-        if (canUpdateSettings) save.mutate(new FormData(event.currentTarget))
+        if (!canUpdateSettings) return
+        const form = new FormData(event.currentTarget)
+        const problem = numericSettingProblem(form)
+        if (problem) {
+          toast({ title: "设置未保存", description: problem })
+          return
+        }
+        save.mutate(form)
       }}
       className="space-y-6"
     >
@@ -5440,6 +5447,24 @@ function parseQuotaMb(form: FormData): number | null {
   if (raw === "") return null
   const n = Number(raw)
   return Number.isInteger(n) && n >= 0 ? n : null
+}
+// 设置页的数字字段在请求层被 fieldNumber 静默回退成旧值，接口却回「已保存」。
+// 保存前先校验当前标签页里实际提交的字段，非法值直接拦住并说明是哪个字段。
+function numericSettingProblem(form: FormData): string | null {
+  const fields: [string, string][] = [
+    ["sessionTtlHours", "登录有效期小时"],
+    ["maildirScanSeconds", "Maildir 扫描秒数"],
+    ["mailRefreshSeconds", "邮件刷新秒数"],
+    ["externalImapSyncSeconds", "外部 IMAP 同步秒数"],
+  ]
+  for (const [name, label] of fields) {
+    const raw = form.get(name)
+    if (raw === null) continue
+    const text = String(raw).trim()
+    const n = text === "" ? NaN : Number(text)
+    if (!Number.isInteger(n) || n <= 0) return `${label}必须是正整数`
+  }
+  return null
 }
 function SwitchRow({
   label,
