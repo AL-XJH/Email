@@ -1296,6 +1296,10 @@ function ProfileOverview({
   useUiLanguage()
   const qc = useQueryClient()
   const { toast } = useToast()
+  // Same query key as the page-level query, so this reads the shared cache.
+  const publicSettings = useQuery({ queryKey: ["public-settings"], queryFn: api.publicSettings })
+  // 站点级开关关掉时 /me/2fa/setup 一律 400；旧界面照样给出按钮，点开才报错。
+  const twoFactorAvailable = publicSettings.data?.twoFactorEnabled !== false
   const avatarInputRef = React.useRef<HTMLInputElement>(null)
   const uploadAvatar = useMutation({
     mutationFn: api.updateAvatar,
@@ -1497,7 +1501,13 @@ function ProfileOverview({
             </Badge>
           </div>
 
-          {!user.twoFactorEnabled && !setupTwoFactor.data && (
+          {!user.twoFactorEnabled && !twoFactorAvailable && (
+            <p className="text-sm text-muted-foreground">
+              {uiText("站点未启用双因素认证，暂时无法开启。")}
+            </p>
+          )}
+
+          {!user.twoFactorEnabled && twoFactorAvailable && !setupTwoFactor.data && (
             <form
               className="flex flex-col gap-2 sm:flex-row"
               onSubmit={(event) => {

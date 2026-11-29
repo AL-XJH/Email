@@ -696,6 +696,7 @@ export type PublicSettings = {
   externalImapOutlookOAuth: boolean
   linuxDoSSOEnabled: boolean
   linuxDoRegistrationEnabled: boolean
+  twoFactorEnabled?: boolean
   mailboxDomains?: PublicDomain[]
 }
 export type LoginPayload = {

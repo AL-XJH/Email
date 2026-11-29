@@ -131,20 +131,23 @@ func (u systemSettingsUpdate) has(key string) bool {
 }
 
 type PublicSettings struct {
-	OpenRegistration           bool           `json:"openRegistration"`
-	InviteRegistrationEnabled  bool           `json:"inviteRegistrationEnabled"`
-	TurnstileEnabled           bool           `json:"turnstileEnabled"`
-	TurnstileSiteKey           string         `json:"turnstileSiteKey"`
-	PublicHostname             string         `json:"publicHostname"`
-	SiteTitle                  string         `json:"siteTitle"`
-	MailAutoRefresh            bool           `json:"mailAutoRefresh"`
-	MailRefreshMs              int            `json:"mailRefreshMs"`
-	ExternalIMAPEnabled        bool           `json:"externalImapEnabled"`
-	ExternalIMAPGmailOAuth     bool           `json:"externalImapGmailOAuth"`
-	ExternalIMAPOutlookOAuth   bool           `json:"externalImapOutlookOAuth"`
-	LinuxDoSSOEnabled          bool           `json:"linuxDoSSOEnabled"`
-	LinuxDoRegistrationEnabled bool           `json:"linuxDoRegistrationEnabled"`
-	MailboxDomains             []PublicDomain `json:"mailboxDomains,omitempty"`
+	OpenRegistration           bool   `json:"openRegistration"`
+	InviteRegistrationEnabled  bool   `json:"inviteRegistrationEnabled"`
+	TurnstileEnabled           bool   `json:"turnstileEnabled"`
+	TurnstileSiteKey           string `json:"turnstileSiteKey"`
+	PublicHostname             string `json:"publicHostname"`
+	SiteTitle                  string `json:"siteTitle"`
+	MailAutoRefresh            bool   `json:"mailAutoRefresh"`
+	MailRefreshMs              int    `json:"mailRefreshMs"`
+	ExternalIMAPEnabled        bool   `json:"externalImapEnabled"`
+	ExternalIMAPGmailOAuth     bool   `json:"externalImapGmailOAuth"`
+	ExternalIMAPOutlookOAuth   bool   `json:"externalImapOutlookOAuth"`
+	LinuxDoSSOEnabled          bool   `json:"linuxDoSSOEnabled"`
+	LinuxDoRegistrationEnabled bool   `json:"linuxDoRegistrationEnabled"`
+	// TwoFactorEnabled is the site-wide switch. When it is off every
+	// /me/2fa/setup returns 400, so the profile page must not offer the button.
+	TwoFactorEnabled bool           `json:"twoFactorEnabled"`
+	MailboxDomains   []PublicDomain `json:"mailboxDomains,omitempty"`
 }
 
 type PublicDomain struct {
@@ -171,7 +174,7 @@ func (a *App) handlePublicSettings(w http.ResponseWriter, r *http.Request) {
 	// OAuth 未配置时按钮仍应可见，否则管理员看不出还需要配什么。
 	gmailOAuthConfigured := strings.TrimSpace(a.config().ExternalIMAPGmailClientID) != "" && strings.TrimSpace(a.config().ExternalIMAPGmailClientSecret) != ""
 	outlookOAuthConfigured := strings.TrimSpace(a.config().ExternalIMAPOutlookClientID) != "" && strings.TrimSpace(a.config().ExternalIMAPOutlookClientSecret) != ""
-	settings := PublicSettings{OpenRegistration: a.config().OpenRegistration, InviteRegistrationEnabled: a.config().InviteRegistrationEnabled, TurnstileEnabled: enabled, TurnstileSiteKey: a.config().TurnstileSiteKey, PublicHostname: a.config().PublicHostname, SiteTitle: a.config().SiteTitle, MailAutoRefresh: a.config().MailAutoRefresh, MailRefreshMs: refreshSeconds * 1000, ExternalIMAPEnabled: a.config().ExternalIMAPEnabled, ExternalIMAPGmailOAuth: gmailOAuthConfigured, ExternalIMAPOutlookOAuth: outlookOAuthConfigured, LinuxDoSSOEnabled: linuxDoEnabled, LinuxDoRegistrationEnabled: linuxDoEnabled && a.config().LinuxDoRegistrationEnabled}
+	settings := PublicSettings{OpenRegistration: a.config().OpenRegistration, InviteRegistrationEnabled: a.config().InviteRegistrationEnabled, TurnstileEnabled: enabled, TurnstileSiteKey: a.config().TurnstileSiteKey, PublicHostname: a.config().PublicHostname, SiteTitle: a.config().SiteTitle, MailAutoRefresh: a.config().MailAutoRefresh, MailRefreshMs: refreshSeconds * 1000, ExternalIMAPEnabled: a.config().ExternalIMAPEnabled, ExternalIMAPGmailOAuth: gmailOAuthConfigured, ExternalIMAPOutlookOAuth: outlookOAuthConfigured, LinuxDoSSOEnabled: linuxDoEnabled, LinuxDoRegistrationEnabled: linuxDoEnabled && a.config().LinuxDoRegistrationEnabled, TwoFactorEnabled: a.config().TwoFactorEnabled}
 
 	// Include available domains for mailbox creation during registration
 	if a.config().OpenRegistration || a.config().InviteRegistrationEnabled || (linuxDoEnabled && a.config().LinuxDoRegistrationEnabled) {
