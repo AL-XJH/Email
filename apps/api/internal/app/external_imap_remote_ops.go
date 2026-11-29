@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -256,6 +257,13 @@ func (a *App) externalIMAPMoveManyOnServer(ctx context.Context, messages []*Mail
 			}
 			continue
 		}
+		// COPYUID 的目标 UID 集按源 UID 升序与请求一一对应，go-imap 的
+		// UIDSetNum 也会先排序再发 UID MOVE。调用方顺序来自 map 迭代/勾选，
+		// 不能直接拿 newUIDs[i] 与 item.items[i] 对位：非升序时映射会挂到
+		// 别人的新 UID 上，之后单删/单移就会操作到另一封信。先按源 UID 排序。
+		sort.Slice(item.items, func(i, j int) bool {
+			return item.items[i].mapping.UID < item.items[j].mapping.UID
+		})
 		uids := make([]uint32, 0, len(item.items))
 		uidValidity := item.items[0].mapping.UIDValidity
 		for _, entry := range item.items {
