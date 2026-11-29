@@ -1603,6 +1603,16 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		if req.Attachments != nil {
 			attachments = *req.Attachments
 		}
+		var attachmentBytes int64
+		for i := range attachments {
+			attachmentBytes += attachmentDecodedBytes(attachments[i].ContentBase64)
+		}
+		// 存得下不等于发得出去：以前 2×22 MiB 附件草稿返回 201，同一内容
+		// /mail/send 却是 413，草稿永远发不出。落库前按编码后的整封大小预检。
+		if err := validateDraftMIMESize(*a.config(), subject, compose.To, compose.CC, compose.BCC, compose.Text, compose.HTML, attachmentBytes, len(attachments)); err != nil {
+			respondError(w, http.StatusRequestEntityTooLarge, err.Error())
+			return
+		}
 		stored := storedMessage{MailboxID: mb.ID, FolderID: draftsFolderID, MessageUID: newID("uid"), MessageID: messageID, InReplyTo: compose.InReplyTo, References: compose.References, Subject: subject, From: mb.Address, FromName: mb.DisplayName, To: compose.To, CC: compose.CC, BCC: compose.BCC, SentAt: now, ReceivedAt: now, Snippet: snippetFrom(compose.Text, compose.HTML), BodyText: compose.Text, BodyHTML: compose.HTML, IsRead: true}
 		draftID, err = a.insertMessage(r.Context(), stored, attachments)
 		if err != nil {
@@ -1641,6 +1651,8 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	size := int64(len(compose.Text) + len(compose.HTML))
 	hasAttachments := existing.HasAttachments
 	var replacedAttachments []attachmentFileRef
+	var attachmentBytes int64
+	attachmentCount := 0
 	if req.Attachments != nil {
 		// 先记住旧附件，不要立刻删：新附件或正文任何一步失败，旧附件都还在，
 		// 用户不会因为一次保存失败丢掉整份草稿的附件。
@@ -1662,15 +1674,29 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		}
 		rows.Close()
 		hasAttachments = len(*req.Attachments) > 0
+		attachmentCount = len(*req.Attachments)
 		for _, att := range *req.Attachments {
 			if decoded, err := base64.StdEncoding.DecodeString(att.ContentBase64); err == nil {
 				size += int64(len(decoded))
+				attachmentBytes += int64(len(decoded))
 			}
 		}
 	} else {
-		var attachmentBytes int64
-		_ = a.db.QueryRowContext(r.Context(), `SELECT COALESCE(SUM(size_bytes),0) FROM attachments WHERE message_id=?`, draftID).Scan(&attachmentBytes)
+		var storedAttachmentBytes int64
+		var storedAttachmentCount int
+		_ = a.db.QueryRowContext(r.Context(), `SELECT COALESCE(SUM(size_bytes),0), COUNT(*) FROM attachments WHERE message_id=?`, draftID).Scan(&storedAttachmentBytes, &storedAttachmentCount)
+		attachmentBytes = storedAttachmentBytes
+		attachmentCount = storedAttachmentCount
 		size += attachmentBytes
+	}
+	// 草稿存得下不等于发得出去。旧版本已经存下的超限草稿（附件在库里、没动附件
+	// 只改正文）不能因为这次预检就再也保存不了，所以「不增长」时放行；一旦要
+	// 继续变大就必须先删附件，避免又生成一份永远发不出的草稿。
+	if err := validateDraftMIMESize(*a.config(), subject, compose.To, compose.CC, compose.BCC, compose.Text, compose.HTML, attachmentBytes, attachmentCount); err != nil {
+		if !errors.Is(err, errMessageTooLarge) || size > existing.SizeBytes {
+			respondError(w, http.StatusRequestEntityTooLarge, err.Error())
+			return
+		}
 	}
 	// 草稿也能把邮箱撑爆：加附件后要按新旧差值做一次配额检查，
 	// 否则之后正常来信会被拒收。

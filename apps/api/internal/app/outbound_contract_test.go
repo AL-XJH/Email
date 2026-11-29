@@ -280,3 +280,114 @@ func TestOutboundConfiguredLimitBoundary(t *testing.T) {
 		t.Fatal("one byte over configured limit accepted")
 	}
 }
+
+func TestBase64WrappedLengthMatchesWriter(t *testing.T) {
+	for _, n := range []int{0, 1, 2, 3, 56, 57, 58, 113, 114, 115, 1000} {
+		var buf bytes.Buffer
+		if err := writeBase64(&buf, bytes.NewReader(bytes.Repeat([]byte("a"), n))); err != nil {
+			t.Fatal(err)
+		}
+		want := base64WrappedLength(int64(n))
+		if n == 0 {
+			// writeBase64 always terminates the part; an empty body is just CRLF.
+			want = 2
+		}
+		if got := int64(buf.Len()); got != want {
+			t.Fatalf("raw=%d wrappedLength=%d writer=%d", n, want, got)
+		}
+	}
+}
+
+func TestDraftMIMESizeEstimateBoundsRealMessage(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	attachment := bytes.Repeat([]byte("q"), 5000)
+	raw, err := BuildMIME(MIMEMessage{From: "a@example.test", To: []string{"b@example.test"}, Subject: "hello",
+		Text: "plain", HTML: "<p>html</p>", MessageID: "<x@example.test>", Date: a.now(),
+		Attachments: []AttachmentInput{{Filename: "a.bin", ContentType: "application/octet-stream", ContentBase64: base64.StdEncoding.EncodeToString(attachment)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	estimate := draftMIMESizeEstimate("hello", []string{"b@example.test"}, nil, nil, "plain", "<p>html</p>", int64(len(attachment)), 1)
+	if estimate < int64(len(raw)) {
+		t.Fatalf("estimate %d is smaller than the real MIME %d", estimate, len(raw))
+	}
+	if estimate > int64(len(raw))+16<<10 {
+		t.Fatalf("estimate %d overshoots the real MIME %d by more than 16KiB", estimate, len(raw))
+	}
+}
+
+func TestDraftSaveRejectsUnsendableAttachments(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	a.updateConfig(func(c *Config) { c.SubmissionMaxMessageMB = 1; c.MaildirRoot = t.TempDir() })
+	client := audit118Client(t, a)
+	_, mb := defaultAdminUserAndMailbox(t, a)
+	countDrafts := func() int {
+		var n int
+		if err := a.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE folder_id IN (SELECT id FROM folders WHERE name='Drafts')`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := countDrafts()
+	oversized := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("z"), 900<<10))
+	oversizedInput := map[string]any{"mailboxId": mb.ID, "subject": "draft too big", "text": "body",
+		"attachments": []map[string]string{{"filename": "big.bin", "contentBase64": oversized}}}
+	var failure map[string]any
+	if code := client.do("POST", "/api/mail/drafts", oversizedInput, &failure); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized draft=%d want413 response=%v", code, failure)
+	}
+	if got := countDrafts(); got != before {
+		t.Fatalf("rejected draft still stored: drafts %d -> %d", before, got)
+	}
+	smallInput := map[string]any{"mailboxId": mb.ID, "subject": "draft small", "text": "body",
+		"attachments": []map[string]string{{"filename": "small.bin", "contentBase64": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("y"), 100<<10))}}}
+	var draft MailMessage
+	if code := client.do("POST", "/api/mail/drafts", smallInput, &draft); code != http.StatusCreated {
+		t.Fatalf("small draft=%d", code)
+	}
+	// 同一封草稿换回超限附件：拒绝，正文与附件保持原样。
+	smallInput["text"] = "changed"
+	smallInput["attachments"] = oversizedInput["attachments"]
+	if code := client.do("POST", "/api/mail/drafts/"+draft.ID, smallInput, &failure); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized draft update=%d want413 response=%v", code, failure)
+	}
+	var kept MailMessage
+	if code := client.do("GET", "/api/mail/messages/"+draft.ID+"?markRead=0", nil, &kept); code != 200 || kept.BodyText != "body" {
+		t.Fatalf("draft changed after rejection: code=%d body=%q", code, kept.BodyText)
+	}
+	var attachments int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM attachments WHERE message_id=?`, draft.ID).Scan(&attachments); err != nil || attachments != 1 {
+		t.Fatalf("draft attachments=%d want1 err=%v", attachments, err)
+	}
+}
+
+func TestDraftUpdateAllowsNonGrowingSaveOfLegacyOversizedDraft(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	a.updateConfig(func(c *Config) { c.SubmissionMaxMessageMB = 1; c.MaildirRoot = t.TempDir() })
+	client := audit118Client(t, a)
+	_, mb := defaultAdminUserAndMailbox(t, a)
+	draftsFolderID, err := a.ensureFolder(t.Context(), mb.ID, "Drafts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyBody := strings.Repeat("x", 1200<<10)
+	stored := storedMessage{MailboxID: mb.ID, FolderID: draftsFolderID, MessageUID: newID("uid"), MessageID: "<legacy-draft@example.test>",
+		From: mb.Address, Subject: "legacy", BodyText: legacyBody, BodyHTML: "<p>x</p>", IsRead: true, SentAt: a.now(), ReceivedAt: a.now()}
+	id, err := a.insertMessage(t.Context(), stored, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := map[string]any{"mailboxId": mb.ID, "subject": "legacy", "text": legacyBody, "html": "<p>x</p>"}
+	var saved MailMessage
+	if code := client.do("POST", "/api/mail/drafts/"+id, base, &saved); code != http.StatusOK {
+		t.Fatalf("non-growing save of legacy oversized draft=%d want200", code)
+	}
+	base["text"] = strings.Repeat("x", 1300<<10)
+	var failure map[string]any
+	if code := client.do("POST", "/api/mail/drafts/"+id, base, &failure); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("growing save=%d want413 response=%v", code, failure)
+	}
+}
