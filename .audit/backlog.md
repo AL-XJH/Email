@@ -1069,15 +1069,28 @@
 
 ### 子代理审计发现但本轮未落代码（按生产可达性）
 
-1. **定时发送失败清 payload 后丢主题/收件人 + 草稿被永久锁 + 失败行挤满 200 条窗口**（`markScheduledSendFailed` 置 `payload_json=''`；列表 `ORDER BY send_at ASC LIMIT 200`，failed 行永不清理）。探针：200 条失败 + 1 条待发送 → 待发送那条根本不可见。要加 `summary_json` 或分状态分区，属数据保留策略，需产品决定。
-2. **管理端投递队列把 365 天哨兵当「下次重试」**（`delivery_queue_handlers.go` 原样返回 `next_attempt_at`，`admin.tsx` 渲染成 2027-…），且 `sending` 被合并成 `pending`。管理端要按 `retryState` 同口径渲染。
+1. **定时发送失败清 payload 后丢主题/收件人 + 草稿被永久锁 + 失败行挤满 200 条窗口**（`markScheduledSendFailed` 置 `payload_json=''`；列表 `ORDER BY send_at ASC LIMIT 200`，failed 行永不清理）。探针：200 条失败 + 1 条待发送 → 待发送那条根本不可见。**「挤掉待发送」已由 c9ab330 修掉（排序），剩余「丢主题/收件人」仍需 `summary_json` 或只剥离附件 blob，属数据保留策略，需产品决定。**
+2. ~~管理端投递队列把 365 天哨兵当「下次重试」~~ → f9b6d85 已加 `retryState`/`payloadAvailable`；`sending` 合并成 `pending` 的口径未改（管理端不区分也说得通）。
 3. **队列角标 `activeCount` 含终态 failed**：需先定「终态失败是待处理还是已结束」。
 4. **`errorMessage()` 把服务端英文错误吞成「操作未完成，请稍后重试」**：队列/定时/管理端的 `lastError` 渲染全部走它，SMTP 原文（550 no such user 等）用户看不到。
 5. **远端模式仍不支持星标/移动/删除**（UI 已隐藏，后端也无接口）；`totalCount` 现已随筛选变化。自动刷新 30s 每次新开 IMAP 连接也未做连接复用。
 6. 旧项仍在：`applyRuleToExistingMessages` 不排除 Trash/Spam（需产品决定）、管理端建用户/重置口令/重置 2FA 不再认证（需产品口径）、membership 建模、移出回收站还原原文件夹、备份保留策略。
 
+### f9b6d85 管理端投递队列区分退避重试与终态
+
+- 根因：管理端列表把任何 `status='failed'` 都标「失败」，并把终态行的 365 天哨兵渲染成「下次重试：2027-…」；报文被 7 天清理后的行仍提供「重试」（必然 409）。
+- 修：`AdminDeliveryQueueItem` 增加 `retryState`/`payloadAvailable`（send 查询多带 `LENGTH(mime_base64)` 列，复用 `sendQueueRetryState`）；前端卡片/表格对终态显示「已终止，不再自动重试」，报文已清的行不渲染重试按钮。
+- 证据：`TestAdminDeliveryQueueDistinguishesRetryBackoff`（scheduled/terminal/pruned 三行），既有 `TestAdminDeliveryQueueRetryHonorsResendGuards` 等四条仍绿；全量 `go test ./...` rc=0（`gofull-d.log`）+ `pnpm run check` 通过。
+
+### c9ab330 失败的定时发送不再挤掉仍在排期的任务
+
+- 根因：`/mail/scheduled-sends` 固定 `ORDER BY send_at ASC LIMIT 200`，失败行没有清理任务（只清 sent/cancelled），send_at 永远是过去 → 200 条历史失败把新排期整段挤出窗口，用户看不到也取消不了。探针：200 failed + 1 pending → 返回的 200 行里没有 pending。
+- 修：排序改为「pending/sending 在前，其余按 send_at」——pending 永不被挤出。
+- 证据：`TestScheduledSendFailedRowsDoNotStarvePendingList` 在旧 HEAD 的 worktree 上红（first item = sched-failed-000），修复后绿（first item = sched-pending 且预览完整）；全量 rc=0（`gofull-e.log`）。
+- 仍未做（需产品决定）：失败行 `payload_json` 仍被清空 → 列表只剩「(no subject) / 未填写收件人」，且失败行永久保留（未进清理任务）。
+
 ### 下一轮 resume
 
-1. 先做第 1 条（定时发送失败保留 subject/to 摘要 + 失败行不吃满列表窗口），这是唯一「用户看不到自己的排期」的确定缺陷。
+1. 定时发送失败保留 subject/to 摘要（`summary_json` 或只剥离附件 blob）与失败行保留期，属数据保留策略，需产品决定后才能落代码。
 2. 第 2/4 条都是「状态与错误对管理员/用户说谎」，可各自独立修。
 3. 设计级与需产品决定的项继续不碰。
