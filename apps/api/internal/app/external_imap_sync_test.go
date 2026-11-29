@@ -100,4 +100,12 @@ func TestExternalIMAPSyncFolderUsesBatchBodiesAndRetriesFailedUID(t *testing.T) 
 	if lastUID != 2 {
 		t.Fatalf("last UID checkpoint=%d, want 2 (advance past the failed UID)", lastUID)
 	}
+	// 但游标越过的这一封不能就此丢失：必须进待重试表，下一轮按 UID 单独取。
+	var pendingUID uint32
+	if err := a.db.QueryRow(`SELECT uid FROM external_imap_pending_fetches WHERE account_id=? AND remote_folder='INBOX'`, accountID).Scan(&pendingUID); err != nil {
+		t.Fatalf("failed UID was not queued for retry: %v", err)
+	}
+	if pendingUID != 2 {
+		t.Fatalf("pending retry UID=%d, want 2", pendingUID)
+	}
 }

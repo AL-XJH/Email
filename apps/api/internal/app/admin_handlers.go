@@ -436,6 +436,11 @@ func (a *App) deleteMailboxWithFiles(ctx context.Context, mailboxID string) erro
 			return err
 		}
 	}
+	// 待重试表没有外键，删邮箱/账号（级联）带不走它；留着就是指向不存在
+	// 账号的孤儿行，还会被清理任务一直留 30 天。
+	if _, err := tx.ExecContext(ctx, `DELETE FROM external_imap_pending_fetches WHERE account_id IN (SELECT id FROM external_imap_accounts WHERE mailbox_id=?)`, mailboxID); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM mailboxes WHERE id=?`, mailboxID)
 	if err != nil {
 		return err
@@ -519,6 +524,9 @@ func (a *App) purgeUserMailData(ctx context.Context, userID string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM external_imap_pending_fetches WHERE account_id IN (SELECT id FROM external_imap_accounts WHERE user_id=?)`, userID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id=?`, userID); err != nil {
 		return err
 	}
@@ -1563,6 +1571,9 @@ func (a *App) detachMailboxOwnerArtifactsTx(ctx context.Context, tx *sql.Tx, mai
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE scheduled_sends SET status='cancelled',payload_json='',error='mailbox ownership changed',updated_at=? WHERE mailbox_id=? AND status IN ('pending','failed')`, stamp, mailboxID); err != nil {
+		return files, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM external_imap_pending_fetches WHERE account_id IN (SELECT id FROM external_imap_accounts WHERE mailbox_id=?)`, mailboxID); err != nil {
 		return files, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM external_imap_accounts WHERE mailbox_id=?`, mailboxID); err != nil {

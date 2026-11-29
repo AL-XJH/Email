@@ -116,6 +116,9 @@ const (
 	// account writes one row per folder per 5-minute cycle (~288 rows/day), and the
 	// only reader (the account detail view) takes the newest 20.
 	externalIMAPSyncRunRetention = 30 * 24 * time.Hour
+	// 待重试的 UID 正常在几分钟内就被处理掉；只有文件夹被隐藏/删除或账号
+	// 停用后才有孤儿行。留 30 天与同步历史一致，避免表无界增长。
+	externalIMAPPendingRetention = 30 * 24 * time.Hour
 )
 
 // sessionCleanupWorker prunes rows that no code path removes.
@@ -159,6 +162,10 @@ func (a *App) cleanupExpiredRows(ctx context.Context) {
 	runCutoff := now.Add(-externalIMAPSyncRunRetention).Format(time.RFC3339Nano)
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM external_imap_sync_runs WHERE started_at<?`, runCutoff); err != nil {
 		a.log.Warn("failed to prune external imap sync runs", "error", err)
+	}
+	pendingCutoff := now.Add(-externalIMAPPendingRetention).Format(time.RFC3339Nano)
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM external_imap_pending_fetches WHERE updated_at<?`, pendingCutoff); err != nil {
+		a.log.Warn("failed to prune external imap pending fetches", "error", err)
 	}
 	// 永久失败的行留着是为了「重试」，但整封 base64（含附件）没必要留 30 天：
 	// 一周后清报文，重试入口会明确报「报文已清理，请重新发送」，claim 路径也有

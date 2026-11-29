@@ -60,8 +60,18 @@ func TestDeleteMailboxRemovesOwnedSettingsRows(t *testing.T) {
 			t.Fatalf("%v: %s", err, stmt)
 		}
 	}
+	// 待重试表没有外键，删邮箱时要显式清掉该账号的行。
+	account := insertExternalIMAPPendingTestAccount(t, a, "ximap_mailbox_delete", owner.ID, mailbox.ID)
+	seedExternalIMAPPendingRow(t, a, account.ID, 7, 3, a.now().UTC().Add(-time.Minute))
 	if err := a.deleteMailboxWithFiles(ctx, mailbox.ID); err != nil {
 		t.Fatal(err)
+	}
+	var pending int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM external_imap_pending_fetches WHERE account_id=?`, account.ID).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if pending != 0 {
+		t.Fatalf("%d pending fetch rows left after mailbox deletion", pending)
 	}
 	for _, table := range []string{"mail_signatures", "mail_rules", "blocked_senders", "allowed_senders"} {
 		var n int
@@ -77,7 +87,7 @@ func TestDeleteMailboxRemovesOwnedSettingsRows(t *testing.T) {
 // 删用户要清掉 system_settings 里的用户偏好/转发验证键与头像文件。
 func TestPurgeUserRemovesPreferencesAndAvatar(t *testing.T) {
 	a := newTestApp(t)
-	user, _ := defaultAdminUserAndMailbox(t, a)
+	user, mailbox := defaultAdminUserAndMailbox(t, a)
 	ctx := context.Background()
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	keyColumn := keyColumnSQL(databaseDriverSQLite)
@@ -93,6 +103,8 @@ func TestPurgeUserRemovesPreferencesAndAvatar(t *testing.T) {
 	if avatar == "" {
 		t.Fatal("avatar path empty")
 	}
+	account := insertExternalIMAPPendingTestAccount(t, a, "ximap_user_purge", user.ID, mailbox.ID)
+	seedExternalIMAPPendingRow(t, a, account.ID, 7, 4, a.now().UTC().Add(-time.Minute))
 	if err := os.MkdirAll(filepath.Dir(avatar), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -109,6 +121,13 @@ func TestPurgeUserRemovesPreferencesAndAvatar(t *testing.T) {
 	}
 	if leftover != 0 {
 		t.Fatalf("%d user preference rows left after purge", leftover)
+	}
+	var pending int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM external_imap_pending_fetches WHERE account_id=?`, account.ID).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if pending != 0 {
+		t.Fatalf("%d pending fetch rows left after user purge", pending)
 	}
 	if _, err := os.Stat(avatar); !os.IsNotExist(err) {
 		t.Fatalf("avatar file still present: %v", err)

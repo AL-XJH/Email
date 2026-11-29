@@ -985,3 +985,23 @@
 1. 先核对生产 `/opt/lanqin-email/docker-compose.yml` 是否有 `/var/spool/postfix` 挂载（用户明确允许只读排障时用 `bwg-run.sh`），有缺口再提「加卷 + 回滚说明」。
 2. submission 剩余：DATA 并发按用户限流、峰值内存核算；或继续模块 2/3 的菜单/handler 一一对应审计。
 3. 设计级与需产品决定的项（同上第 8 条）继续不碰。
+
+## 2026-11-29 本轮进展（外部 IMAP 单封失败重试，1 个 commit）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：`gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 217.7s，日志 `/tmp/lq-full-final.log`）。本轮无前端改动，未跑 `pnpm check`。
+- 红绿：旧树 `git worktree add --detach /tmp/lq-red-pending HEAD`，把新用例里的常量换成字面量并预建表，`TestExternalIMAPFailedMessageIsRetriedFromPendingTable` 在旧树红 `retry sync imported=0 failed=0, want 1 and 0`（同一封第二次同步完全不再取），新树绿。
+
+### 单封导入失败不再永久漏信（P1 数据缺失）
+
+- 根因：`syncExternalIMAPFolder` 对单封 `FetchRaw` / 解析 / `insertExternalIMAPMessageOnce` 失败只 `failed++` 并推进 `last_uid`（不能一封坏信卡死整个文件夹），但没有任何重试记录；增量扫描从新游标继续，那封邮件永久留在远端、本地列表永远缺这一封。生产证据：`.173` 记录 QQ 在 2026-11-28 17:29–18:05 连续 9 轮 `partial failed=2`，最多十几封可能漏收；`.153` 修好头部解析后历史失败件无法补回。
+- 修：新增 `external_imap_pending_fetches(account_id,remote_folder,uid_validity,uid,attempts,last_error,next_attempt_at,created_at,updated_at)`。失败 UID 记行，退避 5m/15m/1h/6h/24h；每轮每文件夹最多重试 20 条，用 `FetchNew(uid-1,1)` 精确取回。远端已删除/移动走（返回的下一个 UID 不是它）或映射已存在则丢弃；连续 5 次失败删行并写 `Error`（不再无限重试坏信）。UIDVALIDITY 变化清该文件夹全部待重试行；账号重连/删除、删邮箱、删用户都一并清；孤儿行 30 天由 `cleanupExpiredRows` 回收。
+- 证据：`TestExternalIMAPFailedMessageIsRetriedFromPendingTable`（旧树红：`imported=0`；新树绿：第二次同步 `imported=1`、目标 Message-ID 只 1 份、UID 映射存在、待重试表清空）、`TestExternalIMAPPendingFetchGivesUpAfterMaxAttempts`、`TestExternalIMAPPendingFetchClearedWhenUIDValidityChanges`、`TestExternalIMAPPendingFetchDroppedWhenMessageDeletedRemotely`、`TestExternalIMAPPendingFetchesArePruned`；`TestExternalIMAPSyncFolderUsesBatchBodiesAndRetriesFailedUID` 增加「失败 UID 必须进待重试表」断言；删邮箱/删用户两个既有用例增加 pending 行清理断言。
+- 行为变化：单封失败后本地不是立刻可见（要等下一轮按退避重试），但不再永久缺失；超限邮件（`externalIMAPMaxMessageBytes`）仍按原设计跳过、不重试，日志关键词 `exceeds size limit`。
+- 未验证：没有在真实 Gmail/QQ 账号上人为制造单封失败观察重试（不做破坏性实验）；由上面的单元/HTTP 夹具覆盖。生产升级后应查 `SELECT COUNT(*) FROM external_imap_pending_fetches`（新表为空），以及同步 `partial` 行的 `last_error` 是否开始出现「will retry」日志。
+
+### 下一轮 resume
+
+1. 模块 2/3 的菜单动作 ↔ handler 一一对应再扫一轮（尤其外部视图 remote 模式：菜单仍展示整理动作但 handler 直接 return，生产三账号均 local，属未验证面）。
+2. 仍未决：`applyRuleToExistingMessages` 不排除 Trash/Spam、stats「未读」口径、草稿并发版本校验、队列租约续租、SMTP 同 Message-ID 重投 Sent 副本。
+3. 设计级：membership 建模、移出回收站还原原文件夹、远端成功本地失败补偿、备份保留策略。

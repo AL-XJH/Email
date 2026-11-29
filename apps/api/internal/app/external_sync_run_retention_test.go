@@ -45,3 +45,39 @@ func TestExternalIMAPSyncRunsArePruned(t *testing.T) {
 		t.Fatalf("recent sync run was pruned too eagerly")
 	}
 }
+
+// 待重试表正常只有几行短命记录；文件夹被隐藏/账号停用后不再同步，孤儿行
+// 要靠清理任务回收，否则会跟着库永久增长。
+func TestExternalIMAPPendingFetchesArePruned(t *testing.T) {
+	a := newTestApp(t)
+	ctx := context.Background()
+	now := a.now().UTC()
+	for _, row := range []struct {
+		uid     uint32
+		updated time.Time
+	}{
+		{uid: 1, updated: now.Add(-externalIMAPPendingRetention - time.Hour)},
+		{uid: 2, updated: now.Add(-time.Hour)},
+	} {
+		if _, err := a.db.ExecContext(ctx, `INSERT INTO external_imap_pending_fetches
+			(account_id,remote_folder,uid_validity,uid,attempts,last_error,next_attempt_at,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?)`, "ximap_pending_retention", "INBOX", 7, row.uid, 1, "err",
+			row.updated.Format(time.RFC3339Nano), row.updated.Format(time.RFC3339Nano), row.updated.Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.cleanupExpiredRows(t.Context())
+	var kept int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM external_imap_pending_fetches WHERE uid=?`, 1).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != 0 {
+		t.Fatalf("stale pending fetch was not pruned")
+	}
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM external_imap_pending_fetches WHERE uid=?`, 2).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != 1 {
+		t.Fatalf("recent pending fetch was pruned too eagerly")
+	}
+}

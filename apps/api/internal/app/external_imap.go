@@ -50,6 +50,11 @@ const (
 	externalIMAPFolderRoleAll = "All"
 	externalIMAPSyncBatchSize = 10
 	externalIMAPSyncMaxPerRun = 100
+	// 单封导入失败不能只推进游标了事：以前那封邮件就永久留在远端、本地
+	// 永远看不到。失败的 UID 记进 external_imap_pending_fetches，按退避
+	// 重试；连续失败到这个次数才放弃并写 Error 日志。
+	externalIMAPPendingMaxAttempts = 5
+	externalIMAPPendingBatch       = 20
 
 	// 单封超过这个体积就不跟着整批拉了：批量取正文时 10 封 20MB 的邮件
 	// 会同时驻留内存。超过的改用 FetchRaw 逐封取，峰值只跟最大的一封有关。
@@ -1844,6 +1849,27 @@ func (a *App) migrateExternalIMAP(ctx context.Context) error {
 	)`); err != nil {
 		return err
 	}
+	// 单封邮件导入失败（取信超时、解析失败、临时写库失败）时记下 UID，
+	// 按退避重试。没有这张表时 last_uid 会直接越过失败的那封，邮件永久
+	// 留在远端、本地列表永远缺这一封。
+	if _, err := a.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS external_imap_pending_fetches (
+		account_id TEXT NOT NULL,
+		remote_folder TEXT NOT NULL,
+		uid_validity INTEGER NOT NULL DEFAULT 0,
+		uid INTEGER NOT NULL DEFAULT 0,
+		attempts INTEGER NOT NULL DEFAULT 0,
+		last_error TEXT NOT NULL DEFAULT '',
+		next_attempt_at TEXT NOT NULL,
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		PRIMARY KEY(account_id, remote_folder, uid_validity, uid)
+	)`); err != nil {
+		return err
+	}
+	if _, err := a.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_external_imap_pending_due
+		ON external_imap_pending_fetches(account_id, remote_folder, next_attempt_at)`); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -2263,6 +2289,220 @@ func externalIMAPRunFailureReason(status string, failed int, err error) error {
 	return nil
 }
 
+// externalIMAPPendingBackoff 让重试不要每秒打一次远端：临时故障通常几分钟内
+// 恢复，永久坏信则逐步拉长到一天。attempts 从 1 开始。
+func externalIMAPPendingBackoff(attempts int) time.Duration {
+	switch {
+	case attempts <= 1:
+		return 5 * time.Minute
+	case attempts == 2:
+		return 15 * time.Minute
+	case attempts == 3:
+		return time.Hour
+	case attempts == 4:
+		return 6 * time.Hour
+	default:
+		return 24 * time.Hour
+	}
+}
+
+func (a *App) deleteExternalIMAPPendingFetch(ctx context.Context, accountID, folder string, uidValidity, uid uint32) {
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM external_imap_pending_fetches
+		WHERE account_id=? AND remote_folder=? AND uid_validity=? AND uid=?`,
+		accountID, folder, uidValidity, uid); err != nil && a.log != nil {
+		a.log.Warn("failed to clear external imap pending fetch", "account", accountID, "folder", folder, "uid", uid, "error", err)
+	}
+}
+
+// recordExternalIMAPPendingFetch 在单封导入失败后记下 UID。last_uid 仍会前进
+// （否则一封坏信会把后面整段邮件永远卡住），但这封会在下一轮按 UID 单独重试；
+// 连续失败到上限才放弃并写 Error，避免坏信无限重试。
+func (a *App) recordExternalIMAPPendingFetch(ctx context.Context, accountID, folder string, uidValidity, uid uint32, cause error) {
+	if uid == 0 || cause == nil {
+		return
+	}
+	attempts := 0
+	if err := a.db.QueryRowContext(ctx, `SELECT attempts FROM external_imap_pending_fetches
+		WHERE account_id=? AND remote_folder=? AND uid_validity=? AND uid=?`,
+		accountID, folder, uidValidity, uid).Scan(&attempts); err != nil && !errors.Is(err, sql.ErrNoRows) && a.log != nil {
+		a.log.Warn("failed to read external imap pending fetch", "account", accountID, "folder", folder, "uid", uid, "error", err)
+	}
+	attempts++
+	if attempts > externalIMAPPendingMaxAttempts {
+		if _, err := a.db.ExecContext(ctx, `DELETE FROM external_imap_pending_fetches
+			WHERE account_id=? AND remote_folder=? AND uid_validity=? AND uid=?`,
+			accountID, folder, uidValidity, uid); err != nil && a.log != nil {
+			a.log.Warn("failed to drop external imap pending fetch", "account", accountID, "folder", folder, "uid", uid, "error", err)
+		}
+		if a.log != nil {
+			a.log.Error("external imap message import permanently failed",
+				"account", accountID, "folder", folder, "uid", uid,
+				"attempts", attempts-1, "error", cause.Error())
+		}
+		return
+	}
+	now := a.now().UTC()
+	message := cause.Error()
+	if len(message) > 500 {
+		message = message[:500]
+	}
+	stamp := now.Format(time.RFC3339Nano)
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO external_imap_pending_fetches
+		(account_id,remote_folder,uid_validity,uid,attempts,last_error,next_attempt_at,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(account_id,remote_folder,uid_validity,uid) DO UPDATE SET
+			attempts=excluded.attempts,
+			last_error=excluded.last_error,
+			next_attempt_at=excluded.next_attempt_at,
+			updated_at=excluded.updated_at`,
+		accountID, folder, uidValidity, uid, attempts, message,
+		now.Add(externalIMAPPendingBackoff(attempts)).Format(time.RFC3339Nano), stamp, stamp); err != nil && a.log != nil {
+		a.log.Warn("failed to record external imap pending fetch", "account", accountID, "folder", folder, "uid", uid, "error", err)
+	}
+}
+
+// externalIMAPMessageBody 返回整封报文。FetchNew 已把 2 MiB 以内的正文内联；
+// 更大的按 UID 单独取。返回的 item 带 Raw，供后续解析。
+func (a *App) externalIMAPMessageBody(ctx context.Context, client externalIMAPClient, folder string, item externalIMAPRemoteMessage) (externalIMAPRemoteMessage, []byte, error) {
+	if len(item.Raw) > 0 {
+		return item, item.Raw, nil
+	}
+	raw, fetched, err := client.FetchRaw(ctx, folder, item.UID)
+	if err != nil {
+		return item, nil, err
+	}
+	if len(raw) == 0 {
+		return item, nil, errors.New("empty message body")
+	}
+	if fetched.UID == 0 {
+		fetched.UID = item.UID
+	}
+	if fetched.UIDValidity == 0 {
+		fetched.UIDValidity = item.UIDValidity
+	}
+	if fetched.Folder == "" {
+		fetched.Folder = item.Folder
+	}
+	fetched.Raw = raw
+	return fetched, raw, nil
+}
+
+// importExternalIMAPMessage 把一封远端邮件解析、落库并写 maildir。返回
+// (imported, skipped, err)：skipped 表示 Message-ID 去重复用了已有本地行
+// （只补了映射），maildir 不需要再写。
+func (a *App) importExternalIMAPMessage(ctx context.Context, account externalIMAPAccountRecord, folder externalIMAPRemoteFolder, localFolderID string, uidValidityChanged bool, item externalIMAPRemoteMessage, raw []byte) (bool, bool, error) {
+	stored, attachments, err := a.parseMaildirMessage(raw, account.Username)
+	if err != nil {
+		return false, false, err
+	}
+	stored.MailboxID = account.MailboxID
+	stored.FolderID = localFolderID
+	stored.RecipientAddr = account.Username
+	// 排序用 IMAP 的 InternalDate（真实到达时间），不要用发件人可伪造的 Date 头。
+	// 统一转 UTC：分页游标和 after/before 都按 received_at 的字符串比较，
+	// 带 +08:00 的行会排在错误位置并让翻页跳过一整段时间。
+	if !item.ReceivedAt.IsZero() {
+		stored.ReceivedAt = item.ReceivedAt.UTC()
+	}
+	if stored.MessageID == "" && item.MessageID != "" {
+		stored.MessageID = item.MessageID
+	}
+	if strings.TrimSpace(stored.Subject) == "" && strings.TrimSpace(item.Subject) != "" {
+		stored.Subject = item.Subject
+	}
+	stored.IsRead = item.IsRead
+	msgID, err := a.insertExternalIMAPMessageOnce(ctx, account, folder.Name, item, stored, attachments, uidValidityChanged, externalIMAPFolderIsAllMail(folder))
+	if err != nil {
+		return false, false, err
+	}
+	if msgID == "" {
+		return false, true, nil
+	}
+	if err := a.writeStoredMessageToMaildir(ctx, msgID, stored, attachments); err != nil {
+		a.log.Warn("failed to write external imap message to maildir", "message", msgID, "error", err)
+	}
+	if strings.EqualFold(folder.Name, "INBOX") {
+		a.applyInboundControls(ctx, msgID, account.MailboxID, stored.From, stored.Subject)
+	}
+	return true, false, nil
+}
+
+// retryExternalIMAPPendingFetches 重试上一轮失败的 UID。用 FetchNew(uid-1, 1)
+// 精确取那一封：远端已经删掉/移动走时返回的是下一个 UID，据此丢弃待重试项。
+func (a *App) retryExternalIMAPPendingFetches(ctx context.Context, account externalIMAPAccountRecord, client externalIMAPClient, folder externalIMAPRemoteFolder, localFolderID string, uidValidityChanged bool) (imported, skipped, failed int, stop bool) {
+	rows, err := a.db.QueryContext(ctx, `SELECT uid FROM external_imap_pending_fetches
+		WHERE account_id=? AND remote_folder=? AND uid_validity=? AND next_attempt_at<=?
+		ORDER BY uid LIMIT ?`,
+		account.ID, folder.Name, folder.UIDValidity, a.now().UTC().Format(time.RFC3339Nano), externalIMAPPendingBatch)
+	if err != nil {
+		a.log.Warn("failed to list external imap pending fetches", "account", account.ID, "folder", folder.Name, "error", err)
+		return 0, 0, 0, false
+	}
+	uids := []uint32{}
+	for rows.Next() {
+		var uid uint32
+		if err := rows.Scan(&uid); err == nil && uid > 0 {
+			uids = append(uids, uid)
+		}
+	}
+	rows.Close()
+	for _, uid := range uids {
+		if ctx.Err() != nil {
+			break
+		}
+		items, err := client.FetchNew(ctx, folder.Name, uid-1, 1)
+		if err != nil {
+			failed++
+			a.recordExternalIMAPPendingFetch(ctx, account.ID, folder.Name, folder.UIDValidity, uid, err)
+			continue
+		}
+		var item externalIMAPRemoteMessage
+		found := false
+		for _, candidate := range items {
+			if candidate.UID == uid {
+				item = candidate
+				found = true
+				break
+			}
+		}
+		if !found {
+			// 远端已不存在（用户删除/移动）或 UID 被复用成了别的邮件。
+			a.deleteExternalIMAPPendingFetch(ctx, account.ID, folder.Name, folder.UIDValidity, uid)
+			skipped++
+			continue
+		}
+		if a.externalIMAPRemoteMessageExists(ctx, account.ID, folder.Name, folder.UIDValidity, uid) {
+			a.deleteExternalIMAPPendingFetch(ctx, account.ID, folder.Name, folder.UIDValidity, uid)
+			skipped++
+			continue
+		}
+		enriched, raw, err := a.externalIMAPMessageBody(ctx, client, folder.Name, item)
+		if err != nil {
+			failed++
+			a.recordExternalIMAPPendingFetch(ctx, account.ID, folder.Name, folder.UIDValidity, uid, err)
+			continue
+		}
+		importedOne, skippedOne, err := a.importExternalIMAPMessage(ctx, account, folder, localFolderID, uidValidityChanged, enriched, raw)
+		if err != nil {
+			failed++
+			if errors.Is(err, errMailboxQuotaExceeded) {
+				// 配额是用户可恢复的，别把待重试项计成坏信；下一轮继续。
+				stop = true
+				break
+			}
+			a.recordExternalIMAPPendingFetch(ctx, account.ID, folder.Name, folder.UIDValidity, uid, err)
+			continue
+		}
+		a.deleteExternalIMAPPendingFetch(ctx, account.ID, folder.Name, folder.UIDValidity, uid)
+		if importedOne {
+			imported++
+		} else if skippedOne {
+			skipped++
+		}
+	}
+	return imported, skipped, failed, stop
+}
+
 // externalIMAPDeletedUIDs 返回某文件夹在指定 UIDVALIDITY 下被本地删掉的 UID。
 // UIDVALIDITY 变了以后 UID 空间重建，旧墓碑不再适用。
 func (a *App) externalIMAPDeletedUIDs(ctx context.Context, accountID, folder string, uidValidity uint32) map[uint32]bool {
@@ -2387,7 +2627,6 @@ func (a *App) syncExternalIMAPFolder(ctx context.Context, account externalIMAPAc
 			return 0, 0, 0, err
 		}
 	}
-	imported, skipped, failed := 0, 0, 0
 	lastUID := state.LastUID
 	uidValidityChanged := state.UIDValidity != 0 && folder.UIDValidity != 0 && state.UIDValidity != folder.UIDValidity
 	if uidValidityChanged {
@@ -2398,11 +2637,23 @@ func (a *App) syncExternalIMAPFolder(ctx context.Context, account externalIMAPAc
 			"account", account.ID, "folder", folder.Name,
 			"old", state.UIDValidity, "new", folder.UIDValidity)
 		lastUID = 0
+		// 待重试项对应的是旧 UID 空间，留着会拿旧 UID 去新空间里乱取。
+		if _, err := a.db.ExecContext(ctx, `DELETE FROM external_imap_pending_fetches WHERE account_id=? AND remote_folder=?`,
+			account.ID, folder.Name); err != nil {
+			a.log.Warn("failed to clear stale external imap pending fetches", "account", account.ID, "folder", folder.Name, "error", err)
+		}
 	}
+	imported, skipped, failed := 0, 0, 0
+	// 上一轮失败的单封先重试；它们的 UID 已经在 last_uid 之后，正常增量扫描
+	// 永远不会再碰到，不单独取回来就永久缺这一封。
+	pendingImported, pendingSkipped, pendingFailed, pendingStop := a.retryExternalIMAPPendingFetches(ctx, account, client, folder, localFolderID, uidValidityChanged)
+	imported += pendingImported
+	skipped += pendingSkipped
+	failed += pendingFailed
 	processed := 0
 	deletedUIDs := a.externalIMAPDeletedUIDs(ctx, account.ID, folder.Name, folder.UIDValidity)
 	now := a.now().UTC().Format(time.RFC3339Nano)
-	for processed < externalIMAPSyncMaxPerRun {
+	for !pendingStop && processed < externalIMAPSyncMaxPerRun {
 		batchLimit := min(externalIMAPSyncBatchSize, externalIMAPSyncMaxPerRun-processed)
 		remote, err := client.FetchNew(ctx, folder.Name, lastUID, batchLimit)
 		if err != nil {
@@ -2433,6 +2684,7 @@ func (a *App) syncExternalIMAPFolder(ctx context.Context, account externalIMAPAc
 			// 外部 IMAP 的整封信当前只能整封读进内存（BODY[] 落在 []byte）。
 			// 超大附件会把进程内存顶穿，连带 SMTP/IMAP/网页全挂；这里先按
 			// RFC822.SIZE 拦住，宁可跳过这一封并留日志，也不要整个服务 OOM。
+			// 超限是这封信的固有属性，重试也不会变小，所以不记待重试。
 			if limit := a.externalIMAPMaxMessageBytes(); limit > 0 && item.SizeBytes > limit {
 				a.log.Warn("external imap message exceeds size limit, skipped",
 					"account", account.ID, "folder", folder.Name, "uid", item.UID,
@@ -2442,49 +2694,20 @@ func (a *App) syncExternalIMAPFolder(ctx context.Context, account externalIMAPAc
 				processed++
 				continue
 			}
-			raw := item.Raw
-			if len(raw) == 0 {
-				var fetched externalIMAPRemoteMessage
-				raw, fetched, err = client.FetchRaw(ctx, folder.Name, item.UID)
-				if err == nil {
-					item = fetched
-				}
-			}
+			enriched, raw, err := a.externalIMAPMessageBody(ctx, client, folder.Name, item)
 			if err != nil {
-				// 单封取不下来（远端异常、超过大小上限）不能卡住整个文件夹：
-				// 以前这里 break 且不推进 last_uid，下一轮从同一 UID 重来，
-				// 后面所有邮件永远同步不到。
+				// 单封取不下来（远端临时异常、连接被掐）不能卡住整个文件夹，
+				// 但也不能只推进游标：那封邮件会永久留在远端。游标照进，UID
+				// 记进待重试表，下一轮单独取。
 				failed++
-				a.log.Warn("failed to fetch external imap message, skipped", "account", account.ID, "folder", folder.Name, "uid", item.UID, "error", err)
+				a.log.Warn("failed to fetch external imap message, will retry", "account", account.ID, "folder", folder.Name, "uid", item.UID, "error", err)
+				a.recordExternalIMAPPendingFetch(ctx, account.ID, folder.Name, item.UIDValidity, item.UID, err)
 				lastUID = item.UID
 				processed++
 				continue
 			}
-			stored, attachments, err := a.parseMaildirMessage(raw, account.Username)
-			if err != nil {
-				failed++
-				a.log.Warn("failed to parse external imap message, skipped", "account", account.ID, "folder", folder.Name, "uid", item.UID, "error", err)
-				lastUID = item.UID
-				processed++
-				continue
-			}
-			stored.MailboxID = account.MailboxID
-			stored.FolderID = localFolderID
-			stored.RecipientAddr = account.Username
-			// 排序用 IMAP 的 InternalDate（真实到达时间），不要用发件人可伪造的 Date 头。
-			// 统一转 UTC：分页游标和 after/before 都按 received_at 的字符串比较，
-			// 带 +08:00 的行会排在错误位置并让翻页跳过一整段时间。
-			if !item.ReceivedAt.IsZero() {
-				stored.ReceivedAt = item.ReceivedAt.UTC()
-			}
-			if stored.MessageID == "" && item.MessageID != "" {
-				stored.MessageID = item.MessageID
-			}
-			if strings.TrimSpace(stored.Subject) == "" && strings.TrimSpace(item.Subject) != "" {
-				stored.Subject = item.Subject
-			}
-			stored.IsRead = item.IsRead
-			msgID, err := a.insertExternalIMAPMessageOnce(ctx, account, folder.Name, item, stored, attachments, uidValidityChanged, externalIMAPFolderIsAllMail(folder))
+			item = enriched
+			importedOne, skippedOne, err := a.importExternalIMAPMessage(ctx, account, folder, localFolderID, uidValidityChanged, item, raw)
 			if err != nil {
 				failed++
 				if errors.Is(err, errMailboxQuotaExceeded) {
@@ -2492,20 +2715,15 @@ func (a *App) syncExternalIMAPFolder(ctx context.Context, account externalIMAPAc
 					stop = true
 					break
 				}
-				a.log.Warn("failed to import external imap message, skipped", "account", account.ID, "folder", folder.Name, "uid", item.UID, "error", err)
+				a.log.Warn("failed to import external imap message, will retry", "account", account.ID, "folder", folder.Name, "uid", item.UID, "error", err)
+				a.recordExternalIMAPPendingFetch(ctx, account.ID, folder.Name, item.UIDValidity, item.UID, err)
 				lastUID = item.UID
 				processed++
 				continue
 			}
-			if msgID != "" {
-				if err := a.writeStoredMessageToMaildir(ctx, msgID, stored, attachments); err != nil {
-					a.log.Warn("failed to write external imap message to maildir", "message", msgID, "error", err)
-				}
-				if strings.EqualFold(folder.Name, "INBOX") {
-					a.applyInboundControls(ctx, msgID, account.MailboxID, stored.From, stored.Subject)
-				}
+			if importedOne {
 				imported++
-			} else {
+			} else if skippedOne {
 				skipped++
 			}
 			lastUID = item.UID
@@ -4175,6 +4393,13 @@ func (a *App) deleteExternalIMAPLocalData(ctx context.Context, accountID, userID
 	// 邮箱被清空、同步状态却还是 ok。删账号路径同样不该把这些行永久留下。
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM external_imap_deleted_messages WHERE account_id=? AND EXISTS (SELECT 1 FROM external_imap_accounts ea WHERE ea.id=? AND ea.user_id=?)`, accountID, accountID, userID); err != nil {
 		a.log.Warn("failed to clear external imap tombstones", "account", accountID, "error", err)
+		if deleteErr == nil {
+			deleteErr = err
+		}
+	}
+	// 待重试的 UID 也属于旧服务器/旧账号，重连后 UID 空间不同，留着会拿错 UID。
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM external_imap_pending_fetches WHERE account_id=? AND EXISTS (SELECT 1 FROM external_imap_accounts ea WHERE ea.id=? AND ea.user_id=?)`, accountID, accountID, userID); err != nil {
+		a.log.Warn("failed to clear external imap pending fetches", "account", accountID, "error", err)
 		if deleteErr == nil {
 			deleteErr = err
 		}
