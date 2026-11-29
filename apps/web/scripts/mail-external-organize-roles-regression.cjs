@@ -256,8 +256,13 @@ async function main() {
     )
     assert.equal(
       await page.getByRole("menuitem", { name: "收件箱" }).count(),
+      0,
+      "邮件已在镜像收件箱里，移动到里不该再提供「收件箱」（点了是 no-op）"
+    )
+    assert.equal(
+      await page.getByRole("menuitem", { name: "已删除", exact: true }).count(),
       1,
-      "移动到应保留真实存在的收件箱镜像"
+      "移动到仍应保留其它真实存在的角色（已删除）"
     )
     assert.equal(
       await page.getByRole("menuitem", { name: "已归档" }).count(),

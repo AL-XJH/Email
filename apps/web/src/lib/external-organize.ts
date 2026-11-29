@@ -18,10 +18,31 @@ export function externalRoleSet(items: { role?: string }[] | undefined): Set<str
 
 export function externalMoveTargetAllowed(
   folderRole: string | undefined,
-  roles: ReadonlySet<string>
+  roles: ReadonlySet<string>,
+  currentRole = ""
 ): boolean {
   const role = (folderRole || "").trim().toLowerCase()
-  return (externalMoveRoles as readonly string[]).includes(role) && roles.has(role)
+  if (!role || !roles.has(role)) return false
+  // 目标角色就是邮件当前所在的角色时，后端按角色解析回同一个镜像文件夹，
+  // 整条移动是 no-op（旧版还会返回 200 弹「已移动」）。菜单里不该提供它。
+  if (currentRole && role === currentRole.trim().toLowerCase()) return false
+  return (externalMoveRoles as readonly string[]).includes(role)
+}
+
+// externalMirrorRole 识别「外部 · Gmail · 收件箱」这类镜像文件夹的名字对应的
+// 系统角色。只认镜像名（必须含分隔符），普通本地文件夹交给名称比较处理。
+export function externalMirrorRole(folderName: string): string {
+  const name = (folderName || "").trim()
+  if (!name || !name.includes("·")) return ""
+  if (isTrashFolder(name)) return "trash"
+  if (isSpamFolder(name)) return "spam"
+  if (isArchiveFolder(name)) return "archive"
+  const leaf = name
+    .slice(name.lastIndexOf("·") + 1)
+    .trim()
+    .toLowerCase()
+  if (leaf === "inbox" || leaf === "收件箱") return "inbox"
+  return ""
 }
 
 export function externalActionAllowed(

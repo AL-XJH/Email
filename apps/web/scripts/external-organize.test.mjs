@@ -2,9 +2,8 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { sourceLoader } from "./i18n-test-loader.mjs"
 
-const { externalActionAllowed, externalMoveTargetAllowed, externalRoleSet } = sourceLoader()(
-  "src/lib/external-organize"
-)
+const { externalActionAllowed, externalMirrorRole, externalMoveTargetAllowed, externalRoleSet } =
+  sourceLoader()("src/lib/external-organize")
 
 // Gmail 远端文件夹：\All / \Junk / \Trash / \Sent / \Drafts，没有 \Archive。
 const gmailRoles = externalRoleSet([
@@ -64,4 +63,26 @@ test("角色集合为空（文件夹快照未加载）时不放行任何外部�
   const empty = externalRoleSet(undefined)
   assert.equal(externalMoveTargetAllowed("inbox", empty), false)
   assert.equal(externalActionAllowed("archive", mirrorInbox, empty), false)
+})
+
+test("镜像文件夹名能识别系统角色", () => {
+  assert.equal(externalMirrorRole(mirrorInbox), "inbox")
+  assert.equal(externalMirrorRole(mirrorSpam), "spam")
+  assert.equal(externalMirrorRole(mirrorTrash), "trash")
+  assert.equal(externalMirrorRole("外部 · Gmail · 存档"), "archive")
+  // 本地文件夹与状态不明（已发送/所有邮件）的镜像不参与「当前角色」过滤。
+  assert.equal(externalMirrorRole("Inbox"), "")
+  assert.equal(externalMirrorRole("收件箱备份"), "")
+  assert.equal(externalMirrorRole("外部 · Gmail · 已发送"), "")
+})
+
+test("移动到与当前文件夹同角色的目标被过滤", () => {
+  // 在 Gmail 收件箱镜像里：不能提供「收件箱」，回收站/垃圾邮件仍可用。
+  assert.equal(externalMoveTargetAllowed("inbox", gmailRoles, externalMirrorRole(mirrorInbox)), false)
+  assert.equal(externalMoveTargetAllowed("trash", gmailRoles, externalMirrorRole(mirrorInbox)), true)
+  // 在镜像垃圾邮件里不能再选「垃圾邮件」，但可以选收件箱。
+  assert.equal(externalMoveTargetAllowed("spam", gmailRoles, externalMirrorRole(mirrorSpam)), false)
+  assert.equal(externalMoveTargetAllowed("inbox", gmailRoles, externalMirrorRole(mirrorSpam)), true)
+  // 没有当前角色时行为与旧版一致（本地邮件不受影响）。
+  assert.equal(externalMoveTargetAllowed("inbox", gmailRoles), true)
 })

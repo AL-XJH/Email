@@ -143,6 +143,7 @@ import {
 } from "@/lib/mail-format"
 import {
   externalActionAllowed,
+  externalMirrorRole,
   externalMoveTargetAllowed,
   externalRoleSet,
 } from "@/lib/external-organize"
@@ -5087,7 +5088,12 @@ function MessageContextMenu({
   }
   const movableFolders = folders.filter((folder) => {
     if (folder.name === message.folder || folder.name === "Drafts") return false
-    if (external) return externalMoveTargetAllowed(folder.role, externalRoles)
+    if (external)
+      return externalMoveTargetAllowed(
+        folder.role,
+        externalRoles,
+        externalMirrorRole(message.folder)
+      )
     return true
   })
 

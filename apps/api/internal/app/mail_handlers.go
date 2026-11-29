@@ -2749,6 +2749,15 @@ func (a *App) handleMove(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 目标就是当前文件夹时不能再往下走：ensureFolder 命中已有行、远端 MOVE 与
+	// maildir rename 都按「已在目标」早退，整条链返回成功、界面弹「已移动」，
+	// 邮件却原地不动。外部镜像按角色解析后尤其容易撞上（在 Gmail 收件箱里选
+	// 「移动到 → 收件箱」），这里明确告诉调用方没有发生移动。
+	var targetFolderID string
+	if err := a.db.QueryRowContext(r.Context(), `SELECT id FROM folders WHERE mailbox_id=? AND name=?`, msg.MailboxID, req.Folder).Scan(&targetFolderID); err == nil && targetFolderID == msg.FolderID {
+		respondError(w, http.StatusConflict, "邮件已在该文件夹中")
+		return
+	}
 	if err := a.applyMessageMove(r.Context(), msg, req.Folder); err != nil {
 		if isExternalIMAPRemoteMutationError(err) {
 			respondError(w, http.StatusBadGateway, err.Error())

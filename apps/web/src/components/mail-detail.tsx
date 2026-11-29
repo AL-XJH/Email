@@ -44,7 +44,11 @@ import { api } from "@/lib/api"
 import type { MailFolder, MailLabel, MailMessage } from "@/lib/api-types"
 import { uiText, type Language, useLanguage as useUiLanguage } from "@/lib/language"
 import { isArchiveFolder, isSpamFolder, isTrashFolder } from "@/lib/mail-format"
-import { externalActionAllowed, externalMoveTargetAllowed } from "@/lib/external-organize"
+import {
+  externalActionAllowed,
+  externalMirrorRole,
+  externalMoveTargetAllowed,
+} from "@/lib/external-organize"
 import { useToast } from "@/hooks/use-toast"
 import { errorMessage } from "@/lib/ui-errors"
 import {
@@ -93,7 +97,12 @@ function MessageOrganizeMenuItems({
     !external || externalActionAllowed(action, message.folder, externalRoles)
   const movableFolders = folders.filter((folder) => {
     if (folder.name === message.folder || folder.name === "Drafts") return false
-    if (external) return externalMoveTargetAllowed(folder.role, externalRoles)
+    if (external)
+      return externalMoveTargetAllowed(
+        folder.role,
+        externalRoles,
+        externalMirrorRole(message.folder)
+      )
     return true
   })
   return (
