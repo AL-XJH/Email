@@ -1792,6 +1792,8 @@ func (a *App) handleDeleteDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.deleteMessageFiles(r.Context(), msg.ID)
+	// 删除草稿就取消它的定时发送；必须在 DELETE 之前，否则外键先把 draft_id 置空。
+	a.cancelScheduledSendsForDeletedDraft(r.Context(), msg.ID)
 	if _, err := a.db.ExecContext(r.Context(), `DELETE FROM messages WHERE id=?`, msg.ID); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to delete draft")
 		return
@@ -2516,9 +2518,24 @@ func (a *App) processScheduledSend(ctx context.Context, id, mailboxID, draftID, 
 		return
 	}
 	user, err := a.userByID(ctx, mb.UserID)
-	if err != nil || !userHasPermission(user, PermissionMailSchedule) || !userHasPermission(user, PermissionMailSend) {
+	if err != nil || user.Disabled || !userHasPermission(user, PermissionMailSchedule) || !userHasPermission(user, PermissionMailSend) {
+		// 停用账号的排期不能在封禁后继续外发。SMTP 提交与规则转发都查
+		// user.Disabled，只有这里漏了。
 		a.markScheduledSendFailed(ctx, id, "mail send permission revoked")
 		return
+	}
+	// 草稿被删除/移出草稿箱后，排期行里的 payload 仍是一份完整快照，
+	// 到点照样会发。用户删草稿的意图是取消，不是把它排进队列后再发一封。
+	if draftID != "" {
+		editable, draftErr := a.scheduledDraftStillEditable(ctx, draftID)
+		if draftErr != nil {
+			a.markScheduledSendFailed(ctx, id, "draft state unavailable")
+			return
+		}
+		if !editable {
+			a.markScheduledSendCanceled(ctx, id, "草稿已删除或移出草稿箱，定时发送已取消")
+			return
+		}
 	}
 	compose := mailComposeInput{MailboxID: payload.MailboxID, To: payload.To, CC: payload.CC, BCC: payload.BCC, Subject: payload.Subject, Text: payload.Text, HTML: payload.HTML, InReplyTo: payload.InReplyTo, References: payload.References, Attachments: payload.Attachments}
 	if _, err := a.sendMailNow(ctx, user, mb, compose); err != nil {
@@ -2539,6 +2556,66 @@ func (a *App) processScheduledSend(ctx context.Context, id, mailboxID, draftID, 
 func (a *App) markScheduledSendFailed(ctx context.Context, id, message string) {
 	if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='failed',error=?,payload_json='',updated_at=? WHERE id=?`, message, a.now().UTC().Format(time.RFC3339Nano), id); err != nil {
 		a.log.Warn("failed to mark scheduled send failed", "id", id, "error", err)
+	}
+}
+
+func (a *App) markScheduledSendCanceled(ctx context.Context, id, message string) {
+	if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='canceled',error=?,payload_json='',updated_at=? WHERE id=? AND status IN ('pending','sending')`, message, a.now().UTC().Format(time.RFC3339Nano), id); err != nil {
+		a.log.Warn("failed to mark scheduled send canceled", "id", id, "error", err)
+	}
+}
+
+// cancelScheduledSendsForDeletedDraft must run before the messages row is
+// deleted: the FK scheduled_sends.draft_id references messages ON DELETE SET
+// NULL, so after the delete there is nothing left to match.
+func (a *App) cancelScheduledSendsForDeletedDraft(ctx context.Context, draftID string) {
+	if draftID == "" {
+		return
+	}
+	if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='canceled',error=?,payload_json='',updated_at=? WHERE draft_id=? AND status='pending'`, "草稿已删除，定时发送已取消", a.now().UTC().Format(time.RFC3339Nano), draftID); err != nil {
+		a.log.Warn("failed to cancel scheduled sends for deleted draft", "draft_id", draftID, "error", err)
+	}
+}
+
+// scheduledDraftStillEditable reports whether the draft is still in a drafts
+// folder. Moving it to Trash is the normal "delete" path in the message list,
+// so a missing draft_id (row deleted) or a non-drafts folder both mean the
+// snapshot must not be sent.
+func (a *App) scheduledDraftStillEditable(ctx context.Context, draftID string) (bool, error) {
+	var role, name string
+	err := a.db.QueryRowContext(ctx, `SELECT COALESCE(f.role,''),COALESCE(f.name,'') FROM messages m JOIN folders f ON f.id=m.folder_id WHERE m.id=?`, draftID).Scan(&role, &name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return strings.EqualFold(role, "drafts") || strings.EqualFold(name, "Drafts"), nil
+}
+
+// pendingScheduledSendIDsForDraft is the maildir-cleanup variant: the caller
+// may delete the row only if raw_path still matches, so it must capture the
+// schedule ids first and cancel them after a confirmed delete.
+func (a *App) pendingScheduledSendIDsForDraft(ctx context.Context, draftID string) []string {
+	rows, err := a.db.QueryContext(ctx, `SELECT id FROM scheduled_sends WHERE draft_id=? AND status='pending'`, draftID)
+	if err != nil {
+		a.log.Warn("failed to read scheduled sends for deleted draft", "draft_id", draftID, "error", err)
+		return nil
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func (a *App) cancelScheduledSendIDs(ctx context.Context, ids []string, message string) {
+	for _, id := range ids {
+		a.markScheduledSendCanceled(ctx, id, message)
 	}
 }
 
@@ -3474,6 +3551,7 @@ func (a *App) deleteMessage(ctx context.Context, messageID string) error {
 	// 外部导入件：先记远端 UID 墓碑并摘掉映射，防止同步把删掉的信拉回来。
 	a.recordExternalIMAPDeletion(ctx, messageID)
 	a.deleteMessageFiles(ctx, messageID)
+	a.cancelScheduledSendsForDeletedDraft(ctx, messageID)
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM messages WHERE id=?`, messageID); err != nil {
 		return err
 	}

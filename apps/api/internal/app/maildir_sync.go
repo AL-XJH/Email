@@ -1084,6 +1084,7 @@ func (a *App) cleanupMissingMaildirMessages(ctx context.Context, seenFiles, scan
 	for _, it := range missing {
 		// 条件删除：扫描开始到这行之间的几秒里，用户可能刚把这封邮件移动/改名，
 		// raw_path 已经变了。以前只按 id 删，会把「已经搬走的活邮件」连附件一起删掉。
+		scheduledIDs := a.pendingScheduledSendIDsForDraft(ctx, it.ID)
 		res, err := a.db.ExecContext(ctx, `DELETE FROM messages WHERE id=? AND raw_path=?`, it.ID, it.RawPath)
 		if err != nil {
 			return deleted, mailboxIDs, err
@@ -1091,6 +1092,7 @@ func (a *App) cleanupMissingMaildirMessages(ctx context.Context, seenFiles, scan
 		if changed, _ := res.RowsAffected(); changed == 0 {
 			continue
 		}
+		a.cancelScheduledSendIDs(ctx, scheduledIDs, "草稿文件已删除，定时发送已取消")
 		a.deleteMessageFiles(ctx, it.ID)
 		if it.FolderID != "" {
 			if _, err := a.bumpFolderModSeq(ctx, it.FolderID); err != nil {

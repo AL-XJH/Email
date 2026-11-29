@@ -1219,8 +1219,12 @@ type ruleMessage struct {
 	ID              string
 	MailboxID       string
 	From            string
+	FromAddress     string
+	FromName        string
 	To              string
+	ToAddrs         []string
 	CC              string
+	CCAddrs         []string
 	Subject         string
 	Snippet         string
 	BodyText        string
@@ -1236,16 +1240,44 @@ func (a *App) ruleMessageByID(ctx context.Context, messageID string) (ruleMessag
 	// MySQL 默认把 `||` 当逻辑或，结果恒为 "0"/"1"，所有按发件人匹配的
 	// 收信规则在 MySQL 部署上会全部失效。拆两列、在 Go 里拼。
 	err := a.db.QueryRowContext(ctx, `SELECT id,COALESCE(mailbox_id,''),COALESCE(from_addr,''),COALESCE(from_name,''),to_addrs,cc_addrs,subject,snippet,body_text,size_bytes,received_at FROM messages WHERE id=?`, messageID).
-		Scan(&msg.ID, &msg.MailboxID, &msg.From, &fromName, &toAddrs, &ccAddrs, &msg.Subject, &msg.Snippet, &msg.BodyText, &msg.SizeBytes, &receivedAt)
+		Scan(&msg.ID, &msg.MailboxID, &msg.FromAddress, &fromName, &toAddrs, &ccAddrs, &msg.Subject, &msg.Snippet, &msg.BodyText, &msg.SizeBytes, &receivedAt)
 	if err != nil {
 		return ruleMessage{}, false
 	}
-	msg.From = strings.TrimSpace(msg.From + " " + fromName)
+	msg.FromName = strings.TrimSpace(fromName)
+	msg.From = strings.TrimSpace(msg.FromAddress + " " + msg.FromName)
+	msg.ToAddrs = ruleAddressList(toAddrs)
 	msg.To = ruleAddressText(toAddrs)
+	msg.CCAddrs = ruleAddressList(ccAddrs)
 	msg.CC = ruleAddressText(ccAddrs)
 	msg.ReceivedAt = parseTime(receivedAt)
 	msg.AttachmentNames = a.ruleAttachmentNames(ctx, messageID)
 	return msg, true
+}
+
+// ruleAddressList keeps the individual recipients for exact operators. The
+// joined form is only safe for "contains": "equals <a@b>" against
+// "a@b c@d" never matches, and "not-equals" matches every message.
+func ruleAddressList(raw string) []string {
+	var items []string
+	if strings.TrimSpace(raw) != "" && json.Unmarshal([]byte(raw), &items) == nil {
+		out := make([]string, 0, len(items)*2)
+		for _, item := range items {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+			out = append(out, item)
+			if address := strings.TrimSpace(recipientAddress(item)); address != "" && address != item {
+				out = append(out, address)
+			}
+		}
+		return out
+	}
+	if raw = strings.TrimSpace(raw); raw != "" {
+		return []string{raw}
+	}
+	return nil
 }
 
 func ruleAddressText(raw string) string {
@@ -1432,7 +1464,22 @@ func ruleConditionMatches(condition MailRuleCondition, msg ruleMessage) bool {
 		return ruleConditionsMatch(condition.Conditions, normalizeRuleMatchMode(condition.MatchMode), msg)
 	}
 	var source string
-	switch strings.ToLower(strings.TrimSpace(condition.Field)) {
+	field := strings.ToLower(strings.TrimSpace(condition.Field))
+	if operator, exact := ruleExactTextOperator(condition.Operator); exact {
+		switch field {
+		case "from":
+			candidates := []string{msg.FromAddress, msg.FromName}
+			if msg.FromAddress != "" && msg.FromName != "" {
+				candidates = append(candidates, msg.FromName+" <"+msg.FromAddress+">")
+			}
+			return ruleAddressMatches(candidates, operator, condition.Value)
+		case "to":
+			return ruleAddressMatches(msg.ToAddrs, operator, condition.Value)
+		case "cc":
+			return ruleAddressMatches(msg.CCAddrs, operator, condition.Value)
+		}
+	}
+	switch field {
 	case "all":
 		return true
 	case "from":
@@ -1475,6 +1522,46 @@ func ruleConditionMatches(condition MailRuleCondition, msg ruleMessage) bool {
 	default:
 		return strings.Contains(source, value)
 	}
+}
+
+// ruleExactTextOperator reports the operators that must look at one address at a
+// time. "from equals <addr>" used to compare against "<addr> <display name>",
+// so it never matched a normal sender; worse, "from not-equals <addr>" matched
+// every message with a display name and could trash an entire inbox.
+func ruleExactTextOperator(operator string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(operator)) {
+	case "equals", "not-equals", "starts-with", "ends-with":
+		return strings.ToLower(strings.TrimSpace(operator)), true
+	}
+	return "", false
+}
+
+func ruleAddressMatches(candidates []string, operator, value string) bool {
+	value = strings.ToLower(strings.TrimSpace(value))
+	matched := false
+	for _, candidate := range candidates {
+		candidate = strings.ToLower(strings.TrimSpace(candidate))
+		if candidate == "" {
+			continue
+		}
+		var hit bool
+		switch operator {
+		case "equals", "not-equals":
+			hit = candidate == value
+		case "starts-with":
+			hit = strings.HasPrefix(candidate, value)
+		case "ends-with":
+			hit = strings.HasSuffix(candidate, value)
+		}
+		if hit {
+			matched = true
+			break
+		}
+	}
+	if operator == "not-equals" {
+		return !matched
+	}
+	return matched
 }
 
 func ruleNumericConditionMatches(condition MailRuleCondition, source int64) bool {

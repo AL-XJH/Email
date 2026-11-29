@@ -974,6 +974,10 @@ func respondSendError(w http.ResponseWriter, err error) {
 		respondError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, errMailboxQuotaExceeded):
 		respondError(w, http.StatusInsufficientStorage, err.Error())
+	case errors.Is(err, errMessageTooLarge):
+		// 与 webmail 的 /mail/send 一致；500 会让 API 客户端把"附件太大"
+		// 当成服务端故障，带着整份附件重试。
+		respondError(w, http.StatusRequestEntityTooLarge, err.Error())
 	case errors.Is(err, errSendQueueInFlight):
 		respondError(w, http.StatusConflict, "同一封邮件正在投递中，请稍后重发")
 	default:
