@@ -1801,3 +1801,40 @@
 1. 第 1/2 条（定时发送 `sent` 口径、首条失败留草稿）需要产品决定；第 3 条同理。
 2. 第 4 条（failed 行保留期 + draft_id 索引）与第 5/6 条（thread 失效、草稿打开、pageSize/filter 残留）可各自独立修，均能写红绿。
 3. 设计级/产品决定老项不变：membership 建模、移出回收站还原原文件夹、远端成功本地失败补偿、备份保留策略、stats 未读口径、规则应用到已有邮件不排除 Trash/Spam。
+
+## 2026-11-30 本轮进展（7d7ab8c / 0f83ffa / 1770ed0 / 8305b08；会话面板刷新、失败排期清理、草稿入口、窄屏筛选）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（internal/app 237.1s，日志 `/tmp/golog-full-sched.log`）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）通过；`node --test scripts/*.test.mjs` 76/76。
+- 红绿：Go 用例在 `git worktree add --detach /tmp/lq-red-thread HEAD` 旧树跑红；前端每个 commit 都用 HEAD 源码 `pnpm run build` 的 dist 起 nginx（18093–18097）与新构建（18092/18094/18098）跑同一 Playwright。
+
+### 7d7ab8c 会话面板在发送成功与 SSE 同步后刷新
+
+- 根因：`["message-thread", id]` 是独立 query，前缀失效 `["message"]`/`["messages"]` 命中不了；`onSent` 与 SSE `sync` 都不失效它，回复发出后「同会话邮件 (N)」与列表要重新打开邮件才更新。
+- 修：两处各补一条 `invalidateQueries({ queryKey: ["message-thread"] })`。
+- 证据：`mail-thread-refresh-regression.cjs` 旧构建 2 条红（SSE 后仍是 1 次请求、发送成功后仍是 1 次），新构建 2 条绿。
+
+### 0f83ffa 清理过期失败排期 + draft_id 索引
+
+- 根因：`cleanupStaleEvents` 只删 `sent/canceled/cancelled`，`failed` 行没有任何界面清除入口，会带着正文/收件人预览永久累积；`scheduled_sends.draft_id` 没有索引，每条删信路径两次按 draft_id 查询都是全表扫。
+- 修：清理列表加 `failed`（30 天保留，与其它终态一致）；迁移里补 `idx_scheduled_sends_draft`。
+- 证据：`TestCleanupPrunesOldFailedScheduledSends`（旧树红：31 天前的 failed 仍在；新树只清它，近期 failed 与 pending 保留）、`TestScheduledSendDraftIDIndexExists`（旧树红 count=0）。全量 `go test -parallel 2 ./...` rc=0。
+
+### 1770ed0 会话面板/相邻邮件里的草稿直接打开编辑器
+
+- 根因：`openMessage` 只按 id 在 `allMessages`（当前页）里找邮件；会话面板、上一封/下一封里的草稿不在这份列表，找不到 folder 就按普通邮件打开只读详情，详情里的「编辑草稿」再走同一条路，点了没有任何反应。
+- 修：`onSelect(id, message?)` 把已知的 `MailMessage` 一并传下去（会话面板项、上一封/下一封、编辑草稿按钮），`openMessage` 优先用它；右键菜单「打开」也传行对象。
+- 证据：`mail-thread-draft-open-regression.cjs` 旧构建 2 条红（面板草稿、深链草稿详情里的「编辑草稿」都打不开编辑器），新构建绿；thread-refresh / compact-detail / mobile-actions / deeplink-read / menu-keyboard 全绿。
+
+### 8305b08 窄屏显示并可清除残留的星标/有附件筛选
+
+- 根因：星标/有附件只在宽屏「筛选」下拉里可选；窄屏（手机/紧凑布局）没有任何筛选控件。窗口变窄后筛选仍生效、列表被过滤，用户既看不到也清不掉。
+- 修：紧凑列表头显示当前筛选 chip（「有附件 ×」），点击回到全部；宽屏列表头的「全部/未读」分段同样补上这两个生效态。
+- 证据：`mail-compact-filter-residue-regression.cjs` 旧构建窄屏找不到清除入口（红），新构建 chip 出现、点击后消失且列表恢复完整（绿）；filter-notification / read-all-scope / compact-detail / mobile-actions / empty-state 全绿；`node --test scripts/*.test.mjs` 76/76。
+
+### 仍未做 / 下一轮 resume
+
+1. 定时发送 `sent` 只代表入队、首条失败留草稿且兄弟排期照发、取消单条不连带兄弟：都需产品口径（是否关联 queue id、是否整批取消）。
+2. 草稿并发更新无版本校验（多标签页后写覆盖先写）；`mailFilter`/`pageSize` 变化时 `placeholderData` 仍会短暂复用上一份列表（客户端会按 filter 过滤，实际只影响页脚区间与页大小切换，P3，未改）。
+3. 老待决项：stats「未读」口径含 Trash/Spam/草稿、`applyRuleToExistingMessages` 不排除 Trash/Spam、规则删除文件夹联动、备份保留策略（restore 暂存 8 个上限、远端 `.index.json`、本地 artifacts）。
+4. 设计级：membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿；外部星标不同步远端（local 模式）。
