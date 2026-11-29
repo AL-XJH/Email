@@ -1685,6 +1685,13 @@
 - 证据：`TestWebmailSendIdempotencyConflictIsActionable` —— 同内容重放 200 且同一封；改主题 409 且文案含「写信窗口」、不含 `Idempotency-Key`；幂等键仍 1 行、Sent 副本仍 1 份。旧树红（英文文案）。
 - 未验证：没有在生产用真实写信窗口制造「响应丢失后改正文重发」；由 HTTP 用例锁定。
 
+### 5bc0bbb 批量操作按服务端实际处理数报数（模块 4，P3 假成功）
+
+- 根因：`runConfirmedBulkAction` 成功分支按 `ids.length` 报「已处理 N 封邮件」，完全忽略响应里的 `updated` 与 `missing`。`missing` 是提交时已不在库里的 id（另一端删了信、同步把它移走），用户会以为全部成功；`updated` 与勾选数不一致时也无从发现。
+- 修：成功提示改用 `result.updated`；`missing.length > 0` 时追加「另有 N 封已不存在，可能已在其它客户端删除」。
+- 证据：`mail-failure-injection-regression.cjs` 新增 `bulk-missing-items-are-reported`（mock `updated:1, missing:[A]`）——旧构建红（等不到「已不存在」），新构建 4/4 绿；`pnpm run check` 通过。
+- 未验证：没有在真实多端场景（手机删信 + 网页批量）复现一次；由 mock 响应形状与生产 `missing` 字段语义覆盖。
+
 ### 性能/索引只读审计（模块 10，子代理实测，本轮不落代码）
 
 - 探针方式：真实迁移 + modernc 驱动，临时库跑 `EXPLAIN QUERY PLAN` 与计时（197 / 5000 封两档，外部映射放大到 30k）；仓库 `git status` 干净。
