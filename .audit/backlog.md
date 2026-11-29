@@ -1692,6 +1692,13 @@
 - 证据：`mail-failure-injection-regression.cjs` 新增 `bulk-missing-items-are-reported`（mock `updated:1, missing:[A]`）——旧构建红（等不到「已不存在」），新构建 4/4 绿；`pnpm run check` 通过。
 - 未验证：没有在真实多端场景（手机删信 + 网页批量）复现一次；由 mock 响应形状与生产 `missing` 字段语义覆盖。
 
+### 5bc0bbb 之后的批量超限拒绝（模块 4，P3 假成功）
+
+- 根因：`handleBulkMessageAction` 去重循环达到 `bulkMessageMaxIDs` 直接 `break`，第 201 封起静默丢掉，响应仍是 `ok:true`、`missing` 里也没有它们——调用方按「全部处理」记账。
+- 修：超限直接 400「一次最多处理 200 封邮件，请分批提交」；上限按去重后的唯一 id 算，正好 200 封仍放行。
+- 证据：`TestBulkMessageActionRejectsOversizedBatch` —— 旧树 201 个 id 返回 200，新树 400 且文案带上限；边界 200 个仍 200 且 `missing` 200 条；同一 id ×250 去重后 200 且 `missing` 1 条。全量 `go test -parallel 2 ./...` rc=0（`/tmp/gofull-bulk.log`）。
+- 未验证：Web UI 每页最多 50 封，不会触发；仅 API/脚本路径。
+
 ### 性能/索引只读审计（模块 10，子代理实测，本轮不落代码）
 
 - 探针方式：真实迁移 + modernc 驱动，临时库跑 `EXPLAIN QUERY PLAN` 与计时（197 / 5000 封两档，外部映射放大到 30k）；仓库 `git status` 干净。
@@ -1701,7 +1708,7 @@
 
 ### 标签/星标/批量其余发现（本轮未落代码）
 
-1. **批量接口静默截断 200 条**（`mail_bulk_handlers.go:372` 直接 break，无截断标记；`missing` 不计失败，前端仍报「已处理 N 封」）。UI 每页最多 50，仅 API 可达。
+1. ~~**批量接口静默截断 200 条**（`mail_bulk_handlers.go:372` 直接 break，无截断标记；`missing` 不计失败，前端仍报「已处理 N 封」）~~ → 已改为超限 400（见上一节），前端也改用 `updated`/`missing` 报数。
 2. **标签 reorder 不校验全量**：只写传入项序号，未列出的标签保留旧值 → 同序号回退到创建时间（UI 每次发全量，仅脚本可达）。
 3. **deleteLabel 乐观补丁写错 key**：`qc.setQueryData(["message", id])` 命不中真实 key（`["message",id,mailView,accountId]`），只靠 `onSettled` 前缀失效自愈。
 4. **ensureLabel 会改已有标签颜色**：命中同名且请求带 color 时 `UPDATE mail_labels SET color`——「给邮件加标签」顺手回传的旧颜色可能把全局颜色改掉（前后端缓存不一致时才可见）。
