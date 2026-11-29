@@ -1943,46 +1943,25 @@ function MailboxManagement({
             {externalAccounts.map((account) => {
               const selectedForRuns = selectedExternalRunAccountId === account.id
               return (
-                <div key={account.id} className="space-y-3 rounded-lg border p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <div className="truncate font-medium">{account.name}</div>
-                        <Badge variant={account.enabled ? "secondary" : "outline"}>
-                          {account.enabled ? uiText("已启用") : uiText("已停用")}
-                        </Badge>
-                        <Badge variant="outline">
-                          {account.storageMode === "local"
-                            ? uiText("本地存储")
-                            : uiText("远端直连")}
-                        </Badge>
-                      </div>
-                      <div className="mt-1 truncate text-xs text-muted-foreground">
-                        {account.username} · {account.host}:{uiText("{0}", [account.port])} ·{" "}
-                        {account.tlsMode.toUpperCase()}
-                        {account.authMode === "oauth2"
-                          ? ` · ${externalOAuthProviderLabel(account.oauthProvider)}`
-                          : ""}
-                      </div>
-                      {mailboxes.length > 1 && (
-                        <div className="mt-1 truncate text-xs text-muted-foreground">
-                          {uiText("归属邮箱：{0}", [
-                            mailboxes.find((item) => item.id === account.mailboxId)?.address ||
-                              account.mailboxId,
-                          ])}
-                        </div>
-                      )}
-                      <div className="mt-1 text-xs text-muted-foreground">
-                        {uiText("状态：{0}{1}{2}", [
-                          uiText(externalStatusLabel(account.lastStatus)),
-                          account.lastSyncAt
-                            ? uiText(" · 最近同步 {0}", [formatDateTime(account.lastSyncAt)])
-                            : "",
-                          account.lastError ? ` · ${uiText(errorMessage(account.lastError))}` : "",
-                        ])}
-                      </div>
+                <div
+                  key={account.id}
+                  data-external-account-id={account.id}
+                  className="space-y-3 rounded-lg border p-3"
+                >
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <div className="min-w-0 truncate font-medium">{account.name}</div>
+                      <Badge variant={account.enabled ? "secondary" : "outline"}>
+                        {account.enabled ? uiText("已启用") : uiText("已停用")}
+                      </Badge>
+                      <Badge variant="outline">
+                        {account.storageMode === "local" ? uiText("本地存储") : uiText("远端直连")}
+                      </Badge>
                     </div>
-                    <div className="flex flex-wrap gap-2">
+                    <div
+                      data-external-account-actions
+                      className="flex flex-wrap gap-2 sm:max-w-[70%] sm:justify-end"
+                    >
                       <Button
                         type="button"
                         variant="outline"
@@ -2073,6 +2052,32 @@ function MailboxManagement({
                       >
                         {uiText("删除")}
                       </Button>
+                    </div>
+                  </div>
+                  <div className="min-w-0 space-y-1 text-xs text-muted-foreground">
+                    <div className="truncate">
+                      {account.username} · {account.host}:{uiText("{0}", [account.port])} ·{" "}
+                      {account.tlsMode.toUpperCase()}
+                      {account.authMode === "oauth2"
+                        ? ` · ${externalOAuthProviderLabel(account.oauthProvider)}`
+                        : ""}
+                    </div>
+                    {mailboxes.length > 1 && (
+                      <div className="truncate">
+                        {uiText("归属邮箱：{0}", [
+                          mailboxes.find((item) => item.id === account.mailboxId)?.address ||
+                            account.mailboxId,
+                        ])}
+                      </div>
+                    )}
+                    <div className="break-words">
+                      {uiText("状态：{0}{1}{2}", [
+                        uiText(externalStatusLabel(account.lastStatus)),
+                        account.lastSyncAt
+                          ? uiText(" · 最近同步 {0}", [formatDateTime(account.lastSyncAt)])
+                          : "",
+                        account.lastError ? ` · ${uiText(errorMessage(account.lastError))}` : "",
+                      ])}
                     </div>
                   </div>
                   {selectedForRuns && (

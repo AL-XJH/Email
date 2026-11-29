@@ -595,3 +595,27 @@
 2. 草稿保存加一次编码后整封大小预检，复用 `/mail/send` 的 `validateOutboundMessageSize` 口径。
 3. 旧项仍在：`applyRuleToExistingMessages` 不排除 Trash/Spam（需产品决定）、membership 建模、移出回收站还原原文件夹、远端移动成功本地 maildir 失败的补偿。
 
+## 2026-11-29 UI 修复：外部 IMAP 卡片排版 + 设置页误报未保存
+
+用户截图反馈两处：① 外部 IMAP 账号卡在 Outlook 长信息 + 8 个按钮时把按钮组挤到下一行并左对齐，三张卡结构不一致；② 后台设置切标签时，明明没改基础参数也弹「未保存修改」。
+
+### 根因
+
+- 卡片：外层 `flex flex-wrap items-center justify-between` 把「名称 + 全部明细 + 操作按钮」放在同一行竞争；Outlook 的 `outlook.office365.com:993 · TLS · Microsoft 365 / Outlook OAuth` 加上多一个「重新授权」按钮超过容器宽度，按钮组换行后按默认 `justify-start` 落在左侧，其余卡片仍是右侧单行。
+- 设置页：`<form onChange={() => setSettingsDirty(true)}>` 把任何 change 都当用户编辑。设置页大量开关/下拉是 Radix 受控组件，挂载或 `settings` 加载后同步隐藏 input 时也会触发 change；脏标记在用户没输入时已被置 true，切标签就弹确认。
+
+### 修法
+
+- `apps/web/src/pages/profile.tsx`：卡片头部只放名称/状态徽章 + 右对齐操作组（`sm:max-w-[70%] sm:justify-end`），账号/服务器/归属/同步状态下移到独立明细区并占满整行；窄屏操作组在名称下方、仍保持右对齐。加 `data-external-account-id` / `data-external-account-actions` 供布局回归定位。
+- `apps/web/src/lib/form-dirty.ts`（新）+ `admin.tsx`：删掉 form 级 `onChange` 脏标记；切标签时只比较当前可见、有 `name` 的控件与首次渲染值（`defaultValue`/`defaultChecked`，select 用 `option.defaultSelected`），隐藏/禁用/无 name 控件忽略。Radix 隐藏 input 的同步不再算编辑；真正改了文本框仍会弹确认。
+
+### 证据
+
+- `node --test apps/web/scripts/form-dirty.test.mjs`：5/5 通过（未改动、文本框变更、隐藏/禁用/无 name、勾选框、文件选择）。
+- `pnpm run check`：lint + prettier + `tsc -b` + vite build 全过。
+- Playwright（mock `/api/me` + 三外部账号，1440/1180/760 三档）：
+  - 三张卡 `actionsRight` 均距卡片右内边距 13px，`overflow=0`；按钮组底边在明细区上方（4/4 passed）。
+  - 后台设置页加载后直接点「SMTP」无 dialog；把 `siteTitle` 改成「改过的标题」再点「SMTP」弹出 1 次「未保存的修改」。
+- 截图：`/root/.hermes/cache/scratch/external-imap-{1440,1180,760}.png`。
+
+
