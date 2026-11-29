@@ -57,12 +57,9 @@ func normalizeRuleForwardAddress(value string) string {
 	if err != nil {
 		return ""
 	}
-	email := normalizeEmail(address.Address)
-	parts := strings.SplitN(email, "@", 2)
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return ""
-	}
-	if parsed, err := netmail.ParseAddress(email); err != nil || !strings.EqualFold(parsed.Address, email) {
+	// 转发目标同样是外域收件人：只归一化域，保留 local part（o'brien@…）。
+	email := normalizeRecipientAddress(address.Address)
+	if !validRecipientAddress(email) {
 		return ""
 	}
 	return email

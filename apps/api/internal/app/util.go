@@ -408,21 +408,13 @@ func recipientAddress(item string) string {
 
 // dedupeEmails normalizes, validates and de-duplicates recipient addresses.
 //
-// Invalid entries are dropped rather than reported: callers treat an empty result
-// as "no recipients" and reject the send, so a request consisting only of malformed
-// addresses still fails loudly.
+// 收件人地址一律走 dedupeRecipientAddresses：只归一化域、保留 local part 原样。
+// 旧实现对整串跑 normalizeEmail，会把 `o'brien@example.com` 改成
+// `obrien@example.com`（投给另一个人），`"john doe"@example.com` 直接变非法
+// 被丢弃。内部邮箱的 local part 本来就是 [a-z0-9._%+-]，本地投递侧另有
+// normalizeEmail 兜底；外域必须按 RFC 5322 原样保留。
 func dedupeEmails(items []string) []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		email := normalizeEmail(recipientAddress(item))
-		if !validRecipientAddress(email) || seen[email] {
-			continue
-		}
-		seen[email] = true
-		out = append(out, email)
-	}
-	return out
+	return dedupeRecipientAddresses(items)
 }
 
 func jsonEncode(v any) string {
