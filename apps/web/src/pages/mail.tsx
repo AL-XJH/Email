@@ -502,7 +502,7 @@ export function MailPage() {
   // 这两个是逐字符输入的过滤框，不防抖的话每敲一个字母就打一次发信队列接口。
   const sendQueueMessageIdFilter = useDebouncedValue(sendQueueMessageId, 300)
   const sendQueueRecipientFilter = useDebouncedValue(sendQueueRecipient, 300)
-  const sendQueue = useQuery({
+  const sendQueue = useInfiniteQuery({
     queryKey: [
       "send-queue",
       activeMailboxId,
@@ -512,15 +512,18 @@ export function MailPage() {
       sendQueueFrom,
       sendQueueTo,
     ],
-    queryFn: () =>
+    initialPageParam: "",
+    queryFn: ({ pageParam }) =>
       api.sendQueue({
         mailboxId: activeMailboxId,
         status: sendQueueStatus,
+        cursor: typeof pageParam === "string" ? pageParam : "",
         messageId: sendQueueMessageIdFilter.trim(),
         recipient: sendQueueRecipientFilter.trim(),
         from: datetimeLocalToISO(sendQueueFrom),
         to: datetimeLocalToISO(sendQueueTo),
       }),
+    getNextPageParam: (lastPage) => lastPage.nextCursor || undefined,
     enabled: !!activeMailboxId && canViewSendQueue,
     refetchInterval: mailView === "sendQueue" ? 15000 : false,
   })
@@ -1584,9 +1587,15 @@ export function MailPage() {
           .includes(scheduledQuery)
       )
     : scheduledItems
-  const sendQueueItems = sendQueue.data?.items || []
+  const sendQueuePages = sendQueue.data?.pages
+  // 队列分页是「加载更多」累加的：第 30 条之后的任务要靠 cursor 续页取回。
+  const sendQueueItems = React.useMemo(
+    () => sendQueuePages?.flatMap((page) => page.items || []) ?? [],
+    [sendQueuePages]
+  )
+  const sendQueueTotal = sendQueuePages?.[0]?.total ?? sendQueueItems.length
   const sendQueueCount =
-    sendQueue.data?.activeCount ??
+    sendQueuePages?.[0]?.activeCount ??
     sendQueueItems.filter(
       (item) => item.status === "failed" || item.status === "queued" || item.status === "sending"
     ).length
@@ -2840,7 +2849,10 @@ export function MailPage() {
       mobile={isMobile}
       dense={displayMode === "compact"}
       items={visibleSendQueueItems}
-      total={sendQueue.data?.total ?? sendQueueItems.length}
+      total={sendQueueTotal}
+      hasMore={Boolean(sendQueue.hasNextPage)}
+      loadingMore={sendQueue.isFetchingNextPage}
+      onLoadMore={() => void sendQueue.fetchNextPage()}
       loading={sendQueue.isLoading}
       status={sendQueueStatus}
       messageId={sendQueueMessageId}
@@ -3986,6 +3998,9 @@ function SendQueueView({
   dense,
   items,
   total,
+  hasMore,
+  loadingMore,
+  onLoadMore,
   loading,
   status,
   messageId,
@@ -4008,6 +4023,9 @@ function SendQueueView({
   dense: boolean
   items: SendQueueItem[]
   total: number
+  hasMore: boolean
+  loadingMore: boolean
+  onLoadMore: () => void
   loading: boolean
   status: SendQueueStatus | "all"
   messageId: string
@@ -4049,10 +4067,7 @@ function SendQueueView({
             </div>
             <div className="mt-0.5 text-xs text-muted-foreground">
               {total > items.length
-                ? uiText("已显示最近 {0} 条，共 {1} 条；用筛选定位更早的任务", [
-                    items.length,
-                    total,
-                  ])
+                ? uiText("已显示最近 {0} 条，共 {1} 条", [items.length, total])
                 : uiText("{0} 个发送任务", [total])}
             </div>
           </div>
@@ -4206,6 +4221,19 @@ function SendQueueView({
               canMutate={canMutate}
             />
           ))}
+        {hasMore && (
+          <div className="flex justify-center border-b px-5 py-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={loadingMore}
+              onClick={onLoadMore}
+            >
+              {uiText(loadingMore ? "正在加载..." : "加载更多")}
+            </Button>
+          </div>
+        )}
       </ScrollArea>
     </div>
   )
