@@ -1360,9 +1360,10 @@ function DomainsSection({ domains }: { domains: Domain[] }) {
                   onClick={() =>
                     setPendingConfirm({
                       title: "删除域名？",
-                      description: uiMessage("将删除 {0}，相关邮箱、别名和邮件也可能受影响。", [
-                        domain.name,
-                      ]),
+                      description: uiMessage(
+                        "将从服务器移除域名 {0}。域名下仍有邮箱时无法删除，请先删除或迁移这些邮箱。",
+                        [domain.name]
+                      ),
                       confirmText: "删除域名",
                       onConfirm: () => remove.mutate(domain.id),
                     })
@@ -3852,6 +3853,7 @@ function MailTemplatesPanel({
   const qc = useQueryClient()
   const { toast } = useToast()
   const [selectedKey, setSelectedKey] = React.useState("")
+  const [confirmReset, setConfirmReset] = React.useState(false)
   const selected = templates.find((template) => template.key === selectedKey) || templates[0]
   const [subject, setSubject] = React.useState("")
   const [bodyText, setBodyText] = React.useState("")
@@ -3938,7 +3940,7 @@ function MailTemplatesPanel({
                 type="button"
                 variant="outline"
                 disabled={reset.isPending || save.isPending}
-                onClick={() => reset.mutate()}
+                onClick={() => setConfirmReset(true)}
               >
                 {reset.isPending ? uiText("恢复中...") : uiText("恢复默认")}
               </Button>
@@ -3954,6 +3956,21 @@ function MailTemplatesPanel({
             )}
           </div>
         )}
+        <ConfirmDialog
+          open={confirmReset}
+          title={uiText("恢复默认模板？")}
+          description={uiMessage("将覆盖「{0}」当前的主题与正文，恢复为内置内容，且无法撤销。", [
+            selected.name,
+          ])}
+          confirmText={uiText("恢复默认")}
+          destructive
+          pending={reset.isPending}
+          onOpenChange={setConfirmReset}
+          onConfirm={() => {
+            setConfirmReset(false)
+            reset.mutate()
+          }}
+        />
       </CardContent>
     </Card>
   )
