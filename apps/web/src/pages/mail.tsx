@@ -2301,7 +2301,7 @@ export function MailPage() {
   ) {
     closeMessageContextMenu()
     if (action === "open") {
-      openMessage(message.id)
+      openMessage(message.id, message)
       return
     }
     if (action === "reply") {
@@ -2434,12 +2434,14 @@ export function MailPage() {
     setMailFilter("all")
     setMobileSidebarOpen(false)
   }
-  function openMessage(messageId: string | null) {
+  function openMessage(messageId: string | null, known?: MailMessage) {
     if (!messageId) {
       setSelectedId(null)
       return
     }
-    const message = allMessages.find((item) => item.id === messageId)
+    // 会话面板/上一封/下一封里的邮件常常不在当前列表页（allMessages 只装当前页），
+    // 只按 id 查会找不到 folder，草稿就被当成普通邮件打开成只读详情。
+    const message = known || allMessages.find((item) => item.id === messageId)
     if (mailView !== "external" && message?.folder === "Drafts" && canManageSelectedDrafts) {
       void openDraft(message)
       return

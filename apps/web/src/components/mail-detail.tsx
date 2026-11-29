@@ -201,7 +201,7 @@ export function CompactMessageDetail({
   previousMessage?: MailMessage
   nextMessage?: MailMessage
   onBack: () => void
-  onSelect: (id: string | null) => void
+  onSelect: (id: string | null, message?: MailMessage) => void
   onStar: (message: MailMessage) => void
   onReply: (message: MailMessage) => void
   onReplyAll: (message: MailMessage) => void
@@ -243,7 +243,7 @@ export function CompactMessageDetail({
             variant="ghost"
             size="icon"
             disabled={!previousMessage}
-            onClick={() => previousMessage && onSelect(previousMessage.id)}
+            onClick={() => previousMessage && onSelect(previousMessage.id, previousMessage)}
             aria-label={uiText("上一封")}
           >
             <ArrowLeft className="h-4 w-4" />
@@ -252,7 +252,7 @@ export function CompactMessageDetail({
             variant="ghost"
             size="icon"
             disabled={!nextMessage}
-            onClick={() => nextMessage && onSelect(nextMessage.id)}
+            onClick={() => nextMessage && onSelect(nextMessage.id, nextMessage)}
             aria-label={uiText("下一封")}
           >
             <ArrowLeft className="h-4 w-4 rotate-180" />
@@ -266,7 +266,7 @@ export function CompactMessageDetail({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 {selected.folder === "Drafts" ? (
-                  <DropdownMenuItem onSelect={() => onSelect(selected.id)}>
+                  <DropdownMenuItem onSelect={() => onSelect(selected.id, selected)}>
                     <PencilLine className="h-4 w-4" />
                     {uiText("编辑草稿")}
                   </DropdownMenuItem>
@@ -353,7 +353,7 @@ export function CompactMessageDetail({
               {uiText("返回")}
             </Button>
             {selected?.folder === "Drafts" ? (
-              <Button variant="outline" size="sm" onClick={() => onSelect(selected.id)}>
+              <Button variant="outline" size="sm" onClick={() => onSelect(selected.id, selected)}>
                 <PencilLine className="h-4 w-4" />
                 {uiText("编辑草稿")}
               </Button>
@@ -440,7 +440,7 @@ export function CompactMessageDetail({
               variant="ghost"
               size="sm"
               disabled={!previousMessage}
-              onClick={() => previousMessage && onSelect(previousMessage.id)}
+              onClick={() => previousMessage && onSelect(previousMessage.id, previousMessage)}
             >
               {uiText("上一封")}
             </Button>
@@ -448,7 +448,7 @@ export function CompactMessageDetail({
               variant="ghost"
               size="sm"
               disabled={!nextMessage}
-              onClick={() => nextMessage && onSelect(nextMessage.id)}
+              onClick={() => nextMessage && onSelect(nextMessage.id, nextMessage)}
             >
               {uiText("下一封")}
             </Button>
@@ -520,7 +520,7 @@ export function CompactMessageDetail({
                           type="button"
                           variant="ghost"
                           key={item.id}
-                          onClick={() => onSelect(item.id)}
+                          onClick={() => onSelect(item.id, item)}
                           className="h-auto w-full justify-start truncate px-2 py-1 text-left text-sm font-normal"
                         >
                           {item.subject || uiText("(无主题)")}{" "}
