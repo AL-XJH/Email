@@ -112,7 +112,7 @@ test("each destination has a manual backup button, unavailable to read-only or d
     onCreated() {},
   }
   const active = env.render(filename, "BackupRunNowButton", base)
-  assert.match(active, /Run now/)
+  assert.match(active, /立即执行/)
   assert.doesNotMatch(active, /disabled=/)
   assert.match(
     env.render(filename, "BackupRunNowButton", { ...base, editable: false }),
@@ -144,11 +144,11 @@ test("calendar and fixed interval schedules render their saved period and fields
     editable: true,
   }
   for (const [schedule, text] of [
-    [{ period: "hourly", minute: 15 }, "Hourly"],
-    [{ period: "weekly", time: "03:00", weekdays: [1, 5] }, "Monday、Friday"],
-    [{ period: "monthly", time: "03:00", dayOfMonth: 31 }, "Day 31 of each month"],
-    [{ period: "interval", interval: 5, unit: "minutes" }, "Every N minutes"],
-    [{ time: "03:00" }, "Daily"],
+    [{ period: "hourly", minute: 15 }, "每小时"],
+    [{ period: "weekly", time: "03:00", weekdays: [1, 5] }, "星期一、星期五"],
+    [{ period: "monthly", time: "03:00", dayOfMonth: 31 }, "每月第 31 日"],
+    [{ period: "interval", interval: 5, unit: "minutes" }, "每 N 分钟"],
+    [{ time: "03:00" }, "每天"],
   ]) {
     env.set("backup-schedules", {
       revision: "test",
@@ -170,9 +170,11 @@ test("encryption API errors stay actionable and switch languages at render time"
   const { errorMessage } = env.load("src/lib/ui-errors.ts")
   const { uiText } = env.load("src/lib/language.tsx")
   const error = errorMessage("backup_encryption_current_password_invalid")
-  assert.equal(uiText(error, undefined, "en"), "The current backup password is incorrect")
-  assert.equal(uiText(error, undefined, "zh-TW"), "目前備份密碼錯誤")
-  assert.equal(uiText(error, undefined, "zh-CN"), "当前备份密码错误")
+  // 界面语言已锁定简体中文：同一句错误在任何外部语言参数下都必须是同一句中文，
+  // 不能再断言英文/繁体译文（词表已随语言锁定删除）。
+  for (const language of ["zh-CN", "zh-TW", "en"]) {
+    assert.equal(uiText(error, undefined, language), "当前备份密码错误")
+  }
   env.client.clear()
 })
 

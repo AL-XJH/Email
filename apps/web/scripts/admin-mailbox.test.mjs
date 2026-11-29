@@ -21,8 +21,14 @@ const dialog = ast.statements.find(
   (node) => ts.isFunctionDeclaration(node) && node.name?.text === "CreateMailboxDialog"
 )
 assert.ok(dialog)
+// CreateMailboxDialog 的提交校验调用同文件顶层的 parseQuotaMb；只抽对话框本身
+// 会让 vm 里报 parseQuotaMb is not defined。把纯函数一起带进同一作用域。
+const quotaHelper = ast.statements.find(
+  (node) => ts.isFunctionDeclaration(node) && node.name?.text === "parseQuotaMb"
+)
+assert.ok(quotaHelper)
 const compiled = ts.transpileModule(
-  `${dialog.getText(ast)}; globalThis.renderDialog = CreateMailboxDialog`,
+  `${quotaHelper.getText(ast)}; ${dialog.getText(ast)}; globalThis.renderDialog = CreateMailboxDialog`,
   {
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
