@@ -817,7 +817,13 @@ func (a *App) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	quotaMB := existingMailbox.QuotaMB
-	if req.QuotaMB != nil && *req.QuotaMB > 0 {
+	if req.QuotaMB != nil {
+		// 0 = 不限（配额校验与 Dovecot 的 0M 都按「不限额」解释）。以前只接受
+		// >0，管理员把配额改成 0 时接口 200、库里没变，界面却显示已保存。
+		if *req.QuotaMB < 0 {
+			badRequest(w, errors.New("quotaMb must not be negative"))
+			return
+		}
 		quotaMB = *req.QuotaMB
 	}
 	status := existingMailbox.Status

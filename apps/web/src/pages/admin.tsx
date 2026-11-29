@@ -1481,7 +1481,9 @@ function MailboxesSection({
                 <Badge variant={mailbox.status === "active" ? "default" : "secondary"}>
                   {mailbox.status === "active" ? uiText("启用") : uiText("停用")}
                 </Badge>
-                <Badge variant="outline">{uiText("{0}", [mailbox.quotaMb])} MB</Badge>
+                <Badge variant="outline">
+                  {mailbox.quotaMb > 0 ? `${uiText("{0}", [mailbox.quotaMb])} MB` : uiText("不限")}
+                </Badge>
                 <Badge variant="outline">{mailbox.displayName || uiText("未命名")}</Badge>
               </div>
             </div>
@@ -1507,7 +1509,11 @@ function MailboxesSection({
                     {mailbox.userEmail || mailbox.userId}
                   </TableCell>
                   <TableCell>{mailbox.displayName}</TableCell>
-                  <TableCell>{uiText("{0}", [mailbox.quotaMb])} MB</TableCell>
+                  <TableCell>
+                    {mailbox.quotaMb > 0
+                      ? `${uiText("{0}", [mailbox.quotaMb])} MB`
+                      : uiText("不限")}
+                  </TableCell>
                   <TableCell>
                     <Badge variant={mailbox.status === "active" ? "default" : "secondary"}>
                       {mailbox.status === "active" ? uiText("启用") : uiText("停用")}
@@ -4968,7 +4974,7 @@ function EditMailboxDialog({
             />
             <Field
               name="quotaMb"
-              label={uiText("配额 MB")}
+              label={uiText("配额 MB（0 为不限）")}
               type="number"
               defaultValue={String(mailbox.quotaMb)}
             />
@@ -5103,7 +5109,12 @@ function CreateMailboxDialog({ domains, users }: { domains: Domain[]; users: Adm
             disabled={activeUsers.length === 0}
           />
           {activeUsers.length === 0 && <Empty text={uiText("请先在用户管理中创建并启用用户")} />}
-          <Field name="quotaMb" label={uiText("配额 MB")} type="number" defaultValue="1024" />
+          <Field
+            name="quotaMb"
+            label={uiText("配额 MB（0 为不限）")}
+            type="number"
+            defaultValue="1024"
+          />
           <DialogFooter>
             <Button disabled={mut.isPending || !domainId || !selectedUserId}>
               {mut.isPending ? uiText("创建中...") : uiText("添加邮箱")}

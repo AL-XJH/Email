@@ -42,6 +42,46 @@ func TestAdminUpdateMailboxKeepsOmittedFields(t *testing.T) {
 	}
 }
 
+// 编辑邮箱配额填 0 以前被 `> 0` 判断吞掉：接口 200、库里仍是旧值，界面却
+// 显示已保存。0 在本项目里表示「不限」（配额校验与 Dovecot 的 0M 同一口径）。
+func TestAdminUpdateMailboxQuotaZeroMeansUnlimited(t *testing.T) {
+	a := newTestApp(t)
+	ts := httptest.NewServer(a.Router())
+	defer ts.Close()
+	admin := &testClient{t: t, server: ts}
+	if code := admin.do("POST", "/api/auth/login", map[string]string{"email": "admin@lanqin.local", "password": "ChangeMe123!"}, nil); code != http.StatusOK {
+		t.Fatalf("login code=%d", code)
+	}
+	_, mailbox := defaultAdminUserAndMailbox(t, a)
+	if _, err := a.db.Exec(`UPDATE mailboxes SET quota_mb=2048 WHERE id=?`, mailbox.ID); err != nil {
+		t.Fatal(err)
+	}
+	var updated Mailbox
+	if code := admin.do("POST", "/api/admin/mailboxes/"+mailbox.ID, map[string]any{"quotaMb": 0}, &updated); code != http.StatusOK {
+		t.Fatalf("quota 0 update code=%d", code)
+	}
+	if updated.QuotaMB != 0 {
+		t.Fatalf("quotaMb=%d, want 0 (unlimited)", updated.QuotaMB)
+	}
+	var stored int
+	if err := a.db.QueryRow(`SELECT quota_mb FROM mailboxes WHERE id=?`, mailbox.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != 0 {
+		t.Fatalf("stored quota_mb=%d, want 0", stored)
+	}
+	// 负数不是「不限」，写库前就拒绝，库里保持 0。
+	if code := admin.do("POST", "/api/admin/mailboxes/"+mailbox.ID, map[string]any{"quotaMb": -5}, nil); code != http.StatusBadRequest {
+		t.Fatalf("negative quota code=%d, want 400", code)
+	}
+	if err := a.db.QueryRow(`SELECT quota_mb FROM mailboxes WHERE id=?`, mailbox.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != 0 {
+		t.Fatalf("negative quota changed stored value to %d", stored)
+	}
+}
+
 // 删邮箱要连带清掉挂在 mailbox_id 上的签名/规则/拦截/白名单行：这些表的
 // mailbox_id 没有外键，留着会让用户继续「管理」指向已删邮箱的条目。
 func TestDeleteMailboxRemovesOwnedSettingsRows(t *testing.T) {
