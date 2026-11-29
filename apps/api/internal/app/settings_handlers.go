@@ -357,6 +357,24 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 		next.SMTPPassword = req.SMTPPassword
 	}
 	next.SMTPRequireTLS = req.SMTPRequireTLS
+	// SMTP 中继参数决定全部外域邮件的去向：把 host/port/账号指到自建服务器，
+	// 所有出站邮件（含正文与收件人）都会流经对方。它和注册入口同属实例级
+	// 安全边界，不能由只持有 admin.settings.update 的委派管理员修改。
+	currentSMTPPort := strings.TrimSpace(a.config().SMTPPort)
+	if currentSMTPPort == "" {
+		currentSMTPPort = "25"
+	}
+	if next.SMTPHost != strings.TrimSpace(a.config().SMTPHost) ||
+		next.SMTPPort != currentSMTPPort ||
+		next.SMTPUsername != strings.TrimSpace(a.config().SMTPUsername) ||
+		next.SMTPRequireTLS != a.config().SMTPRequireTLS ||
+		(req.has("smtpPassword") && strings.TrimSpace(req.SMTPPassword) != "") {
+		actor := currentUser(r)
+		if actor == nil || actor.Role != "admin" {
+			respondError(w, http.StatusForbidden, "只有超级管理员可以修改 SMTP 中继参数")
+			return
+		}
+	}
 	if next.SMTPUsername != "" && !next.SMTPRequireTLS && !strings.EqualFold(next.SMTPHost, "localhost") && next.SMTPHost != "127.0.0.1" && next.SMTPHost != "::1" {
 		// Go 的 PlainAuth 拒绝在明文连接上发送口令，这里提前拦住，
 		// 否则每次发信都会在 AUTH 阶段失败并重试到永久失败。
