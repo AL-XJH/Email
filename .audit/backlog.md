@@ -1287,3 +1287,36 @@
 
 - 结论：未发现跨邮箱/跨用户的附件字节泄漏。webmail GET/HEAD/`inline=1` 共用同一 handler 与同一授权链；附件 id 为 128 位随机，且查询 `JOIN messages` 后必须过 owner 或有效 `mailbox_shares`（未撤销/未退出/未过期 + `allow_attachments` + 邮件在 share scope 内）；外部导入件在 webmail 附件路由直接 404；外部账号附件要求账号 owner + 启用 + 归属邮箱 active；管理端附件下载要 `admin.messages.attachments`，OpenAPI 还要 `mail.attachments.download`；四条文件路径都校验根目录。
 - 元数据两处（不涉及字节，按产品口径决定，未落代码）：① 共享邮箱 `allowAttachments=false` 时，邮件详情仍返回 `attachments` 的 id/filename/size（`mailbox_sharing.go:596-604`、`mail_handlers.go:3210`），下载会 404；② 只有 `admin.messages.read` 的委派管理员能在管理端邮件详情看到附件元数据（`admin_handlers.go:1080`），下载要 `admin.messages.attachments`。生产单用户/0 共享/0 委派，当前不可达；若将来开放共享，先决定「无附件权限是否可见文件名」。
+
+## 2026-11-29 本轮进展（a2e10bc / b2b6160 / e6f44dc；失败重发 Sent 副本 + Token 更新再认证 + SMTP 中继超管门槛）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 203.1s，其余包全绿，日志 `/tmp/gofull-4.log`）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化 `profile.tsx`/`api.ts`）通过。
+- 三个新用例都在 `git worktree add --detach /tmp/lq-red-* HEAD` 旧树上跑红，修复树跑绿。
+
+### a2e10bc 同一 Message-ID 失败重发时刷新 Sent 副本（P2，归档失真）
+
+- 根因：`insertSentMessageOnce` 命中同一 `(mailbox, Sent, message_id)` 直接返回旧行，`enqueueSend` 却按「用户主动重发」刷新 `recipients_json`/`mime_base64`。客户端编辑失败的草稿后用同一 Message-ID 重发，实际发出的是新正文/新收件人，Sent 里仍是第一次的收件人与正文；附件同样停留在旧集合。
+- 修：队列行是 `failed`（非「结果未知」）/`canceled`、即将重新入队时，`refreshSentCopyForResubmission` 原位更新 Sent 行（subject/from/to/cc/bcc/正文/snippet/size/Reply-To/In-Reply-To/References/thread_id），附件行在同一事务里换新、旧文件提交后删除，最后 `rewriteMessageMaildir` 重建 raw（顺带推进 imap_modseq）；配额只按新旧差值校验。限额检查通过后才动 Sent，被 452 拒绝的重发不会覆盖归档。
+- 证据：`TestResubmitAfterFailureRefreshesSentCopy`（旧树红：Sent subject 仍是 `first subject`；新树绿：主题/收件人/正文与 maildir raw 全部为新内容，1 份副本）、`TestResubmitAfterFailureReplacesSentAttachments`（旧树红：读不到新附件；新树绿：invoice.pdf 可下载，再次无附件重发后附件行与文件都清掉）。
+- 未验证：没有用真实邮件客户端在 465/587 上做一次「5xx 失败后编辑重发」。
+
+### b2b6160 API Token 更新路径补再认证（P1，绕过 .171 的创建门槛）
+
+- 根因：创建 token 自 `.171` 起要求 `currentPassword`，但 `POST /api/me/api-tokens/{id}` 只凭会话。被盗会话可以把一枚已泄露的低权 token 改成 `scopes:["*"]`、延长有效期，或把 `disabled` 改回 `false`（已撤销的 token 复活），完全绕开创建路径的再认证。
+- 修：scopes 变化（集合比较）、`expiresAt` 变化、`disabled true→false` 时走 `beginReauth` + `verifyCurrentPassword`（与创建/改密/2FA 共用限速）；改名、降权、禁用不需要密码。前端编辑权限弹窗与「启用」按钮补当前密码字段（未变更权限时不强制填）。
+- 证据：`TestAPITokenUpdateRequiresCurrentPasswordForEscalation`（旧树红：无密码扩权 200；新树绿：401 且库中 `scopes_json` 不变；错密码 401，正确密码 200；相同 scopes 幂等保存 200；有效期变更同规则；禁用免密、重新启用要密码）。
+- 顺带修正：编辑弹窗对「库里 scopes 为空、界面按 `*` 展示」的历史 token 现在初始化为 `["*"]`（以前是空数组导致保存按钮永久禁用）。
+
+### e6f44dc SMTP 中继参数仅超级管理员可改（P1，委派部署可劫持全部出站邮件）
+
+- 根因：`POST /api/admin/settings` 只要求 `admin.settings.update`，`smtpHost/smtpPort/smtpUsername/smtpPassword` 不在超管门槛内。委派管理员可把中继指向自建服务器，收走全站出站邮件（含正文与收件人）。
+- 修：与注册入口/Turnstile 同一口径，SMTP 中继参数发生变化时要求 `role=admin`；无障碍字段仍可保存。当前端口按 `25` 归一化后比较（测试配置里 `SMTPPort` 为空、保存时会被归一化，直接用原值比较会把所有保存都误判成变更）。
+- 证据：`TestSMTPRelaySettingsRequireSuperAdmin`（旧树红：委派管理员改 `smtpHost` 返回 200 且配置被改；新树绿：host/port/username/password 四种改法均 403、运行配置与 `SMTPPassword` 未变，无关字段 200，超管 200 且生效）。
+
+### 仍未做 / 下一轮 resume
+
+1. `POST|DELETE /api/admin/delivery-queue/{queueType}/{id}` 用 `admin.settings.update` 可取消/重试任意用户的在途邮件（无 owner/dominance），生产 0 委派；若继续做委派硬化，这是下一条。
+2. `DELETE /api/admin/permission-groups/{id}` 无成员/权限子集校验（update 路径有），同上仅委派部署可达。
+3. 旧项：stats「未读」口径含 Trash/Spam/草稿、`applyRuleToExistingMessages` 不排除 Trash/Spam（均需产品口径）；草稿并发覆盖；membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿（设计级）。
+4. 定时发送入队即标 `sent`（需产品决定是否关联 queue id）、委派管理员 UI gating（生产 0 委派）保持记录。
