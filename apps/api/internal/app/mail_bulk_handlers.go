@@ -144,6 +144,12 @@ func (a *App) applyMessageDeleteTwins(ctx context.Context, msg *MailMessage) {
 	if strings.TrimSpace(msg.MessageID) == "" {
 		return
 	}
+	ownAccounts := map[string]bool{}
+	if mappings, err := a.externalIMAPMappingsForMessage(ctx, msg.ID); err == nil {
+		for _, mapping := range mappings {
+			ownAccounts[mapping.AccountID] = true
+		}
+	}
 	twins, err := a.otherMessageCopies(ctx, msg.MailboxID, msg.MessageID, msg.ID)
 	if err != nil {
 		// 找同 Message-ID 副本失败不该阻断主删除，但得留下痕迹：否则「所有邮件删了
@@ -152,10 +158,71 @@ func (a *App) applyMessageDeleteTwins(ctx context.Context, msg *MailMessage) {
 		return
 	}
 	for _, twin := range twins {
+		if !a.messageCopyBelongsToSameSource(ctx, twin, msg.FolderID, ownAccounts) {
+			continue
+		}
 		if twinErr := a.applyMessageDeleteOne(ctx, twin); twinErr != nil {
 			a.log.Warn("failed to delete duplicate external message copy", "message", twin.ID, "message_id", msg.MessageID, "error", twinErr)
 		}
 	}
+}
+
+// messageCopyBelongsToSameSource 判断同 Message-ID 的另一行是不是「同一封邮件的
+// 重复副本」：同文件夹的旧副本，或被删除邮件所属外部账号的镜像副本，或旧去重
+// 缺陷留下的普通本地副本。
+//
+// 同 Message-ID 不等于同一份数据：同一封信发给两个外部地址时，两个账号各导入
+// 一行；本地 Sent 也可能有一份（自己发出、只是恰好同 ID）。删 A 账号的邮件
+// 不能连带把 B 账号的远端信 MOVE/EXPUNGE 掉（不可逆的远端误删），也不能顺手
+// 把用户自己发出的副本搬进回收站——只有那份本来就是「导入件副本」时才清。
+func (a *App) messageCopyBelongsToSameSource(ctx context.Context, twin *MailMessage, folderID string, ownAccounts map[string]bool) bool {
+	if strings.TrimSpace(twin.FolderID) != "" && twin.FolderID == folderID {
+		return true
+	}
+	if len(ownAccounts) == 0 {
+		// 删除的是本地邮件，同 Message-ID 的另一行照旧处理。
+		return true
+	}
+	mapped := false
+	rows, err := a.db.QueryContext(ctx, `SELECT DISTINCT account_id FROM external_imap_messages WHERE local_message_id=?`, twin.ID)
+	if err != nil {
+		a.log.Warn("failed to load mapping for duplicate copy", "message", twin.ID, "error", err)
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var accountID string
+		if err := rows.Scan(&accountID); err != nil {
+			continue
+		}
+		mapped = true
+		if ownAccounts[accountID] {
+			return true
+		}
+	}
+	if mapped {
+		// 映射到别的账号：那是另一个邮箱里的同一封信，不能碰。
+		return false
+	}
+	// 没有映射、也不在同一个文件夹：旧去重缺陷留下的副本照旧清掉，
+	// 但自己发出的信（已发送/草稿/发件箱）是真数据，不当作重复副本。
+	return !userAuthoredFolderName(twin.Folder)
+}
+
+// userAuthoredFolderName 识别「用户自己写的信」所在的文件夹。这些文件夹里的
+// 同 Message-ID 邮件是另一份真实数据（自己发出的那封），不是导入件副本。
+func userAuthoredFolderName(name string) bool {
+	name = strings.TrimSpace(name)
+	if index := strings.LastIndex(name, "·"); index >= 0 {
+		name = strings.TrimSpace(name[index+len("·"):])
+	}
+	switch strings.ToLower(name) {
+	case "sent", "sent items", "sent messages", "sent mail", "sent mail items",
+		"drafts", "draft", "outbox",
+		"已发送", "已发送邮件", "已寄出", "发件箱", "草稿", "草稿箱":
+		return true
+	}
+	return false
 }
 
 // applyMessageDeleteLocalWithTwins 是批量删除里「远端已批量删掉、只剩本地」
