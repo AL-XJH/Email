@@ -646,3 +646,53 @@
 3. `applyRuleToExistingMessages` 不排除 Trash/Spam（需产品决定）。
 4. 设计级老项：membership 建模、移出回收站还原原文件夹、远端移动成功而本地 maildir 失败的补偿。
 5. 本轮并发注意：同一工作树有另一条前端修复线（175b7b9 / c0043a1）在提交，本轮的 commit 只显式暂存了 7 个 `apps/api` 文件，未卷入前端改动。
+
+## 2026-11-29 本轮进展（9cee036 / dc02d7e / c173d54；阅读器隐私 + 规则匹配 + 定时发送）
+
+- 只在 DE-Bero 构建/测试并 push GitHub，未构建/推送镜像、未碰生产。门禁：前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）通过；后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 204.6s，日志 `/tmp/full-backend-*.log`）。
+- 三个只读子代理分别审「详情/附件渲染」「写信/队列」「规则/白名单/签名」，主线程逐条读码复核后只落能写红绿对照的项。红绿都在 `git worktree add --detach /tmp/lq-red HEAD` 的旧树上跑过。
+
+### 9cee036 打开邮件即向发件人发请求（阅读回执）
+
+- 根因①：`lib/mail-format.ts` 的 `stripHtml` 把 `DOMPurify.sanitize(bodyHtml)` 写进 **detached div** 再读 textContent。Chrome 会为 detached div 里的 `<svg><image href>`、`<video poster>`、`<picture><source srcset>` 发真实网络请求（DOMParser / template / createHTMLDocument 不会，detached div 会）。邮件详情页的翻译检测 useMemo 就在打开时调用它，用户从未点「显示远程图片」也照样泄露 IP/打开时间。
+- 根因②：`MailHtmlFrame` 只在 `stripRemoteContent` 数到 blocked>0 时才注入 frame CSP；上述标签不在计数集合里 → 整封无 CSP。`<area href>` 也未像 `<a>` 一样改写，点击可把邮件 iframe 自身导航到外站（无地址栏的站内钓鱼页）。
+- 修：`stripHtml` 两处改用惰性 `DOMParser` 文档；`stripRemoteContent` 覆盖 svg image/use/feImage、video/audio/track/source、input[type=image]、object/embed/iframe 与 srcset 混合候选，CSS 检测先解码 `\72` 转义；未允许远程内容时**无条件**注入 CSP；`a[href], area[href]` 统一改写为 `_blank`/`noopener noreferrer`。
+- 证据：新脚本 `apps/web/scripts/mail-remote-blocked-regression.cjs`（https 探针 + mock 邮件）。旧 `.207` 镜像红：打开即收到 `/svg.png /poster.png /source.png /css.png`；新构建绿：点击「显示远程图片」前 0 请求，点击后 >0（证明不是全禁），`area` 的 target/rel 正确。`pnpm run check` 全绿。
+- 未验证：没有在真实浏览器里逐封打开生产邮件核对（回归脚本已覆盖四个矢量 + 按钮）。
+
+### dc02d7e 规则地址运算符 + 定时发送账号/草稿闸门 + OpenAPI 413
+
+- 根因①：`ruleMessageByID` 把 `from_addr` 与 `from_name` 拼成 `From`，`ruleConditionMatches` 的 equals/not-equals/starts-with/ends-with 都拿整串比较。实测 `from equals alice@example.test` 恒 false（规则静默失效），`from not-equals` 对任何带显示名的来信恒 true——配 trash/move 会清空收件箱。To/Cc 多收件人同样 equals 永不命中。
+- 根因②：`processScheduledSend` 只查邮箱 active 与权限，不查 `user.Disabled`；停用账号排的「定时炸弹」仍会外发。排期/删除草稿链路也不看草稿是否还在：`handleDeleteDraft`、`deleteMessage`、`applyMessageDeleteLocal`、maildir 清理都只删 messages 行，FK `draft_id ON DELETE SET NULL` 让排期继续到点发送；列表里删草稿实际是移进 Trash，draft_id 还在，同样照发。
+- 根因③：OpenAPI `respondSendError` 缺 `errMessageTooLarge` 分支，超限发信返回 500（webmail 同请求 413），API 客户端会当服务端故障带整份附件重试。
+- 修：`ruleMessage` 增加 `FromAddress/FromName/ToAddrs/CCAddrs`（`ruleAddressList` 同时保留原始串与解析出的地址）；精确运算符逐地址比较，contains 仍用原拼接串保持兼容。`processScheduledSend` 增加 `user.Disabled` 与「草稿仍在 drafts」闸门，失效时 `markScheduledSendCanceled` 并清 payload；四处删除路径在 DELETE 前取消 pending 排期（maildir 清理先记 id、条件删除成功后再取消）。`respondSendError` 映射 413。
+- 证据（旧树 5 条全红 → 新树全绿）：`TestRuleFromExactOperatorsUseAddressNotCombinedText`（旧：equals false/not-equals true；新：9 个分支通过）、`TestRuleMessageByIDPopulatesAddressFields`、`TestScheduledSendSkipsDisabledUser`（旧 `status=sent`，新 failed+无队列行）、`TestDeletingDraftCancelsScheduledSend`（旧 pending/282B payload，新 canceled/0B）、`TestScheduledSendCancelsWhenDraftMovedOutOfDrafts`（旧 sent，新 canceled）、`TestOpenAPIOversizeSendReturns413`（旧 500，新 413）。全量 `go test` rc=0。
+- 行为变化：删除/移出草稿会取消对应定时发送；停用账号的排期标记 failed 且不再外发。
+- 未验证：没有在生产真实排队一封再删草稿（不做破坏性实验）；逻辑由上面的 HTTP 用例覆盖。
+
+### c173d54 规则「移动到自定义文件夹」输入框可清空
+
+- 根因：`normalizeDraftAction` 每次 onChange 把 move 的空值写成 Archive；选自定义后输入框清不空，直接输入得到 `Archive账单`，后端 `ensureFolder` 会真的建出这个文件夹。
+- 修：编辑期保留空值，只有切换动作类型到 move 时才给 `Archive` 默认值；空值仍被 `canCreate` 拦下，规则摘要显示「未选择」。
+- 证据：`node --test apps/web/scripts/rule-action-move.test.mjs`（旧 `mail-rule-utils.ts` 红：value 变 Archive；新绿）；`pnpm run check` 全绿。
+
+### 子代理审计发现、本轮未落代码（按优先级）
+
+1. **删除自定义文件夹不清规则引用**：`handleDeleteMailFolder` 只搬邮件+删行；规则里的 `move=Receipts` 仍在，下一封入站 `ensureFolder` 重建同名文件夹并继续吞信。标签删除同理（labelId 查不到按名字重建）。需决定「删文件夹时删规则 / 改规则动作 / 保留」。
+2. **外部邮箱读路径不校验 mailbox/domain active**：`externalIMAPAccountForMailRequest` 只查 `user_id + account.enabled`；管理员停用邮箱后，外部镜像正文/附件/eml 仍可读，`dueExternalIMAPAccountIDs` 也只过滤 `users.disabled`，同步继续。需产品确认停用邮箱是否应切断外部导入。
+3. **`applyRuleToExistingMessages` 吞错**：`applyErr` 只写日志仍返回 201 +「已应用 N 封」；`applyRuleActions` 首个动作失败会 `return err`，后面的 forward/telegram 与后续循环全跳过。计数在动作后无条件 `count++`，外部导入件 no-op 也计数。
+4. **定时发送失败即销毁 payload**（`markScheduledSendFailed` 清空）且无重试入口；`status=sent` 只代表已入 send_queue，投递失败在排期列表完全不可见。需决定是否保留 payload 7 天 + 关联 queue id。
+5. **写信页收起「抄送/密送」栏会把已填地址静默丢弃**（发送/定时/草稿 payload 都写 `showCc ? ... : []`，按钮只切显示）。
+6. **规则日期按 UTC 日界**：CST 00:00–08:00 的来信在 `date on 某日` 判错一天，`before` 会提前吃掉当天邮件。需要时区配置或按浏览器本地日。
+7. 签名更新不是部分更新：省略 `isDefault` 会清掉该邮箱默认签名（仅 API/脚本可达）。
+8. 规则列表按 created_at DESC 展示、引擎按 ASC 执行，`stop_processing` 的优先级与界面顺序相反。
+9. 阅读器 `cid:` 内联图无 Content-ID 映射，永远是碎图（功能缺口，需后端解析 + 映射）。
+10. 附件下载无 `Cache-Control: private, no-store`；下载路由 HEAD 返回 405（chi 只注册 GET）。
+11. 翻译按钮默认把正文发往 Google/MyMemory，共享邮箱接收者也能触发；`translateCache` 是进程级 (target,text) 键、跨用户共用。属隐私/产品决定。
+12. 备份保留策略仍是老待决项：restore 暂存 8 个上限、远端 `.index.json` 不随 `.age` 删除（128 个后 DiscoverRecoveryIndexes 永久 `errRecoveryRemote`）、本地 artifacts 只增不减。
+
+### 下一轮 resume
+
+1. 先做第 1/2 条（删文件夹清规则、停用邮箱切断外部导入）——都是「加不变量 + 单测」，但前者要先定规则联动语义。
+2. 第 3/4/5 条是明确的静默失败/丢数据，可各自独立修。
+3. 设计级老项（membership、移出回收站还原原文件夹、远端成功本地失败补偿）与备份保留策略仍不碰，等产品决定。
