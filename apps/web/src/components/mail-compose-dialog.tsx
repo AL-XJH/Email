@@ -237,8 +237,10 @@ export function ComposeDialog({
     () => ({
       mailboxId: activeMailboxId,
       to: splitEmails(toValue),
-      cc: showCc ? splitEmails(ccValue) : [],
-      bcc: showBcc ? splitEmails(bccValue) : [],
+      // 折叠只是隐藏输入框，不是清空收件人。按显示状态决定 payload 会把
+      // 已经填好的抄送/密送静默丢掉（发送、定时、自动保存三条路都一样）。
+      cc: splitEmails(ccValue),
+      bcc: splitEmails(bccValue),
       subject: subjectValue,
       text: quotedText ? `${body.text}\n\n${quotedText}` : body.text,
       html: [body.html || plainTextToHtml(body.text), quotedHtml].filter(Boolean).join(""),
@@ -249,9 +251,7 @@ export function ComposeDialog({
     [
       activeMailboxId,
       toValue,
-      showCc,
       ccValue,
-      showBcc,
       bccValue,
       subjectValue,
       body,
@@ -674,8 +674,8 @@ export function ComposeDialog({
     if (!mailbox) return
     const attachments = await Promise.all(files.map(fileToAttachment))
     const to = splitEmails(toValue)
-    const cc = showCc ? splitEmails(ccValue) : []
-    const bcc = showBcc ? splitEmails(bccValue) : []
+    const cc = splitEmails(ccValue)
+    const bcc = splitEmails(bccValue)
     const text = quotedText ? `${body.text}\n\n${quotedText}` : body.text
     const html = [body.html || plainTextToHtml(body.text), quotedHtml].filter(Boolean).join("")
     const payload: SendPayload = {
@@ -748,8 +748,10 @@ export function ComposeDialog({
     const payload: SendPayload & { draftId?: string; sendAt: string } = {
       mailboxId: mailbox.id,
       to: splitEmails(toValue),
-      cc: showCc ? splitEmails(ccValue) : [],
-      bcc: showBcc ? splitEmails(bccValue) : [],
+      // 折叠只是隐藏输入框，不是清空收件人。按显示状态决定 payload 会把
+      // 已经填好的抄送/密送静默丢掉（发送、定时、自动保存三条路都一样）。
+      cc: splitEmails(ccValue),
+      bcc: splitEmails(bccValue),
       subject: subjectValue,
       text: quotedText ? `${body.text}\n\n${quotedText}` : body.text,
       html: [body.html || plainTextToHtml(body.text), quotedHtml].filter(Boolean).join(""),
