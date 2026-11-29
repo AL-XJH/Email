@@ -1561,10 +1561,17 @@
 - 证据：`apps/web/scripts/mail-pagination-clamp.test.mjs` 4/4（页数 2→1 归 0、无 pages 不清零、负数/NaN 归 0、「1–30 / 30」）；`pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）通过（`golog/web-pagination.log`）。
 - 未验证：没有端到端浏览器用例（要 mock 两页数据再触发删完末页）；索引收缩由纯函数用例与页脚算术用例锁定。
 
+### 5140574 深链/会话面板打开未读邮件补标已读（模块 3，子代理发现）
+
+- 根因：深链（Telegram 推送「打开邮件」）与会话面板直接 `setSelectedId`，绕过 `openMessage` 的「列表行未读 → markRead」分支；那条路在 `allMessages` 里找不到行对象，正文读完角标不减、刷新后仍未读。
+- 修：详情加载后按服务端 `isRead` 补一次 mark-read（外部本地件走 `markExternalRead`），同一 id 只补一次（失败不自动重试，切走再回来会重试）；共享只读邮箱（`canOrganizeSelectedMailbox=false`）与远端直连且关闭同步已读状态（`externalReadStateWritable=false`）时不发。
+- 证据：`apps/web/scripts/mail-deeplink-read-regression.cjs`（mock 列表不含目标邮件，深链打开未读详情）——HEAD 旧构建 `mark-read` **0 次**（红），新构建 **1 次** 且随后打开列表里的已读邮件不重复发（3/3 绿）；`pnpm run check` 通过。
+- 未验证：没有在生产用真实 Telegram 深链点一次（会改真实邮件已读状态）；外部账号深链补标只由同一段受 `externalReadStateWritable` 保护的代码覆盖。
+
 ### 子代理发现、本轮未落代码（按生产可达性）
 
 1. ~~列表页码不随后端页数收缩复位~~ → 5c45fa5 已修（见上）。
-2. **深链/会话面板打开不在当前页的邮件不标已读（P2）**：`mail.tsx:1295`、`2382-2391`（详情固定 `markRead:false`）。Telegram 深链或紧凑/移动端「同会话邮件」打开未读邮件后正文已读、角标不减。修法：详情加载后按 `detail.data.isRead` 补一次 markRead（外部本地件走 markExternalRead）。
+2. ~~深链/会话面板打开不在当前页的邮件不标已读~~ → 5140574 已修（见上）。
 3. **Inbox 筛选期间新邮件通知被抑制（P3）**：`isPlainInboxView`（`mail.tsx:556/605-615`）只看 folder+query，忽略 `mailFilter`，选「星标/有附件」后新邮件不触发声音/toast/系统通知，清掉筛选才补发。修法：`isPlainInboxView` 加 `mailFilter === "all"`，或通知固定用不带 filter 的 probe。
 4. **`/api/mail/threads` 静默 200 条截断（P3，仅 API）**：`mail_handlers.go:463-495` 无 `nextCursor/totalCount`，Web UI 未调用；需要时按 `(received_at,id)` keyset 分页。
 5. **委派管理员的设置面（生产 0 委派，不可达）**：`linuxDoSSOEnabled`/`linuxDoRegistrationEnabled`/`linuxDoClientId`/`linuxDoClientSecret`、`turnstileSiteKey/SecretKey`、`twoFactorEnabled`、`externalImapAllowPrivateHosts` 不在 `.196` 那批超管门槛里；只持 `admin.settings.update` 的人可开第三条注册通道、关全站 2FA 或打开内网 IMAP。前端这些开关也没按 `isSuperAdmin` 隐藏（改动后整表保存 403，其它字段一起丢）。需要先把「哪些设置必须超管」定成完整清单再一次性加门槛。
