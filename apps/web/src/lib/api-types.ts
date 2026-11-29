@@ -461,6 +461,7 @@ export type MailRule = {
   enabled: boolean
   createdAt: string
   appliedExistingCount?: number
+  appliedExistingFailed?: number
 }
 export type TelegramSettings = {
   available: boolean

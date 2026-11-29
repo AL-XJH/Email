@@ -261,21 +261,22 @@ type MailSignature struct {
 }
 
 type MailRule struct {
-	ID                   string              `json:"id"`
-	UserID               string              `json:"userId,omitempty"`
-	MailboxID            string              `json:"mailboxId"`
-	Name                 string              `json:"name"`
-	MatchMode            string              `json:"matchMode"`
-	Conditions           []MailRuleCondition `json:"conditions"`
-	Actions              []MailRuleAction    `json:"actions"`
-	ApplyToExisting      bool                `json:"applyToExisting"`
-	StopProcessing       bool                `json:"stopProcessing"`
-	FromContains         string              `json:"fromContains"`
-	SubjectContains      string              `json:"subjectContains"`
-	Action               string              `json:"action"`
-	Enabled              bool                `json:"enabled"`
-	CreatedAt            time.Time           `json:"createdAt"`
-	AppliedExistingCount int64               `json:"appliedExistingCount,omitempty"`
+	ID                    string              `json:"id"`
+	UserID                string              `json:"userId,omitempty"`
+	MailboxID             string              `json:"mailboxId"`
+	Name                  string              `json:"name"`
+	MatchMode             string              `json:"matchMode"`
+	Conditions            []MailRuleCondition `json:"conditions"`
+	Actions               []MailRuleAction    `json:"actions"`
+	ApplyToExisting       bool                `json:"applyToExisting"`
+	StopProcessing        bool                `json:"stopProcessing"`
+	FromContains          string              `json:"fromContains"`
+	SubjectContains       string              `json:"subjectContains"`
+	Action                string              `json:"action"`
+	Enabled               bool                `json:"enabled"`
+	CreatedAt             time.Time           `json:"createdAt"`
+	AppliedExistingCount  int64               `json:"appliedExistingCount,omitempty"`
+	AppliedExistingFailed int64               `json:"appliedExistingFailed,omitempty"`
 }
 
 type MailRuleCondition struct {

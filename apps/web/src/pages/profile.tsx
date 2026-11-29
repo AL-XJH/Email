@@ -572,10 +572,14 @@ export function ProfilePage() {
       qc.invalidateQueries({ queryKey: ["mail-stats"] })
       qc.invalidateQueries({ queryKey: ["labels"] })
       setRuleDialogOpen(false)
+      const applied = rule.appliedExistingCount ?? 0
+      const failed = rule.appliedExistingFailed ?? 0
       toast({
-        title: rule.appliedExistingCount
-          ? uiMessage("收件规则已保存，已应用 {0} 封邮件", [rule.appliedExistingCount])
-          : "收件规则已保存",
+        title: failed
+          ? uiMessage("收件规则已保存，已应用 {0} 封邮件，{1} 封处理失败", [applied, failed])
+          : applied
+            ? uiMessage("收件规则已保存，已应用 {0} 封邮件", [applied])
+            : "收件规则已保存",
       })
     },
     onError: (error) => toast({ title: "保存失败", description: errorMessage(error) }),

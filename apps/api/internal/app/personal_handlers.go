@@ -565,15 +565,16 @@ func (a *App) handleCreateRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	appliedCount := int64(0)
+	failedCount := int64(0)
 	if req.ApplyToExisting && enabled {
 		var applyErr error
-		appliedCount, applyErr = a.applyRuleToExistingMessages(r.Context(), user.ID, mailboxID, MailRule{
+		appliedCount, failedCount, applyErr = a.applyRuleToExistingMessages(r.Context(), user.ID, mailboxID, MailRule{
 			ID: id, UserID: user.ID, MailboxID: mailboxID, Name: name, MatchMode: matchMode,
 			Conditions: conditions, Actions: actions, ApplyToExisting: req.ApplyToExisting, StopProcessing: req.StopProcessing,
 			FromContains: fromContains, SubjectContains: subjectContains, Action: action, Enabled: enabled,
 		})
 		if applyErr != nil {
-			a.log.Warn("failed to apply rule to existing messages", "rule", id, "applied", appliedCount, "error", applyErr)
+			a.log.Warn("failed to apply rule to existing messages", "rule", id, "applied", appliedCount, "failed", failedCount, "error", applyErr)
 		}
 	}
 	row := a.db.QueryRowContext(r.Context(), `SELECT id,user_id,mailbox_id,name,match_mode,conditions_json,actions_json,from_contains,subject_contains,action,apply_to_existing,stop_processing,enabled,created_at FROM mail_rules WHERE id=?`, id)
@@ -583,6 +584,7 @@ func (a *App) handleCreateRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item.AppliedExistingCount = appliedCount
+	item.AppliedExistingFailed = failedCount
 	respondJSON(w, http.StatusCreated, item)
 }
 
@@ -1681,68 +1683,69 @@ func (a *App) applyRuleFolderMove(ctx context.Context, mailboxID, messageID, des
 }
 
 func (a *App) applyRuleActions(ctx context.Context, mailboxID, messageID, ruleID string, actions []MailRuleAction, allowExternalDelivery bool) error {
-	now := a.now().UTC().Format(time.RFC3339Nano)
-	normalizedActions := normalizeRuleActions(actions, "")
-	for _, action := range normalizedActions {
-		switch action.Type {
-		case "archive":
-			if err := a.applyRuleFolderMove(ctx, mailboxID, messageID, "Archive"); err != nil {
-				return err
-			}
-		case "trash":
-			if err := a.applyRuleFolderMove(ctx, mailboxID, messageID, "Trash"); err != nil {
-				return err
-			}
-		case "move":
-			if err := a.applyRuleFolderMove(ctx, mailboxID, messageID, ruleTargetFolder(action.Value)); err != nil {
-				return err
-			}
-		case "star":
-			starred := true
-			if err := a.updateMessageMaildirFlags(ctx, messageID, nil, &starred); err != nil {
-				return err
-			}
-			modSeq, err := a.updateMessageModSeq(ctx, messageID, "")
-			if err != nil {
-				return err
-			}
-			if _, err := a.db.ExecContext(ctx, `UPDATE messages SET is_starred=1, imap_modseq=CASE WHEN ? > 0 THEN ? ELSE imap_modseq END, updated_at=? WHERE id=?`, modSeq, modSeq, now, messageID); err != nil {
-				return err
-			}
-		case "mark-read":
-			read := true
-			if err := a.updateMessageMaildirFlags(ctx, messageID, &read, nil); err != nil {
-				return err
-			}
-			modSeq, err := a.updateMessageModSeq(ctx, messageID, "")
-			if err != nil {
-				return err
-			}
-			if _, err := a.db.ExecContext(ctx, `UPDATE messages SET is_read=1, imap_modseq=CASE WHEN ? > 0 THEN ? ELSE imap_modseq END, updated_at=? WHERE id=?`, modSeq, modSeq, now, messageID); err != nil {
-				return err
-			}
-		case "label":
-			if err := a.applyRuleLabel(ctx, mailboxID, messageID, action); err != nil {
-				return err
-			}
-		case "telegram":
-			if allowExternalDelivery {
-				var userID string
-				if err := a.db.QueryRowContext(ctx, `SELECT user_id FROM mailboxes WHERE id=?`, mailboxID).Scan(&userID); err != nil {
-					return err
-				}
-				if err := a.enqueueTelegramNotification(ctx, userID, mailboxID, messageID, ruleID, false); err != nil {
-					return err
-				}
-			}
+	// 动作之间互不依赖：之前第一个动作失败就 return，后面的 star/label/forward
+	// 全部跳过，用户只看到规则「保存成功」。现在逐个执行、收集错误。
+	var actionErrs []error
+	for _, action := range normalizeRuleActions(actions, "") {
+		if err := a.applyRuleAction(ctx, mailboxID, messageID, ruleID, action, allowExternalDelivery); err != nil {
+			actionErrs = append(actionErrs, fmt.Errorf("%s: %w", action.Type, err))
 		}
 	}
 	if allowExternalDelivery {
-		if recipients := ruleForwardRecipients(normalizedActions); len(recipients) > 0 {
-			return a.enqueueRuleForward(ctx, mailboxID, messageID, ruleID, recipients)
+		if recipients := ruleForwardRecipients(normalizeRuleActions(actions, "")); len(recipients) > 0 {
+			if err := a.enqueueRuleForward(ctx, mailboxID, messageID, ruleID, recipients); err != nil {
+				actionErrs = append(actionErrs, fmt.Errorf("forward: %w", err))
+			}
 		}
 	}
-	return nil
+	return errors.Join(actionErrs...)
+}
+
+func (a *App) applyRuleAction(ctx context.Context, mailboxID, messageID, ruleID string, action MailRuleAction, allowExternalDelivery bool) error {
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	switch action.Type {
+	case "archive":
+		return a.applyRuleFolderMove(ctx, mailboxID, messageID, "Archive")
+	case "trash":
+		return a.applyRuleFolderMove(ctx, mailboxID, messageID, "Trash")
+	case "move":
+		return a.applyRuleFolderMove(ctx, mailboxID, messageID, ruleTargetFolder(action.Value))
+	case "star":
+		starred := true
+		if err := a.updateMessageMaildirFlags(ctx, messageID, nil, &starred); err != nil {
+			return err
+		}
+		modSeq, err := a.updateMessageModSeq(ctx, messageID, "")
+		if err != nil {
+			return err
+		}
+		_, err = a.db.ExecContext(ctx, `UPDATE messages SET is_starred=1, imap_modseq=CASE WHEN ? > 0 THEN ? ELSE imap_modseq END, updated_at=? WHERE id=?`, modSeq, modSeq, now, messageID)
+		return err
+	case "mark-read":
+		read := true
+		if err := a.updateMessageMaildirFlags(ctx, messageID, &read, nil); err != nil {
+			return err
+		}
+		modSeq, err := a.updateMessageModSeq(ctx, messageID, "")
+		if err != nil {
+			return err
+		}
+		_, err = a.db.ExecContext(ctx, `UPDATE messages SET is_read=1, imap_modseq=CASE WHEN ? > 0 THEN ? ELSE imap_modseq END, updated_at=? WHERE id=?`, modSeq, modSeq, now, messageID)
+		return err
+	case "label":
+		return a.applyRuleLabel(ctx, mailboxID, messageID, action)
+	case "telegram":
+		if !allowExternalDelivery {
+			return nil
+		}
+		var userID string
+		if err := a.db.QueryRowContext(ctx, `SELECT user_id FROM mailboxes WHERE id=?`, mailboxID).Scan(&userID); err != nil {
+			return err
+		}
+		return a.enqueueTelegramNotification(ctx, userID, mailboxID, messageID, ruleID, false)
+	default:
+		return nil
+	}
 }
 
 func (a *App) applyRuleLabel(ctx context.Context, mailboxID, messageID string, action MailRuleAction) error {
@@ -1793,7 +1796,7 @@ func ruleTargetFolder(value string) string {
 	}
 }
 
-func (a *App) applyRuleToExistingMessages(ctx context.Context, userID, mailboxID string, rule MailRule) (int64, error) {
+func (a *App) applyRuleToExistingMessages(ctx context.Context, userID, mailboxID string, rule MailRule) (int64, int64, error) {
 	existingActions := make([]MailRuleAction, 0, len(rule.Actions))
 	for _, action := range normalizeRuleActions(rule.Actions, "") {
 		if action.Type != "forward" {
@@ -1801,7 +1804,7 @@ func (a *App) applyRuleToExistingMessages(ctx context.Context, userID, mailboxID
 		}
 	}
 	if len(existingActions) == 0 {
-		return 0, nil
+		return 0, 0, nil
 	}
 	args := []any{userID}
 	where := `mb.user_id=?`
@@ -1811,7 +1814,7 @@ func (a *App) applyRuleToExistingMessages(ctx context.Context, userID, mailboxID
 	}
 	rows, err := a.db.QueryContext(ctx, `SELECT m.id FROM messages m JOIN mailboxes mb ON mb.id=m.mailbox_id WHERE `+where, args...)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	// 先把 id 收完、关掉游标，再批量查详情。
 	//
@@ -1824,23 +1827,22 @@ func (a *App) applyRuleToExistingMessages(ctx context.Context, userID, mailboxID
 		var messageID string
 		if err := rows.Scan(&messageID); err != nil {
 			rows.Close()
-			return 0, err
+			return 0, 0, err
 		}
 		ids = append(ids, messageID)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return 0, err
+		return 0, 0, err
 	}
 	rows.Close()
 
 	messages := make([]ruleMessage, 0, 32)
-	var count int64
 	for start := 0; start < len(ids); start += ruleApplyScanBatch {
 		end := min(start+ruleApplyScanBatch, len(ids))
 		batch, err := a.ruleMessagesByIDs(ctx, ids[start:end])
 		if err != nil {
-			return count, err
+			return 0, 0, err
 		}
 		for _, msg := range batch {
 			if ruleMatches(rule, msg) {
@@ -1848,13 +1850,19 @@ func (a *App) applyRuleToExistingMessages(ctx context.Context, userID, mailboxID
 			}
 		}
 	}
+	// 单封失败不中止整批：以前第一封 rename 失败就把后面的邮件全跳过，
+	// 接口仍返回 201，用户只看到「已应用 N 封」而不知道有一批没动。
+	var applied, failed int64
+	var applyErrs []error
 	for _, msg := range messages {
 		if err := a.applyRuleActions(ctx, msg.MailboxID, msg.ID, rule.ID, existingActions, false); err != nil {
-			return count, err
+			failed++
+			applyErrs = append(applyErrs, fmt.Errorf("%s: %w", msg.ID, err))
+			continue
 		}
-		count++
+		applied++
 	}
-	return count, nil
+	return applied, failed, errors.Join(applyErrs...)
 }
 
 // ruleApplyScanBatch 是一次批量取详情、比对的邮件数。
