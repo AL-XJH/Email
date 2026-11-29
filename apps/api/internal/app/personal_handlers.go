@@ -1184,7 +1184,12 @@ func (a *App) senderBlocked(ctx context.Context, userID, mailboxID, from string)
 		return false
 	}
 	var blocked int
-	_ = a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM blocked_senders WHERE user_id=? AND (mailbox_id='' OR mailbox_id=?) AND email=?`, userID, mailboxID, from).Scan(&blocked)
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM blocked_senders WHERE user_id=? AND (mailbox_id='' OR mailbox_id=?) AND email=?`, userID, mailboxID, from).Scan(&blocked); err != nil {
+		// 查询失败时按「没拉黑」处理（否则数据库抖动会把正常邮件全搬进垃圾箱），
+		// 但必须留下日志：静默失败等于黑名单凭空失效。
+		a.log.Warn("failed to check blocked senders", "mailbox", mailboxID, "error", err)
+		return false
+	}
 	return blocked > 0
 }
 
@@ -1194,7 +1199,10 @@ func (a *App) senderAllowed(ctx context.Context, userID, mailboxID, from string)
 		return false
 	}
 	var allowed int
-	_ = a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM allowed_senders WHERE user_id=? AND (mailbox_id='' OR mailbox_id=?) AND email=?`, userID, mailboxID, from).Scan(&allowed)
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM allowed_senders WHERE user_id=? AND (mailbox_id='' OR mailbox_id=?) AND email=?`, userID, mailboxID, from).Scan(&allowed); err != nil {
+		a.log.Warn("failed to check allowed senders", "mailbox", mailboxID, "error", err)
+		return false
+	}
 	return allowed > 0
 }
 
