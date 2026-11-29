@@ -1430,6 +1430,9 @@ export function MailPage() {
         // 「角标变了但收件箱不动」的假死。
         qc.invalidateQueries({ queryKey: ["messages"] })
         qc.invalidateQueries({ queryKey: ["message"] })
+        // 会话面板单独一条 query（["message-thread", id]），前缀加不上 ["message"]；
+        // 不失效的话同会话邮件数与列表项要等重新打开才会更新。
+        qc.invalidateQueries({ queryKey: ["message-thread"] })
       })
       source.onopen = () => {
         attempts = 0
@@ -3649,6 +3652,8 @@ export function MailPage() {
               qc.invalidateQueries({ queryKey: ["labels"] })
               qc.invalidateQueries({ queryKey: ["scheduled-sends"] })
               qc.invalidateQueries({ queryKey: ["send-queue"] })
+              // 回复后原会话里多了一封（已发送），面板计数与条目必须跟着刷新。
+              qc.invalidateQueries({ queryKey: ["message-thread"] })
             }}
           />
         </React.Suspense>
