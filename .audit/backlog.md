@@ -806,3 +806,36 @@
 11. 换主人后外部镜像 `folders` 行仍在（文件已删，列表会出现空的「外部 · 旧账号 · X」文件夹），是否需要一并清属产品取舍。
 12. cid: 内联图三重断裂、membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿、备份保留策略，仍未动。
 
+
+## 2026-11-29 本轮进展（模块 8 触屏侧栏、模块 5 附件预检、模块 6 名单查询）
+
+- 只在 DE-Bero 构建/测试并 push GitHub，未构建镜像、未碰生产。
+- 门禁：前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化 3 个改动文件）通过；后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 210.0s，日志 `/tmp/gofull-c3.log`）。红绿都在 `git worktree add --detach /tmp/lq-red-c3 HEAD` 的旧树上跑过。
+
+### b203aae 移动端（触屏）自定义文件夹可删除/排序（模块 8）
+
+- 根因：文件夹管理只有 `onContextMenu`；手机没有右键，移动端 Sheet 里的自定义文件夹无法删除/排序（新建还有分组头的 + 按钮，删除/排序完全没有入口）。
+- 修：自定义文件夹行加 `SidebarMenuAction`（桌面 hover 显示，<md 常显）→ Radix `DropdownMenu`。**没有复用 fixed 定位的右键菜单**：移动端侧栏在 Radix Sheet（dialog）里，外部渲染的菜单会被 `aria-hidden`——实测菜单画在屏幕上但 `getByRole("menuitem")` 查不到、读屏也不可达；DropdownMenu 是 Radix 的嵌套层，不受影响。
+- 菜单项抽成 `sidebarMenuEntries()`，桌面右键菜单与触屏 Dropdown 共用，避免「右键有删除、⋯里没有」这类两套菜单走偏。
+- 附带修：`SidebarContextMenu` 的 scroll-close 延后 250ms 生效。点击行内按钮时浏览器可能把它滚进可视区，那个 scroll 事件晚一帧到达，原来会立刻关掉刚打开的菜单（表现是「点了⋯什么都没发生」，实测日志 `close scroll DIV...SidebarContent`）。
+- 证据：`apps/web/scripts/mail-mobile-folder-actions-regression.cjs`（mock API）——新构建 mobile pass + desktop 右键 pass；`.207` 镜像 mobile 红（`button[aria-label="文件夹操作"]` 等待超时）、desktop 绿（对照）。既有 `mail-mobile-actions-regression.cjs`（行内更多操作→移动）与 `mail-menu-keyboard-regression.cjs`（Shift+F10/方向键/Esc/sidebar 键盘）6 条全绿。
+- 未验证：真实 iOS/Android 触屏与安全区；长按手势没有做（入口是显式按钮）。
+
+### 89b9ea8 转发 21+ 附件在发送前拦下（模块 5）
+
+- 根因：`addFiles` 有 20 个上限，但 `openForward` 把原邮件附件直接塞进写作窗口，`attachmentsWithinLimit()` 只查单文件/总大小、不查数量 → 21 个附件的转发一路走到 `/mail/send` 才 400（英文 `too many attachments: max 20`）。
+- 修：`lib/mail-size.ts` 新增 `MAX_ATTACHMENT_COUNT=20` 与 `attachmentLimitProblem()`（count → file-size → total-size），composer 的 `addFiles` 与发送闸门共用，数量超限给中文提示且不发请求。
+- 证据：`apps/web/scripts/mail-attachment-limit.test.mjs` 6/6（20 个放行、21 个拒绝、单文件上限、总额、优先级、前端常量 == 后端 `maxAttachmentsPerMessage` 的跨语言断言）。
+- 未验证：没有浏览器端「转发 21 附件→点发送」的端到端用例（要 mock 21 个附件下载），只覆盖纯函数与调用点；发送路径本身由 `.171` 的 400 断言兜底。
+
+### 1b60306 黑/白名单查询失败不再静默（模块 6）
+
+- 根因：`senderBlocked`/`senderAllowed` 用 `_ = QueryRow.Scan` 吞错，数据库故障等价于「没拉黑 / 没白名单」，邮件直接进收件箱且无日志。
+- 修：查询失败记 `failed to check blocked/allowed senders` 告警；仍按未命中处理（不能因为 DB 抖动把正常邮件全搬进垃圾箱）。
+- 证据：`TestSenderListsLogDatabaseErrors`（cancel 掉 context 强制查询报错）——旧树红（日志 `""`），新树绿。
+
+### 仍未做 / 下一轮 resume
+
+1. 模块 8 剩余：移动端详情页 ⋯ 菜单没有「移动到文件夹 / 移入垃圾邮件 / 标签」（要退回列表用行菜单）；侧栏标签的删除/排序在触屏是否有入口需核对；长按手势未做。真实触屏设备未实测。
+2. 上一轮列表仍有效：远端直连模式忽略 filter（生产全 local）、草稿并发无版本校验、SMTP 同 Message-ID 重投 Sent 副本、队列租约不续租、统计「未读」口径含 Trash/Spam/草稿、after/before 按 UTC 日界、共享邮箱 threadCount、签名更新非部分更新、换主人后镜像 folders 残留。
+3. cid: 内联图三重断裂、membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿、备份保留策略：设计级，仍未动。
