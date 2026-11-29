@@ -1587,6 +1587,29 @@ export function MailPage() {
     if (messagePages.length === 0) return
     setMessagePageIndex((page) => clampPageIndex(page, messagePages.length))
   }, [messagePages.length])
+  // 深链（Telegram 推送里的「打开邮件」）与会话面板会直接 setSelectedId，绕过
+  // openMessage 的「列表行未读 → 标已读」分支；那条路拿不到行对象，正文读完
+  // 角标却不减、刷新后仍是未读。详情回来看服务端状态补一次；同一个 id 只补一次，
+  // 失败不自动重试（避免每轮渲染都打接口，切走再回来会重试）。
+  const autoReadMessageRef = React.useRef("")
+  React.useEffect(() => {
+    const message = detail.data
+    if (!message || message.isRead) return
+    if (!canOrganizeSelectedMailbox || !externalReadStateWritable) return
+    if (autoReadMessageRef.current === message.id) return
+    autoReadMessageRef.current = message.id
+    if (mailView === "external" && selectedExternalAccountId)
+      markExternalRead.mutate({ id: selectedExternalAccountId, remoteId: message.id, read: true })
+    else if (mailView !== "external") markRead.mutate({ id: message.id, read: true })
+  }, [
+    detail.data,
+    mailView,
+    selectedExternalAccountId,
+    canOrganizeSelectedMailbox,
+    externalReadStateWritable,
+    markExternalRead,
+    markRead,
+  ])
   const visibleMessages = allMessages.filter((message) => {
     if (mailFilter === "unread") return !message.isRead
     if (mailFilter === "starred") return message.isStarred
