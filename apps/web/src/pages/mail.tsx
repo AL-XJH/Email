@@ -1221,6 +1221,11 @@ export function MailPage() {
       await qc.invalidateQueries({ queryKey: ["folders"] })
       await qc.invalidateQueries({ queryKey: ["mail-stats"] })
       await qc.invalidateQueries({ queryKey: ["labels"] })
+      // 外部视图的「当前页标为已读」走的是同一段逐封标记；它的列表与账号
+      // 文件夹徽标用另外两套 queryKey，不失效就只剩行仍是未读、徽标不变，
+      // 要等自动探针（或关掉自动刷新后永远不动）。
+      await qc.invalidateQueries({ queryKey: ["external-messages"] })
+      await qc.invalidateQueries({ queryKey: ["mail-external-folders"] })
       toast({
         title:
           remaining > 0
@@ -3717,7 +3722,7 @@ export function MailPage() {
         description={pendingConfirm?.description}
         confirmText={pendingConfirm?.confirmText || uiText("确认")}
         destructive
-        pending={del.isPending || bulkPending || deleteFolder.isPending}
+        pending={deleteLabel.isPending || del.isPending || bulkPending || deleteFolder.isPending}
         onOpenChange={(open) => {
           if (!open) setPendingConfirm(null)
         }}

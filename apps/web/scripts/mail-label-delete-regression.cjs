@@ -193,6 +193,23 @@ async function main() {
       assert.equal(deleteRequests, 2, `DELETE 次数=${deleteRequests}`)
     })
 
+    await record("delete-label-confirm-locks-while-pending", async () => {
+      // DELETE 需要 1.2s：确认后按钮必须立刻进「处理中」并禁用，否则连点第二下
+      // 会再发一次请求（第二次 404），把已经删掉的标签回滚回来并弹「删除标签失败」。
+      deleteMode = "delay"
+      await rowDelete("项目").click()
+      const dialog = page.getByRole("dialog")
+      await dialog.waitFor({ state: "visible", timeout: 3000 })
+      await dialog.getByRole("button", { name: "删除标签", exact: true }).click()
+      await page.waitForTimeout(200)
+      assert.ok((await dialog.innerText()).includes("处理中"), "确认后按钮应显示处理中")
+      const buttons = dialog.getByRole("button")
+      assert.equal(await buttons.nth(1).isDisabled(), true, "处理中时确认按钮必须禁用")
+      assert.equal(deleteRequests, 3, `DELETE 次数=${deleteRequests}`)
+      await page.waitForTimeout(1500)
+      assert.equal(deleteRequests, 3, "处理中重复点击不能再发请求")
+    })
+
     assert.deepEqual(errors, [], "页面不应有未捕获异常：" + errors.join("; "))
   } catch (e) {
     results.push({ name: "setup", pass: false, error: e.message })
