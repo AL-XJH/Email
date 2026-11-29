@@ -1759,3 +1759,45 @@
 2. 删除自定义文件夹不清规则引用（`move=该文件夹` 的规则会在下一封入站时把文件夹建回来）——需产品口径。
 3. 备份保留策略、`applyRuleToExistingMessages` 不排除 Trash/Spam、stats「未读」口径、草稿并发版本校验、membership / 移出回收站还原原文件夹 / 远端成功本地失败补偿：仍需产品/设计决定。
 4. 本轮新增语义：`scheduled_sends.batch_id` 只由 webmail 写信窗口传；OpenAPI/脚本排程不传时行为与旧版一致。
+
+## 2026-11-30 本轮进展（68388c1 / c7b763b / 38ccb61；定时发送部分失败、外部已读刷新、失败载荷剥离）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（internal/app 243.2s，其余包全绿）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化 2 个改动 TSX）通过；`node --test apps/web/scripts/*.test.mjs` 76/76。
+- 红绿：Go 用例在 `git worktree add --detach /tmp/lq-red-run HEAD` 旧树跑红；前端用旧源码 `vite build` 的 dist（nginx 18097）与新构建（18098）跑同一 Playwright。
+
+### 68388c1 分别定时发送顺序提交，失败撤回已排期（P1 用户可见「静默会发」）
+
+- 根因：`scheduledRecipientPayloads` 只给第一条挂 draftId，`scheduleSend.mutationFn` 是 `Promise.all`。第一条因草稿已被另一端删除而 404 时，其余收件人的行照样落库；前端弹「定时发送失败」，这些行没有 draft_id 可关联，删草稿也取消不了，到点真的发出去。
+- 修：顺序提交（`for … await`），任一失败中止并把已排上的 DELETE 撤回；onError 失效 `["scheduled-sends"]`。
+- 证据：`mail-schedule-partial-regression.cjs` —— 旧构建红 2/2（第一条失败后仍发 2 次 POST；第二条失败后 0 次 DELETE），新构建绿 2/2（1 次 POST 即停；第二条失败后撤回 `sched-1`）。`compose-async-regression.cjs` 15/15 保持绿。
+- 残余：前端崩在提交中途（无撤回）时后端仍无兜底；「batch 里没有任何行带 draft_id 且没有任何行已发送」可以判定草稿丢失，但「用户从没存过草稿」是合法同形态（draftId 为空），需区分标记才能安全 fail-closed，未改。
+
+### c7b763b 外部视图全部已读刷新 + 删除标签确认锁定（P2）
+
+- `markAllRead.onSuccess` 缺 `["external-messages"]` / `["mail-external-folders"]` 失效：外部视图「当前页标为已读」提示成功，行仍粗体未读、账号文件夹徽标不变，只能等自动探针。
+- 删除标签确认框 `pending` 漏 `deleteLabel.isPending`：DELETE 1.2s 窗口里可再点，第二次 404 回滚已删标签并弹失败。
+- 证据：`mail-external-read-all-refresh-regression.cjs`（旧构建 0/1：点击后不再拉外部列表；新构建 1/1 且行不再是未读样式）；`mail-label-delete-regression.cjs` 新增 `delete-label-confirm-locks-while-pending`（旧构建红：无「处理中」、按钮可点；新构建 4/4）。
+
+### 38ccb61 崩溃恢复的定时发送剥离附件载荷（P3 存储）
+
+- `recoverStaleScheduledSends` 旧实现一条 UPDATE 把 sending 改 failed，payload 里的附件 base64 原样留库；失败行又不在 `cleanupExpiredRows` 的删除范围内 → 永久占用。
+- 改为先取 id 关游标，再逐行走 `markScheduledSendFailed`（保留主题/收件人/正文预览，剥掉附件）。
+- 证据：`TestRecoveredStaleScheduledSendStripsAttachmentPayload`（旧代码红：273372 字节 payload 仍含 contentBase64；新代码绿、主题与收件人保留、grace 窗口内的 sending 行不动）。
+
+### 两个只读子代理审计结论（主线程已按 file:line 复核，未落代码项）
+
+1. **定时发送是快照、`sent` 只代表入队**（P2 口径）：`processScheduledSend` 成功即写 `sent` 并删草稿，之后 SMTP 550 只留在 `send_queue`，定时列表看不到；`markScheduledSendFailed` 只覆盖入队前错误。需要「关联 queue id」或 `queued_failed` 状态，属产品口径。
+2. **第一条（唯一挂 draft 的行）入队前失败后草稿留在 Drafts**，兄弟排期照发；用户重发草稿会重复投递。修法需要「最后一条完成时删草稿」或失败回写，需先定语义。
+3. **取消单条排期不连带同批兄弟**（UI 是 3 条独立记录，草稿仍在 Drafts → 兄弟照发）；`handleCancelScheduledSend` 只收 pending，worker 已 claim 成 sending 的行取消不掉。口径待定。
+4. **failed 行永不清理**（清理只删 sent/canceled/cancelled），且 `scheduled_sends.draft_id` 无索引，删每封信都跑两次按 draft_id 的全表扫（清空回收站时放大）。
+5. 会话面板：回复发送后不失效 `["message-thread"]`（面板计数不更新）；面板里的草稿项点击走只读详情而不是草稿编辑器（`openMessage` 只在当前页 allMessages 里找 `folder === "Drafts"`）。
+6. 列表细节：pageSize 切换时 placeholderData 只比较 key[1..4]，命中旧页会按新 pageSize 渲染旧行；窗口跨 768px 断点时 `mailFilter` 可残留 attachments 而详细视图无该控件（无法清除）；乐观更新窗口内 compact 头部计数与页脚区间不一致。
+7. 外部映射被摘（远端无 COPYUID）到下一轮同步之间的窗口里，`/me/stats` totals 与 `sum(byFolder)` 会差 1（生产 715 映射、窗口秒级）。
+8. 已复核无问题：分页 keyset 游标在删除/移动/标记已读后仍有效（不跳页不重复）；切换文件夹/邮箱/标签的 placeholderData 八维守卫完整；详情缓存键与 `patchCachedMessage` 前缀覆盖完整；`handleReorderMailLabels` 空数组/非法 id/部分提交都正确重编号；`ensureLabel` 无调用方依赖改色；删除草稿→取消整批的三条路径（handler / Trash 删除 / maildir 清理）都在 DELETE 前取消。
+
+### 下一轮 resume
+
+1. 第 1/2 条（定时发送 `sent` 口径、首条失败留草稿）需要产品决定；第 3 条同理。
+2. 第 4 条（failed 行保留期 + draft_id 索引）与第 5/6 条（thread 失效、草稿打开、pageSize/filter 残留）可各自独立修，均能写红绿。
+3. 设计级/产品决定老项不变：membership 建模、移出回收站还原原文件夹、远端成功本地失败补偿、备份保留策略、stats 未读口径、规则应用到已有邮件不排除 Trash/Spam。
