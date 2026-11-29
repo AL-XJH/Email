@@ -3043,10 +3043,15 @@ func (a *App) insertExternalIMAPMessageOnce(ctx context.Context, account externa
 		}
 		if dedupeAnyCopy {
 			// 「所有邮件」再兜一层：早期版本导入的副本可能没有映射行（切换过
-			// 存储模式、手工清理过），只按映射找不到它们。
+			// 存储模式、手工清理过），只按映射找不到它们。只认本账号镜像文件夹
+			// 里的副本：本地 Sent/Inbox 里恰好同 Message-ID 的信（例如发给自己
+			// 外部地址）不能被认领，否则它带着映射从本地视图和计数里消失。
 			var anyID string
-			err := tx.QueryRowContext(ctx, `SELECT id FROM messages WHERE mailbox_id=? AND message_id=? ORDER BY received_at DESC, id LIMIT 1`,
-				msg.MailboxID, msg.MessageID).Scan(&anyID)
+			err := tx.QueryRowContext(ctx, `SELECT m.id FROM messages m
+				WHERE m.mailbox_id=? AND m.message_id=?
+					AND EXISTS (SELECT 1 FROM external_imap_folder_states efs WHERE efs.account_id=? AND efs.local_folder_id=m.folder_id)
+				ORDER BY m.received_at DESC, id LIMIT 1`,
+				msg.MailboxID, msg.MessageID, account.ID).Scan(&anyID)
 			switch {
 			case err == nil:
 				if _, err := tx.ExecContext(ctx, `UPDATE external_imap_messages SET local_message_id=?,updated_at=? WHERE account_id=? AND remote_folder=? AND uid_validity=? AND uid=?`,

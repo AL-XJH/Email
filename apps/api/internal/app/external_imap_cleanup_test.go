@@ -227,8 +227,12 @@ func TestExternalIMAPAllMailFolderDeduplicatesAcrossFolders(t *testing.T) {
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, accountID, mailbox.UserID, mailbox.ID, "Gmail", "imap.gmail.com", 993, externalIMAPTLS, "remote@example.test", "ciphertext", externalIMAPStorageLocal, 1, 1, "idle", now, now); err != nil {
 		t.Fatal(err)
 	}
-	inboxID, err := a.ensureFolder(ctx, mailbox.ID, "Inbox")
+	inboxID, err := a.ensureFolder(ctx, mailbox.ID, "外部 · Gmail · 收件箱")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO external_imap_folder_states(account_id,remote_folder,local_folder_id,uid_validity,last_uid,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?)`, accountID, "INBOX", inboxID, 1, 1, now, now); err != nil {
 		t.Fatal(err)
 	}
 	existingID, err := a.insertMessage(ctx, storedMessage{
@@ -270,6 +274,68 @@ func TestExternalIMAPAllMailFolderDeduplicatesAcrossFolders(t *testing.T) {
 	}
 	if mappedTo != existingID {
 		t.Fatalf("mapping must point at the existing copy: got %q want %q", mappedTo, existingID)
+	}
+}
+
+// 本地 Sent/Inbox 里恰好同 Message-ID 的信（例如发给自己的外部地址）不能被
+// 「所有邮件」的兜底去重认领：带上映射后它会被本地视图按 NOT EXISTS 过滤，
+// 从 Sent 列表和计数里消失。镜像文件夹里已有副本才允许复用。
+func TestExternalIMAPAllMailDoesNotAdoptLocalCopyOutsideMirror(t *testing.T) {
+	a := newTestApp(t)
+	_, mailbox := defaultAdminUserAndMailbox(t, a)
+	ctx := context.Background()
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	accountID := "ximap_all_mail_local_sent"
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO external_imap_accounts(id,user_id,mailbox_id,name,host,port,tls_mode,username,password_ciphertext,storage_mode,sync_read_state,enabled,last_status,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, accountID, mailbox.UserID, mailbox.ID, "Gmail", "imap.gmail.com", 993, externalIMAPTLS, "remote@example.test", "ciphertext", externalIMAPStorageLocal, 1, 1, "idle", now, now); err != nil {
+		t.Fatal(err)
+	}
+	sentID, err := a.ensureFolder(ctx, mailbox.ID, "Sent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	localID, err := a.insertMessage(ctx, storedMessage{
+		MailboxID: mailbox.ID, FolderID: sentID, MessageUID: newID("uid"), MessageID: "<self-sent@example.test>",
+		Subject: "self sent", From: mailbox.Address, To: []string{"remote@example.test"},
+		SentAt: a.now().UTC(), ReceivedAt: a.now().UTC(), BodyText: "body", Snippet: "body",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allFolderID, err := a.ensureFolder(ctx, mailbox.ID, "外部 · Gmail · [Gmail]/所有邮件")
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := a.externalIMAPAccountByID(ctx, accountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrorID, err := a.insertExternalIMAPMessageOnce(ctx, account, "[Gmail]/所有邮件",
+		externalIMAPRemoteMessage{UID: 1, UIDValidity: 7, IsRead: true},
+		storedMessage{MailboxID: mailbox.ID, FolderID: allFolderID, MessageID: "<self-sent@example.test>", Subject: "self sent", From: mailbox.Address},
+		nil, false, true)
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if mirrorID == "" {
+		t.Fatal("All Mail import adopted the local Sent copy; it would disappear from Sent")
+	}
+	if mirrorID == localID {
+		t.Fatal("mirror import reused the local Sent row")
+	}
+	var localFolder string
+	if err := a.db.QueryRowContext(ctx, `SELECT f.name FROM messages m JOIN folders f ON f.id=m.folder_id WHERE m.id=?`, localID).Scan(&localFolder); err != nil {
+		t.Fatalf("local Sent copy disappeared: %v", err)
+	}
+	if localFolder != "Sent" {
+		t.Fatalf("local copy folder=%q, want Sent", localFolder)
+	}
+	var mappedTo string
+	if err := a.db.QueryRowContext(ctx, `SELECT local_message_id FROM external_imap_messages WHERE account_id=? AND remote_folder=? AND uid=?`, accountID, "[Gmail]/所有邮件", 1).Scan(&mappedTo); err != nil {
+		t.Fatal(err)
+	}
+	if mappedTo != mirrorID {
+		t.Fatalf("mapping=%q, want new mirror copy %q", mappedTo, mirrorID)
 	}
 }
 
