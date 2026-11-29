@@ -1,4 +1,4 @@
-import type { SendPayload } from "./api-types"
+import type { ScheduleSendPayload, SendPayload } from "./api-types"
 
 // 地址输入框的分隔规则：不能按空白直接 split——`John Doe <john@example.com>`
 // 会被拆成三段。中英文逗号/分号与中文顿号永远分隔；空白只在当前已是一整个
@@ -77,5 +77,25 @@ export function separateRecipientPayloads(
     bcc: [],
     // 每个收件人独立幂等键，否则第二个人会被服务端当成重放。
     clientToken: `${clientToken}:${recipient}`,
+  }))
+}
+
+// 分别发送 + 定时：每个收件人一条排期。draftId 只挂第一条——第一条发送会
+// 把草稿移走，其余排期若也带 draftId 会被「草稿已不在」闸门取消。整批共享
+// batchId，用户删草稿时后端才能把其余收件人的排期一起取消，否则只撤第一条，
+// 剩下的人照常收到。
+export function scheduledRecipientPayloads(
+  payload: SendPayload,
+  sendSeparately: boolean,
+  clientToken: string,
+  draftId: string | undefined,
+  sendAt: string
+): ScheduleSendPayload[] {
+  const separated = separateRecipientPayloads(payload, sendSeparately, clientToken)
+  return separated.map((item, index) => ({
+    ...item,
+    draftId: index === 0 ? draftId || undefined : undefined,
+    batchId: separated.length > 1 ? clientToken : undefined,
+    sendAt,
   }))
 }

@@ -335,7 +335,12 @@ export type DraftPayload = Omit<SendPayload, "attachments"> & {
   // 客户端生成的幂等键：超时重试/双击不会在草稿箱里出现两份。
   clientToken?: string
 }
-export type ScheduleSendPayload = SendPayload & { draftId?: string; sendAt: string }
+export type ScheduleSendPayload = SendPayload & {
+  draftId?: string
+  // 分别发送 + 定时：同一批收件人的排期共享一个批次号，删草稿时整批取消。
+  batchId?: string
+  sendAt: string
+}
 export type ScheduledSend = {
   id: string
   mailboxId: string

@@ -1036,6 +1036,9 @@ type scheduledSendPayload struct {
 	References  string            `json:"references"`
 	Attachments []AttachmentInput `json:"attachments"`
 	DraftID     string            `json:"draftId,omitempty"`
+	// 分别发送 + 定时的批次号：同一批里只有第一条排期挂 draftId，其余靠这个
+	// 字段与草稿关联，删草稿时一并取消。
+	BatchID string `json:"batchId,omitempty"`
 }
 
 type ScheduledSend struct {
@@ -2350,9 +2353,17 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 		// decodeComposeJSON 用 DisallowUnknownFields，少一个字段就是每次定时发送
 		// 都 400（「定时发送失败 / 请检查输入内容」），用户完全无法定时。
 		ClientToken string `json:"clientToken"`
+		// 分别发送 + 定时：同一批排期共享一个批次号。前端不传时按单条处理，
+		// 与旧行为一致。
+		BatchID string `json:"batchId"`
 	}
 	if err := a.decodeComposeJSON(r, &req); err != nil {
 		badRequest(w, err)
+		return
+	}
+	batchID := strings.TrimSpace(req.BatchID)
+	if len([]rune(batchID)) > 128 {
+		badRequest(w, errors.New("batchId is too long"))
 		return
 	}
 	mb, err := a.mailboxForCurrentUserWithID(r, req.MailboxID)
@@ -2427,7 +2438,7 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
-	payload := scheduledSendPayload{MailboxID: compose.MailboxID, From: compose.From, FromName: compose.FromName, To: compose.To, CC: compose.CC, BCC: compose.BCC, Subject: compose.Subject, Text: compose.Text, HTML: compose.HTML, InReplyTo: compose.InReplyTo, References: compose.References, Attachments: compose.Attachments, DraftID: draftID}
+	payload := scheduledSendPayload{MailboxID: compose.MailboxID, From: compose.From, FromName: compose.FromName, To: compose.To, CC: compose.CC, BCC: compose.BCC, Subject: compose.Subject, Text: compose.Text, HTML: compose.HTML, InReplyTo: compose.InReplyTo, References: compose.References, Attachments: compose.Attachments, DraftID: draftID, BatchID: batchID}
 	item := ScheduledSend{ID: newID("sched"), MailboxID: mb.ID, DraftID: draftID, Subject: payload.Subject, To: payload.To, Snippet: snippetFrom(payload.Text, payload.HTML), SendAt: sendAt.UTC(), Status: "pending", CreatedAt: parseTime(now), UpdatedAt: parseTime(now)}
 	payloadJSON := jsonEncode(payload)
 	// 排程请求没有幂等键：响应丢失后前端重试（或用户连点两次）会插出两条
@@ -2439,7 +2450,7 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, http.StatusOK, item)
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO scheduled_sends(id,user_id,mailbox_id,draft_id,payload_json,send_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`, item.ID, currentUser(r).ID, mb.ID, nullableString(draftID), payloadJSON, item.SendAt.Format(time.RFC3339Nano), item.Status, now, now); err != nil {
+	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO scheduled_sends(id,user_id,mailbox_id,draft_id,batch_id,payload_json,send_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, item.ID, currentUser(r).ID, mb.ID, nullableString(draftID), batchID, payloadJSON, item.SendAt.Format(time.RFC3339Nano), item.Status, now, now); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to schedule send")
 		return
 	}
@@ -2633,8 +2644,14 @@ func (a *App) processScheduledSend(ctx context.Context, id, mailboxID, draftID, 
 	}
 	// 草稿被删除/移出草稿箱后，排期行里的 payload 仍是一份完整快照，
 	// 到点照样会发。用户删草稿的意图是取消，不是把它排进队列后再发一封。
-	if draftID != "" {
-		editable, draftErr := a.scheduledDraftStillEditable(ctx, draftID)
+	// 分别定时发送时只有第一条排期带 draftID，其余收件人的行靠 batchID 找回
+	// 同一个草稿状态，否则删掉草稿后其余收件人照常收到。
+	draftToCheck := draftID
+	if draftToCheck == "" && payload.BatchID != "" {
+		draftToCheck = a.scheduledSendBatchDraftID(ctx, payload.BatchID)
+	}
+	if draftToCheck != "" {
+		editable, draftErr := a.scheduledDraftStillEditable(ctx, draftToCheck)
 		if draftErr != nil {
 			a.markScheduledSendFailed(ctx, id, "draft state unavailable")
 			return
@@ -2650,7 +2667,12 @@ func (a *App) processScheduledSend(ctx context.Context, id, mailboxID, draftID, 
 		return
 	}
 	if draftID != "" {
-		a.deleteMessage(ctx, draftID)
+		// 这封已经发出，草稿留在 Drafts 里反而会让用户以为没发；清理它。
+		// 必须走「不触发删草稿取消排期」的删除：同一批次的其它收件人排期还没到点，
+		// 用普通 deleteMessage 会把它们一起取消。
+		if err := a.deleteMessageAfterScheduledSend(ctx, draftID); err != nil {
+			a.log.Warn("failed to remove draft after scheduled send", "draft_id", draftID, "error", err)
+		}
 	}
 	sentAt := a.now().UTC().Format(time.RFC3339Nano)
 	// 发完就把 payload 清掉：附件 base64 一封几十 MB，sent 行不会再被重发，
@@ -2672,14 +2694,55 @@ func (a *App) markScheduledSendCanceled(ctx context.Context, id, message string)
 	}
 }
 
+// scheduledSendBatchDraftID 找批次里仍挂着的草稿。分别定时发送只有第一条排期
+// 带 draft_id；其余收件人的行在到点时靠它判断「草稿是否还在草稿箱」。
+func (a *App) scheduledSendBatchDraftID(ctx context.Context, batchID string) string {
+	if strings.TrimSpace(batchID) == "" {
+		return ""
+	}
+	var draftID sql.NullString
+	err := a.db.QueryRowContext(ctx, `SELECT draft_id FROM scheduled_sends WHERE batch_id=? AND draft_id IS NOT NULL LIMIT 1`, batchID).Scan(&draftID)
+	if err != nil || !draftID.Valid {
+		return ""
+	}
+	return draftID.String
+}
+
 // cancelScheduledSendsForDeletedDraft must run before the messages row is
 // deleted: the FK scheduled_sends.draft_id references messages ON DELETE SET
 // NULL, so after the delete there is nothing left to match.
+//
+// 分别定时发送时只有第一条排期挂 draft_id，其余收件人的行靠 batch_id 关联；
+// 只按 draft_id 取消会让「删草稿」只撤掉第一个收件人，其余照常发出。
 func (a *App) cancelScheduledSendsForDeletedDraft(ctx context.Context, draftID string) {
 	if draftID == "" {
 		return
 	}
-	if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='canceled',error=?,payload_json='',updated_at=? WHERE draft_id=? AND status='pending'`, "草稿已删除，定时发送已取消", a.now().UTC().Format(time.RFC3339Nano), draftID); err != nil {
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	const message = "草稿已删除，定时发送已取消"
+	// 先取出该草稿所属的批次并关闭游标：SQLite 单连接下边读边写会自锁。
+	batchIDs := []string{}
+	rows, err := a.db.QueryContext(ctx, `SELECT DISTINCT batch_id FROM scheduled_sends WHERE draft_id=? AND batch_id<>''`, draftID)
+	if err != nil {
+		a.log.Warn("failed to read scheduled send batches for deleted draft", "draft_id", draftID, "error", err)
+	} else {
+		for rows.Next() {
+			var batchID string
+			if rows.Scan(&batchID) == nil && batchID != "" {
+				batchIDs = append(batchIDs, batchID)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			a.log.Warn("failed to scan scheduled send batches for deleted draft", "draft_id", draftID, "error", err)
+		}
+		rows.Close()
+	}
+	for _, batchID := range batchIDs {
+		if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='canceled',error=?,payload_json='',updated_at=? WHERE batch_id=? AND status='pending'`, message, now, batchID); err != nil {
+			a.log.Warn("failed to cancel scheduled send batch for deleted draft", "draft_id", draftID, "batch_id", batchID, "error", err)
+		}
+	}
+	if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='canceled',error=?,payload_json='',updated_at=? WHERE draft_id=? AND status='pending'`, message, now, draftID); err != nil {
 		a.log.Warn("failed to cancel scheduled sends for deleted draft", "draft_id", draftID, "error", err)
 	}
 }
@@ -2704,7 +2767,7 @@ func (a *App) scheduledDraftStillEditable(ctx context.Context, draftID string) (
 // may delete the row only if raw_path still matches, so it must capture the
 // schedule ids first and cancel them after a confirmed delete.
 func (a *App) pendingScheduledSendIDsForDraft(ctx context.Context, draftID string) []string {
-	rows, err := a.db.QueryContext(ctx, `SELECT id FROM scheduled_sends WHERE draft_id=? AND status='pending'`, draftID)
+	rows, err := a.db.QueryContext(ctx, `SELECT id FROM scheduled_sends WHERE status='pending' AND (draft_id=? OR (batch_id<>'' AND batch_id IN (SELECT batch_id FROM scheduled_sends WHERE draft_id=? AND batch_id<>'')))`, draftID, draftID)
 	if err != nil {
 		a.log.Warn("failed to read scheduled sends for deleted draft", "draft_id", draftID, "error", err)
 		return nil
@@ -3701,6 +3764,16 @@ func (a *App) deleteMessageFiles(ctx context.Context, messageID string) {
 }
 
 func (a *App) deleteMessage(ctx context.Context, messageID string) error {
+	return a.deleteMessageWithScheduledCancel(ctx, messageID, true)
+}
+
+// deleteMessageAfterScheduledSend 是定时发送成功后的草稿清理：它不能触发
+// 「删草稿就取消同批排期」，否则第一封发出就会把其余收件人的排期一起取消。
+func (a *App) deleteMessageAfterScheduledSend(ctx context.Context, messageID string) error {
+	return a.deleteMessageWithScheduledCancel(ctx, messageID, false)
+}
+
+func (a *App) deleteMessageWithScheduledCancel(ctx context.Context, messageID string, cancelScheduled bool) error {
 	var folderID sql.NullString
 	_ = a.db.QueryRowContext(ctx, `SELECT folder_id FROM messages WHERE id=?`, messageID).Scan(&folderID)
 	if err := a.deleteMessageMaildirFile(ctx, messageID); err != nil {
@@ -3709,7 +3782,9 @@ func (a *App) deleteMessage(ctx context.Context, messageID string) error {
 	// 外部导入件：先记远端 UID 墓碑并摘掉映射，防止同步把删掉的信拉回来。
 	a.recordExternalIMAPDeletion(ctx, messageID)
 	a.deleteMessageFiles(ctx, messageID)
-	a.cancelScheduledSendsForDeletedDraft(ctx, messageID)
+	if cancelScheduled {
+		a.cancelScheduledSendsForDeletedDraft(ctx, messageID)
+	}
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM messages WHERE id=?`, messageID); err != nil {
 		return err
 	}

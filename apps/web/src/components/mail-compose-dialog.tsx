@@ -135,7 +135,11 @@ import {
   splitQuotedComposerHtml,
 } from "@/lib/composer-helpers"
 import { draftPayloadKey } from "@/lib/draft-payload-key"
-import { separateRecipientPayloads, splitEmails } from "@/lib/compose-recipients"
+import {
+  scheduledRecipientPayloads,
+  separateRecipientPayloads,
+  splitEmails,
+} from "@/lib/compose-recipients"
 import {
   type InsertDialogState,
   type InsertDialogValue,
@@ -787,19 +791,15 @@ export function ComposeDialog({
       attachments,
       clientToken: draftClientTokenRef.current,
     }
-    // 分别发送 + 定时：每个收件人排一条。draftId 只挂在第一条上——第一条
-    // 发送后草稿就被移走，其余排期若也引用它会被「草稿已不在」闸门取消。
-    const payloads = separateRecipientPayloads(
+    // 分别发送 + 定时：每个收件人排一条，整批共享 batchId；draftId 只挂第一
+    // 条（第一条发送后会移走草稿），其余排期靠 batchId 与草稿关联。
+    const payloads = scheduledRecipientPayloads(
       payload,
       sendSeparately,
-      draftClientTokenRef.current
-    ).map((item, index) => ({
-      ...item,
-      // 用 ref 而不是 state：附件 base64 编码期间自动保存可能刚把草稿 ID 换掉，
-      // state 闭包里还是旧值，排程后会把那份已经作废的草稿一起带进 payload。
-      draftId: index === 0 ? draftIdRef.current || undefined : undefined,
-      sendAt,
-    }))
+      draftClientTokenRef.current,
+      draftIdRef.current || undefined,
+      sendAt
+    )
     confirmOrRun({
       title: payloads.length > 1 ? "确认分别定时发送？" : "确认定时发送？",
       confirmText: payloads.length > 1 ? "继续分别定时发送" : "继续定时发送",

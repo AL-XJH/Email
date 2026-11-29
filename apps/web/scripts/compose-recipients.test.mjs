@@ -3,7 +3,9 @@ import test from "node:test"
 import { sourceLoader } from "./i18n-test-loader.mjs"
 
 const load = sourceLoader({})
-const { separateRecipientPayloads, splitEmails } = load("src/lib/compose-recipients.ts")
+const { scheduledRecipientPayloads, separateRecipientPayloads, splitEmails } = load(
+  "src/lib/compose-recipients.ts"
+)
 
 const base = {
   mailboxId: "mbx_1",
@@ -78,4 +80,25 @@ test("separate send deduplicates recipients by address", () => {
   )
   assert.equal(payloads.length, 1)
   assert.equal(payloads[0].to[0], "张三 <A@example.test>")
+})
+
+// 分别发送 + 定时：draftId 只挂第一条（第一条发送会移走草稿），整批共享
+// batchId。少了 batchId，删草稿只会取消第一个收件人的排期，其余照常发出。
+test("separate scheduled sends share a batch id and only the first carries the draft", () => {
+  const payloads = scheduledRecipientPayloads(base, true, "token-1", "drf_1", "2026-12-01T10:00:00Z")
+  assert.equal(payloads.length, 3)
+  assert.equal(payloads[0].draftId, "drf_1")
+  assert.equal(payloads[1].draftId, undefined)
+  assert.equal(payloads[2].draftId, undefined)
+  for (const payload of payloads) {
+    assert.equal(payload.batchId, "token-1")
+    assert.equal(payload.sendAt, "2026-12-01T10:00:00Z")
+  }
+})
+
+test("single scheduled send has no batch id", () => {
+  const payloads = scheduledRecipientPayloads(base, false, "token-1", "drf_1", "2026-12-01T10:00:00Z")
+  assert.equal(payloads.length, 1)
+  assert.equal(payloads[0].draftId, "drf_1")
+  assert.equal(payloads[0].batchId, undefined)
 })

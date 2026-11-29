@@ -728,6 +728,7 @@ func (a *App) migrate(ctx context.Context) error {
 			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 			mailbox_id TEXT NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
 			draft_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+			batch_id TEXT NOT NULL DEFAULT '',
 			payload_json TEXT NOT NULL,
 			send_at TEXT NOT NULL,
 			status TEXT NOT NULL DEFAULT 'pending',
@@ -939,6 +940,14 @@ func (a *App) migrate(ctx context.Context) error {
 	// 旧库的 attachments 没有 content_id；内嵌图映射依赖它，必须先 ALTER
 	// 再让后面的索引/迁移使用。
 	if err := a.ensureTableColumn(ctx, "attachments", "content_id", `ALTER TABLE attachments ADD COLUMN content_id TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	// 分别定时发送的批次号：只有第一条排期挂 draft_id，其余靠 batch_id 关联，
+	// 删草稿时才能把同一批的收件人一起取消。旧库先补列再建索引。
+	if err := a.ensureTableColumn(ctx, "scheduled_sends", "batch_id", `ALTER TABLE scheduled_sends ADD COLUMN batch_id TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if _, err := a.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_scheduled_sends_batch ON scheduled_sends(batch_id)`); err != nil {
 		return err
 	}
 	if err := a.migrateMessagesForUnregistered(ctx); err != nil {
