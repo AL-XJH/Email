@@ -324,7 +324,7 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 			badRequest(w, errors.New("publicBaseUrl 只接受源地址，不能带路径、查询参数或结尾斜杠"))
 			return
 		}
-		next.PublicBaseURL = parsed.Scheme + "://" + parsed.Host
+		next.PublicBaseURL = publicBaseURLOrigin(parsed)
 	}
 	next.SiteTitle = strings.TrimSpace(req.SiteTitle)
 	if next.SiteTitle == "" {
@@ -935,4 +935,26 @@ func normalizeHostname(value string) string {
 		value = value[:i]
 	}
 	return value
+}
+
+// publicBaseURLOrigin 生成与浏览器 Origin 同形的源地址：不带默认端口。
+// 浏览器发出的 Origin 永远省略 443/80，管理员把「访问地址」填成
+// https://mail.example.com:443 时若原样落库，CSRF 守卫的逐字比较会让之后所有
+// 带 Origin 的写请求（含登录）403，只能改库恢复。非默认端口必须保留。
+func publicBaseURLOrigin(parsed *url.URL) string {
+	if parsed == nil || strings.TrimSpace(parsed.Host) == "" {
+		return ""
+	}
+	host := parsed.Host
+	hostname := parsed.Hostname()
+	port := parsed.Port()
+	defaultPort := (parsed.Scheme == "https" && port == "443") || (parsed.Scheme == "http" && port == "80")
+	if hostname != "" && defaultPort {
+		if strings.Contains(hostname, ":") {
+			host = "[" + hostname + "]"
+		} else {
+			host = hostname
+		}
+	}
+	return parsed.Scheme + "://" + host
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -384,6 +385,10 @@ func (a *App) allowedCORSOrigin(origin string) bool {
 // originMatchesHTTPOrigin compares a browser Origin against a configured base
 // URL by scheme and host only. Both sides must carry no path/query/fragment;
 // the base may keep a trailing slash from older configurations.
+//
+// 比较前按 scheme 补齐默认端口：老配置/手改 .env 里可能存着
+// https://host:443，而浏览器 Origin 永远写作 https://host，逐字比较会把管理员
+// 锁在门外（所有带 Origin 的写请求 403）。
 func originMatchesHTTPOrigin(origin, base string) bool {
 	parsedBase, err := url.Parse(strings.TrimSpace(base))
 	if err != nil || parsedBase.Host == "" {
@@ -399,8 +404,36 @@ func originMatchesHTTPOrigin(origin, base string) bool {
 	if parsedOrigin.RawQuery != "" || parsedOrigin.Fragment != "" {
 		return false
 	}
-	return strings.EqualFold(parsedOrigin.Scheme, parsedBase.Scheme) &&
-		strings.EqualFold(parsedOrigin.Host, parsedBase.Host)
+	if !strings.EqualFold(parsedOrigin.Scheme, parsedBase.Scheme) {
+		return false
+	}
+	scheme := strings.ToLower(parsedBase.Scheme)
+	baseHost, basePort := splitOriginHost(parsedBase.Host)
+	originHost, originPort := splitOriginHost(parsedOrigin.Host)
+	return baseHost == originHost && originEffectivePort(scheme, basePort) == originEffectivePort(scheme, originPort)
+}
+
+// splitOriginHost 把 URL.Host（可能带端口、IPv6 方括号）拆成小写主机名与显式端口。
+func splitOriginHost(host string) (string, string) {
+	host = strings.TrimSpace(host)
+	if h, p, err := net.SplitHostPort(host); err == nil {
+		return strings.ToLower(strings.Trim(h, "[]")), p
+	}
+	return strings.ToLower(strings.Trim(host, "[]")), ""
+}
+
+// originEffectivePort 把缺失端口补成 scheme 默认值，让 host 与 host:443 视为同源。
+func originEffectivePort(scheme, port string) string {
+	if port != "" {
+		return port
+	}
+	switch strings.ToLower(scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	}
+	return ""
 }
 
 // crossSiteRequestGuard blocks state-changing requests that a browser marks as
