@@ -1179,3 +1179,49 @@
 - 根因：用户行内「设为超级管理员 / 设为普通用户」是 DropdownMenuItem 单击直接 `quickPatch`，没有确认；提权后拥有全部管理权限，误点无从撤销。
 - 修：复用 ConfirmDialog，提权/降权分别写明后果（全部管理权限 / 失去全部管理权限），确认后才提交。
 - 证据：仅前端交互，`pnpm run check` 通过；未新增管理页 Playwright（需要整套 admin mock）。后端 `handleUpdateUser` 本来就要求操作者 `role=admin` 才能提权，降权受 `ensureAdminRemains`/protected 保护，本轮只补 UI 防误触。
+
+## 2026-11-29 本轮进展（486c6d7 / 002022b / 1966c20；submission 超时 + 定时取消双写 + 管理端队列守卫）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 213.3s，install 6.4s，其余包全绿，两轮均 rc=0）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化 admin.tsx/api-types.ts）通过。
+- 红绿：新用例复制到 `git worktree add --detach /tmp/lq-red-ctx HEAD` 的旧树上跑红（三条全红 + install 红），修复后同用例全绿。
+
+### 486c6d7 DATA 正文读完后重新开始命令超时（P1，慢速上行必失败）
+
+- 根因：`submissionSession.Data` 在读取正文之前创建 90 秒命令上下文（`submission.go:280`），正文由 `submissionDeadlineReader` 控制、最长 15 分钟（`submission.go:140-143`）。`io.ReadAll` 不检查 ctx，整封传完后 `prepareSubmittedMessage`/入队用同一个已过期 ctx 查库 → `context deadline exceeded`，客户端把 20MB 传完才收到 451，重试又是一整轮上传；15 分钟总上限对数据库阶段完全无效。
+- 修：`submitSMTPMessage` 正文读完后 `context.WithTimeout(context.WithoutCancel(ctx), submissionCommandTimeout)` 重新起 90 秒预算（保留 ctx 值），数据库与入队阶段拿到完整超时。
+- 证据：`TestSubmissionDatabaseWorkOutlivesUploadDeadline`（进入函数时 ctx 已过期，模拟正文吃掉预算）——旧树红 `context deadline exceeded`，新树绿且 `send_queue` 1 行。
+- 未验证：没有在生产用慢速客户端传 20MB 实测；由上面的 HTTP/队列夹具覆盖。
+
+### 002022b 定时取消状态双写冻死原生备份（P1，备份/恢复永久失败）
+
+- 根因：`scheduled_sends` 存在 `canceled`（`markScheduledSendCanceled`、删草稿、发送循环）与 `cancelled`（手动取消 `handleCancelScheduledSend`、管理端换主人）两种拼写。`pauseNativeWork`/`pauseWork` 把未识别状态当错误 → 只要用户删过一次带定时发送的草稿，`prepareNativeDatabaseInstallation` 与 install `Prepare` 就永久 `errNativeDatabaseBackup`；`checkNativePreparedWork` 也把 `canceled` 当活跃任务。30 天清理只删 `cancelled`，`canceled` 行永远留库。
+- 修：写入统一 `canceled`；`backup_native_prepare.go` 与 `internal/backup/install/materialize.go` 的终态列表、`checkNativePreparedWork` 允许列表、`cleanupStaleEvents` 全部同时接受两种拼写（已有 prepared 集合里的 `cancelled` 暂停值不受影响）。
+- 证据：`TestNativePreparationAcceptsBothCanceledSpellings`（旧树红：canceled 被当活跃任务；新树绿且 pending→cancelled）、`TestScheduledSendRetentionDeletesBothCanceledSpellings`（旧树红：剩 2 行；新树只留新行）、install 夹具新增 canceled 定时行（旧树 `Prepare` 红 `restore staging is unsafe...`，新树绿）。
+- 未验证：没有对真实原生备份集合跑一次完整 prepare/restore（生产 backup 地点为 0，未动）。
+
+### 1966c20 管理端队列重试守卫 + 取消/停用确认 + 配额空值（P2/P3，UI 说假话）
+
+- 管理端 `AdminDeliveryQueueItem` 新增 `retryable`（failed + 报文在 + 非「结果未知」），前端重试按钮改看它；以前结果未知的行也渲染按钮，点了必然 409。`TestAdminDeliveryQueueDistinguishesRetryBackoff` 新增 unknown-outcome 行（retryable=false）。
+- 取消队列任务会清空 `mime_base64`（不可再重试），以前单击直接执行；改为 ConfirmDialog，并按 send（邮件被丢弃）/ webhook+telegram（通知删除）分别说明。
+- 停用域名一键生效会立即停掉该域全部邮箱收信；改为确认并写明影响面（重启启用恢复）。
+- 邮箱配额清空/非整数时以前静默回退 1024（或 `null` 不生效）却提示已更新；创建与编辑共用 `parseQuotaMb`，非法值直接拦下并提示「0 或正整数（0 为不限）」。
+- `ScheduledSend` 类型补 `canceled`（后端两种拼写都实际存在）。
+- 未验证：管理端这几处确认/校验没有 Playwright（整套 admin mock 依赖多）；`pnpm run check` 通过，逻辑均为纯前端。
+
+### 子代理只读审计发现、本轮未复核/未落代码（下一轮按此顺序）
+
+1. **同一 Message-ID 重投时 Sent 副本不刷新**（子代理在仓库副本里实测，主线程未复核）：`insertSentMessageOnce` 命中 Message-ID 直接返回旧 id；失败后重投会用新正文/新收件人刷新 `send_queue`，但 Sent 里仍是第一次的正文与收件人。可达（465/587 开启、客户端编辑草稿同 Message-ID 重发），属归档失真，不重复投递。要修需「命中后更新 Sent 消息 + maildir 重写」或拒绝改内容重投。
+2. **Sent 副本被移出 Sent 后重投会再发一次**（子代理实测，未复核）：去重查询只在本邮箱 Sent 目录里找；客户端没收到 250 的重试窗口内用户若已把该行移走，会新插 Sent 行并重新入队 → 收件人收两封。窗口窄，先记录。
+3. **定时发送入队即标 `sent`**：`processScheduledSend` 只代表已进 `send_queue`；队列 5xx/结果未知时排期列表仍显示「已发送」，无 queue id 关联。属状态口径，需产品决定是否引入 `queued_failed` 关联。
+4. **重投复用同一 queue 行时旧 `delivery_events` 不清**：收件人从 bad@ 改成 good@ 重投后，bad@ 的 rejected 回执仍挂在该 queue_id 上，状态接口会报 partial。小改动可做（重投前删该 queue 行回执）。
+5. **管理端投递队列仍是 100 行客户端过滤窗口**：`admin.tsx:206` 固定 `limit: 100`，本地按 type/status 过滤，服务端 `page/totalCount` 未用；超过 100 行后更早的失败行在界面上不可达。需要服务端筛选 + 加载更多。
+6. **设置页数字字段静默回退**：`fieldNumber` 在 0/负数/非数字时用旧值，保存仍提示「系统设置已保存」；`smtpPort` 清空被服务端写回 25。建议提交前逐字段校验并提示。
+7. **委派管理员可见但必然 403 的入口**（生产 0 委派，不可达）：开放注册/邀请/Turnstile 开关、用户身份提权下拉、权限组勾选超出自身权限项。当前只在 UI 层 gating，需按权限逐项隐藏；不因审计报告直接落代码。
+8. 旧项仍在：stats「未读」口径含 Trash/Spam/草稿、`applyRuleToExistingMessages` 不排除 Trash/Spam、草稿并发版本校验、队列租约续租（单实例不可达）、membership 建模、移出回收站还原原文件夹、备份保留策略。
+
+### 下一轮 resume
+
+1. 先复核第 1/2 条（Sent 副本与重投幂等），写出红绿再决定修法；第 4 条（重投清旧回执）是小改动可顺带做。
+2. 第 5 条管理端队列改服务端筛选 + 加载更多（服务端已支持 page/limit/totalCount）。
+3. 第 3/7 条需产品口径；设计级老项继续不碰。
