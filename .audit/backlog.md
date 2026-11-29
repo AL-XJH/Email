@@ -1581,3 +1581,49 @@
 1. 先做上面第 1/2/3 条（都是前端小改，配 Playwright 红绿；第 3 条与已有通知探针逻辑相邻，注意别把「后台标签页不轮询」改回去）。
 2. 第 4 条只在需要 `/threads` 分页时做；第 5 条等委派场景或用户明确要求再动。
 3. 设计级老项（membership 建模、移出回收站还原原文件夹、远端成功本地失败补偿、备份保留策略）继续不碰。
+
+## 2026-11-30 本轮进展（5cc2536 / 8b6446c / aaa5432 / f6fee21；筛选通知 + 定时发送 P0 + 外部账号编辑 + 收件人分隔）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0，prettier 只格式化改动文件）通过；后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（internal/app 227.4s）。
+- 两个只读子代理分别审「外部 IMAP 账号设置」与「写信/草稿/定时发送」，主线程逐条读码复核；只落能写出红绿的三条（另加一条自己发现的筛选通知）。
+
+### 5cc2536 收件箱带筛选时新邮件仍会通知（模块 3）
+
+- 根因：`isPlainInboxView` 只看 folder/query；选中「星标/有附件」筛选后仍当纯收件箱，通知源取筛选后的列表（新邮件不满足条件、不在里面），同时不启用不带筛选的探针 → 筛选期间没有声音/toast/系统通知。
+- 修：条件补 `mailFilter === "all"`，筛选时回退到不带 filter 的收件箱探针。
+- 证据：`apps/web/scripts/mail-filter-notification-regression.cjs` 旧构建红 2/2（探针 0 次、无通知），新构建 4/4 绿。
+
+### 8b6446c 定时发送每次都被 DisallowUnknownFields 打成 400（P0，分支回归）
+
+- 根因：前端写信窗口的 SendPayload 始终带 `clientToken`（/mail/send 的幂等键），而 `/mail/schedule-send` 的请求结构体没有该字段；`decodeComposeJSON` 用 `DisallowUnknownFields`，每次定时发送都 400，界面只显示「定时发送失败 / 请检查输入内容后重试」。生产 `.207` 不含该改动，线上未受影响。
+- 修：结构体显式接收并忽略（排程按「邮箱 + sendAt + payload」去重，不消费该键）。
+- 证据：`TestScheduleSendAcceptsClientToken` 旧码 400，新码 201 且 pending 行=1。
+
+### aaa5432 OAuth 外部账号改名称/存储模式必然 400（P2 回归）
+
+- 根因：OAuth 账号的 host/username/port 输入框是 `disabled`（凭据只能走「重新授权」），FormData 不收集 disabled 控件，保存时得到空串；后端 normalize 先报 `host is required` → 改名、切存储模式、改「同步已读状态」全部 400，前端只显示通用错误。
+- 修：三个字段回退到账号已存值；顺带同步历史 `failed` 徽章中文化（「同步失败」）、OAuth 回跳 toast 改为「外部邮箱授权成功」（重授权不再被误报成新增账号）。
+- 证据：`apps/web/scripts/profile-external-edit-regression.cjs` 旧构建 POST `host=""`（红），新构建 host/username/port 与账号一致且弹窗关闭（绿）。
+
+### f6fee21 收件人全角分号/顿号 + 分别发送按地址去重 + 发送数量提示（模块 5）
+
+- 根因①：`splitEmails` 只认 `,` `;` `，`；中文「；」「、」分隔的整串被当成一个地址，后端按无效地址静默丢弃 → 少发收件人但提示发送成功。
+- 根因②：`separateRecipientPayloads` 按原始字符串去重，To 写「张三 <a@x>」、Cc 写「A@x」会给同一个人发两封（后端对单封内重复地址是会合并的）。
+- 根因③：分别发送中途失败后重试，toast 按 `payloads.length` 报数量，实际只补发剩余；改为按本次实际发送数，全部已发过时提示「没有需要重新发送的收件人」。
+- 修：`splitEmails` 移入 `lib/compose-recipients.ts` 并补全角分隔符；`recipientKey` 按尖括号内地址小写去重；toast 用 mutation 返回的实际发送数。
+- 证据：`compose-recipients.test.mjs` 4/4（旧树 2 红）；`compose-lifecycle-regression.cjs`、`compose-async-regression.cjs` 15/15、`mail-compose-draft-attachments-regression.cjs` 全绿。
+
+### 子代理发现、本轮未落代码（按优先级）
+
+1. **分别发送 + 定时**：`draftId` 只挂第一条，删草稿只取消第一条排程，其余到点照发。需要 batch id 或「按草稿取消整组」的 schema/设计。
+2. **草稿附件缺失导致草稿打不开**：`Promise.all` 任一附件 404 整封失败，弹「打开草稿失败」；应部分加载并在附件区提示。
+3. **发送成功但响应丢失后改正文重试永久 409**：`clientToken` 幂等键同一会话不轮换，改过内容后无法重发，只能关窗重开（会重复发）。
+4. 文件夹显隐弹窗在文件夹列表加载失败时仍可保存空数组，会清空隐藏设置/排序（窄条件）。
+5. 旧待决项与设计级（membership、移出回收站还原原文件夹、备份保留策略、stats 未读口径、规则应用到已有邮件不排除 Trash/Spam）不变。
+
+### 下一轮 resume
+
+1. 先做上面第 2 条（前端部分加载 + 提示，最容易写红绿）；第 3 条需要定幂等键轮换语义。
+2. 第 1 条需要 `scheduled_sends` 批次关联，属 schema 设计，先给方案。
+3. 设计级/产品决定项继续不碰。
