@@ -202,7 +202,7 @@ func (a *App) syncDueExternalIMAPAccounts(ctx context.Context) {
 // sync that acts on their behalf against third-party mailboxes, even though
 // the account row itself is still enabled.
 func (a *App) dueExternalIMAPAccountIDs(ctx context.Context) ([]string, error) {
-	rows, err := a.db.QueryContext(ctx, `SELECT a.id FROM external_imap_accounts a JOIN users u ON u.id=a.user_id WHERE a.enabled=1 AND a.storage_mode=? AND a.last_status<>? AND u.disabled=0 ORDER BY COALESCE(a.last_sync_at, a.created_at) ASC LIMIT 10`, externalIMAPStorageLocal, "reauth")
+	rows, err := a.db.QueryContext(ctx, `SELECT a.id FROM external_imap_accounts a JOIN users u ON u.id=a.user_id JOIN mailboxes mb ON mb.id=a.mailbox_id JOIN domains d ON d.id=mb.domain_id WHERE a.enabled=1 AND a.storage_mode=? AND a.last_status<>? AND u.disabled=0 AND mb.status='active' AND d.status='active' ORDER BY COALESCE(a.last_sync_at, a.created_at) ASC LIMIT 10`, externalIMAPStorageLocal, "reauth")
 	if err != nil {
 		return nil, err
 	}
@@ -1637,6 +1637,13 @@ func (a *App) externalIMAPAccountForMailRequest(w http.ResponseWriter, r *http.R
 	user := currentUser(r)
 	account, err := a.externalIMAPAccountForUser(r.Context(), user.ID, chi.URLParam(r, "id"))
 	if err != nil || !account.Enabled {
+		respondError(w, http.StatusNotFound, "external account not found")
+		return externalIMAPAccountRecord{}, false
+	}
+	// 外部镜像的正文/附件同样是邮箱内容。邮箱或域名被停用后，本地邮件读取
+	// 已经要求两者 active；这里也必须一致，否则管理员停用邮箱后，用户仍能
+	// 通过外部账号视图继续读取已导入的正文与附件。
+	if _, err := a.mailboxForCurrentUserWithID(r, account.MailboxID); err != nil {
 		respondError(w, http.StatusNotFound, "external account not found")
 		return externalIMAPAccountRecord{}, false
 	}
