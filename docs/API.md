@@ -225,12 +225,12 @@ All Open API endpoints require an API token with appropriate permissions and rol
 | Send / status / messages | `messages:send`, `messages:read`, or `messages:manage` | user or admin |
 
 **Notes:**
-- Admin endpoints check for `requireAdminAccess` (role must be `admin`).
+- Management endpoints require `requireAdminAccess`, i.e. the token's owner holds at least one `admin.*` permission (delegated administrators included; not limited to `role=admin`). A few superadmin-only routes (settings that affect the whole site, session-authenticated admin APIs) still require `role=admin`.
 - Mail sending/reading endpoints work for regular users but only for mailboxes they own.
 - Users can only read messages from their own active mailboxes.
 
 **说明：**
-- 域名和邮箱管理接口会检查 `requireAdminAccess`（角色必须为 `admin`）。
+- 域名和邮箱管理接口要求 `requireAdminAccess`，即 token 所属用户至少持有一个 `admin.*` 权限（包含委派管理员，不限于 `role=admin`）。少数超管专属路由（影响全站的设置、会话认证的管理端接口）仍要求 `role=admin`。
 - 发信/读信接口对普通用户也可用，但只能操作自己拥有的邮箱。
 - 用户只能读取自己拥有的 active 邮箱中的邮件。
 
@@ -276,9 +276,9 @@ Authorization: Bearer lq_xxx
 - `dnsCheckedAt`：上次 DNS 检查的时间戳（可为 null）
 - `dkimPublicKey`：用于 DKIM 签名的公钥（部分场景下会省略）
 
-**Note:** This endpoint returns all domains without pagination.
+**Pagination:** `limit` defaults to `50` (maximum `100`); pass `nextCursor` back as `cursor` for the next page. Results are ordered by name.
 
-**注意：** 该接口一次性返回所有域名，不分页。
+**分页：** `limit` 默认 `50`（最大 `100`）；把响应里的 `nextCursor` 原样作为 `cursor` 传回获取下一页。结果按名称排序。
 
 ### Create domain
 
@@ -417,9 +417,9 @@ Authorization: Bearer lq_xxx
 }
 ```
 
-**Note:** This endpoint returns all mailboxes without pagination.
+**Pagination:** `limit` defaults to `50` (maximum `100`); pass `nextCursor` back as `cursor` for the next page. Results are ordered by address.
 
-**注意：** 该接口一次性返回所有邮箱，不分页。
+**分页：** `limit` 默认 `50`（最大 `100`）；把响应里的 `nextCursor` 原样作为 `cursor` 传回获取下一页。结果按地址排序。
 
 ### Create mailbox
 
