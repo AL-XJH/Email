@@ -2614,6 +2614,30 @@ func (a *App) externalIMAPAccountByID(ctx context.Context, id string) (externalI
 	return scanExternalIMAPAccount(row)
 }
 
+// saveExternalIMAPFolderState 把同步游标落库。单账号同步有 2 分钟预算
+// （syncDueExternalIMAPAccounts），扫到一半预算用尽是正常路径（界面会显示
+// 「同步时间用尽，剩余邮件下一轮继续」）；跟着过期的 ctx 写库会把本轮已推进的
+// 游标整段丢掉，下一轮从旧位置重扫。写失败也必须留痕，否则唯一症状是
+// 「同步看起来一直在跑，游标却不动」。
+func (a *App) saveExternalIMAPFolderState(ctx context.Context, accountID, folderName, localFolderID string, uidValidity, lastUID uint32, now string) {
+	// UIDVALIDITY 变了就不能再对 last_uid 取 max：新空间里的 UID 可能更小，
+	// 取 max 会把游标永久钉在旧值上，之后的邮件全部漏掉。
+	maxLastUID := scalarMaxSQL(databaseDriverSQLite, "last_uid", "excluded.last_uid")
+	query := upsertSQL(databaseDriverSQLite, `INSERT INTO external_imap_folder_states(account_id,remote_folder,local_folder_id,uid_validity,last_uid,last_sync_at,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?)`, `(account_id,remote_folder)`,
+		`local_folder_id=excluded.local_folder_id,uid_validity=excluded.uid_validity,last_uid=CASE WHEN external_imap_folder_states.uid_validity=excluded.uid_validity THEN `+maxLastUID+` ELSE excluded.last_uid END,last_sync_at=excluded.last_sync_at,updated_at=excluded.updated_at`,
+		`local_folder_id=VALUES(local_folder_id),uid_validity=VALUES(uid_validity),last_uid=CASE WHEN uid_validity=VALUES(uid_validity) THEN GREATEST(last_uid,VALUES(last_uid)) ELSE VALUES(last_uid) END,last_sync_at=VALUES(last_sync_at),updated_at=VALUES(updated_at)`)
+	// 用脱离取消的 ctx 写库：预算用尽/客户端断开时这一笔仍必须落地，
+	// 否则本轮已经推进的游标整段丢失。
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, err := a.db.ExecContext(writeCtx, query,
+		accountID, folderName, localFolderID, uidValidity, lastUID, now, now, now); err != nil && a.log != nil {
+		a.log.Warn("failed to persist external imap folder cursor",
+			"account", accountID, "folder", folderName, "last_uid", lastUID, "error", err)
+	}
+}
+
 func (a *App) syncExternalIMAPFolder(ctx context.Context, account externalIMAPAccountRecord, client externalIMAPClient, folder externalIMAPRemoteFolder) (int, int, int, error) {
 	state := a.loadExternalIMAPFolderState(ctx, account.ID, folder.Name)
 	localFolderName := a.externalIMAPLocalFolderName(ctx, account, folder.Name)
@@ -2781,13 +2805,7 @@ func (a *App) syncExternalIMAPFolder(ctx context.Context, account externalIMAPAc
 	}
 	// UIDVALIDITY 变了就不能再对 last_uid 取 max：新空间里的 UID 可能更小，
 	// 取 max 会把游标永久钉在旧值上，之后的邮件全部漏掉。
-	maxLastUID := scalarMaxSQL(databaseDriverSQLite, "last_uid", "excluded.last_uid")
-	query := upsertSQL(databaseDriverSQLite, `INSERT INTO external_imap_folder_states(account_id,remote_folder,local_folder_id,uid_validity,last_uid,last_sync_at,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?)`, `(account_id,remote_folder)`,
-		`local_folder_id=excluded.local_folder_id,uid_validity=excluded.uid_validity,last_uid=CASE WHEN external_imap_folder_states.uid_validity=excluded.uid_validity THEN `+maxLastUID+` ELSE excluded.last_uid END,last_sync_at=excluded.last_sync_at,updated_at=excluded.updated_at`,
-		`local_folder_id=VALUES(local_folder_id),uid_validity=VALUES(uid_validity),last_uid=CASE WHEN uid_validity=VALUES(uid_validity) THEN GREATEST(last_uid,VALUES(last_uid)) ELSE VALUES(last_uid) END,last_sync_at=VALUES(last_sync_at),updated_at=VALUES(updated_at)`)
-	_, _ = a.db.ExecContext(ctx, query,
-		account.ID, folder.Name, localFolderID, folder.UIDValidity, lastUID, now, now, now)
+	a.saveExternalIMAPFolderState(ctx, account.ID, folder.Name, localFolderID, folder.UIDValidity, lastUID, now)
 	// 重扫走完（这一轮没有被每轮上限截断、没有因配额或取信失败停下）才清标记。
 	// 清失败也没关系：下一轮从 last_uid 之后只会取到少量新信，会再次走到这里
 	// 重试，自愈。
