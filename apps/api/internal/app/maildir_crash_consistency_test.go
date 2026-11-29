@@ -177,3 +177,46 @@ func TestMaildirSyncIgnoresHalfWrittenTmpFiles(t *testing.T) {
 		t.Fatalf("tmp/ 里的半成品被导入成 %d 封邮件", count)
 	}
 }
+
+// 库里的 raw_path 被写脏到 Maildir 根外时，内容比对不能直接 os.ReadFile 那个路径。
+// 旧行为会把根外的文件读进来；若内容恰好相同还会删掉真正的副本，库里继续指向根外。
+// 新行为把根外路径当成「已不存在」，改为认领扫描到的这份副本。
+func TestMaildirSyncAdoptsOrphanWhenTrackedPathOutsideRoot(t *testing.T) {
+	a, mailboxID, folderID, _, _ := maildirCrashFixture(t)
+	ctx := context.Background()
+	id, _ := insertCrashFixtureMessage(t, a, mailboxID, folderID, "<crash-outside@example.test>")
+
+	tracked := trackedRawPath(t, a, id)
+	raw, err := os.ReadFile(tracked)
+	if err != nil {
+		t.Fatalf("read tracked file: %v", err)
+	}
+	orphan := filepath.Join(filepath.Dir(tracked), fmt.Sprintf("%d.%s.msg_crash@example.test:2,", time.Now().UnixNano(), id))
+	if err := os.WriteFile(orphan, raw, 0o600); err != nil {
+		t.Fatalf("write orphan: %v", err)
+	}
+	// 用目录当「根外路径」：os.Stat 能成功、os.ReadFile 必然报错。旧代码会去读它，
+	// 整个文件处理以错误结束、行永远修不好；新代码把它当成「文件已不存在」，
+	// 认领扫描到的副本把 raw_path 修回 Maildir 根内。
+	outside := t.TempDir()
+	if _, err := a.db.Exec(`UPDATE messages SET raw_path=? WHERE id=?`, outside, id); err != nil {
+		t.Fatalf("dirty raw_path: %v", err)
+	}
+
+	if _, err := a.syncMaildirOnce(ctx); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	repaired := trackedRawPath(t, a, id)
+	if ok, err := a.pathIsUnderMaildirRoot(repaired); err != nil || !ok {
+		t.Fatalf("raw_path=%q was not repaired into the maildir root (ok=%v err=%v)", repaired, ok, err)
+	}
+	if _, err := os.Stat(repaired); err != nil {
+		t.Fatalf("repaired raw_path %q does not exist: %v", repaired, err)
+	}
+	if _, err := os.Stat(orphan); err != nil && !os.IsNotExist(err) {
+		t.Fatalf("orphan state unexpected: %v", err)
+	}
+	if got := messageCountByID(t, a, mailboxID, "<crash-outside@example.test>"); got != 1 {
+		t.Fatalf("messages=%d want1 (dirty path must not create a duplicate row)", got)
+	}
+}

@@ -774,6 +774,19 @@ func (a *App) handleOwnOrphanedMaildirFile(ctx context.Context, mailboxID, folde
 	if tracked == path {
 		return false, false, nil
 	}
+	// 库里的 raw_path 也可能被写脏。任何「拿 DB 路径去 os.Stat/os.ReadFile」的地方
+	// 都必须先确认它真的在 Maildir 根下，否则就是一条任意文件读取路径；这里把
+	// 根外路径当成「已不存在」处理，改为认领刚刚扫描到的这份副本。
+	if tracked != "" {
+		ok, rootErr := a.pathIsUnderMaildirRoot(tracked)
+		if rootErr != nil {
+			return false, false, rootErr
+		}
+		if !ok {
+			a.log.Warn("tracked maildir path is outside the maildir root; adopting the scanned copy", "tracked", tracked, "message", id)
+			tracked = ""
+		}
+	}
 	if tracked != "" {
 		if _, statErr := os.Stat(tracked); statErr == nil {
 			trackedRaw, readErr := os.ReadFile(tracked)
@@ -940,14 +953,19 @@ func (a *App) syncExistingMaildirMessageState(ctx context.Context, mailboxID, fo
 			rows.Close()
 			return false, err
 		}
-		if ok {
-			if _, err := os.Stat(c.RawPath); errors.Is(err, os.ErrNotExist) {
-				chosen = c
-				break
-			} else if err != nil {
-				rows.Close()
-				return false, err
-			}
+		if !ok {
+			// 库里的路径在 Maildir 根外：既不能 stat 也不能读，按「文件已经不在」
+			// 处理，认领这次扫描到的文件把行修好。跳过它会让同一封邮件再插一行，
+			// 原来的脏行继续留在库里。
+			chosen = c
+			break
+		}
+		if _, err := os.Stat(c.RawPath); errors.Is(err, os.ErrNotExist) {
+			chosen = c
+			break
+		} else if err != nil {
+			rows.Close()
+			return false, err
 		}
 	}
 	if err := rows.Err(); err != nil {

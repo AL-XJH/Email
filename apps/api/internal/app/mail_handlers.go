@@ -3650,7 +3650,12 @@ func (a *App) deleteAttachmentsExcept(ctx context.Context, messageID string, kee
 	rows.Close()
 	for _, ref := range stale {
 		if ref.Path != "" {
-			if rmErr := os.Remove(ref.Path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			// 与其它删除路径一致：DB 里的路径先确认在附件根下再 unlink，
+			// 否则一条写脏的行就是任意文件删除。
+			ok, pathErr := pathIsUnderRoot(filepath.Join(a.config().DataDir, "attachments"), ref.Path)
+			if pathErr != nil || !ok {
+				a.log.Warn("skipping orphan attachment file outside attachments root", "path", ref.Path, "error", pathErr)
+			} else if rmErr := os.Remove(ref.Path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 				a.log.Warn("failed to remove orphan attachment file", "path", ref.Path, "error", rmErr)
 			}
 		}

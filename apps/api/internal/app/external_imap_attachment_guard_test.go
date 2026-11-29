@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -177,5 +178,87 @@ func TestExternalIMAPRawDownloadSupportsRange(t *testing.T) {
 	}
 	if got := rec.Body.String(); got != "From: a@ex" {
 		t.Fatalf("body=%q", got)
+	}
+}
+
+// 详情接口在邮件没有附件时会补一个虚拟的 message/rfc822「原文」附件，大小取自
+// raw_path 的 os.Stat。这个路径同样来自数据库，必须先过 Maildir 根校验，
+// 否则写脏一行就能在不返回内容的情况下探测任意文件是否存在及大小。
+func TestExternalIMAPMessageSkipsRawAttachmentOutsideMaildirRoot(t *testing.T) {
+	a, _, _ := newExternalReadSyncTestApp(t)
+	user, mailbox := defaultAdminUserAndMailbox(t, a)
+	accountID, _, ids := seedExternalReadSyncAccount(t, a, mailbox.ID, user.ID, true, []uint32{106})
+	outside := filepath.Join(t.TempDir(), "secret.eml")
+	if err := os.WriteFile(outside, []byte("TOP-SECRET-EML"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`UPDATE messages SET raw_path=? WHERE id=?`, outside, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/mail/external-accounts/"+accountID+"/messages/"+ids[0], nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("id", accountID)
+	rctx.URLParams.Add("remoteId", ids[0])
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	req = req.WithContext(context.WithValue(req.Context(), userContextKey, &User{ID: user.ID}))
+	rec := httptest.NewRecorder()
+	a.handleExternalIMAPMessage(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200", rec.Code)
+	}
+	var msg MailMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &msg); err != nil {
+		t.Fatal(err)
+	}
+	if len(msg.Attachments) != 0 || msg.HasAttachments {
+		t.Fatalf("dirty raw_path produced a raw attachment: %+v", msg.Attachments)
+	}
+}
+
+// 回滚清理时同样不能拿 DB 里的 storage_path 直接 unlink：附件根外的文件必须保留，
+// 只有行本身被删掉。根内的合法附件照常清理。
+func TestDeleteAttachmentsExceptSkipsPathsOutsideAttachmentsRoot(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	ctx := context.Background()
+	_, mb := defaultAdminUserAndMailbox(t, a)
+	drafts, err := a.ensureFolder(ctx, mb.ID, "Drafts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := a.insertMessage(ctx, storedMessage{MailboxID: mb.ID, FolderID: drafts, MessageUID: newID("uid"),
+		MessageID: "<att-guard@example.test>", From: mb.Address, Subject: "att", BodyText: "x", SentAt: a.now(), ReceivedAt: a.now()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := a.now().UTC().Format("2006-01-02T15:04:05Z07:00")
+	outside := filepath.Join(t.TempDir(), "keep.txt")
+	if err := os.WriteFile(outside, []byte("KEEP"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	insideDir := filepath.Join(a.config().DataDir, "attachments", id)
+	if err := os.MkdirAll(insideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inside := filepath.Join(insideDir, "ok.txt")
+	if err := os.WriteFile(inside, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{outside, inside} {
+		if _, err := a.db.Exec(`INSERT INTO attachments(id,message_id,filename,content_type,size_bytes,storage_path,created_at)
+			VALUES(?,?,?,?,?,?,?)`, newID("att"), id, "x.txt", "text/plain", 4, path, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.deleteAttachmentsExcept(ctx, id, nil)
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("file outside the attachments root was removed: %v", err)
+	}
+	if _, err := os.Stat(inside); !os.IsNotExist(err) {
+		t.Fatalf("legit orphan attachment inside the root still exists: %v", err)
+	}
+	var rows int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM attachments WHERE message_id=?`, id).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("attachment rows=%d err=%v, want 0", rows, err)
 	}
 }

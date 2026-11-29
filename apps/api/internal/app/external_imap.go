@@ -1108,9 +1108,11 @@ func (a *App) handleExternalIMAPMessage(w http.ResponseWriter, r *http.Request) 
 		if len(msg.Attachments) == 0 {
 			var rawPath string
 			if err := a.db.QueryRowContext(r.Context(), `SELECT raw_path FROM messages WHERE id=? AND mailbox_id=?`, mappedID, account.MailboxID).Scan(&rawPath); err == nil {
-				if info, err := os.Stat(rawPath); err == nil {
-					msg.Attachments = []Attachment{{ID: "raw", MessageID: msg.ID, Filename: safeExternalEMLFilename(msg.Subject), ContentType: "message/rfc822", SizeBytes: info.Size(), CreatedAt: a.now().UTC()}}
-					msg.HasAttachments = true
+				if ok, pathErr := a.pathIsUnderMaildirRoot(rawPath); pathErr == nil && ok {
+					if info, err := os.Stat(rawPath); err == nil {
+						msg.Attachments = []Attachment{{ID: "raw", MessageID: msg.ID, Filename: safeExternalEMLFilename(msg.Subject), ContentType: "message/rfc822", SizeBytes: info.Size(), CreatedAt: a.now().UTC()}}
+						msg.HasAttachments = true
+					}
 				}
 			}
 		}
