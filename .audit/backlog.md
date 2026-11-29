@@ -1409,3 +1409,46 @@
 1. 先做第 6/10 条（cid 迁移 marker 语义、raw 重建保留 Content-ID）：都是 cid 功能的完整性缺口，可各自写红绿。
 2. 第 1/5 条（文件夹删除传播、外部账号残留目录）需先定产品口径；第 9 条引用剥离改为清 src 而非删整颗，属 UX 小改。
 3. 其余设计级/产品决定项继续不碰。
+
+## 2026-11-30 本轮进展（57c37bf / bb900e0 / 5b91442 / 3d54516 / 234b4cf；cid 内嵌图完整性 + 镜像目录残留）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：每个 commit 前 `gofmt -l .`（空）+ `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1`（末次 rc=0，`internal/app` 272.0s）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）通过；`node --test apps/web/scripts/mail-inline-sources.test.mjs` 4/4。
+- 红绿：Go 用例复制到 `git worktree add --detach /tmp/lq-red-* HEAD` 旧树跑红；前端用 HEAD 源码构建的 `dist-red` 与新构建各起 nginx（18097/18098）跑同一 Playwright。
+
+### 57c37bf cid 迁移解析失败留痕（上一节第 6 条）
+
+- 根因：`migrateInlineImageContentIDs` 对 `parseMaildirMessage` 与附件解码失败静默 continue，marker 照写 v1 —— 那封信的内嵌图永久修不回来、日志里也查不出是哪封。
+- 修：两条失败各记一条 warn（message id / 附件名 / error），汇总日志带 `skipped`。marker 语义不变（文件本身坏了，重试不会变好）。
+- 证据：`TestInlineImageMigrationLogsUnparsableMessage` 旧树红（日志为空），新树绿且 marker 仍写 v1。
+
+### bb900e0 重建 raw MIME 保留 Content-ID + multipart/related（第 10 条）
+
+- 根因：`buildStoredMessageMIME`（保存草稿、刷新 Sent 副本、raw 缺失重建）把内嵌图当普通附件平铺在 multipart/mixed，`BuildMIME` 从不写 Content-ID，`attachmentInputsForMessageRaw` 也不取 `content_id`。webmail 走数据库看不出来，IMAP 客户端打开重建后的草稿/已发送副本时正文 cid: 全是碎图。
+- 修：raw 查询透传 `content_id`；带 Content-ID 的部件包进 `multipart/related; type="multipart/alternative"`，部件写 `Content-ID: <…>` + `inline` 处置，其余附件仍在 multipart/mixed；头值先规范化并剔除 CR/LF/尖括号；无 Content-ID 的邮件结构逐字节不变。
+- 证据：`TestStoredMaildirMIMERebuildKeepsInlineImageParts` 旧树红（无 related/无 Content-ID），新树绿；同一用例把重建后的 raw 再 `parseMaildirMessage` 回来，正文 cid 与附件 ContentID 都在。
+
+### 5b91442 删账号时清镜像文件夹 Maildir 目录（上一节第 5 条）
+
+- 根因：`deleteExternalIMAPLocalData` 只删 `folders` 行，磁盘上 `.外部 · Gmail · 收件箱` 目录留着；`discoverMaildirFolders` 下一轮把它当 IMAP 客户端新建的文件夹重新采纳 → 账号删掉后侧栏仍挂一个永远空着的幽灵文件夹。
+- 修：文件夹行确实被删（`RowsAffected>0`，即没有邮件引用）后，按 mailbox+name 解析目录并 `RemoveAll`；路径必须落在该邮箱 Maildir 下（`pathIsUnderRoot`），收件箱解析成根目录会被拒绝。重新接入（换服务器/账号/存储模式）同样清掉旧目录。
+- 证据：`TestDeletingExternalAccountRemovesMirrorMaildirDirs` 旧树红（`mirror maildir directory still on disk`），新树绿（目录消失、随后 `discoverMaildirFolders` 不采纳）。
+
+### 3d54516 引用块保留内嵌图占位 + cid 映射用无原型对象（第 9/11 条）
+
+- 引用块以前把 `<img src=cid:>` 整颗删掉：纯图片邮件、表格 spacer 一删就是空白。现在只摘 `src`（含 cid 的 `srcset` 也清），alt/宽高保留；出站正文依旧没有 `cid:`。
+- `inlineImageSources` 用普通对象做映射，Content-ID 发件人可控：`cid:constructor` / `cid:__proto__` 命中 `Object.prototype`，正文图被改写成 `function Object() {...}` 之类的垃圾 src。改为 `Object.create(null)`。
+- 证据：`mail-inline-sources.test.mjs` 4/4（原样+小写别名、非图片跳过、原型键不泄漏、外部账号路由）；把 `Object.create(null)` 换回 `{}` 时原型用例红。`mail-inline-images-regression.cjs` 新增「引用块保留 alt 占位」断言：HEAD 构建红、新构建 4/4 绿。
+
+### 234b4cf 同名同大小的内嵌图按字节匹配 Content-ID（上一节第 8 条）
+
+- 根因：迁移只能按 filename+size 找候选（旧库没有 content_id）。两个同名同大小的内嵌图按行顺序分配 Content-ID，行序与 MIME 部件顺序相反时必错配，正文图串位。
+- 修：候选先过 filename+size，再比对磁盘文件与解出的字节（路径先过附件根校验）；不一致跳过、比对失败记 warn。
+- 证据：`TestInlineImageMigrationMatchesAttachmentsByContent` 旧树红（`att_x content_id="img-y@…"`），新树绿。
+
+### 仍未做 / 下一轮 resume
+
+1. **备份保留策略**仍是唯一「能把功能顶死」的待决项：restore 暂存目录 8 个上限、远端 `.index.json` 不随 `.age` 删除、本地 artifacts 只增不减。需先定策略（保留 N 份 / 管理端清理入口）。
+2. maildir 采纳是单向的（客户端删文件夹→幽灵行 + 每 5 秒 stat 失败日志）、大小写变体目录只采纳一个：需产品口径（移回 Inbox / 标记缺失 / 按目录名建模）。
+3. 剩余 cid 项：远端直连模式内嵌图与 filter（生产三账号均 local，不可达）；`<a href="cid:">`/`<source srcset>`/CSS `image-set("cid:")` 未剥（窄条件）；迁移只更新 `body_html`、不更新 `body_text/snippet`（P3）。
+4. 模块 9（同步引擎）与模块 10（性能）可再开一轮真数据验证；设计级老项（membership、移出回收站还原原文件夹、远端成功本地失败补偿）继续不碰。
