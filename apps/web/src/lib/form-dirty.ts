@@ -6,6 +6,7 @@ export type FormControlState = {
   checked: boolean
   defaultChecked: boolean
   disabled: boolean
+  readOnly: boolean
   hidden: boolean
   fileCount: number
 }
@@ -28,7 +29,7 @@ const textLikeTypes = new Set([
 
 export function hasUnsavedChanges(controls: Iterable<FormControlState>): boolean {
   for (const control of controls) {
-    if (!control.name || control.disabled || control.hidden) continue
+    if (!control.name || control.disabled || control.readOnly || control.hidden) continue
     if (control.type === "file") {
       if (control.fileCount > 0) return true
       continue
@@ -59,6 +60,7 @@ export function formHasUnsavedChanges(form: HTMLFormElement): boolean {
       continue
     }
     if (!element.name || element.disabled || element.type === "hidden") continue
+    if (!(element instanceof HTMLSelectElement) && element.readOnly) continue
     if (element.offsetParent === null) continue
     if (element instanceof HTMLSelectElement) {
       if (
@@ -76,6 +78,7 @@ export function formHasUnsavedChanges(form: HTMLFormElement): boolean {
       checked: element instanceof HTMLInputElement ? element.checked : false,
       defaultChecked: element instanceof HTMLInputElement ? element.defaultChecked : false,
       disabled: element.disabled,
+      readOnly: element.readOnly,
       hidden: false,
       fileCount: element instanceof HTMLInputElement ? (element.files?.length ?? 0) : 0,
     })

@@ -607,7 +607,7 @@
 ### 修法
 
 - `apps/web/src/pages/profile.tsx`：卡片头部只放名称/状态徽章 + 右对齐操作组（`sm:max-w-[70%] sm:justify-end`），账号/服务器/归属/同步状态下移到独立明细区并占满整行；窄屏操作组在名称下方、仍保持右对齐。加 `data-external-account-id` / `data-external-account-actions` 供布局回归定位。
-- `apps/web/src/lib/form-dirty.ts`（新）+ `admin.tsx`：删掉 form 级 `onChange` 脏标记；切标签时只比较当前可见、有 `name` 的控件与首次渲染值（`defaultValue`/`defaultChecked`，select 用 `option.defaultSelected`），隐藏/禁用/无 name 控件忽略。Radix 隐藏 input 的同步不再算编辑；真正改了文本框仍会弹确认。
+- `apps/web/src/lib/form-dirty.ts`（新）+ `admin.tsx`：删掉 form 级 `onChange` 脏标记；切标签时只比较当前可见、有 `name` 的控件与首次渲染值（`defaultValue`/`defaultChecked`，select 用 `option.defaultSelected`），隐藏/禁用/只读/无 name 控件忽略。Radix 隐藏 input 的同步不再算编辑；真正改了文本框仍会弹确认。
 
 ### 证据
 
@@ -615,7 +615,7 @@
 - `pnpm run check`：lint + prettier + `tsc -b` + vite build 全过。
 - Playwright（mock `/api/me` + 三外部账号，1440/1180/760 三档）：
   - 三张卡 `actionsRight` 均距卡片右内边距 13px，`overflow=0`；按钮组底边在明细区上方（4/4 passed）。
-  - 后台设置页加载后直接点「SMTP」无 dialog；把 `siteTitle` 改成「改过的标题」再点「SMTP」弹出 1 次「未保存的修改」。
+  - 后台设置页加载后直接点「SMTP」「安全」均无 dialog；把 `siteTitle` 改成「改过的标题」再点「SMTP」弹出 1 次「未保存的修改」。
 - 截图：`/root/.hermes/cache/scratch/external-imap-{1440,1180,760}.png`。
 
 

@@ -13,6 +13,7 @@ function control(overrides = {}) {
     checked: false,
     defaultChecked: false,
     disabled: false,
+    readOnly: false,
     hidden: false,
     fileCount: 0,
     ...overrides,
@@ -27,10 +28,11 @@ test("文本框值与首次渲染不同才算脏", () => {
   assert.equal(hasUnsavedChanges([control({ value: "新标题" })]), true)
 })
 
-test("隐藏、禁用、无 name 的控件被忽略", () => {
+test("隐藏、禁用、只读、无 name 的控件被忽略", () => {
   const controls = [
     control({ value: "x", hidden: true }),
     control({ value: "x", disabled: true }),
+    control({ value: "x", readOnly: true }),
     control({ value: "x", name: "" }),
   ]
   assert.equal(hasUnsavedChanges(controls), false)
