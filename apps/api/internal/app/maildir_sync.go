@@ -361,6 +361,54 @@ func (a *App) syncMaildirOnceDetailed(ctx context.Context) (maildirSyncCounts, e
 	return counts, nil
 }
 
+// discoverMaildirFolders adopts folders a mail client created directly on disk.
+//
+// Maildir++ folders are plain `.Name` directories under the mailbox Maildir, and
+// third-party IMAP clients (Thunderbird, Apple Mail, mutt) create them without
+// going through our API. Scan targets came only from the folders table, so a
+// message moved into such a folder never reached the database: invisible in
+// webmail, absent from quota and search, and impossible to delete from the UI.
+func (a *App) discoverMaildirFolders(ctx context.Context, mailboxID, base string, known []maildirFolder) ([]maildirFolder, error) {
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		// A missing mailbox directory or a transient read error must not abort the
+		// whole sync; the next pass retries.
+		if !errors.Is(err, os.ErrNotExist) {
+			a.log.Warn("maildir folder discovery failed", "mailbox", mailboxID, "dir", base, "error", err)
+		}
+		return known, nil
+	}
+	existing := make(map[string]bool, len(known))
+	for _, folder := range known {
+		existing[strings.ToLower(strings.TrimPrefix(strings.TrimSpace(folder.Name), "."))] = true
+	}
+	out := known
+	for _, entry := range entries {
+		name := entry.Name()
+		// cur/new/tmp are the mailbox itself, and dotfiles are Dovecot bookkeeping
+		// (dovecot-uidlist, .subscriptions, .dovecot.sieve).
+		if !entry.IsDir() || !strings.HasPrefix(name, ".") {
+			continue
+		}
+		name = strings.TrimSpace(strings.TrimPrefix(name, "."))
+		if name == "" || strings.HasPrefix(strings.ToLower(name), "dovecot") {
+			continue
+		}
+		key := strings.ToLower(name)
+		if existing[key] {
+			continue
+		}
+		id, err := a.ensureFolder(ctx, mailboxID, name)
+		if err != nil {
+			a.log.Warn("failed to adopt imap-created maildir folder", "mailbox", mailboxID, "folder", name, "error", err)
+			continue
+		}
+		existing[key] = true
+		out = append(out, maildirFolder{ID: id, Name: name, Role: strings.ToLower(name)})
+	}
+	return out, nil
+}
+
 func (a *App) maildirScanTargets(ctx context.Context, root string, mailboxes []maildirMailbox) ([]maildirScanTarget, error) {
 	targets := make([]maildirScanTarget, 0, len(mailboxes)*2)
 	for _, mb := range mailboxes {
@@ -372,6 +420,10 @@ func (a *App) maildirScanTargets(ctx context.Context, root string, mailboxes []m
 			continue
 		}
 		folders, err := a.maildirFolders(ctx, mb.ID)
+		if err != nil {
+			return nil, err
+		}
+		folders, err = a.discoverMaildirFolders(ctx, mb.ID, base, folders)
 		if err != nil {
 			return nil, err
 		}
