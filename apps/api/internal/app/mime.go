@@ -88,9 +88,36 @@ func BuildMIME(m MIMEMessage) ([]byte, error) {
 	writeHeader("Content-Type", `multipart/mixed; boundary="`+mixed.Boundary()+`"`)
 	buf.WriteString("\r\n")
 
+	// 内嵌图必须与正文同处一个 multipart/related 并带 Content-ID，客户端才
+	// 认得出 cid: 引用。重建 raw（保存草稿、刷新 Sent 副本、原件缺失重建）
+	// 以前把这些部件当普通附件平铺在 multipart/mixed 里，IMAP 客户端打开
+	// 草稿/已发送副本时内嵌图全是碎图。
+	inlineParts := 0
+	for i := range m.Attachments {
+		if contentIDHeaderValue(m.Attachments[i].ContentID) != "" {
+			inlineParts++
+		}
+	}
+	var related *multipart.Writer
+	altParent := mixed
+	if inlineParts > 0 {
+		relBoundary := multipart.NewWriter(io.Discard).Boundary()
+		relPart, err := mixed.CreatePart(textprotoMIMEHeader(map[string]string{
+			"Content-Type": `multipart/related; type="multipart/alternative"; boundary="` + relBoundary + `"`,
+		}))
+		if err != nil {
+			return nil, err
+		}
+		related = multipart.NewWriter(relPart)
+		if err := related.SetBoundary(relBoundary); err != nil {
+			return nil, err
+		}
+		altParent = related
+	}
+
 	altBoundary := multipart.NewWriter(io.Discard).Boundary()
 	altMixedHeader := textprotoMIMEHeader(map[string]string{"Content-Type": `multipart/alternative; boundary="` + altBoundary + `"`})
-	altMixedPart, err := mixed.CreatePart(altMixedHeader)
+	altMixedPart, err := altParent.CreatePart(altMixedHeader)
 	if err != nil {
 		return nil, err
 	}
@@ -117,31 +144,27 @@ func BuildMIME(m MIMEMessage) ([]byte, error) {
 	if err := alt.Close(); err != nil {
 		return nil, err
 	}
+	if related != nil {
+		for i := range m.Attachments {
+			att := &m.Attachments[i]
+			if contentIDHeaderValue(att.ContentID) == "" {
+				continue
+			}
+			if err := writeMIMEAttachmentPart(related, att, true); err != nil {
+				return nil, err
+			}
+		}
+		if err := related.Close(); err != nil {
+			return nil, err
+		}
+	}
 
 	for i := range m.Attachments {
 		att := &m.Attachments[i]
-		data, err := att.contentBytes()
-		if err != nil {
-			return nil, err
+		if contentIDHeaderValue(att.ContentID) != "" {
+			continue
 		}
-		contentType := att.ContentType
-		if contentType == "" {
-			contentType = "application/octet-stream"
-		}
-		filename := mime.QEncoding.Encode("utf-8", att.Filename)
-		// QEncoding leaves printable ASCII unchanged. Escape quoted-string
-		// delimiters so a legitimate quote/backslash remains part of the name.
-		filename = strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(filename)
-		h := textprotoMIMEHeader(map[string]string{
-			"Content-Type":              contentType + `; name="` + filename + `"`,
-			"Content-Disposition":       `attachment; filename="` + filename + `"`,
-			"Content-Transfer-Encoding": "base64",
-		})
-		part, err := mixed.CreatePart(h)
-		if err != nil {
-			return nil, err
-		}
-		if err := writeBase64(part, bytes.NewReader(data)); err != nil {
+		if err := writeMIMEAttachmentPart(mixed, att, false); err != nil {
 			return nil, err
 		}
 	}
@@ -149,6 +172,53 @@ func BuildMIME(m MIMEMessage) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// writeMIMEAttachmentPart 写一个附件部件。inline 为真时带 Content-ID 与
+// inline 处置，供正文 cid: 引用；否则是普通附件。
+func writeMIMEAttachmentPart(w *multipart.Writer, att *AttachmentInput, inline bool) error {
+	data, err := att.contentBytes()
+	if err != nil {
+		return err
+	}
+	contentType := att.ContentType
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	filename := mime.QEncoding.Encode("utf-8", att.Filename)
+	// QEncoding leaves printable ASCII unchanged. Escape quoted-string
+	// delimiters so a legitimate quote/backslash remains part of the name.
+	filename = strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(filename)
+	disposition := "attachment"
+	headers := map[string]string{
+		"Content-Type":              contentType + `; name="` + filename + `"`,
+		"Content-Transfer-Encoding": "base64",
+	}
+	if inline {
+		disposition = "inline"
+		headers["Content-ID"] = "<" + contentIDHeaderValue(att.ContentID) + ">"
+	}
+	headers["Content-Disposition"] = disposition + `; filename="` + filename + `"`
+	part, err := w.CreatePart(textprotoMIMEHeader(headers))
+	if err != nil {
+		return err
+	}
+	return writeBase64(part, bytes.NewReader(data))
+}
+
+// contentIDHeaderValue 把 Content-ID 规范成可安全写进头部的形式：数据库里
+// 的值可能是原始头部片段，CR/LF 或尖括号混进来会拆出额外的头。空值表示
+// 这个附件不是内嵌资源。
+func contentIDHeaderValue(value string) string {
+	contentID := normalizeContentID(value)
+	var b strings.Builder
+	for _, r := range contentID {
+		if r <= 0x20 || r == 0x7f || r == '<' || r == '>' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // privateMIMECopy adds sender-only metadata to a wire message. Callers must

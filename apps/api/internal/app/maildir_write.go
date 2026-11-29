@@ -535,15 +535,15 @@ func (a *App) attachmentInputsForMessage(ctx context.Context, messageID string) 
 // 文件内容挂在结构体上，跳过 base64 编码再解码的一来一回。maildir 重写只在本
 // 进程里用这些字节拼 MIME，不需要可序列化。
 func (a *App) attachmentInputsForMessageRaw(ctx context.Context, messageID string) ([]AttachmentInput, error) {
-	rows, err := a.db.QueryContext(ctx, `SELECT filename,content_type,storage_path FROM attachments WHERE message_id=? ORDER BY filename`, messageID)
+	rows, err := a.db.QueryContext(ctx, `SELECT filename,content_type,storage_path,COALESCE(content_id,'') FROM attachments WHERE message_id=? ORDER BY filename`, messageID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []AttachmentInput
 	for rows.Next() {
-		var filename, contentType, storagePath string
-		if err := rows.Scan(&filename, &contentType, &storagePath); err != nil {
+		var filename, contentType, storagePath, contentID string
+		if err := rows.Scan(&filename, &contentType, &storagePath, &contentID); err != nil {
 			return nil, err
 		}
 		if ok, err := pathIsUnderRoot(filepath.Join(a.config().DataDir, "attachments"), storagePath); err != nil || !ok {
@@ -553,7 +553,7 @@ func (a *App) attachmentInputsForMessageRaw(ctx context.Context, messageID strin
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, AttachmentInput{Filename: filename, ContentType: contentType, decodedContent: data, contentDecoded: true})
+		out = append(out, AttachmentInput{Filename: filename, ContentType: contentType, ContentID: contentID, decodedContent: data, contentDecoded: true})
 	}
 	return out, rows.Err()
 }
