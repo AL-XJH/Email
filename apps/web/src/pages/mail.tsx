@@ -3109,6 +3109,8 @@ export function MailPage() {
               ? uiText("全部已读")
               : uiText("当前页标为已读")
       }
+      filterLabel={mailFilter === "all" ? "" : uiText(filterLabels[mailFilter])}
+      onClearFilter={() => setMailFilter("all")}
       onSelect={openMessage}
       onSelectAll={toggleCompactSelectAll}
       onToggleSelected={toggleCompactSelect}
@@ -3291,6 +3293,19 @@ export function MailPage() {
                 >
                   {uiText("未读")}
                 </button>
+                {/* 紧凑布局没有「筛选」下拉（星标/有附件只在宽屏选）。
+                    切到窄屏后如果还留着这两种筛选，列表被过滤却没有任何控件能
+                    清掉；这里把当前生效的筛选显出来，点一下即可回到全部。 */}
+                {(mailFilter === "starred" || mailFilter === "attachments") && (
+                  <button
+                    type="button"
+                    onClick={() => setMailFilter("all")}
+                    aria-label={uiText("清除筛选 {0}", [uiText(filterLabels[mailFilter])])}
+                    className="whitespace-nowrap border-l border-border bg-accent px-3 py-1 text-sm text-foreground transition-colors hover:bg-accent"
+                  >
+                    {uiText(filterLabels[mailFilter])} ×
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -5590,6 +5605,8 @@ function CompactMailView({
   markAllReadPending,
   markAllReadDisabled,
   markAllReadTitle,
+  filterLabel,
+  onClearFilter,
   onSelect,
   onSelectAll,
   onToggleSelected,
@@ -5652,6 +5669,9 @@ function CompactMailView({
   markAllReadPending: boolean
   markAllReadDisabled: boolean
   markAllReadTitle: string
+  // 当前生效的筛选（已翻译）；紧凑布局没有筛选下拉，靠这个 chip 提示并可清除。
+  filterLabel: string
+  onClearFilter: () => void
   onSelect: (id: string | null) => void
   onSelectAll: (checked: boolean) => void
   onToggleSelected: (id: string, checked: boolean) => void
@@ -5744,6 +5764,16 @@ function CompactMailView({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {filterLabel && (
+            <button
+              type="button"
+              onClick={onClearFilter}
+              aria-label={uiText("清除筛选 {0}", [filterLabel])}
+              className="max-w-[40vw] truncate rounded-lg bg-accent px-2 py-1 text-xs text-foreground"
+            >
+              {filterLabel} ×
+            </button>
+          )}
           {selectedIds.length > 0 ? (
             <>
               <span className="hidden text-sm text-muted-foreground min-[380px]:inline">
