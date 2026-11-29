@@ -442,43 +442,29 @@ Split stack 使用 `docker-compose.stack.yml` 时，API 容器默认会把 `LANQ
 如果发送队列里出现 relay 失败，通常是 Postfix 会话被中断或外部 SMTP 配置错误。优先检查：
 
 ```bash
-docker compose exec lanqin-email supervisorctl status
 docker compose exec lanqin-email postconf -M smtp/inet
 # SMTP 提交 465/587 由 LanQin API 提供，不再由 Postfix 监听。
 docker compose exec lanqin-email sqlite3 /data/lanqin.db "select key,value from system_settings where key like 'smtp%' order by key;"
 docker compose exec lanqin-email sqlite3 /data/lanqin.db "select status,attempt_count,last_error from send_queue order by created_at desc limit 10;"
 docker compose logs --tail=200 lanqin-email
+docker compose ps
 ```
+
+容器内没有 `supervisorctl` 的 unix socket（supervisord 以 `-c conf.d/lanqin.conf` 启动），进程状态用 `docker compose ps` 的 health 或 `docker logs` 判断。
 
 确认后台“系统设置”里没有把本机 Postfix 的 `SMTP Require TLS` 打开；本机 `127.0.0.1:25` 必须保持 TLS=false。
 
-## 数据库版本选择
+## 数据库
 
-默认 SQLite 部署：
+只支持 SQLite。PostgreSQL / MySQL 支持已从本分支整体移除，`docker-compose.mysql.yml` 与 `docker-compose.postgres.yml` 不再存在；不要再用历史文档里的 `-f docker-compose.<driver>.yml` 叠加方式启动，那会直接报找不到文件。数据库是 `/data/lanqin.db` 单个文件（宿主 `./data/lanqin.db`），随 `./data` 目录一起备份即可。
 
-```bash
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d
-```
-
-MySQL 8.4 部署需要先在 `deploy/.env` 设置 `LANQIN_MYSQL_ROOT_PASSWORD` 和 `LANQIN_MYSQL_PASSWORD`：
-
-```bash
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/docker-compose.mysql.yml up -d
-```
-
-PostgreSQL 16 部署需要先在 `deploy/.env` 设置 `LANQIN_POSTGRES_ADMIN_PASSWORD` 和 `LANQIN_POSTGRES_PASSWORD`。应用账号不是 PostgreSQL 超级用户；应用密码必须使用字母、数字、点、下划线、波浪线或连字符：
-
-```bash
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/docker-compose.postgres.yml up -d
-```
-
-两种模式都保留单个 `lanqin-email` 主容器，只额外增加一个数据库容器。数据库使用独立 Docker volume，端口默认不暴露到宿主机。首次启动必须使用空数据库，应用不会自动迁移 SQLite 数据；不要同时叠加 MySQL 和 PostgreSQL 两个 override。已有数据库 volume 的账号密码不会因修改 `.env` 自动轮换，应先在数据库内更新密码。
+已有 PostgreSQL / MySQL 数据库的实例迁移回 SQLite 属于数据迁移，不是改连接串：需要导出数据、重建 SQLite 库并校对邮件与附件，当前没有自动化脚本。
 
 ## 生产注意
 
 - 建议在服务器或边缘网关配置 HTTPS。
 - 云厂商通常默认封禁 25 端口，需要单独申请解封。
-- SQLite 适合轻量单机部署；MySQL/PostgreSQL 版本必须使用对应 Compose override，使 API、Postfix、Dovecot 与 Rspamd 保持同库。
+- 单实例 SQLite 之上不要再起多个 API 副本共享同一个库文件。
 
 ## 健康检查
 
