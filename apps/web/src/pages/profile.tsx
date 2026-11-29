@@ -4186,7 +4186,7 @@ function RuleDialog({
                       onValueChange={(value) =>
                         updateAction(index, {
                           type: value as MailRuleAction["type"],
-                          value: "",
+                          value: value === "move" ? "Archive" : "",
                           labelId: "",
                         })
                       }
@@ -4311,11 +4311,11 @@ function RuleActionValue({
     )
   }
   if (action.type === "move") {
-    const value = action.value || "Archive"
+    const value = action.value || ""
     return (
       <div className="grid gap-2 md:grid-cols-[180px_minmax(0,1fr)]">
         <Select
-          value={commonRuleFolders.includes(value) ? value : "__custom"}
+          value={value === "" ? "__custom" : commonRuleFolders.includes(value) ? value : "__custom"}
           onValueChange={(next) => onChange({ value: next === "__custom" ? "" : next })}
         >
           <SelectTrigger>

@@ -89,7 +89,12 @@ export function normalizeDraftAction(action: MailRuleAction, labels: MailLabel[]
       labelId: labels.find((label) => label.name === value)?.id || action.labelId || "",
     }
   }
-  if (action.type === "move") return { type: "move", value: action.value || "Archive" }
+  if (action.type === "move") {
+    // 保留空值：选择「自定义文件夹」后输入框要能清空再输入。旧实现每次
+    // onChange 都把空值规范化成 Archive，输入框永远清不空，提交后规则变成归档
+    // 或建出 "Archive账单" 这类拼接文件夹。
+    return { type: "move", value: action.value ?? "" }
+  }
   if (action.type === "forward") return { type: "forward", value: (action.value || "").trim() }
   return { type: action.type }
 }
@@ -153,7 +158,7 @@ export function actionSummary(action: MailRuleAction) {
   if (action.type === "label")
     return `${uiText(ruleActionLabels[action.type])}${action.value ? `：${action.value}` : ""}`
   if (action.type === "move")
-    return `${uiText(ruleActionLabels[action.type])}：${folderLabel(action.value || "Archive")}`
+    return `${uiText(ruleActionLabels[action.type])}：${action.value ? folderLabel(action.value) : uiText("未选择")}`
   if (action.type === "forward")
     return `${uiText(ruleActionLabels[action.type])}：${action.value || ""}`
   return uiText(ruleActionLabels[action.type])
