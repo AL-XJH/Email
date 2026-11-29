@@ -2840,7 +2840,7 @@ export function MailPage() {
       mobile={isMobile}
       dense={displayMode === "compact"}
       items={visibleSendQueueItems}
-      total={sendQueueItems.length}
+      total={sendQueue.data?.total ?? sendQueueItems.length}
       loading={sendQueue.isLoading}
       status={sendQueueStatus}
       messageId={sendQueueMessageId}
@@ -4048,7 +4048,12 @@ function SendQueueView({
               {uiText("发送队列")}
             </div>
             <div className="mt-0.5 text-xs text-muted-foreground">
-              {uiText("{0} / {1} 个发送任务", [items.length, total])}
+              {total > items.length
+                ? uiText("已显示最近 {0} 条，共 {1} 条；用筛选定位更早的任务", [
+                    items.length,
+                    total,
+                  ])
+                : uiText("{0} 个发送任务", [total])}
             </div>
           </div>
           <div className="flex items-center gap-2">

@@ -1863,6 +1863,13 @@ func (a *App) handleSendQueue(w http.ResponseWriter, r *http.Request) {
 		where += ` AND sq.created_at<=?`
 		args = append(args, t.UTC().Format(time.RFC3339Nano))
 	}
+	// 计数只带筛选条件：游标与 limit 一旦进总数，「已加载 / 总数」就永远是 30 / 30。
+	filterWhere, filterArgs := where, args
+	var total int
+	if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM send_queue sq JOIN mailboxes mb ON mb.id=sq.mailbox_id LEFT JOIN messages m ON m.id=sq.sent_message_id WHERE `+filterWhere, filterArgs...).Scan(&total); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to count send queue")
+		return
+	}
 	if cursorCreatedAt != "" && cursorID != "" {
 		where += ` AND (sq.created_at < ? OR (sq.created_at = ? AND sq.id < ?))`
 		args = append(args, cursorCreatedAt, cursorCreatedAt, cursorID)
@@ -1911,7 +1918,7 @@ func (a *App) handleSendQueue(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to count send queue")
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": next, "activeCount": activeCount})
+	respondJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": next, "activeCount": activeCount, "total": total})
 }
 
 func (a *App) handleSendQueueAudit(w http.ResponseWriter, r *http.Request) {

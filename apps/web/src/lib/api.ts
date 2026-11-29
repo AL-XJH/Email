@@ -970,7 +970,7 @@ export const api = {
     if (params.from) query.set("from", params.from)
     if (params.to) query.set("to", params.to)
     const suffix = query.toString()
-    return request<ListResponse<SendQueueItem> & { activeCount?: number }>(
+    return request<ListResponse<SendQueueItem> & { activeCount?: number; total?: number }>(
       `/api/mail/send-queue${suffix ? `?${suffix}` : ""}`
     )
   },
