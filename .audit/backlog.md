@@ -1321,3 +1321,41 @@
 2. `DELETE /api/admin/permission-groups/{id}` 无成员/权限子集校验（update 路径有），同上仅委派部署可达。
 3. 旧项：stats「未读」口径含 Trash/Spam/草稿、`applyRuleToExistingMessages` 不排除 Trash/Spam（均需产品口径）；草稿并发覆盖；membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿（设计级）。
 4. 定时发送入队即标 `sent`（需产品决定是否关联 queue id）、委派管理员 UI gating（生产 0 委派）保持记录。
+
+## 2026-11-29 本轮进展（f6fe688 / 8b67345；文件夹语义与外部去重）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。门禁：后端 `gofmt -l .` 空 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`/tmp/gofull-folder.log` 229s、`/tmp/gofull-dedupe.log`）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）通过；新增用例另跑 `go test -race`（11.3s，全绿）。红绿：新用例先在 `git worktree add --detach /tmp/lq-red-folder HEAD` 旧树上跑红，修复后同树/主树绿。
+
+### f6fe688 自建「已删除」文件夹不再永久删信 + 删文件夹拒绝级联丢邮件
+
+- 根因①（P1 数据丢失）：`isTrashFolderName` 先调 `externalIMAPSystemRole(name)`，裸的「已删除」「Deleted」「已删除邮件」被当成回收站；而 `isSystemFolderName` 只挡 6 个英文名，API 允许创建这些中文文件夹。把邮件移进去再删 = `deleteMessageMaildirFile` + `DELETE messages`，跳过 Trash，文件与行一起消失。规则目标/移动目标也可经 `normalizeCustomFolderName` 建出这类文件夹。
+- 根因②（P2 假成功）：`handleCreateMailFolder` 无同名检查，`ensureCustomFolder` 命中已有行仍返回 201；`UNIQUE(mailbox_id,name)` 区分大小写而查询用 `lower()`，`Work`/`work` 会静默复用。
+- 根因③（P1/P2 级联）：删除文件夹按 SELECT → 逐封 move → `DELETE folders`，全程无事务；`messages.folder_id ON DELETE CASCADE` 会把扫描之后新到达/未搬走的行连行删掉。
+- 根因④（P3 口径）：2 字搜索走 LIKE 回退，列集缺 `recipient_addr`，envelope 收件人（密送/undisclosed-recipients）搜不到。
+- 修：`isTrashFolderName` 只认 `Trash` 字面名与镜像名最后一段；`isSpamFolderName` 只认 `Spam`/`Junk` 与镜像名；`normalizeCustomFolderName` 拒绝系统文件夹中英文别名；创建同名返回 409；删除文件夹改条件 DELETE（`NOT EXISTS messages`），仍有行时 409；LIKE 分支补 `recipient_addr`；前端 `isTrashFolder/isSpamFolder/isArchiveFolder` 同步只认系统名或镜像名（裸「已删除的账单」「Deleted 2024」不再显示彻底删除）。
+- 证据：`folder_guard_test.go` 4 个用例在旧 HEAD 全红（永久删除 / 201 / 200 / 搜索 0 条），修复后全绿：`TestDeleteMessageInLegacyCustomFolderNamedDeletedMovesToTrash`、`TestCreateMailFolderRejectsReservedNamesAndDuplicates`、`TestDeleteMailFolderKeepsFolderWhenMessageStillReferencesIt`、`TestShortSearchMatchesEnvelopeRecipient`；`mail-folder-names.test.mjs` 3/3；既有 `TestDeleteMailFolderRelocatesMaildirFiles`、`TestCreateMailFolderRejectsDotPrefixedNames`、`TestIsTrashFolderName`、`TestIsSpamFolderName` 保持绿。
+- 行为变化：不能新建名为「收件箱/已发送/草稿/归档/存档/垃圾邮件/已删除/回收站/Deleted/Bin」等的自定义文件夹（400）；同名文件夹第二次创建返回 409；删除文件夹时若仍有邮件指向它返回 409，文件夹与邮件都保留，重试即可。历史同名文件夹不自动改名，仍可读；其中的删除现在走 Trash。
+
+### 8b67345 「所有邮件」不再认领本地 Sent/Inbox 里的同 Message-ID 邮件
+
+- 根因（P2 数据可见性）：`dedupeAnyCopy` 兜底查询只看 `(mailbox_id,message_id)`，不限制 folder。用户发给自己的外部地址（或本地 Inbox 收到同 Message-ID）时，「所有邮件」同步会把本地 Sent/Inbox 行认领并挂上 `external_imap_messages` 映射；本地列表/计数按 `NOT EXISTS` 过滤，这封信从 Sent/Inbox 消失，只在外部「所有邮件」可见。
+- 修：兜底查询增加 `EXISTS (SELECT 1 FROM external_imap_folder_states efs WHERE efs.account_id=? AND efs.local_folder_id=m.folder_id)`，只复用该账号镜像文件夹里无映射的旧副本；本地普通文件夹另存一份镜像副本。
+- 证据：`TestExternalIMAPAllMailDoesNotAdoptLocalCopyOutsideMirror` 旧 HEAD 红（`All Mail import adopted the local Sent copy`），新树绿（本地 Sent 行仍在、All Mail 新增镜像副本、映射指向新副本）；既有 `TestExternalIMAPAllMailFolderDeduplicatesAcrossFolders` 改为把复用副本放在镜像收件箱（真实同步形态）后仍绿，`TestExternalIMAPCrossFolderDedupeBothDirections` 仍绿。
+
+### 已查/复核但本轮未落代码（按生产可达性）
+
+1. 外部镜像名与用户自建文件夹精确撞名（`外部 · Gmail · INBOX`）：`externalIMAPLocalFolderName` 在 `owner==""` 时把已有普通文件夹当可复用，随后 `NOT EXISTS folder_states` 让该文件夹从 UI 与统计消失。修法需区分「旧版本遗留的镜像文件夹（无 efs 但已有邮件）」与「用户自建同名文件夹」，否则重连清理后会产生重复文件夹；属窄条件，未动。
+2. 收信规则 `move` 目标文件夹删除后会 `ensureFolder` 重建同名文件夹（`handleDeleteMailFolder` 不联动规则）；需产品定义「删文件夹时删规则/改动作/保留」，未动。
+3. `discoverMaildirFolders` 把 IMAP 客户端建的 `.xxx` 目录直接 `ensureFolder`，绕过 `normalizeCustomFolderName`；带点号的层级名与系统别名仍可能进入库。当前生产无此类目录，未动。
+4. 本地/外部星标视图仍排除导入件：在外部 local 视图点星后，全局「星标邮件」看不到（标签入口已在外部视图隐藏，星标没隐藏）。需产品决定「星标视图包含导入件」还是「外部视图隐藏星标」。
+5. `/mail/threads` 默认 LIMIT 200、无 cursor/nextCursor，`thread_id=''` 永不出现；前端未调用，当前生产 197 封，未动。
+6. `received_at` 混精度（信头秒级 vs `time.Now` 纳秒）在同秒排序时倒挂，分页游标同用字符串比较故不会重复/漏页；属显示顺序，未动。
+7. 空文件夹列表响应缺 `nextCursor/totalCount`（`{"items":[]}`），深链/文件夹被删时前端分页退化为「第 N 页」；P3，未动。
+8. 标签计数含外部导入件而标签列表不含（UI 已隐藏外部视图标签入口，生产 0 标签）；未动。
+9. `status_webhook.go` 的 outbox 终态 UPDATE 仍是 `_, _ = a.db.ExecContext`：投递成功后写 `delivered_at` 失败会被下一轮重投（最多 10 次）；生产未启用 StatusWebhook，属窄条件，未动。修法：终态 UPDATE 用 `context.WithoutCancel` + 5s 预算并检查错误记日志。
+
+### 下一轮 resume
+
+1. 若要继续修：优先第 9 条（webhook outbox 终态吞错，独立小改 + 取消 ctx 回归）与第 7 条（空响应形状）。
+2. 第 1/2/3 条都涉及文件夹/规则语义，需先定产品口径；第 4 条需定星标视图口径。
+3. 设计级与需产品决定的项（membership、移出回收站还原原文件夹、远端成功本地失败补偿、备份保留策略、草稿并发、stats 未读口径）继续不碰。
