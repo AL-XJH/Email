@@ -363,14 +363,26 @@ func (a *App) submitSMTPMessage(ctx context.Context, user *User, mb *Mailbox, ma
 	// 而队列里其实已经有那封信。新邮件与失败重发仍照常计费。
 	duplicateSubmission := false
 	if msg.MessageID != "" {
+		existingID := ""
 		if sentFolderID, ferr := a.ensureFolder(ctx, mb.ID, "Sent"); ferr == nil {
-			if existingID, qerr := sentMessageIDByMessageID(ctx, a.db, mb.ID, sentFolderID, msg.MessageID); qerr == nil && existingID != "" {
-				needRequeue, rerr := a.smtpResubmitNeedsRequeue(ctx, existingID)
-				if rerr != nil {
-					return rerr
-				}
-				duplicateSubmission = !needRequeue
+			if id, qerr := sentMessageIDByMessageID(ctx, a.db, mb.ID, sentFolderID, msg.MessageID); qerr == nil {
+				existingID = id
 			}
+		}
+		if existingID == "" {
+			// Sent 副本可能已经被用户移动到别的文件夹或删除；队列行才是
+			// 「这封信是否已经发出/正在发出」的权威记录。只看 Sent 目录会让
+			// 丢失 250 的重投在移动 Sent 后重新入队，收件人收到两封。
+			if id, status, _, serr := sendQueueStateForMessage(ctx, a.db, mb.ID, msg.MessageID); serr == nil && status != "" {
+				existingID = id
+			}
+		}
+		if existingID != "" {
+			needRequeue, rerr := a.smtpResubmitNeedsRequeue(ctx, existingID)
+			if rerr != nil {
+				return rerr
+			}
+			duplicateSubmission = !needRequeue
 		}
 	}
 	// 配额只在内容真的可发送之后才扣：以前先扣再解析，From 不匹配/超限的
@@ -554,7 +566,19 @@ func (a *App) insertSentMessageOnce(ctx context.Context, msg storedMessage, atta
 				return "", false, qerr
 			}
 			// 去重键还在、对应的已发邮件已经被移走或删掉（去重键不会跟着删）。
-			// 这时不能一直报错：把孤儿键刷新后继续，否则这个 Message-ID
+			// 队列里已有这封信的 delivered/queued/sending 行（或「结果未知」
+			// 的失败行）时，它确实已经发出/正在发出（Sent 副本只是被移动或
+			// 删除）：再插一份 Sent 会让调用方重新入队，收件人收到第二封。
+			if sentID, status, lastError, serr := sendQueueStateForMessage(ctx, tx, msg.MailboxID, msg.MessageID); serr != nil {
+				return "", false, serr
+			} else if sentID != "" && (status != sendQueueStatusFailed || sendQueueFailureOutcomeUnknown(lastError)) {
+				if err := tx.Commit(); err != nil {
+					return "", false, err
+				}
+				committed = true
+				return sentID, false, nil
+			}
+			// 队列里也没有：把孤儿键刷新后继续，否则这个 Message-ID
 			// 会永久返回 451，用户再也发不出这封信。
 			if _, insErr := tx.ExecContext(ctx, `INSERT INTO sent_message_dedupe_keys(mailbox_id,folder_id,message_id,created_at) VALUES(?,?,?,?)
 				ON CONFLICT(mailbox_id,folder_id,message_id) DO UPDATE SET created_at=excluded.created_at`,
@@ -600,6 +624,25 @@ func sentMessageIDByMessageID(ctx context.Context, db dbQueryer, mailboxID, fold
 	var existing string
 	err := db.QueryRowContext(ctx, `SELECT id FROM messages WHERE mailbox_id=? AND folder_id=? AND message_id=? AND message_id <> '' LIMIT 1`, mailboxID, folderID, messageID).Scan(&existing)
 	return existing, err
+}
+
+// sendQueueStateForMessage 返回该信箱里这个 Message-ID 的队列行。
+// status 为空表示没有这样的行；sentID 可能为空（规则转发等没有 Sent 副本）。
+// 客户端没收到 250 的重投会走这里：Sent 副本可能已被移动或删除，队列行才是
+// 「这封信是否已经发出/正在发出」的权威记录。
+func sendQueueStateForMessage(ctx context.Context, db dbQueryer, mailboxID, messageID string) (string, string, string, error) {
+	if strings.TrimSpace(messageID) == "" {
+		return "", "", "", nil
+	}
+	var sentID, status, lastError string
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(sent_message_id,''),status,COALESCE(last_error,'') FROM send_queue WHERE mailbox_id=? AND message_id=? AND status IN ('delivered','queued','sending','failed') ORDER BY created_at DESC LIMIT 1`, mailboxID, messageID).Scan(&sentID, &status, &lastError)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", "", nil
+	}
+	if err != nil {
+		return "", "", "", err
+	}
+	return sentID, status, lastError, nil
 }
 
 func (a *App) deleteSentDedupeKey(ctx context.Context, mailboxID, folderID, messageID string) {
