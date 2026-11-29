@@ -59,6 +59,7 @@ import {
   api,
   Mailbox,
   MailMessage,
+  ScheduledSend,
   SendPayload,
   DraftPayload,
   type PermissionLimits,
@@ -425,8 +426,22 @@ export function ComposeDialog({
     },
   })
   const scheduleSend = useMutation({
-    mutationFn: (payloads: (SendPayload & { draftId?: string; sendAt: string })[]) =>
-      Promise.all(payloads.map((payload) => api.scheduleSend(payload))),
+    // 顺序提交，不是 Promise.all：分别定时发送时只有第一条排期挂 draftId，
+    // 并发提交下第一条可能因草稿已被另一端删掉而 404，其余收件人的行照样落库；
+    // 前端弹出「定时发送失败」，那些行却无人知道、到点会发出去。顺序提交后
+    // 第一封失败就中止，并把已排上的撤回（撤销失败只记日志，不吞掉主错误）。
+    mutationFn: async (payloads: (SendPayload & { draftId?: string; sendAt: string })[]) => {
+      const scheduled: ScheduledSend[] = []
+      try {
+        for (const payload of payloads) {
+          scheduled.push(await api.scheduleSend(payload))
+        }
+        return scheduled
+      } catch (error) {
+        await Promise.allSettled(scheduled.map((item) => api.cancelScheduledSend(item.id)))
+        throw error
+      }
+    },
     onSuccess: (scheduled) => {
       sendStartedRef.current = true
       toast({
@@ -452,6 +467,9 @@ export function ComposeDialog({
       sendStartedRef.current = false
       preparingRef.current = false
       void flushDraft()
+      // 顺序提交失败时 mutationFn 已把前面排上的撤回，这里刷新一次列表，
+      // 别让「定时发送」页挂着已经不存在的排期。
+      void qc.invalidateQueries({ queryKey: ["scheduled-sends"] })
       toast({ title: "定时发送失败", description: errorMessage(e) })
     },
   })
