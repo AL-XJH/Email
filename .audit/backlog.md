@@ -1868,3 +1868,28 @@
 1. 外部账号「同步已读状态」只同步已读，星标仍只写本地（local 模式手机看不到）；需先定是否共用同一个账号开关。
 2. 定时发送 `sent` 只代表入队、首条失败留草稿且兄弟照发、取消单条不连带兄弟：仍需产品口径。
 3. 设计级老项不变：membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿、备份保留策略、stats 未读口径、规则应用到已有邮件不排除 Trash/Spam。
+
+## 2026-11-30 本轮进展（52b2b84；多级镜像目录幽灵文件夹）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：`gofmt -l .`（空）+ `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（`internal/app` 233.1s，其余 12 个包全绿）；本轮无前端改动，未跑 `pnpm check`。
+- 红绿：新用例复制到 `git worktree add --detach /tmp/lq-red-nested HEAD` 的旧树上跑，两例都红；主树绿。
+
+### 52b2b84 远端文件夹名含 `/` 时镜像目录多级化，中间层被采纳成幽灵文件夹
+
+- 根因：镜像本地名由远端名拼接（`externalIMAPLocalFolderName` 用 `外部 · <账号> · <显示名>`，`externalIMAPFolderDisplayName` 保留 `/`）。Gmail 分层标签（`Work/2026`）、Outlook/QQ 子文件夹都会带 `/`，`maildirFolderPath` 直接 join 后落盘成 `base/.外部 · Gmail · Work/2026` 两级目录：
+  - 顶层 `.外部 · Gmail · Work` 不是任何文件夹，`discoverMaildirFolders` 用 `ensureFolder` 采纳它 → 侧栏出现永远空着的幽灵文件夹，点开没有任何邮件；
+  - 删外部账号时 `removeExternalMirrorMaildirDir` 只 `RemoveAll` 最里层，空上级目录留下，下一轮扫描又把它采纳回来（账号都删了文件夹还在）。
+- 修：`discoverMaildirFolders` 跳过「已知文件夹名的上级目录」（`maildirFolderIsParentOfKnown`，只对已知名含 `/` 成立；客户端在 maildir++ 里建的嵌套文件夹是 `.Parent.Child` 扁平名，不受影响）；`removeExternalMirrorMaildirDir` 删完最里层后从内往外删空上级目录，遇到非空即停（可能还放着其它镜像文件夹）。
+- 证据：`external_mirror_nested_folder_test.go`
+  - `TestNestedMirrorFolderDoesNotAdoptParentAsGhost`：旧树 `parent directory "外部 · Gmail · Work" of a nested mirror folder was adopted as a ghost folder`；新树只多出客户端建的 `Projects.2026`，镜像名仍保留 `/`（未改命名语义），folder 数只 +1。
+  - `TestDeletingExternalAccountRemovesNestedMirrorDirs`：旧树 `empty parent directory ".../.外部 · Gmail · Work" survived account cleanup`；新树上级目录消失、`discoverMaildirFolders` 采纳 0 个文件夹。
+- 未验证：生产当前是否有带 `/` 的远端文件夹/幽灵行（本轮按约束未连 BWG）；没有在真实 Gmail 分层标签上跑一次同步。
+- 未改动（记录）：**修复前已经产生的幽灵 `folders` 行不会自动清理**（`discoverMaildirFolders` 现在只是不再新增），要清得手工删行并确认无邮件引用；`ensureFolder` 仍不做名字校验，远端名超过约 250 字节时镜像目录会 `ENAMETOOLONG`，该文件夹的邮件导入每轮失败、5 次后退待重试——属窄条件，暂记。
+
+### 下一轮 resume
+
+1. 外部账号「同步已读状态」只同步已读，星标仍只写本地（local 模式手机看不到）；需先定是否共用同一个账号开关。
+2. 定时发送 `sent` 只代表入队、首条失败留草稿且兄弟照发、取消单条不连带兄弟：仍需产品口径。
+3. 老待决项不变：stats「未读」口径、`applyRuleToExistingMessages` 不排除 Trash/Spam、规则删除文件夹联动、备份保留策略（restore 暂存 8 个上限、远端 `.index.json`、本地 artifacts）、草稿并发版本校验。
+4. 设计级：membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿。
