@@ -1893,3 +1893,44 @@
 2. 定时发送 `sent` 只代表入队、首条失败留草稿且兄弟照发、取消单条不连带兄弟：仍需产品口径。
 3. 老待决项不变：stats「未读」口径、`applyRuleToExistingMessages` 不排除 Trash/Spam、规则删除文件夹联动、备份保留策略（restore 暂存 8 个上限、远端 `.index.json`、本地 artifacts）、草稿并发版本校验。
 4. 设计级：membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿。
+
+## 2026-11-30 本轮进展（f5b633a / 2f86337 / 03f617b；草稿 CAS、搜索列集、自动保存生命周期）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：后端 `gofmt -l .`（空）+ `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（internal/app 229.5s）；前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）通过；`node --test apps/web/scripts/*.test.mjs` 76/76。
+- 两个只读子代理分别审「写信/草稿自动保存/定时发送」与「搜索/筛选/分页/线程视图」，探针都在 scratch 副本里跑（`lanqin-audit`、`lq-probe`），仓库未被其修改；主线程逐条读码复核后才落代码。
+
+### f5b633a 多标签页草稿自动保存按 imap_modseq 做 CAS（P1 数据丢失）
+
+- 根因：`handleSaveDraft` 更新分支无条件整封 UPDATE，没有版本条件；两个标签页各拿旧快照自动保存时两次都返回 200，前端两边都显示「草稿已保存」，后写覆盖先写。子代理探针：`tab A save=200 tab B save=200 final subject="tab B edit"`。
+- 修：`mailDraftInput` 增加可选 `baseModseq`；更新语句带 `AND imap_modseq=?`，影响 0 行返回 409「草稿已在其他窗口修改，请刷新后重新保存」。CAS 与 imap_modseq 新值合并进同一条 UPDATE（避免先 bump 再改的自我冲突）；冲突时清掉本次新写的附件行/文件，旧附件与正文保持原样。前端打开草稿带 `imapModseq`，保存成功更新基线；409 停止自动保存并显示「覆盖保存」，显式重取服务端当前版本后覆盖。
+- 证据：`TestDraftStaleTabWriteIsRejected`（旧码第二次 200；新码 409 且正文/附件仍是先写者）、`TestDraftSaveWithoutBaseModseqKeepsLegacyBehavior`、`TestDraftConflictOverrideWithFreshBaseSucceeds`；`mail-draft-conflict-regression.cjs` 旧构建红（`first autosave baseModseq=undefined`），新构建绿（5 → 409 → 覆盖 6）。
+- 未验证：没有在两个真实浏览器标签页上同时编辑一封生产草稿（不做真实邮箱写操作）；HTTP 夹具与 mock Playwright 覆盖。
+
+### 2f86337 管理端/OpenAPI 搜索列集与 webmail 对齐 + q 含 NUL 返回 400
+
+- 根因①：管理端 1–2 字 LIKE 分支没有 cc/bcc，≥3 字 FTS 分支不看附件名；OpenAPI 短查询缺 `recipient_addr`、FTS 分支也不看附件名。同一封邮件在 webmail 搜得到、管理端/OpenAPI 搜不到。根因②：`q` 里的 NUL 原样进 FTS5 MATCH，SQLite 报语法错误 → HTTP 500。
+- 修：管理端 LIKE 补 cc/bcc/附件名 EXISTS，FTS 补附件名；OpenAPI LIKE 补 recipient_addr/附件名，FTS 补附件名；三个入口在拼 SQL 前拒绝含 NUL 的 q（400）。
+- 证据：`TestAdminSearchMatchesShortCCAndAttachmentName`、`TestOpenAPISearchMatchesEnvelopeRecipientAndAttachmentName`、`TestMessageSearchRejectsNULByte`（旧码 500）；全量 go test rc=0。
+
+### 03f617b 自动保存不再假报已保存/静默丢内容（P2）
+
+- 根因①：保存请求在飞时继续输入，响应回来无条件清 dirty 并显示「草稿已保存」，实际存的是旧快照；beforeunload 同时失效，最多等 5 秒防抖才补存。根因②：关闭窗口时 fire-and-forget 保存，失败无提示、编辑器卸载，内容不可恢复。根因③：草稿被另一端删除后自动保存 404，`draftIdRef` 永久指向死行，后续每次自动保存都 404。根因④：附件读取失败时 `Promise.all` 直接抛错，正文一次都不 POST。
+- 修：保存成功时比较快照与当前 payload，变了保持 dirty 并立刻补存；`requestClose` 改为 await 保存，失败/冲突保留窗口并弹「草稿未保存 / 仍然关闭」确认；404 时换新幂等键、清掉死 id，自动重建草稿（只重试一次）；附件编码失败降级为只保存正文并 toast 提示。另加 `composeSessionRef`：切到另一封草稿/回信后，上一封的迟到响应不再改当前会话的 draftId/状态。
+- 证据：`mail-compose-autosave-lifecycle-regression.cjs` 旧构建 4/4 红（补存没发生、关闭无确认、404 不重建、附件失败正文未保存），新构建 4/4 绿；`compose-lifecycle` 9/9、`compose-async` 15/15、`draft-attachments` 1/1、`mail-draft-conflict` 1/1。**行为变化**：关闭窗口会等保存完成才卸载编辑器；`compose-lifecycle` 的对应断言已改。
+- 未验证：没有用真实 20 MB 附件在慢网关上验证关闭等待时长；由 mock 编码挂起用例覆盖。
+
+### 子代理发现、本轮未落代码（按生产可达性）
+
+1. **定时发送是快照，待发送期间编辑草稿会被覆盖**：`handleSaveDraft` 不查 `scheduled_sends`；到点发旧快照并删除新编辑（子代理探针：`TestAuditScheduledSendDiscardsNewerDraftEdits`）。UI 只在打开草稿时拦截，已打开的编辑器不受保护。最简修法是保存时 409「先取消定时发送」，但属产品口径（也可能希望到点发最新内容），未改。
+2. **定时发送去重 SELECT-then-INSERT 并发插入两条**（子代理 40 轮 37 轮两条 pending）：需要 dedupe key + 部分唯一索引，属 schema 设计，未改。
+3. **同一 clientToken 并发首次保存返回赢家的旧草稿却按自己的内容标已保存**（子代理 20 轮 19 轮）：撞唯一索引后应落到更新分支写本次内容或 409，需要重构创建/更新分支，未改。
+4. **搜索只搜当前文件夹，Web UI 没有「全部邮件」入口**：服务端 webmail 把 `folder=all` 当普通文件夹名（200 空列表），OpenAPI 的 `all` 才是全文件夹。加范围切换属功能/产品，未改。
+5. `/api/mail/threads` 静默 LIMIT 200 且忽略 cursor，但前端 `api.threads()` 无调用方（死代码）；`filter` 非法值静默忽略；附件名搜索已在管理端/OpenAPI 补齐，webmail 本来就有。
+6. 设计级老项不变：membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿、备份保留策略、stats「未读」口径、规则应用到已有邮件不排除 Trash/Spam。
+
+### 下一轮 resume
+
+1. 若用户要「定时发送期间锁定/取消编辑」，先定语义再落代码（第 1 条）；同族的并发去重/首次保存竞态按第 2/3 条择一做。
+2. 「搜索全部文件夹」需要 UI 范围切换，属产品决定（第 4 条）。
+3. 设计级与备份保留策略继续不碰。
