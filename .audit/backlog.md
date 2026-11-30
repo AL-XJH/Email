@@ -2012,6 +2012,11 @@
 - 动效：按钮 hover 轻抬/active 缩放、对话框遮罩 blur + 关闭旋转、侧栏与邮件行 2px 品牌指示条、骨架 shimmer；全部受 `prefers-reduced-motion` 降级。
 - 未改布局；外部 IMAP 布局回归三档 4/4，`pnpm run check` rc=0。生产 `.211` healthy、readyz 200；文件夹仍 33。视觉规范见 skill `references/ui-design.md`。
 
+## 2026-11-30 圆角收紧（d97e589，仅 Bero）
+
+- 用户反馈整体圆角太圆、不够硬朗科技风；全局 `--radius` 6px → 3px，控件/卡片/弹窗/头像/开关统一收紧，不改布局。
+- `pnpm run check` rc=0；Bero 已构建本地镜像 `v1.3.0-lanqin.213`，**未 push GHCR、未部署**。生产仍 `.212`。
+
 ## 2026-11-30 UI 视觉迭代续：列表空状态（仅 GitHub，未部署）
 
 - 目标：邮件列表空掉时不再是一行灰字（原先桌面/手机/待发送三处都是 `p-8 text-center text-sm`），与设置页既有空状态视觉对齐。
