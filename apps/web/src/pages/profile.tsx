@@ -3128,12 +3128,11 @@ function ApiTokensSection({
         <CardHeader>
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <CardTitle>API Token</CardTitle>
+              <CardTitle>创建 Token</CardTitle>
               <div className="mt-1 text-sm text-muted-foreground">
                 {uiText("用于服务端集成调用 `/api/open`，创建后请立即保存。")}
               </div>
             </div>
-            <Badge variant="secondary">{uiText("{0} 个", [items.length])}</Badge>
           </div>
         </CardHeader>
         <CardContent className="space-y-5">
@@ -3153,7 +3152,7 @@ function ApiTokensSection({
           )}
 
           <form className="space-y-4" onSubmit={submit}>
-            <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_200px_200px_auto] md:items-end">
+            <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_200px_200px] md:items-end">
               <Field label={uiText("名称")}>
                 <Input name="name" required maxLength={80} placeholder="billing-system" />
               </Field>
@@ -3174,9 +3173,6 @@ function ApiTokensSection({
                   autoComplete="current-password"
                 />
               </Field>
-              <Button disabled={pending || scopes.length === 0}>
-                {pending ? uiText("创建中...") : uiText("创建 Token")}
-              </Button>
             </div>
             <Field label={uiText("授权范围")}>
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -3198,13 +3194,21 @@ function ApiTokensSection({
                 ))}
               </div>
             </Field>
+            <div className="flex justify-end">
+              <Button disabled={pending || scopes.length === 0}>
+                {pending ? uiText("创建中...") : uiText("创建 Token")}
+              </Button>
+            </div>
           </form>
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader>
-          <CardTitle>{uiText("已创建的 Token")}</CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <CardTitle>{uiText("已创建的 Token")}</CardTitle>
+            <Badge variant="secondary">{uiText("{0} 个", [items.length])}</Badge>
+          </div>
         </CardHeader>
         <CardContent className="space-y-3">
           {items.map((item) => {
@@ -3286,8 +3290,9 @@ function ApiTokensSection({
                   </Button>
                   <Button
                     type="button"
-                    variant="destructive"
+                    variant="outline"
                     size="sm"
+                    className="border-destructive/30 text-destructive hover:border-destructive/50 hover:bg-destructive/10 hover:text-destructive"
                     disabled={pending}
                     onClick={() =>
                       setPendingConfirm({
@@ -3818,6 +3823,14 @@ function CleanupSection({
 }) {
   useUiLanguage()
 
+  const folderStats = (role: string) => stats?.byFolder?.find((item) => item.role === role)
+  const inboxStats = folderStats("inbox")
+  const readInboxCount =
+    inboxStats && inboxStats.count > inboxStats.unread
+      ? inboxStats.count - inboxStats.unread
+      : undefined
+  const spamCount = folderStats("spam")?.count
+  const trashCount = folderStats("trash")?.count
   const [pendingConfirm, setPendingConfirm] = React.useState<PendingConfirm | null>(null)
   function confirmCleanup(
     target: "empty-trash" | "empty-spam" | "archive-read-inbox",
@@ -3848,18 +3861,25 @@ function CleanupSection({
           <CleanupButton
             icon={<MailCheck className="h-4 w-4" />}
             title={uiText("归档已读收件箱")}
+            detail={
+              readInboxCount !== undefined ? uiText("{0} 封已读", [readInboxCount]) : undefined
+            }
             disabled={!mailbox || pending}
             onClick={() => confirmCleanup("archive-read-inbox", "归档已读收件箱？")}
           />
           <CleanupButton
             icon={<MailX className="h-4 w-4" />}
             title={uiText("清空垃圾邮件")}
+            detail={spamCount !== undefined ? uiText("{0} 封邮件", [spamCount]) : undefined}
+            danger
             disabled={!mailbox || pending}
             onClick={() => confirmCleanup("empty-spam", "清空垃圾邮件？", true)}
           />
           <CleanupButton
             icon={<Trash2 className="h-4 w-4" />}
             title={uiText("清空回收站")}
+            detail={trashCount !== undefined ? uiText("{0} 封邮件", [trashCount]) : undefined}
+            danger
             disabled={!mailbox || pending}
             onClick={() => confirmCleanup("empty-trash", "清空回收站？", true)}
           />
@@ -5960,11 +5980,15 @@ function StatsSummary({ stats }: { stats?: MailStats }) {
 function CleanupButton({
   icon,
   title,
+  detail,
+  danger,
   disabled,
   onClick,
 }: {
   icon: React.ReactNode
   title: string
+  detail?: string
+  danger?: boolean
   disabled: boolean
   onClick: () => void
 }) {
@@ -5973,12 +5997,29 @@ function CleanupButton({
   return (
     <Button
       variant="outline"
-      className="h-auto justify-start p-4 text-left"
+      className={cn(
+        "h-auto items-start justify-start gap-3 p-4 text-left font-normal shadow-none",
+        danger
+          ? "border-destructive/25 bg-destructive/5 hover:border-destructive/40 hover:bg-destructive/10"
+          : "border-border/70 bg-muted/20 hover:border-border hover:bg-muted/40"
+      )}
       disabled={disabled}
       onClick={onClick}
     >
-      <div className="mr-3 rounded-lg bg-muted p-2">{icon}</div>
-      <div className="font-medium">{uiText(title)}</div>
+      <div
+        className={cn(
+          "mt-0.5 rounded-lg p-2",
+          danger ? "bg-destructive/10 text-destructive" : "bg-muted text-muted-foreground"
+        )}
+      >
+        {icon}
+      </div>
+      <div className="min-w-0">
+        <div className={cn("text-sm font-medium", danger && "text-destructive")}>
+          {uiText(title)}
+        </div>
+        {detail && <div className="mt-0.5 text-xs font-normal text-muted-foreground">{detail}</div>}
+      </div>
     </Button>
   )
 }

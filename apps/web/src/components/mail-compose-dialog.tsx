@@ -1529,7 +1529,7 @@ function MailBodyComposer({
         className="hidden"
         onChange={handlePickedFiles}
       />
-      <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-1 overflow-visible border-b border-border/70 px-4 py-1.5 sm:px-6">
+      <div className="flex min-h-10 shrink-0 flex-nowrap items-center gap-0.5 overflow-x-auto overflow-y-visible border-b border-border/70 px-4 py-1.5 sm:gap-1 sm:px-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <ToolbarButton
           label={uiText("撤销")}
           disabled={!editor?.can().undo()}
@@ -1544,18 +1544,20 @@ function MailBodyComposer({
         >
           <Redo2 className="h-4 w-4" />
         </ToolbarButton>
-        <Separator orientation="vertical" className="mx-2 h-6" />
+        <Separator orientation="vertical" className="mx-1 h-6 shrink-0 sm:mx-2" />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              className="h-8 gap-1 rounded-lg px-2 font-normal hover:bg-accent hover:shadow-[var(--control-shadow)]"
+              className="h-8 shrink-0 gap-1 rounded-lg px-2 font-normal hover:bg-accent hover:shadow-[var(--control-shadow)]"
               onMouseDown={(event) => event.preventDefault()}
+              title={uiText("插入")}
+              aria-label={uiText("插入")}
             >
               <Plus className="h-4 w-4" />
-              {uiText("插入")}
+              <span className="hidden sm:inline">{uiText("插入")}</span>
               <ChevronDown className="h-3.5 w-3.5" />
             </Button>
           </DropdownMenuTrigger>
@@ -1566,6 +1568,9 @@ function MailBodyComposer({
             >
               <Paperclip className="h-4 w-4" />
               {uiText("附件")}
+              <span className="ml-auto pl-3 text-[11px] tabular-nums text-muted-foreground">
+                {maxAttachmentText}
+              </span>
             </DropdownMenuItem>
             <DropdownMenuItem
               className={composerMenuItemClass}
@@ -1590,9 +1595,6 @@ function MailBodyComposer({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <span className="px-1 text-[11px] tabular-nums text-muted-foreground">
-          {uiText("附件 {0}", [maxAttachmentText])}
-        </span>
         <ToolbarTextButton
           label={uiText("日程")}
           icon={<Calendar className="h-4 w-4" />}
@@ -1605,15 +1607,17 @@ function MailBodyComposer({
               variant="ghost"
               size="sm"
               className={cn(
-                "h-8 gap-1.5 rounded-lg px-2 font-normal transition-colors",
+                "h-8 shrink-0 gap-1.5 rounded-lg px-2 font-normal transition-colors",
                 emojiOpen
                   ? "border border-brand/30 bg-brand-soft text-brand hover:bg-brand-soft/80"
                   : "hover:bg-accent hover:shadow-[var(--control-shadow)]"
               )}
               onMouseDown={(event) => event.preventDefault()}
+              title={uiText("表情")}
+              aria-label={uiText("表情")}
             >
               <Smile className="h-4 w-4" />
-              {uiText("表情")}
+              <span className="hidden sm:inline">{uiText("表情")}</span>
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-64 p-2">
@@ -1639,7 +1643,8 @@ function MailBodyComposer({
           active={formatOpen}
           onClick={() => setFormatOpen((value) => !value)}
         />
-        <div className="flex items-center gap-1">
+        <Separator orientation="vertical" className="mx-1 h-6 shrink-0 sm:mx-2" />
+        <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
           <ToolbarTextButton
             label={uiText("预览")}
             icon={<Eye className="h-4 w-4" />}
@@ -1655,7 +1660,7 @@ function MailBodyComposer({
         </div>
       </div>
       {formatOpen && (
-        <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-1 overflow-visible border-b border-border/70 bg-muted/30 px-4 py-1.5 sm:px-6">
+        <div className="flex min-h-12 shrink-0 flex-nowrap items-center gap-0.5 overflow-x-auto overflow-y-visible border-b border-border/70 bg-muted/30 px-4 py-1.5 sm:gap-1 sm:px-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <ToolbarButton
             label={uiText("清除格式")}
             disabled={!editor}
@@ -1663,7 +1668,7 @@ function MailBodyComposer({
           >
             <Eraser className="h-4 w-4" />
           </ToolbarButton>
-          <Separator orientation="vertical" className="mx-2 h-6" />
+          <Separator orientation="vertical" className="mx-2 h-6 shrink-0" />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
@@ -1732,7 +1737,7 @@ function MailBodyComposer({
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
-          <Separator orientation="vertical" className="mx-2 h-6" />
+          <Separator orientation="vertical" className="mx-2 h-6 shrink-0" />
           <ToolbarButton
             label={uiText("加粗")}
             active={editor?.isActive("bold")}
@@ -1861,7 +1866,7 @@ function MailBodyComposer({
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
-          <Separator orientation="vertical" className="mx-2 h-6" />
+          <Separator orientation="vertical" className="mx-2 h-6 shrink-0" />
           <ToolbarButton
             label={uiText("无序列表")}
             active={editor?.isActive("bulletList")}
@@ -1892,7 +1897,7 @@ function MailBodyComposer({
           >
             <IndentIncrease className="h-4 w-4" />
           </ToolbarButton>
-          <Separator orientation="vertical" className="mx-2 h-6" />
+          <Separator orientation="vertical" className="mx-2 h-6 shrink-0" />
           <ToolbarButton
             label={uiText("左对齐")}
             active={editor?.isActive({ textAlign: "left" })}
@@ -2312,7 +2317,7 @@ function ToolbarButton({
       variant="ghost"
       size="icon"
       className={cn(
-        "h-8 w-8 rounded-lg border transition-colors",
+        "h-8 w-8 shrink-0 rounded-lg border transition-colors",
         active
           ? "border-brand/35 bg-brand-soft text-brand shadow-[var(--control-shadow)] hover:bg-brand-soft/80"
           : "border-transparent text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground hover:shadow-[var(--control-shadow)]"

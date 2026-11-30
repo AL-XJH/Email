@@ -150,7 +150,7 @@ export function ToolbarTextButton({
       variant="ghost"
       size="sm"
       className={cn(
-        "h-8 gap-1.5 rounded-lg px-2 font-normal transition-colors",
+        "h-8 shrink-0 gap-1.5 rounded-lg px-2 font-normal transition-colors",
         active
           ? "border border-brand/30 bg-brand-soft text-brand shadow-[var(--control-shadow)] hover:bg-brand-soft/80"
           : "hover:bg-accent hover:text-foreground hover:shadow-[var(--control-shadow)]"
@@ -163,7 +163,8 @@ export function ToolbarTextButton({
       disabled={disabled}
     >
       {icon}
-      {uiText(label)}
+      {/* 手机端只留图标，390px 下工具栏保持单行；桌面端保留文字 */}
+      <span className="hidden sm:inline">{uiText(label)}</span>
     </Button>
   )
 }

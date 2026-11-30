@@ -570,8 +570,8 @@ function UsersSection({
             </div>
           ) : (
             <>
-              <div className="flex flex-col gap-3 xl:flex-row">
-                <div className="relative flex-1">
+              <div className="flex flex-col gap-2 xl:flex-row xl:items-center">
+                <div className="relative min-w-0 flex-1 xl:max-w-md">
                   <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
                   <Input
                     value={query}
@@ -611,9 +611,12 @@ function UsersSection({
                     <SelectItem value="disabled">{uiText("未启用")}</SelectItem>
                   </SelectContent>
                 </Select>
-              </div>
-              <div className="text-sm text-muted-foreground" role="status">
-                {uiText("显示 {0} / {1} 位用户", [filteredUsers.length, users.length])}
+                <div
+                  className="text-sm tabular-nums text-muted-foreground xl:ml-auto xl:shrink-0"
+                  role="status"
+                >
+                  {uiText("显示 {0} / {1} 位用户", [filteredUsers.length, users.length])}
+                </div>
               </div>
               <div className="space-y-3 md:hidden">
                 {filteredUsers.map((user) => (
