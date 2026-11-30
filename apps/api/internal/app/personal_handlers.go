@@ -1256,6 +1256,7 @@ func (a *App) moveBlockedMessageToSpam(ctx context.Context, messageID, mailboxID
 type ruleMessage struct {
 	ID              string
 	MailboxID       string
+	FolderName      string
 	From            string
 	FromAddress     string
 	FromName        string
@@ -1715,7 +1716,7 @@ func ruleDateConditionMatches(condition MailRuleCondition, source time.Time) boo
 	if !ok {
 		return false
 	}
-	source = source.UTC()
+	source = source.In(time.Local)
 	switch strings.ToLower(strings.TrimSpace(condition.Operator)) {
 	case "before", "lt":
 		return source.Before(target)
@@ -1736,10 +1737,15 @@ func ruleDateConditionMatches(condition MailRuleCondition, source time.Time) boo
 
 func parseRuleDateValue(raw string) (time.Time, bool) {
 	value := strings.TrimSpace(raw)
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02"} {
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
 		if t, err := time.Parse(layout, value); err == nil {
-			return t.UTC(), true
+			return t.In(time.Local), true
 		}
+	}
+	// 只有日期没有时间时按服务器本地日历日解释；以前 Parse 成 UTC 零点，
+	// Asia/Shanghai 的 00:00–08:00 邮件会被算到前一天。
+	if t, err := time.ParseInLocation("2006-01-02", value, time.Local); err == nil {
+		return t, true
 	}
 	return time.Time{}, false
 }
@@ -1964,6 +1970,12 @@ func (a *App) applyRuleToExistingMessages(ctx context.Context, userID, mailboxID
 			return 0, 0, err
 		}
 		for _, msg := range batch {
+			// 「应用到已有邮件」不动回收站/垃圾邮件里的信：这两处是用户已经
+			// 判定为待删除/垃圾的内容，规则再打标签/星标/移动会把它们拉回
+			// 正常视图，甚至改变「清空回收站」的预期。
+			if isTrashFolderName(msg.FolderName) || isSpamFolderName(msg.FolderName) {
+				continue
+			}
 			if ruleMatches(rule, msg) {
 				messages = append(messages, msg)
 			}
@@ -2000,8 +2012,8 @@ func (a *App) ruleMessagesByIDs(ctx context.Context, ids []string) ([]ruleMessag
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT id,COALESCE(mailbox_id,''),COALESCE(from_addr,''),COALESCE(from_name,''),to_addrs,cc_addrs,subject,snippet,body_text,size_bytes,received_at
-		FROM messages WHERE id IN (`+placeholders+`)`, args...)
+	rows, err := a.db.QueryContext(ctx, `SELECT m.id,COALESCE(m.mailbox_id,''),COALESCE(f.name,''),COALESCE(m.from_addr,''),COALESCE(m.from_name,''),m.to_addrs,m.cc_addrs,m.subject,m.snippet,m.body_text,m.size_bytes,m.received_at
+		FROM messages m LEFT JOIN folders f ON f.id=m.folder_id WHERE m.id IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2009,7 +2021,7 @@ func (a *App) ruleMessagesByIDs(ctx context.Context, ids []string) ([]ruleMessag
 	for rows.Next() {
 		var msg ruleMessage
 		var fromAddr, fromName, toAddrs, ccAddrs, receivedAt string
-		if err := rows.Scan(&msg.ID, &msg.MailboxID, &fromAddr, &fromName, &toAddrs, &ccAddrs, &msg.Subject, &msg.Snippet, &msg.BodyText, &msg.SizeBytes, &receivedAt); err != nil {
+		if err := rows.Scan(&msg.ID, &msg.MailboxID, &msg.FolderName, &fromAddr, &fromName, &toAddrs, &ccAddrs, &msg.Subject, &msg.Snippet, &msg.BodyText, &msg.SizeBytes, &receivedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
