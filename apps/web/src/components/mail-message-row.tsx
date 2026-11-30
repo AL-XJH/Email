@@ -80,7 +80,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
       }}
       onContextMenu={onContextMenu}
       className={cn(
-        "cursor-pointer border-b px-3 py-3 text-sm transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:grid sm:items-center sm:gap-2 sm:px-4 sm:py-2",
+        "cursor-pointer border-b border-border/60 px-3 py-3 text-sm transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:grid sm:items-center sm:gap-2 sm:px-4 sm:py-2",
         canOrganize
           ? "sm:grid-cols-[32px_28px_minmax(140px,220px)_minmax(0,1fr)_104px_36px]"
           : "sm:grid-cols-[28px_minmax(140px,220px)_minmax(0,1fr)_104px]",

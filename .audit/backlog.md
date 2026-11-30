@@ -2052,3 +2052,10 @@
 - 改动：`pages/mail.tsx`（桌面详情）与 `components/mail-detail.tsx`（紧凑/移动详情）里「回复」由 `variant="outline"` 改为 `variant="default"`（近黑主按钮，沿用 shadcn new-york 的 primary），一屏只留一个主操作；「删除」由实心 `destructive` 改为描边 + 危险色文字（`border-destructive/30 text-destructive`，悬停 `hover:border-destructive/50 hover:bg-destructive/10`），危险语义保留但不再压过主操作。
 - 未改布局/结构/交互，未动 `.mail-html` 正文样式；按钮仍是 `size="sm"`、同一位置、同一顺序，`flex-wrap` 换行行为不变。
 - 验证：`npx prettier --write` 两文件无额外改动；`pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）跑完 shadcn 规则、ESLint、prettier --check、tsc 并完成 vite build（2419 modules，rc=0，日志末尾为 `✓ built in 808ms`）。未构建镜像、未推 GHCR、未碰生产。
+
+## 2026-11-30 UI 视觉迭代续：分隔线发丝化（仅 GitHub，未部署）
+
+- 目标：三栏骨架的分隔线一律是 100% 的 `--border`（浅色 89% 亮度），顶栏线 + 两条竖向分栏线 + 行线 + 侧栏底部线叠在一起，网格比 seek.li 重；这也是 skill `references/ui-design.md` 里记录的第四处实际差距。只改线的不透明度，不动尺寸、栅格与交互。
+- 改动：`pages/mail.tsx` 侧栏右边线/侧栏头部分隔/列表工具条/分栏头（移动 + 紧凑）/定时发送与发送队列头/分页脚/侧栏底部/桌面详情标题块 → `border-border/70`，两个列表的行线 → `border-border/60`；`components/mail-message-row.tsx` 紧凑行 `border-b` 补 `border-border/60`（桌面行本来就是 /60，之前两套不一致）；`components/mail-detail.tsx` 头部分隔与主题块分隔同档；`components/ui/resizable.tsx` 两个分栏手柄 `bg-border` → `bg-border/70`。
+- 结论值：浅色下 1px 线由 ≈`#e3e6ea` 降到 ≈`#edeff2`，深色由 ≈`#2b2f3a` 降到 ≈`#222631`，与既有卡片/发丝边语言统一；选中行左侧品牌指示条因此更突出。
+- 验证：`npx prettier --write` 四文件 → `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）rc=0（shadcn 规则、ESLint、prettier --check、tsc、vite build 2419 modules）；产物 CSS 实查含 `.border-border\/70{border-color:color-mix(in oklab, hsl(var(--border)) 70%, transparent)}`、`.border-border\/60`、`.bg-border\/70`（Tailwind 4 用 color-mix 落地，另有不支持的浏览器回退到实色）。未构建镜像、未推 GHCR、未碰生产。

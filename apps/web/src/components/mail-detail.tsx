@@ -231,7 +231,7 @@ export function CompactMessageDetail({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
-      <div className="shrink-0 border-b px-3 py-2 sm:px-4">
+      <div className="shrink-0 border-b border-border/70 px-3 py-2 sm:px-4">
         <div className="flex min-h-10 items-center gap-2 sm:hidden">
           <Button variant="ghost" size="icon" onClick={onBack} aria-label={uiText("返回")}>
             <ArrowLeft className="h-4 w-4" />
@@ -476,7 +476,7 @@ export function CompactMessageDetail({
       {selected && (
         <ScrollArea className="min-h-0 flex-1">
           <div className="w-full px-4 py-4 sm:px-8 sm:py-6">
-            <div className="space-y-5 border-b pb-5">
+            <div className="space-y-5 border-b border-border/60 pb-5">
               <div className="flex items-start gap-3">
                 <h1 className="min-w-0 flex-1 break-words text-xl font-semibold tracking-tight sm:text-2xl">
                   {selected.subject}

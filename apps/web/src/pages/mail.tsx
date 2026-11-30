@@ -2584,8 +2584,10 @@ export function MailPage() {
   )
 
   const sidebarContent = (
-    <Sidebar collapsible="none" className="h-full w-full border-r bg-sidebar">
-      <SidebarHeader className={cn("border-b py-3", sidebarCollapsed ? "px-2" : "px-3")}>
+    <Sidebar collapsible="none" className="h-full w-full border-r border-border/70 bg-sidebar">
+      <SidebarHeader
+        className={cn("border-b border-border/70 py-3", sidebarCollapsed ? "px-2" : "px-3")}
+      >
         <AccountHeader
           collapsed={sidebarCollapsed}
           name={me.data?.user.displayName || selectedMailbox?.address || "LanQin"}
@@ -2957,7 +2959,7 @@ export function MailPage() {
       {!isMobile && (
         <div
           className={cn(
-            "mt-auto border-t p-2",
+            "mt-auto border-t border-border/70 p-2",
             sidebarCollapsed ? "flex flex-col items-center gap-1" : ""
           )}
         >
@@ -3220,7 +3222,7 @@ export function MailPage() {
               </DropdownMenu>
             </div>
           </div>
-          <div className="shrink-0 border-b border-border p-3 md:p-4">
+          <div className="shrink-0 border-b border-border/70 p-3 md:p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 {canOrganizeCurrentView && (
@@ -3437,7 +3439,7 @@ export function MailPage() {
           )}
           {selected && (
             <div className="flex h-full min-h-0 flex-col">
-              <div className="border-b p-5">
+              <div className="border-b border-border/70 p-5">
                 <div className="mb-4 flex items-center justify-between gap-3">
                   <h2 className="text-xl font-semibold">{selected.subject}</h2>
                   <div className="flex flex-wrap justify-end gap-2">
@@ -3569,7 +3571,7 @@ export function MailPage() {
         {isMobile ? (
           <div className="flex h-full min-h-0 flex-col">
             {!selectedId && (
-              <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
+              <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-b border-border/70 px-3 py-2">
                 <Sheet open={mobileSidebarOpen} onOpenChange={setMobileSidebarOpen}>
                   <SheetTrigger asChild>
                     <Button size="icon" variant="ghost" aria-label={uiText("打开导航")}>
@@ -4103,7 +4105,7 @@ function ScheduledSendView({
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       <div
         className={cn(
-          "flex shrink-0 items-center justify-between gap-3 border-b",
+          "flex shrink-0 items-center justify-between gap-3 border-b border-border/70",
           compact ? "h-12 px-4" : "h-14 px-5"
         )}
       >
@@ -4170,7 +4172,10 @@ function ScheduledSendRow({
   const failed = item.status === "failed"
   return (
     <div
-      className={cn("border-b transition-colors hover:bg-accent/40", compact ? "p-4" : "px-5 py-4")}
+      className={cn(
+        "border-b border-border/60 transition-colors hover:bg-accent/40",
+        compact ? "p-4" : "px-5 py-4"
+      )}
     >
       <div
         className={cn(
@@ -4314,7 +4319,12 @@ function SendQueueView({
   const empty = hasFilters ? "当前筛选没有匹配的发送任务" : "发送队列为空"
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
-      <div className={cn("shrink-0 border-b bg-muted/15", mobile ? "px-4 py-3" : "px-5 py-3")}>
+      <div
+        className={cn(
+          "shrink-0 border-b border-border/70 bg-muted/15",
+          mobile ? "px-4 py-3" : "px-5 py-3"
+        )}
+      >
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-base font-semibold">
@@ -4455,7 +4465,7 @@ function SendQueueView({
           </div>
         )}
         {!loading && !mobile && items.length > 0 && (
-          <div className="sticky top-0 z-10 hidden grid-cols-[120px_minmax(260px,1.5fr)_minmax(180px,0.75fr)_190px_104px] items-center gap-4 border-b bg-background/95 px-5 py-2 text-[11px] font-medium text-muted-foreground backdrop-blur xl:grid">
+          <div className="sticky top-0 z-10 hidden grid-cols-[120px_minmax(260px,1.5fr)_minmax(180px,0.75fr)_190px_104px] items-center gap-4 border-b border-border/70 bg-background/95 px-5 py-2 text-[11px] font-medium text-muted-foreground backdrop-blur xl:grid">
             <div>{uiText("状态")}</div>
             <div>{uiText("邮件")}</div>
             <div>{uiText("投递信息")}</div>
@@ -4478,7 +4488,7 @@ function SendQueueView({
             />
           ))}
         {hasMore && (
-          <div className="flex justify-center border-b px-5 py-3">
+          <div className="flex justify-center border-b border-border/70 px-5 py-3">
             <Button
               type="button"
               variant="outline"
@@ -4525,7 +4535,7 @@ function SendQueueRow({
   return (
     <div
       className={cn(
-        "border-b transition-colors hover:bg-accent/30",
+        "border-b border-border/60 transition-colors hover:bg-accent/30",
         mobile ? "px-4 py-4" : dense ? "px-5 py-2.5" : "px-5 py-3.5"
       )}
     >
@@ -5584,7 +5594,7 @@ function MailPagination({
   const rangeEnd =
     itemCount > 0 ? Math.min(totalCount ?? Number.MAX_SAFE_INTEGER, rangeStart + itemCount - 1) : 0
   return (
-    <div className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-t bg-background px-3 py-2 text-xs text-muted-foreground">
+    <div className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-t border-border/70 bg-background px-3 py-2 text-xs text-muted-foreground">
       <div className="min-w-0 truncate whitespace-nowrap">
         {typeof totalCount === "number"
           ? `${rangeStart}–${rangeEnd} / ${totalCount}`
@@ -5823,7 +5833,7 @@ function CompactMailView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
-      <div className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-b px-3 sm:px-4">
+      <div className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 sm:px-4">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           {canOrganize && (
             <Checkbox
