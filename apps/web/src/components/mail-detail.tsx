@@ -2,6 +2,7 @@ import * as React from "react"
 import {
   ArrowLeft,
   Archive,
+  ArchiveRestore,
   Ellipsis,
   FolderInput,
   Forward,
@@ -385,7 +386,11 @@ export function CompactMessageDetail({
                 )}
                 {selected && canOrganize && archiveAllowed && (
                   <Button variant="outline" size="sm" onClick={() => onArchive(selected)}>
-                    <Archive className="h-4 w-4" />
+                    {isArchiveFolder(selected.folder) ? (
+                      <ArchiveRestore className="h-4 w-4" />
+                    ) : (
+                      <Archive className="h-4 w-4" />
+                    )}
                     {isArchiveFolder(selected.folder) ? uiText("取消归档") : uiText("归档")}
                   </Button>
                 )}
@@ -775,10 +780,10 @@ export function MessageMetaPanel({
   const labels = message.labels || []
 
   return (
-    <div className="space-y-3 rounded-xl border bg-muted/20 p-3 text-sm">
+    <div className="space-y-3 rounded-xl border border-border/70 bg-muted/20 p-3 text-sm">
       <div className="flex min-w-0 items-start gap-3">
-        <Avatar className="size-10 shrink-0 rounded-full">
-          <AvatarFallback className="bg-primary text-sm font-semibold text-primary-foreground">
+        <Avatar className="size-10 shrink-0">
+          <AvatarFallback className="bg-brand-soft text-sm font-semibold text-brand-strong ring-1 ring-inset ring-brand/20">
             {accountInitial(fromName, fromAddress)}
           </AvatarFallback>
         </Avatar>
@@ -849,7 +854,7 @@ export function MessageMetaPanel({
                   <DropdownMenuTrigger asChild>
                     <button
                       type="button"
-                      className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-lg border text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                      className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-lg border border-border/70 text-xs text-muted-foreground transition-colors hover:border-brand/30 hover:bg-brand-soft hover:text-brand"
                       aria-label={uiText("添加标签")}
                     >
                       <Plus className="h-3 w-3" />
@@ -913,7 +918,7 @@ function AddressList({ values, empty = "无" }: { values: string[]; empty?: stri
       {values.map((value, index) => (
         <span
           key={`${value}-${index}`}
-          className="inline-flex max-w-full rounded-lg bg-background px-2 py-0.5 text-xs text-foreground ring-1 ring-border"
+          className="inline-flex max-w-full rounded-lg bg-background/60 px-2 py-0.5 text-xs text-foreground/90 ring-1 ring-border/70"
         >
           <span className="truncate" title={value}>
             {value}

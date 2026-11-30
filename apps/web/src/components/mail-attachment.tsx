@@ -110,7 +110,7 @@ export function MailAttachment({
         data-lanqin-i18n-ignore
         className="group flex flex-wrap items-center gap-3 rounded-xl bg-muted/40 p-3 text-sm transition-colors duration-200 ease-out hover:bg-muted/60"
       >
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-card text-muted-foreground shadow-[0_1px_1px_hsl(var(--foreground)/0.04)] transition-colors duration-200 group-hover:border-brand/30 group-hover:text-brand dark:bg-muted/70">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-card text-muted-foreground shadow-[var(--control-shadow)] transition-colors duration-200 group-hover:border-brand/30 group-hover:text-brand dark:bg-muted/70">
           {attachmentGlyph(filename, mime)}
         </span>
         <div className="min-w-0 flex-1">
