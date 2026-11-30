@@ -1051,7 +1051,11 @@ export function ComposeDialog({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="h-8 px-2 font-normal"
+                    aria-pressed={showCc}
+                    className={cn(
+                      "h-8 px-2 font-normal",
+                      showCc && "bg-foreground/15 text-foreground ring-1 ring-inset ring-border"
+                    )}
                     onClick={() => setShowCc((value) => !value)}
                   >
                     {uiText("抄送")}
@@ -1060,12 +1064,17 @@ export function ComposeDialog({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="h-8 px-2 font-normal"
+                    aria-pressed={showBcc}
+                    className={cn(
+                      "h-8 px-2 font-normal",
+                      showBcc && "bg-foreground/15 text-foreground ring-1 ring-inset ring-border"
+                    )}
                     onClick={() => setShowBcc((value) => !value)}
                   >
                     {uiText("密送")}
                   </Button>
-                  <div className="flex items-center gap-2 rounded-lg px-2 py-1">
+                  <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
+                  <div className="flex items-center gap-2 px-1 py-1">
                     <Checkbox
                       id="compose-send-separately"
                       checked={sendSeparately}
@@ -1083,7 +1092,8 @@ export function ComposeDialog({
             >
               <Input
                 name="to"
-                placeholder={uiText("name@example.com，多个地址用逗号或空格分隔")}
+                placeholder={uiText("邮箱地址，多个用逗号分隔")}
+                aria-label={uiText("收件人")}
                 value={toValue}
                 onChange={(event) => {
                   userEditedRef.current = true

@@ -3945,29 +3945,18 @@ function RulesSection({
   const telegramReady = Boolean(telegram?.available && telegram.configured && telegram.enabled)
   return (
     <div className="space-y-4">
-      <TelegramSettingsCard
-        item={telegram}
-        pending={pending}
-        onSave={onSaveTelegram}
-        onTest={onTestTelegram}
-        onDelete={onDeleteTelegram}
-      />
-      <ForwardAddressesCard
-        items={forwardAddresses}
-        pending={pending}
-        onRequest={onRequestForwardAddress}
-        onVerify={onVerifyForwardAddress}
-        onDelete={onDeleteForwardAddress}
-      />
-      <div className="flex justify-end">
-        <Button onClick={() => onOpenChange(true)}>
-          <Plus className="h-4 w-4" />
-          {uiText("新建规则")}
-        </Button>
-      </div>
       <Card>
         <CardHeader>
-          <CardTitle>{uiText("规则列表")}</CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2">
+              {uiText("规则列表")}
+              <Badge variant="secondary">{items.length}</Badge>
+            </CardTitle>
+            <Button onClick={() => onOpenChange(true)}>
+              <Plus className="h-4 w-4" />
+              {uiText("新建规则")}
+            </Button>
+          </div>
         </CardHeader>
         <CardContent className="space-y-2">
           {items.map((item) => (
@@ -3976,6 +3965,20 @@ function RulesSection({
           {items.length === 0 && <EmptyState text={uiText("暂无收件规则")} />}
         </CardContent>
       </Card>
+      <ForwardAddressesCard
+        items={forwardAddresses}
+        pending={pending}
+        onRequest={onRequestForwardAddress}
+        onVerify={onVerifyForwardAddress}
+        onDelete={onDeleteForwardAddress}
+      />
+      <TelegramSettingsCard
+        item={telegram}
+        pending={pending}
+        onSave={onSaveTelegram}
+        onTest={onTestTelegram}
+        onDelete={onDeleteTelegram}
+      />
       <RuleDialog
         open={open}
         onOpenChange={onOpenChange}
@@ -4021,9 +4024,6 @@ function ForwardAddressesCard({
     <Card>
       <CardHeader>
         <CardTitle>{uiText("转发邮箱验证")}</CardTitle>
-        <p className="text-sm text-muted-foreground">
-          {uiText("自动转发只能使用已通过验证码确认的目标邮箱。")}
-        </p>
       </CardHeader>
       <CardContent className="space-y-3">
         <form className="flex flex-col gap-2 sm:flex-row" onSubmit={requestVerification}>
@@ -4032,6 +4032,7 @@ function ForwardAddressesCard({
             value={email}
             onChange={(event) => setEmail(event.target.value)}
             placeholder={uiText("目标邮箱")}
+            aria-label={uiText("目标邮箱")}
             required
           />
           <Button type="submit" variant="outline" disabled={pending || !isForwardEmail(email)}>
@@ -4080,9 +4081,9 @@ function ForwardAddressRow({
   }
   return (
     <div className="flex flex-col gap-2 border-t pt-3 sm:flex-row sm:items-center">
-      <div className="min-w-0 flex-1">
+      <div className="flex min-w-0 flex-1 items-center gap-2">
         <div className="truncate text-sm font-medium">{item.email}</div>
-        <StatusBadge tone={item.verified ? "success" : "muted"} className="mt-1">
+        <StatusBadge tone={item.verified ? "success" : "warning"}>
           {item.verified ? uiText("已验证") : uiText("等待验证")}
         </StatusBadge>
       </div>
@@ -4105,10 +4106,11 @@ function ForwardAddressRow({
       <Button
         variant="ghost"
         size="icon"
-        className="size-8 shrink-0 text-destructive"
+        className="size-8 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
         disabled={pending}
         onClick={() => onDelete(item.id)}
         aria-label={uiText("移除转发邮箱")}
+        title={uiText("移除转发邮箱")}
       >
         <Trash2 className="h-4 w-4" />
       </Button>
@@ -4580,29 +4582,36 @@ function RuleListItem({
     ? mailboxes.find((m) => m.id === item.mailboxId)?.address
     : "全部邮箱"
   const [confirmOpen, setConfirmOpen] = React.useState(false)
+  const conditions = [
+    mailbox,
+    item.matchMode === "any" ? uiText("任一条件") : uiText("所有条件"),
+    conditionSummary(item.conditions, item.fromContains, item.subjectContains),
+  ].join(" · ")
+  const actions =
+    item.actions.map((action) => actionSummary(action)).join(uiText("、")) || uiText("无动作")
+  const summary = `${uiText("条件")} ${conditions} · ${uiText("动作")} ${actions}`
   return (
-    <div className="flex items-center justify-between gap-3 rounded-lg bg-muted/40 p-3">
-      <div className="min-w-0 space-y-1">
-        <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium">
-          <span className="truncate">{item.name}</span>
-          <StatusBadge tone={item.enabled ? "success" : "muted"}>
-            {item.enabled ? uiText("启用") : uiText("停用")}
-          </StatusBadge>
-          {item.actions.map((action, index) => (
-            <Badge key={`${action.type}-${index}`} variant="outline">
-              {actionSummary(action)}
-            </Badge>
-          ))}
+    <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 rounded-lg bg-muted/40 px-3 py-2.5">
+      <div className="min-w-0 space-y-0.5">
+        <div className="truncate text-sm font-medium">{item.name}</div>
+        <div className="flex min-w-0 items-baseline gap-1.5 text-xs leading-5" title={conditions}>
+          <span className="shrink-0 text-muted-foreground/80">{uiText("条件")}</span>
+          <span className="truncate text-foreground/80">{conditions}</span>
         </div>
-        <div className="truncate text-xs text-muted-foreground">
-          {mailbox} · {item.matchMode === "any" ? uiText("任一条件") : uiText("所有条件")} ·{" "}
-          {conditionSummary(item.conditions, item.fromContains, item.subjectContains)}
+        <div className="flex min-w-0 items-baseline gap-1.5 text-xs leading-5" title={summary}>
+          <span className="shrink-0 text-muted-foreground/80">{uiText("动作")}</span>
+          <span className="truncate text-foreground/80">{actions}</span>
         </div>
       </div>
+      <StatusBadge tone={item.enabled ? "success" : "muted"}>
+        {item.enabled ? uiText("启用") : uiText("停用")}
+      </StatusBadge>
       <Button
         variant="ghost"
         size="icon"
-        className="size-8 shrink-0 text-destructive"
+        className="size-8 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+        aria-label={uiText("删除规则：{0}", [item.name])}
+        title={uiText("删除规则")}
         onClick={() => setConfirmOpen(true)}
       >
         <Trash2 className="h-4 w-4" />

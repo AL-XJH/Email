@@ -73,11 +73,6 @@ export function TelegramSettingsCard({
           </StatusBadge>
         </div>
         {item?.botUsername && <p className="text-sm text-muted-foreground">@{item.botUsername}</p>}
-        <p className="text-sm text-muted-foreground">
-          {uiText(
-            "推送会带上正文（超过 200 字会截断并留「打开邮件」）；外文邮件会先翻成中文再发；识别到验证码时还会多一个「复制验证码」按钮，点一下直接进剪贴板。"
-          )}
-        </p>
       </CardHeader>
       <CardContent className="space-y-4">
         {unavailable && (
@@ -135,12 +130,14 @@ export function TelegramSettingsCard({
               <Button
                 type="button"
                 variant="ghost"
-                className="text-destructive"
+                size="icon"
+                className="ml-auto size-9 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                aria-label={uiText("删除 Telegram 配置")}
+                title={uiText("删除 Telegram 配置")}
                 disabled={pending}
                 onClick={() => setConfirmOpen(true)}
               >
                 <Trash2 className="h-4 w-4" />
-                {uiText("删除")}
               </Button>
             )}
           </div>

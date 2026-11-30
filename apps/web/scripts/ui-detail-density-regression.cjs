@@ -294,14 +294,15 @@ async function adminChecks(browser) {
   for (const width of [1280, 1440]) {
     const { ctx, page } = await newPage(browser, width, "/admin?section=users")
     const m = await page.evaluate(() => {
-      const status = document.querySelector('[role="status"]')
+      const status = [...document.querySelectorAll('[role="status"]')].find((el) =>
+        (el.textContent || "").includes("位用户")
+      )
       const search =
         document.querySelector('input[aria-label*="搜索用户"]') ||
         [...document.querySelectorAll("input")].find((el) =>
           (el.placeholder || "").includes("搜索用户")
         )
-      let bar = search.parentElement
-      while (bar && !bar.contains(status)) bar = bar.parentElement
+      const bar = search.closest(".grid")
       const barRect = bar.getBoundingClientRect()
       const statusRect = status.getBoundingClientRect()
       const searchRect = search.getBoundingClientRect()

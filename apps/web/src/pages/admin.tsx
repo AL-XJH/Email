@@ -215,7 +215,7 @@ export function AdminPage() {
   return (
     <ScrollArea className="h-[calc(100svh-3rem)] md:h-svh">
       <main className="p-4 sm:p-6">
-        <div className="mb-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+        <div className="mb-6 hidden md:flex md:flex-row md:items-center md:justify-between">
           <h1 className="text-2xl font-semibold tracking-tight">
             {uiText(sectionLabels[section])}
           </h1>
@@ -527,7 +527,7 @@ function UsersSection({
   return (
     <div className="space-y-4" data-lanqin-i18n-ignore>
       {!loading && !failed && (
-        <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+        <div className="grid auto-rows-fr grid-cols-2 gap-3 xl:grid-cols-4">
           <Stat icon={<Users />} label={uiText("用户总数")} value={uiText("{0}", [users.length])} />
           <Stat
             icon={<CheckCircle2 />}
@@ -541,7 +541,7 @@ function UsersSection({
           />
           <Stat
             icon={<ShieldCheck />}
-            label={uiText("双因素认证已启用")}
+            label={uiText("双因素已启用")}
             value={uiText("{0}", [users.filter((item) => item.twoFactorEnabled).length])}
           />
         </div>
@@ -570,19 +570,27 @@ function UsersSection({
             </div>
           ) : (
             <>
-              <div className="flex flex-col gap-2 xl:flex-row xl:items-center">
-                <div className="relative min-w-0 flex-1 xl:max-w-md">
-                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-                  <Input
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                    placeholder={uiText("搜索用户、邮箱、显示名称或 ID")}
-                    aria-label={uiText("搜索用户、邮箱、显示名称或 ID")}
-                    className="pl-9"
-                  />
+              <div className="grid grid-cols-2 gap-2 xl:flex xl:items-center">
+                <div className="col-span-2 flex min-w-0 items-center gap-2 xl:contents">
+                  <div className="relative min-w-0 flex-1 xl:max-w-md">
+                    <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                    <Input
+                      value={query}
+                      onChange={(event) => setQuery(event.target.value)}
+                      placeholder={uiText("搜索用户或邮箱")}
+                      aria-label={uiText("搜索用户、邮箱、显示名称或 ID")}
+                      className="pl-9"
+                    />
+                  </div>
+                  <div
+                    className="shrink-0 text-xs tabular-nums text-muted-foreground xl:order-last xl:ml-auto xl:text-sm"
+                    role="status"
+                  >
+                    {uiText("显示 {0} / {1} 位用户", [filteredUsers.length, users.length])}
+                  </div>
                 </div>
                 <Select value={roleFilter} onValueChange={setRoleFilter}>
-                  <SelectTrigger className="xl:w-36" aria-label={uiText("身份")}>
+                  <SelectTrigger className="w-full xl:w-36" aria-label={uiText("身份")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -592,7 +600,7 @@ function UsersSection({
                   </SelectContent>
                 </Select>
                 <Select value={statusFilter} onValueChange={setStatusFilter}>
-                  <SelectTrigger className="xl:w-36" aria-label={uiText("状态")}>
+                  <SelectTrigger className="w-full xl:w-36" aria-label={uiText("状态")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -602,7 +610,10 @@ function UsersSection({
                   </SelectContent>
                 </Select>
                 <Select value={securityFilter} onValueChange={setSecurityFilter}>
-                  <SelectTrigger className="xl:w-48" aria-label={uiText("双因素认证")}>
+                  <SelectTrigger
+                    className="col-span-2 w-full xl:w-48"
+                    aria-label={uiText("双因素认证")}
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -611,12 +622,6 @@ function UsersSection({
                     <SelectItem value="disabled">{uiText("未启用")}</SelectItem>
                   </SelectContent>
                 </Select>
-                <div
-                  className="text-sm tabular-nums text-muted-foreground xl:ml-auto xl:shrink-0"
-                  role="status"
-                >
-                  {uiText("显示 {0} / {1} 位用户", [filteredUsers.length, users.length])}
-                </div>
               </div>
               <div className="space-y-3 md:hidden">
                 {filteredUsers.map((user) => (
@@ -634,7 +639,9 @@ function UsersSection({
                         >
                           <span className="truncate">{user.displayName || user.email}</span>
                         </Button>
-                        <div className="truncate text-xs text-muted-foreground">{user.email}</div>
+                        {user.displayName && (
+                          <div className="truncate text-xs text-muted-foreground">{user.email}</div>
+                        )}
                       </div>
                       <UserActions
                         user={user}
@@ -659,7 +666,8 @@ function UsersSection({
                       </StatusBadge>
                       <UserSecurityBadge user={user} />
                     </div>
-                    <div className="mt-3">
+                    <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <span className="shrink-0">{uiText("权限组")}</span>
                       <UserPermissionGroupsCell user={user} />
                     </div>
                     <div className="mt-3">
@@ -704,7 +712,11 @@ function UsersSection({
                           >
                             <span className="truncate">{user.displayName || user.email}</span>
                           </Button>
-                          <div className="text-xs text-muted-foreground">{user.email}</div>
+                          {user.displayName && (
+                            <div className="truncate text-xs text-muted-foreground">
+                              {user.email}
+                            </div>
+                          )}
                         </TableCell>
                         <TableCell>
                           <RoleBadge user={user} />
@@ -1455,7 +1467,7 @@ function MailboxesSection({
     <Card>
       <CardHeader>
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <CardTitle>{uiText("邮箱账号管理")}</CardTitle>
+          <CardTitle>{uiText("邮箱列表")}</CardTitle>
           {canCreate && <CreateMailboxDialog domains={domains} users={users} />}
         </div>
       </CardHeader>
@@ -1467,7 +1479,7 @@ function MailboxesSection({
                 <div className="min-w-0">
                   <div className="truncate font-medium">{mailbox.address}</div>
                   <div className="truncate text-xs text-muted-foreground">
-                    {mailbox.userEmail || mailbox.userId}
+                    {uiText("归属")} · {mailbox.userEmail || mailbox.userId}
                   </div>
                 </div>
                 <MailboxActions
@@ -1487,14 +1499,17 @@ function MailboxesSection({
                   }
                 />
               </div>
-              <div className="mt-3 flex flex-wrap gap-2">
+              <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1">
                 <StatusBadge tone={mailbox.status === "active" ? "success" : "muted"}>
                   {mailbox.status === "active" ? uiText("启用") : uiText("停用")}
                 </StatusBadge>
-                <Badge variant="outline">
-                  {mailbox.quotaMb > 0 ? `${uiText("{0}", [mailbox.quotaMb])} MB` : uiText("不限")}
-                </Badge>
-                <Badge variant="outline">{mailbox.displayName || uiText("未命名")}</Badge>
+                <span className="text-xs text-muted-foreground">
+                  {mailbox.displayName || uiText("未命名")}
+                  {" · "}
+                  {mailbox.quotaMb > 0
+                    ? uiText("{0} MB 配额", [mailbox.quotaMb])
+                    : uiText("不限配额")}
+                </span>
               </div>
             </div>
           ))}
@@ -4216,8 +4231,8 @@ function Stat({
   useUiLanguage()
 
   return (
-    <Card>
-      <CardContent className="flex items-center gap-3 p-4 sm:gap-4 sm:p-5">
+    <Card className="h-full">
+      <CardContent className="flex h-full items-center gap-3 p-4 sm:gap-4 sm:p-5">
         <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-muted/60 text-muted-foreground ring-1 ring-inset ring-border/50 sm:h-10 sm:w-10">
           {icon}
         </div>
@@ -4225,7 +4240,7 @@ function Stat({
           <div className="truncate text-xl font-semibold tracking-tight tabular-nums sm:text-2xl">
             {value}
           </div>
-          <div className="text-xs text-muted-foreground">{uiText(label)}</div>
+          <div className="text-xs leading-4 text-muted-foreground">{uiText(label)}</div>
         </div>
       </CardContent>
     </Card>
