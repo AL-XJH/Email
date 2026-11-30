@@ -2541,7 +2541,7 @@ export function MailPage() {
                 : mailView === "folder" && folder === item.folderName
         }
         className={cn(
-          "h-auto px-3 py-2 text-sm",
+          "h-9 px-3 text-sm",
           sidebarCollapsed && "justify-center px-0",
           item.type === "folder" &&
             item.custom &&

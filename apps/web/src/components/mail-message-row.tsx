@@ -327,12 +327,11 @@ export const MessageRow = React.memo(function MessageRow({
                 <Paperclip className="h-3 w-3 shrink-0 text-muted-foreground" />
               )}
             </div>
-            <div className="relative flex h-5 flex-shrink-0 items-center justify-end">
+            <div className="flex h-5 flex-shrink-0 items-center justify-end gap-0.5">
               <span
                 className={cn(
-                  "pr-5 text-xs tabular-nums transition-opacity duration-150",
-                  message.isRead ? "text-muted-foreground" : "text-foreground/75",
-                  "md:group-hover:opacity-0"
+                  "w-[68px] shrink-0 text-right text-xs tabular-nums",
+                  message.isRead ? "text-muted-foreground" : "text-foreground/75"
                 )}
               >
                 {formatListDate(message.receivedAt)}
@@ -344,10 +343,10 @@ export const MessageRow = React.memo(function MessageRow({
                   size="icon"
                   aria-label={message.isStarred ? uiText("取消星标") : uiText("添加星标")}
                   className={cn(
-                    "absolute right-5 top-0 h-5 w-5 text-muted-foreground hover:text-yellow-500",
+                    "h-5 w-5 shrink-0 text-muted-foreground hover:text-yellow-500",
                     message.isStarred
                       ? "opacity-100"
-                      : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 md:group-hover:opacity-100"
+                      : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                   )}
                   onClick={(e) => {
                     e.stopPropagation()
@@ -369,7 +368,7 @@ export const MessageRow = React.memo(function MessageRow({
                   size="icon"
                   aria-label={uiText("更多操作")}
                   aria-haspopup="menu"
-                  className="absolute right-0 top-0 h-5 w-5 text-muted-foreground/60 hover:text-foreground"
+                  className="h-5 w-5 shrink-0 text-muted-foreground/60 hover:text-foreground"
                   onClick={(event) => {
                     event.stopPropagation()
                     onMenu(event)
@@ -400,7 +399,7 @@ export const MessageRow = React.memo(function MessageRow({
                   type="button"
                   data-copied={codeCopied ? "true" : undefined}
                   className={cn(
-                    "verification-code-chip inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-1.5 py-0.5 text-xs",
+                    "verification-code-chip inline-flex h-[18px] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-1.5 py-0 text-xs leading-4",
                     "transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out-quart",
                     "active:scale-[0.94]",
                     codeCopied
