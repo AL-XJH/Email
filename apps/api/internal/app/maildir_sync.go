@@ -410,16 +410,22 @@ func (a *App) discoverMaildirFolders(ctx context.Context, mailboxID, base string
 			}
 			continue
 		}
-		key := strings.ToLower(name)
-		if existing[key] {
-			continue
-		}
 		// 镜像文件夹名里带 "/"（Gmail 分层标签、Outlook/QQ 子文件夹）时，
 		// 磁盘上是 base/.外部 · Gmail · Work/2026 两级目录：顶层
 		// `.外部 · Gmail · Work` 并不是任何文件夹，采纳它会在侧栏建出一个
 		// 永远空着的幽灵文件夹，删账号后还会残留。子目录里的邮件由已知的
 		// 镜像文件夹自己扫描，这里跳过「已知文件夹名的上级目录」。
+		//
+		// 必须在 existing 检查之前跑：旧版本已经把它写进 known/folders 时，
+		// 先命中 existing 就永远不会清理这个幽灵行。
 		if maildirFolderIsParentOfKnown(name, known) {
+			if a.removeGhostMirrorParentFolder(ctx, mailboxID, name, known) {
+				out = filterMaildirFolder(out, name)
+			}
+			continue
+		}
+		key := strings.ToLower(name)
+		if existing[key] {
 			continue
 		}
 		id, err := a.ensureFolder(ctx, mailboxID, name)
@@ -449,6 +455,62 @@ func maildirFolderIsParentOfKnown(name string, known []maildirFolder) bool {
 		}
 	}
 	return false
+}
+
+func filterMaildirFolder(items []maildirFolder, name string) []maildirFolder {
+	filtered := items[:0]
+	for _, folder := range items {
+		if !strings.EqualFold(strings.TrimSpace(folder.Name), strings.TrimSpace(name)) {
+			filtered = append(filtered, folder)
+		}
+	}
+	return filtered
+}
+
+// removeGhostMirrorParentFolder 清掉旧版本错误采纳的「镜像上级目录」行。
+// 只删没有邮件、也没有 folder_state 引用的空壳；磁盘目录只用 os.Remove
+//（只能删空目录），绝不能 RemoveAll——它的子目录里可能放着真正的嵌套镜像邮件。
+func (a *App) removeGhostMirrorParentFolder(ctx context.Context, mailboxID, name string, known []maildirFolder) bool {
+	var folderID, folderName string
+	for _, folder := range known {
+		if strings.EqualFold(strings.TrimSpace(folder.Name), strings.TrimSpace(name)) {
+			folderID, folderName = folder.ID, folder.Name
+			break
+		}
+	}
+	if folderID == "" {
+		return false
+	}
+	res, err := a.db.ExecContext(ctx, `DELETE FROM folders WHERE id=? AND mailbox_id=? AND NOT EXISTS (SELECT 1 FROM messages WHERE folder_id=?) AND NOT EXISTS (SELECT 1 FROM external_imap_folder_states WHERE local_folder_id=?)`, folderID, mailboxID, folderID, folderID)
+	if err != nil {
+		a.log.Warn("failed to remove ghost mirror folder row", "folder", folderName, "error", err)
+		return false
+	}
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		return false
+	}
+	a.removeEmptyExternalMirrorParentDir(ctx, mailboxID, folderName)
+	return true
+}
+
+func (a *App) removeEmptyExternalMirrorParentDir(ctx context.Context, mailboxID, folderName string) {
+	root := strings.TrimSpace(a.config().MaildirRoot)
+	if root == "" || strings.TrimSpace(mailboxID) == "" || strings.TrimSpace(folderName) == "" {
+		return
+	}
+	mb, err := a.maildirMailboxByID(ctx, mailboxID)
+	if err != nil {
+		return
+	}
+	base := filepath.Join(root, mb.Domain, mb.LocalPart, "Maildir")
+	dir := maildirFolderPath(base, folderName)
+	if ok, err := pathIsUnderRoot(base, dir); err != nil || !ok {
+		return
+	}
+	if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		// 非空说明里面还有真正的嵌套镜像文件夹，保留。
+		return
+	}
 }
 
 func (a *App) maildirScanTargets(ctx context.Context, root string, mailboxes []maildirMailbox) ([]maildirScanTarget, error) {

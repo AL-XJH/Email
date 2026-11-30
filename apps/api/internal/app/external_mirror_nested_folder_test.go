@@ -86,9 +86,60 @@ func TestNestedMirrorFolderDoesNotAdoptParentAsGhost(t *testing.T) {
 	}
 }
 
-// 删外部账号时多级镜像目录只删最里层会留下空的上级目录，下一轮扫描会把它
-// 当客户端新建文件夹采纳回来：账号都删了，侧栏还挂着一个永远空着的
-// 「外部 · Gmail · Work」。
+func TestExistingGhostMirrorParentFolderIsCleanedOnScan(t *testing.T) {
+	a := newTestApp(t)
+	maildirRoot := t.TempDir()
+	a.updateConfig(func(cfg *Config) { cfg.MaildirRoot = maildirRoot })
+	_, mailbox := defaultAdminUserAndMailbox(t, a)
+	ctx := context.Background()
+	childName := "外部 · Gmail · Work/2026"
+	parentName := "外部 · Gmail · Work"
+	childID, err := a.ensureFolder(ctx, mailbox.ID, childName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentID, err := a.ensureFolder(ctx, mailbox.ID, parentName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mb, err := a.maildirMailboxByID(ctx, mailbox.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(maildirRoot, mb.Domain, mb.LocalPart, "Maildir")
+	childDir := maildirFolderPath(base, childName)
+	if err := os.MkdirAll(filepath.Join(childDir, "cur"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mailFile := filepath.Join(childDir, "cur", "keep.eml")
+	if err := os.WriteFile(mailFile, []byte("Subject: keep\r\n\r\nbody"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	known := []maildirFolder{
+		{ID: parentID, Name: parentName, Role: strings.ToLower(parentName)},
+		{ID: childID, Name: childName, Role: strings.ToLower(childName)},
+	}
+	adopted, err := a.discoverMaildirFolders(ctx, mailbox.ID, base, known)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, folder := range adopted {
+		if strings.EqualFold(folder.Name, parentName) {
+			t.Fatalf("ghost parent %q survived scan: %v", parentName, adopted)
+		}
+	}
+	var ghost int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM folders WHERE id=?`, parentID).Scan(&ghost); err != nil {
+		t.Fatal(err)
+	}
+	if ghost != 0 {
+		t.Fatal("ghost parent folder row was not deleted")
+	}
+	if _, err := os.Stat(mailFile); err != nil {
+		t.Fatalf("nested mirror mail file was removed: %v", err)
+	}
+}
+
 func TestDeletingExternalAccountRemovesNestedMirrorDirs(t *testing.T) {
 	a := newTestApp(t)
 	maildirRoot := t.TempDir()
