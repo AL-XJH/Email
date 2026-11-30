@@ -1800,13 +1800,13 @@ function LimitBadge({ label, value, unit }: { label: string; value?: number; uni
   useUiLanguage()
 
   return (
-    <div className="rounded-lg border p-3 text-center">
+    <div className="rounded-lg border border-border/70 bg-muted/30 p-3 text-center">
       <div className="text-xs text-muted-foreground">{uiText(label)}</div>
       <div className="mt-1 text-lg font-semibold tabular-nums tracking-tight">
         {value !== undefined && value > 0 ? value : uiText("不限")}
       </div>
       {value !== undefined && value > 0 && (
-        <div className="text-xs text-muted-foreground">{uiText(unit)}</div>
+        <div className="text-xs text-muted-foreground/80">{uiText(unit)}</div>
       )}
     </div>
   )
@@ -5880,28 +5880,56 @@ function StatsSummary({ stats }: { stats?: MailStats }) {
   const quotaLabel = stats?.quotaBytes
     ? `${formatBytes(stats.storageBytes || 0)} / ${formatBytes(stats.quotaBytes)}`
     : formatBytes(stats?.storageBytes || 0)
-  const cards = [
-    { label: "总邮件", value: stats?.totalMessages || 0 },
-    { label: "未读", value: stats?.unreadMessages || 0 },
-    { label: "星标", value: stats?.starredMessages || 0 },
+  const quotaPct = Math.min(Math.max(stats?.quotaUsedPct || 0, 0), 100)
+  const cards: { id: string; label: string; value: string | number; dense?: boolean }[] = [
+    { id: "total", label: "总邮件", value: stats?.totalMessages || 0 },
+    { id: "unread", label: "未读", value: stats?.unreadMessages || 0 },
+    { id: "starred", label: "星标", value: stats?.starredMessages || 0 },
     {
+      id: "attachments",
       label: "附件",
       value: `${stats?.attachmentCount || 0} / ${formatBytes(stats?.attachmentBytes || 0)}`,
+      dense: true,
     },
     {
+      id: "quota",
       label: stats?.quotaBytes
         ? uiText("容量 {0}%", [Math.min(stats.quotaUsedPct || 0, 999).toFixed(1)])
         : "容量",
       value: quotaLabel,
+      dense: true,
     },
   ]
   return (
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
       {cards.map((c) => (
-        <Card key={c.label}>
+        <Card key={c.id}>
           <CardContent className="p-4">
-            <div className="text-2xl font-semibold tracking-tight">{c.value}</div>
-            <div className="text-xs text-muted-foreground">{uiText(c.label)}</div>
+            <div
+              className={`font-semibold tabular-nums tracking-tight ${
+                c.dense ? "text-xl" : "text-2xl"
+              }`}
+            >
+              {c.value}
+            </div>
+            <div className="mt-1 text-xs text-muted-foreground">{uiText(c.label)}</div>
+            {c.id === "quota" && stats?.quotaBytes ? (
+              <div
+                role="progressbar"
+                aria-label={uiText("容量使用率")}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(quotaPct)}
+                className="mt-3 h-1 overflow-hidden rounded-full bg-muted"
+              >
+                <div
+                  className={`h-full rounded-full transition-[width] duration-500 ease-out ${
+                    quotaPct >= 90 ? "bg-destructive" : "bg-brand"
+                  }`}
+                  style={{ width: `${quotaPct}%` }}
+                />
+              </div>
+            ) : null}
           </CardContent>
         </Card>
       ))}
@@ -5975,7 +6003,7 @@ function EmptyState({ text }: { text: string }) {
   useUiLanguage()
 
   return (
-    <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
+    <div className="rounded-xl border border-dashed border-border/80 bg-muted/20 p-8 text-center text-sm text-muted-foreground">
       {uiText(text)}
     </div>
   )
