@@ -335,6 +335,9 @@ export type DraftPayload = Omit<SendPayload, "attachments"> & {
   attachments?: SendPayload["attachments"]
   // 客户端生成的幂等键：超时重试/双击不会在草稿箱里出现两份。
   clientToken?: string
+  // 打开/上次保存草稿时的 imapModseq。带上它时服务端按 CAS 更新，
+  // 另一个标签页先保存过会返回 409，避免后写整封覆盖先写。
+  baseModseq?: number
 }
 export type ScheduleSendPayload = SendPayload & {
   draftId?: string

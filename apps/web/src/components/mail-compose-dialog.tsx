@@ -5,7 +5,7 @@ import {
   uiText,
   useLanguage as useUiLanguage,
 } from "@/lib/language"
-import { errorMessage } from "@/lib/ui-errors"
+import { ApiError, errorMessage } from "@/lib/ui-errors"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Node, mergeAttributes } from "@tiptap/core"
@@ -201,9 +201,9 @@ export function ComposeDialog({
   const [ccValue, setCcValue] = React.useState(draft?.cc || "")
   const [bccValue, setBccValue] = React.useState(draft?.bcc || "")
   const [subjectValue, setSubjectValue] = React.useState(draft?.subject || "")
-  const [draftStatus, setDraftStatus] = React.useState<"idle" | "saving" | "saved" | "error">(
-    "idle"
-  )
+  const [draftStatus, setDraftStatus] = React.useState<
+    "idle" | "saving" | "saved" | "error" | "conflict"
+  >("idle")
   const [lastSavedAt, setLastSavedAt] = React.useState<Date | null>(null)
   const [scheduleDialogOpen, setScheduleDialogOpen] = React.useState(false)
   const [sendIntent, setSendIntent] = React.useState<ComposeSendIntent | null>(null)
@@ -212,6 +212,11 @@ export function ComposeDialog({
   const sentRecipientsRef = React.useRef<Set<string>>(new Set())
   const lastSavedPayloadRef = React.useRef("")
   const draftIdRef = React.useRef(draft?.id || "")
+  // 草稿 CAS 基线：打开草稿时来自服务端，之后每次保存成功用响应里的
+  // imapModseq 更新。另一个标签页先保存过 → 服务端 409，停止自动保存并
+  // 让用户显式选择覆盖，而不是后写整封覆盖先写。
+  const draftBaseModSeqRef = React.useRef<number | undefined>(draft?.imapModseq)
+  const draftConflictRef = React.useRef(false)
   const latestDraftRef = React.useRef<{
     payload: DraftPayload
     hasContent: boolean
@@ -308,6 +313,8 @@ export function ComposeDialog({
   // - 关闭对话框时同步发起最后一次保存，未落盘的正文不会丢。
   const flushDraft = React.useCallback(async () => {
     if (!open || !canManageDrafts || sendStartedRef.current) return
+    // 另一窗口已经保存过：在用户显式选择「覆盖保存」之前，自动保存一律停手。
+    if (draftConflictRef.current) return
     const latest = latestDraftRef.current
     if (!latest || !latest.hasContent) return
     const key = draftPayloadKey(latest.payload, draftIdRef.current)
@@ -325,12 +332,16 @@ export function ComposeDialog({
       setDraftStatus("saving")
       // 关闭窗口也必须等这份文件快照编码完成，不能先把空附件数组存下去。
       // 既有草稿未动附件时继续省略字段，让服务端保留原附件。
+      const basePayload: DraftPayload =
+        draftIdRef.current && draftBaseModSeqRef.current !== undefined
+          ? { ...latest.payload, baseModseq: draftBaseModSeqRef.current }
+          : latest.payload
       const payload = latest.attachmentFiles
         ? {
-            ...latest.payload,
+            ...basePayload,
             attachments: await Promise.all(latest.attachmentFiles.map(fileToAttachment)),
           }
-        : latest.payload
+        : basePayload
       if (sendStartedRef.current) return
       const saved = await api.saveDraft(payload, draftIdRef.current || undefined)
       if (sendStartedRef.current) {
@@ -340,6 +351,7 @@ export function ComposeDialog({
       }
       draftIdRef.current = saved.id
       setDraftId(saved.id)
+      if (typeof saved.imapModseq === "number") draftBaseModSeqRef.current = saved.imapModseq
       lastSavedPayloadRef.current = draftPayloadKey(latest.payload, saved.id)
       // 附件这一刻已经随着草稿落到服务端了：把「动过附件」的标记清掉，之后只改正文
       // 的保存就省略 attachments 字段（服务端保留原附件）。不清的话每敲几个字都会把
@@ -363,8 +375,15 @@ export function ComposeDialog({
         qc.invalidateQueries({ queryKey: ["folders"] }),
         qc.invalidateQueries({ queryKey: ["mail-stats"] }),
       ])
-    } catch {
-      setDraftStatus("error")
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        // 另一个标签页/客户端先保存过。不能把当前内容标成已保存，也不能
+        // 继续自动重试把对方的内容覆盖掉——等用户显式选择。
+        draftConflictRef.current = true
+        setDraftStatus("conflict")
+      } else {
+        setDraftStatus("error")
+      }
     } finally {
       savingRef.current = false
       if (pendingSaveRef.current) {
@@ -378,6 +397,22 @@ export function ComposeDialog({
     // 先捕获最后一次保存，再关闭；附件编码和请求会在卸载后继续完成。
     if (!sendStartedRef.current) void flushDraft()
     onOpenChange(false)
+  }
+
+  async function overrideDraftConflict() {
+    const id = draftIdRef.current
+    if (!id) return
+    try {
+      // 取服务端当前版本作为新的 CAS 基线，再用当前编辑器内容覆盖保存。
+      // 这是用户显式选择：先前的冲突提示已经说明另一个窗口改过这封草稿。
+      const latest = await api.message(id, { markRead: false })
+      draftBaseModSeqRef.current = latest.imapModseq
+      draftConflictRef.current = false
+      setDraftStatus("idle")
+      void flushDraft()
+    } catch (error) {
+      toast({ title: "覆盖保存失败", description: errorMessage(error) })
+    }
   }
 
   const send = useMutation({
@@ -489,6 +524,8 @@ export function ComposeDialog({
     const nextQuotedHtml = nextSplit.quotedHtml
     const nextQuotedText = nextSplit.quotedText
     draftIdRef.current = draft?.id || ""
+    draftBaseModSeqRef.current = draft?.imapModseq
+    draftConflictRef.current = false
     latestDraftRef.current = null
     lastSavedFilesRef.current = undefined
     dirtyRef.current = false
@@ -856,21 +893,38 @@ export function ComposeDialog({
               <span
                 className={cn(
                   "text-xs font-normal",
-                  draftStatus === "error" ? "text-destructive" : "text-muted-foreground"
+                  draftStatus === "error" || draftStatus === "conflict"
+                    ? "text-destructive"
+                    : "text-muted-foreground"
                 )}
               >
-                {draftStatus === "saving"
-                  ? uiText("正在保存草稿...")
-                  : draftStatus === "saved" && lastSavedAt
-                    ? uiText("草稿已保存 {0}", [
-                        lastSavedAt.toLocaleTimeString(getInitialLanguage(), {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        }),
-                      ])
-                    : draftStatus === "error"
-                      ? uiText("草稿保存失败")
-                      : ""}
+                {draftStatus === "saving" ? (
+                  uiText("正在保存草稿...")
+                ) : draftStatus === "saved" && lastSavedAt ? (
+                  uiText("草稿已保存 {0}", [
+                    lastSavedAt.toLocaleTimeString(getInitialLanguage(), {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    }),
+                  ])
+                ) : draftStatus === "error" ? (
+                  uiText("草稿保存失败")
+                ) : draftStatus === "conflict" ? (
+                  <span className="inline-flex items-center gap-2">
+                    {uiText("草稿已在其他窗口修改")}
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="sm"
+                      className="h-auto p-0 text-xs"
+                      onClick={() => void overrideDraftConflict()}
+                    >
+                      {uiText("覆盖保存")}
+                    </Button>
+                  </span>
+                ) : (
+                  ""
+                )}
               </span>
             </DialogTitle>
           </DialogHeader>

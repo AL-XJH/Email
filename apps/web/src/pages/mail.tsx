@@ -2031,6 +2031,7 @@ export function MailPage() {
           html: detail.bodyHtml || undefined,
           inReplyTo: detail.inReplyTo,
           references: detail.references,
+          imapModseq: detail.imapModseq,
           files,
           missingAttachments: missing,
           isDraft: true,

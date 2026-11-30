@@ -1020,6 +1020,10 @@ type mailDraftInput struct {
 	References  string             `json:"references"`
 	Attachments *[]AttachmentInput `json:"attachments"`
 	ClientToken string             `json:"clientToken"`
+	// BaseModseq 是客户端打开/上次保存草稿时拿到的 imap_modseq。带上它时
+	// 更新按 CAS 生效：另一个标签页先保存过就会 409，而不是后写整封覆盖先写。
+	// 省略时保持旧行为（创建重试、老客户端）。
+	BaseModseq *int64 `json:"baseModseq"`
 }
 
 type scheduledSendPayload struct {
@@ -1810,7 +1814,10 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	modSeq, err := a.updateMessageModSeq(r.Context(), draftID, existing.FolderID)
+	// 一次 UPDATE 同时做两件事：写正文/附件元数据，并按客户端带来的
+	// imap_modseq 做 CAS。以前先 updateMessageModSeq 再无条件 UPDATE，
+	// 两个标签页各拿旧快照保存时后写会整封覆盖先写且都返回 200。
+	modSeq, err := a.bumpFolderModSeq(r.Context(), existing.FolderID)
 	if err != nil {
 		if req.Attachments != nil {
 			a.deleteAttachmentsExcept(r.Context(), draftID, replacedAttachments)
@@ -1818,14 +1825,40 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to update draft")
 		return
 	}
-	_, err = a.db.ExecContext(r.Context(), `UPDATE messages SET subject=?,to_addrs=?,cc_addrs=?,bcc_addrs=?,sent_at=?,received_at=?,snippet=?,body_text=?,body_html=?,is_read=1,has_attachments=?,size_bytes=?,in_reply_to=?,msg_references=?,imap_modseq=CASE WHEN ? > 0 THEN ? ELSE imap_modseq END,updated_at=? WHERE id=?`,
-		subject, jsonEncode(compose.To), jsonEncode(compose.CC), jsonEncode(compose.BCC), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), snippetFrom(compose.Text, compose.HTML), compose.Text, compose.HTML, boolInt(hasAttachments), size, compose.InReplyTo, compose.References, modSeq, modSeq, now.Format(time.RFC3339Nano), draftID)
+	updateSQL := `UPDATE messages SET subject=?,to_addrs=?,cc_addrs=?,bcc_addrs=?,sent_at=?,received_at=?,snippet=?,body_text=?,body_html=?,is_read=1,has_attachments=?,size_bytes=?,in_reply_to=?,msg_references=?,imap_modseq=CASE WHEN ? > 0 THEN ? ELSE imap_modseq END,updated_at=? WHERE id=?`
+	updateArgs := []any{
+		subject, jsonEncode(compose.To), jsonEncode(compose.CC), jsonEncode(compose.BCC), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), snippetFrom(compose.Text, compose.HTML), compose.Text, compose.HTML, boolInt(hasAttachments), size, compose.InReplyTo, compose.References, modSeq, modSeq, now.Format(time.RFC3339Nano), draftID,
+	}
+	if req.BaseModseq != nil {
+		updateSQL += ` AND imap_modseq=?`
+		updateArgs = append(updateArgs, *req.BaseModseq)
+	}
+	res, err := a.db.ExecContext(r.Context(), updateSQL, updateArgs...)
 	if err != nil {
 		if req.Attachments != nil {
 			a.deleteAttachmentsExcept(r.Context(), draftID, replacedAttachments)
 		}
 		respondError(w, http.StatusInternalServerError, "failed to update draft")
 		return
+	}
+	if req.BaseModseq != nil {
+		affected, affErr := res.RowsAffected()
+		if affErr != nil {
+			if req.Attachments != nil {
+				a.deleteAttachmentsExcept(r.Context(), draftID, replacedAttachments)
+			}
+			respondError(w, http.StatusInternalServerError, "failed to update draft")
+			return
+		}
+		if affected == 0 {
+			// 另一个标签页/客户端已经保存过。本次写下的附件行与文件要清掉，
+			// 旧附件保持原样；正文与主题一个字都不要覆盖。
+			if req.Attachments != nil {
+				a.deleteAttachmentsExcept(r.Context(), draftID, replacedAttachments)
+			}
+			respondError(w, http.StatusConflict, "草稿已在其他窗口修改，请刷新后重新保存")
+			return
+		}
 	}
 	if req.Attachments != nil {
 		// 先删旧附件行、保留磁盘文件，rewrite 成功后再删文件：如果 rewrite 失败，
