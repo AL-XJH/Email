@@ -85,7 +85,10 @@ export function BackupDiscoveryPanel({
   }
 
   return (
-    <section className="min-w-0 space-y-4 rounded-xl border p-4 sm:p-5" data-lanqin-i18n-ignore>
+    <section
+      className="min-w-0 space-y-4 rounded-lg border border-border/70 bg-muted/40 p-4 sm:p-5"
+      data-lanqin-i18n-ignore
+    >
       <h3 className="text-sm font-medium">{uiText("从云端发现备份")}</h3>
       <form onSubmit={submit} className="space-y-4">
         <div className="grid min-w-0 gap-4 sm:grid-cols-2">
@@ -128,13 +131,13 @@ export function BackupDiscoveryPanel({
           )}
         </div>
         {selected?.type === "drive" && (
-          <div role="note" className="rounded-md border p-3 text-sm">
+          <div role="note" className="rounded-md bg-muted/60 p-3 text-sm">
             {uiText(
               "留空使用当前已授权文件夹；原文件夹必须对当前 Google 授权可见，不会更改地点配置"
             )}
           </div>
         )}
-        <div role="note" className="rounded-md border p-3 text-sm">
+        <div role="note" className="rounded-md bg-muted/60 p-3 text-sm">
           {uiText("不依赖本地上传历史，仅验证云端恢复索引；列表不保证完整、最新或数据仍可恢复")}
         </div>
         {capabilities.isPending && <div role="status">{uiText("加载中...")}</div>}

@@ -360,8 +360,11 @@ export function BackupUploadPanel({
   }
 
   return (
-    <section className="min-w-0 rounded-xl border bg-background" data-lanqin-i18n-ignore>
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-5">
+    <section
+      className="min-w-0 overflow-hidden rounded-lg border border-border/80 bg-card shadow-[var(--panel-shadow)]"
+      data-lanqin-i18n-ignore
+    >
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 px-4 py-3 sm:px-5">
         <div className="flex items-center gap-2 text-sm font-medium">
           <Clock3 className="h-4 w-4" aria-hidden="true" />
           {uiText("备份与恢复任务")}
@@ -471,7 +474,7 @@ export function BackupUploadPanel({
           <Button
             key={job.id}
             variant="ghost"
-            className="h-auto w-full justify-between gap-4 whitespace-normal border p-3 text-left shadow-none"
+            className="h-auto w-full justify-between gap-4 whitespace-normal bg-muted/60 p-3 text-left shadow-none"
             aria-label={uiText(
               job.kind === "discover"
                 ? "查看发现任务 {0}"
@@ -498,7 +501,7 @@ export function BackupUploadPanel({
                         : "归档上传"
                 )}
               </span>
-              <span className="block text-xs font-normal text-muted-foreground">
+              <span className="block text-xs font-normal tabular-nums text-muted-foreground">
                 {formatDateTime(job.createdAt)}
               </span>
             </span>
@@ -554,7 +557,7 @@ export function BackupUploadPanel({
                 {uiText(upload?.kind === "snapshot" ? "新建在线备份" : "上传加密归档")}
               </DialogTitle>
             </DialogHeader>
-            <div role="status" className="rounded-md border p-3 text-sm">
+            <div role="status" className="rounded-md bg-muted/60 p-3 text-sm">
               {uiText(
                 upload?.kind === "snapshot"
                   ? "后台不停服采集数据库、邮件、附件与 DKIM，加密后上传；未索引邮件隔离保存，不是生产覆盖恢复"
@@ -564,7 +567,7 @@ export function BackupUploadPanel({
             {upload?.kind === "snapshot" && (
               <div className="space-y-2">
                 <Label>{uiText("备份加密方式")}</Label>
-                <div className="break-all rounded-md border p-3 font-mono text-xs">
+                <div className="break-all rounded-md bg-muted/60 p-3 font-mono text-xs">
                   {uiText("管理员设置的备份密码")}
                 </div>
               </div>
@@ -720,7 +723,7 @@ export function BackupUploadPanel({
                 </div>
               )}
               {detail.data.summary && (
-                <div className="space-y-2 rounded-md border p-3 text-sm">
+                <div className="space-y-2 rounded-md bg-muted/60 p-3 text-sm">
                   <div>
                     {uiText("已采集邮件 {0} 封、草稿 {1} 封、附件 {2} 个", [
                       detail.data.summary.messages,
@@ -756,7 +759,7 @@ export function BackupUploadPanel({
                   </div>
                 )}
               {detail.data.restore?.manifest && (
-                <dl className="grid gap-3 rounded-md border p-3 text-sm sm:grid-cols-2">
+                <dl className="grid gap-3 rounded-md bg-muted/60 p-3 text-sm tabular-nums sm:grid-cols-2">
                   <div>
                     <dt>{uiText("备份创建时间")}</dt>
                     <dd>{formatDateTime(detail.data.restore.manifest.created)}</dd>
@@ -778,7 +781,7 @@ export function BackupUploadPanel({
               {detail.data.locations.map((location) => {
                 const result = detail.data?.results.find((r) => r.destination_id === location.id)
                 return (
-                  <div key={location.id} className="space-y-2 rounded-md border p-3">
+                  <div key={location.id} className="space-y-2 rounded-md bg-muted/60 p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="break-words font-medium">{location.name}</span>
                       <Badge variant="outline">
@@ -897,7 +900,7 @@ export function BackupUploadPanel({
               />
               {detail.data.kind === "discover" &&
                 detail.data.locations.some((location) => location.type === "drive") && (
-                  <div role="note" className="rounded-md border p-3 text-sm">
+                  <div role="note" className="rounded-md bg-muted/60 p-3 text-sm">
                     {uiText(
                       "原 Google Drive 文件夹须对当前授权可见；更换 OAuth 客户端可能无法访问旧文件夹"
                     )}

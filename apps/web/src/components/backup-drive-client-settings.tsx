@@ -113,7 +113,7 @@ export function BackupDriveClientSettings({ userId }: { userId: string }) {
 
   return (
     <div className="space-y-3" data-lanqin-i18n-ignore>
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-muted/20 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border/70 bg-background p-3">
         <div className="flex min-w-0 items-center gap-2">
           <ShieldCheck className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <div className="min-w-0 space-y-1">
@@ -239,7 +239,7 @@ export function BackupDriveClientSettings({ userId }: { userId: string }) {
                 </Button>
               </div>
             </div>
-            <div role="note" className="rounded-md border p-3 text-sm">
+            <div role="note" className="rounded-md bg-muted/60 p-3 text-sm">
               {uiText("此客户端用于全部 Google Drive 备份地点；保存更改后，请重新授权各地点")}
             </div>
             <div className="flex flex-wrap gap-2 text-sm">

@@ -219,7 +219,7 @@ export function BackupRestoreDialog({
                   </SelectContent>
                 </Select>
               </div>
-              <dl className="grid gap-3 text-sm sm:grid-cols-2">
+              <dl className="grid gap-3 text-sm tabular-nums sm:grid-cols-2">
                 <div>
                   <dt>{uiText(discoveryEntry ? "索引记录完成时间" : "归档发布时间")}</dt>
                   <dd>
@@ -237,7 +237,7 @@ export function BackupRestoreDialog({
                   </dd>
                 </div>
               </dl>
-              <div role="note" className="rounded-md border p-3 text-sm">
+              <div role="note" className="rounded-md bg-muted/60 p-3 text-sm">
                 {uiText(
                   discoveryEntry
                     ? "按已认证的云端索引下载，再验证密文、解密和数据库；索引不保证数据仍存在，失败不会覆盖当前邮件"
@@ -324,7 +324,7 @@ export function BackupRestoreDialog({
                   disabled={pending}
                 />
               </div>
-              <div role="note" className="rounded-md border p-3 text-sm">
+              <div role="note" className="rounded-md bg-muted/60 p-3 text-sm">
                 {uiText(
                   "备份密码或私钥仅在此次恢复任务的内存中使用，不写入配置或任务记录，也不提交给云存储。隔离暂存成功不等于生产覆盖恢复，切换仍需维护窗口"
                 )}

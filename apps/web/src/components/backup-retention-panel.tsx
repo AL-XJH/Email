@@ -63,7 +63,10 @@ export function BackupRetentionPanel({
   }
 
   return (
-    <section className="min-w-0 rounded-lg border p-4" data-lanqin-i18n-ignore>
+    <section
+      className="min-w-0 rounded-lg border border-border/70 bg-muted/40 p-4"
+      data-lanqin-i18n-ignore
+    >
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="text-sm font-medium">{uiText("远端保留策略")}</h3>
         <div className="flex flex-wrap items-center gap-2">
@@ -121,7 +124,7 @@ export function BackupRetentionPanel({
                 }}
               />
             </div>
-            <div role="note" className="rounded-md border p-3 text-sm">
+            <div role="note" className="rounded-md bg-muted/60 p-3 text-sm">
               {uiText(
                 "新备份成功并回读校验后，才清理此地点已确认的旧备份；失败时保留现有版本，不清理其他文件"
               )}

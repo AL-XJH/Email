@@ -48,7 +48,7 @@ export function BackupDiscoveryResults({
           <dd className="break-all font-mono text-xs">{source.discovery.sourceFolderId}</dd>
         </dl>
       )}
-      <div role="note" className="rounded-md border p-3 text-sm">
+      <div role="note" className="rounded-md bg-muted/60 p-3 text-sm">
         {uiText("索引认证不代表远端文件仍存在；恢复前仍会验证下载大小、摘要、密文认证和数据库")}
       </div>
       {entries.isPending && <div role="status">{uiText("加载中...")}</div>}
@@ -72,8 +72,8 @@ export function BackupDiscoveryResults({
         </div>
       )}
       {entries.data?.items.map((entry) => (
-        <div key={entry.id} className="min-w-0 space-y-3 rounded-md border p-3">
-          <dl className="grid min-w-0 gap-3 text-sm sm:grid-cols-2">
+        <div key={entry.id} className="min-w-0 space-y-3 rounded-md bg-muted/60 p-3">
+          <dl className="grid min-w-0 gap-3 text-sm tabular-nums sm:grid-cols-2">
             <div>
               <dt>{uiText("索引记录完成时间")}</dt>
               <dd>{formatDateTime(entry.completedAt)}</dd>

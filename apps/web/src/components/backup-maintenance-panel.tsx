@@ -1,5 +1,6 @@
 import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { TriangleAlert } from "lucide-react"
 import { api, type BackupMaintenanceStatus, type BackupUploadJob } from "@/lib/api"
 import { uiText, useLanguage } from "@/lib/language"
 import { ApiError, errorMessage } from "@/lib/ui-errors"
@@ -126,7 +127,11 @@ export function BackupMaintenanceProgress({
         )
       : uiText("等待状态更新")
   return (
-    <div className="space-y-3 rounded-md border p-3" aria-live="polite" data-lanqin-i18n-ignore>
+    <div
+      className="space-y-3 rounded-md bg-muted/60 p-3"
+      aria-live="polite"
+      data-lanqin-i18n-ignore
+    >
       <Badge variant={status?.state === "needsRecovery" ? "destructive" : "secondary"}>
         {disconnected && !terminal ? uiText("状态连接已中断") : stateText(status)}
       </Badge>
@@ -208,7 +213,7 @@ export function BackupMaintenanceProgress({
         </div>
       )}
       {disconnected && !terminal && (
-        <div role="status" className="rounded-md border p-3 text-sm">
+        <div role="status" className="rounded-md bg-muted/60 p-3 text-sm">
           {uiText(
             statusUnauthorized
               ? "登录会话已失效，请重新登录后回到备份页面查询此请求；请求编号已保留，请勿重复提交"
@@ -372,7 +377,10 @@ export function BackupMaintenancePanel({
   )
 
   return (
-    <section className="space-y-3 rounded-md border p-3" data-lanqin-i18n-ignore>
+    <section
+      className="space-y-3 rounded-md border border-border/70 bg-muted/60 p-3"
+      data-lanqin-i18n-ignore
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Label>{uiText("覆盖恢复")}</Label>
         <Button
@@ -469,10 +477,16 @@ export function BackupMaintenancePanel({
                   disabled={submitting}
                 />
               </div>
-              <div role="note" className="rounded-md border p-3 text-sm">
-                {uiText(
-                  "此操作会停止邮件服务并以此备份覆盖当前数据。恢复后旧会话将撤销，需要重新登录"
-                )}
+              <div
+                role="note"
+                className="flex items-start gap-2.5 rounded-md border border-amber-200 bg-amber-50/80 p-3 text-sm text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-100"
+              >
+                <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  {uiText(
+                    "此操作会停止邮件服务并以此备份覆盖当前数据。恢复后旧会话将撤销，需要重新登录"
+                  )}
+                </span>
               </div>
               {selected?.queueQuarantine && (
                 <div className="flex items-start gap-3">

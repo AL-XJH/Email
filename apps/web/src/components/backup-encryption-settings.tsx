@@ -83,7 +83,10 @@ export function BackupEncryptionSettings({
     }
   }
   return (
-    <section className="space-y-3 rounded-lg border p-4" data-lanqin-i18n-ignore>
+    <section
+      className="space-y-3 rounded-lg border border-border/70 bg-muted/40 p-4"
+      data-lanqin-i18n-ignore
+    >
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <Label>{uiText("备份加密")}</Label>
@@ -118,7 +121,9 @@ export function BackupEncryptionSettings({
       {configuration.data && (
         <div
           role={configuration.data.passwordSet ? "note" : "alert"}
-          className={configuration.data.passwordSet ? "text-sm" : "rounded-md border p-3 text-sm"}
+          className={
+            configuration.data.passwordSet ? "text-sm" : "rounded-md bg-muted/60 p-3 text-sm"
+          }
         >
           {uiText(
             configuration.data.passwordSet
@@ -182,10 +187,10 @@ export function BackupEncryptionSettings({
                 />
               </div>
             </>
-            <div role="note" className="rounded-md border p-3 text-sm">
+            <div role="note" className="rounded-md bg-muted/60 p-3 text-sm">
               {uiText("为执行无人值守的计划，服务器会加密保存备份密码；云端只收到加密归档")}
             </div>
-            <div role="note" className="rounded-md border p-3 text-sm">
+            <div role="note" className="rounded-md bg-muted/60 p-3 text-sm">
               {uiText(
                 "修改只影响之后的新备份，不会重新加密历史文件；旧备份仍需原密码或原私钥。已有计划需重新确认"
               )}

@@ -195,7 +195,10 @@ export function BackupSchedulePanel({
   }
 
   return (
-    <section className="min-w-0 rounded-lg border p-4" data-lanqin-i18n-ignore>
+    <section
+      className="min-w-0 rounded-lg border border-border/70 bg-muted/40 p-4"
+      data-lanqin-i18n-ignore
+    >
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="flex items-center gap-2 text-sm font-medium">
           <CalendarClock className="h-4 w-4" aria-hidden="true" />
@@ -242,7 +245,7 @@ export function BackupSchedulePanel({
         </div>
       )}
       {schedule && !schedules.isError && (
-        <dl className="mt-4 grid min-w-0 gap-3 text-sm sm:grid-cols-2">
+        <dl className="mt-4 grid min-w-0 gap-3 text-sm tabular-nums sm:grid-cols-2">
           <div className="min-w-0">
             <dt className="text-muted-foreground">{uiText("执行周期")}</dt>
             <dd className="mt-1 break-words">
@@ -485,17 +488,17 @@ export function BackupSchedulePanel({
             {editor?.enabled && (
               <div className="space-y-2">
                 <Label>{uiText("备份加密方式")}</Label>
-                <div className="break-all rounded-md border p-3 font-mono text-xs">
+                <div className="break-all rounded-md bg-muted/60 p-3 font-mono text-xs">
                   {uiText("管理员设置的备份密码")}
                 </div>
               </div>
             )}
             {!canEnable && (
-              <div role="status" className="rounded-md border p-3 text-sm">
+              <div role="status" className="rounded-md bg-muted/60 p-3 text-sm">
                 {uiText("启用计划需要可用的备份配置和已启用地点")}
               </div>
             )}
-            <div role="status" className="rounded-md border p-3 text-sm">
+            <div role="status" className="rounded-md bg-muted/60 p-3 text-sm">
               {uiText("关闭计划不影响手动备份；修改计划后以下次触发时间为准")}
             </div>
             {error && (

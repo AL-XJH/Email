@@ -59,7 +59,10 @@ export function BackupDriveAuthorization({
   }
 
   return (
-    <section className="space-y-3 rounded-lg border p-4" data-lanqin-i18n-ignore>
+    <section
+      className="space-y-3 rounded-lg border border-border/70 bg-muted/40 p-4"
+      data-lanqin-i18n-ignore
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Badge variant={destination.credentialsSet ? "secondary" : "outline"}>
           {uiText(destination.credentialsSet ? "Google Drive 已授权" : "Google Drive 需要授权")}

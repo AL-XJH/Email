@@ -113,7 +113,9 @@ function DestinationField({
         <Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
         {label}
       </dt>
-      <dd className="mt-1.5 break-words text-sm font-medium [overflow-wrap:anywhere]">{value}</dd>
+      <dd className="mt-1.5 break-words text-sm font-medium tabular-nums [overflow-wrap:anywhere]">
+        {value}
+      </dd>
     </div>
   )
 }
@@ -256,8 +258,8 @@ export function BackupDestinationsSection() {
         <div
           role={driveOutcome === "success" ? "status" : "alert"}
           className={cn(
-            "rounded-lg border p-4 text-sm",
-            driveOutcome === "failed" && "text-destructive"
+            "rounded-lg bg-muted/40 p-4 text-sm",
+            driveOutcome === "failed" && "bg-destructive/5 text-destructive"
           )}
         >
           {uiText(
@@ -267,8 +269,8 @@ export function BackupDestinationsSection() {
           )}
         </div>
       )}
-      <section className="min-w-0 overflow-hidden rounded-xl border bg-background">
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-5">
+      <section className="min-w-0 overflow-hidden rounded-lg border border-border/80 bg-card shadow-[var(--panel-shadow)]">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 px-4 py-3 sm:px-5">
           <div className="flex items-center gap-2.5">
             <span className="text-sm font-medium">{uiText("存储地点")}</span>
             <Badge
@@ -324,7 +326,7 @@ export function BackupDestinationsSection() {
         {data && !destinations.isError && (
           <div className="grid min-w-0 lg:grid-cols-[16rem_minmax(0,1fr)]">
             <section
-              className="hidden min-w-0 flex-col border-r bg-muted/25 p-3 lg:flex"
+              className="hidden min-w-0 flex-col border-r border-border/70 bg-muted/60 p-3 lg:flex"
               aria-label={uiText("选择备份地点")}
             >
               <div className="max-h-[calc(100svh-16rem)] space-y-1 overflow-y-auto" role="list">
@@ -338,7 +340,7 @@ export function BackupDestinationsSection() {
                       className={cn(
                         "h-auto w-full justify-start gap-3 whitespace-normal rounded-lg border border-transparent px-3 py-3 text-left shadow-none",
                         selected?.id === item.id
-                          ? "border-border bg-background hover:bg-background"
+                          ? "border-border/80 bg-card shadow-[var(--control-shadow)] hover:bg-card"
                           : "hover:bg-background/70"
                       )}
                       onClick={() => setSelectedId(item.id)}
@@ -385,7 +387,7 @@ export function BackupDestinationsSection() {
                 </div>
               )}
             </section>
-            <div className="min-w-0 border-b p-4 lg:hidden">
+            <div className="min-w-0 border-b border-border/70 p-4 lg:hidden">
               <Label className="sr-only" htmlFor="backup-selected">
                 {uiText("选择备份地点")}
               </Label>
@@ -415,7 +417,7 @@ export function BackupDestinationsSection() {
                 <div className="space-y-6">
                   <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
                     <div className="flex min-w-0 items-center gap-3">
-                      <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border bg-muted/40 text-foreground">
+                      <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-muted/50 text-foreground ring-1 ring-inset ring-border/50">
                         {selected.type === "s3" ? (
                           <Cloud aria-hidden="true" className="h-6 w-6 stroke-[1.5]" />
                         ) : (
@@ -468,7 +470,7 @@ export function BackupDestinationsSection() {
                       </DropdownMenu>
                     </div>
                   </div>
-                  <div className="flex items-center justify-between gap-4 border-y py-4">
+                  <div className="flex items-center justify-between gap-4 border-y border-border/60 py-4">
                     <Label htmlFor="backup-destination-enabled" className="text-sm font-normal">
                       {uiText("启用地点")}
                     </Label>
@@ -551,7 +553,7 @@ export function BackupDestinationsSection() {
                   )}
                   <div
                     role="status"
-                    className="flex items-start gap-2.5 border-t pt-5 text-sm text-muted-foreground"
+                    className="flex items-start gap-2.5 border-t border-border/60 pt-5 text-sm text-muted-foreground"
                   >
                     <Info className="mt-0.5 h-4 w-4 shrink-0" />
                     {uiText("可新建不停服在线备份或上传已有归档；生产覆盖恢复尚未接入")}
@@ -659,7 +661,7 @@ export function BackupDestinationsSection() {
               </Select>
             </div>
             {editor?.id && form.type !== "drive" && (
-              <div role="status" className="rounded-md border p-3 text-sm">
+              <div role="status" className="rounded-md bg-muted/60 p-3 text-sm">
                 {uiText("凭据留空以保留；更换地址需重新填写，更新密钥对会清除旧会话令牌")}
               </div>
             )}
@@ -804,7 +806,7 @@ export function BackupDestinationsSection() {
                 </div>
               </>
             ) : (
-              <div role="status" className="rounded-md border p-3 text-sm">
+              <div role="status" className="rounded-md bg-muted/60 p-3 text-sm">
                 {uiText("保存地点后通过 Google OAuth 授权；无需填写网盘密码、令牌或文件夹 ID")}
               </div>
             )}
