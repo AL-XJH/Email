@@ -37,6 +37,7 @@ import {
   Inbox,
   Mail,
   MailCheck,
+  MailOpen,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -54,6 +55,7 @@ import {
   SlidersHorizontal,
   Star,
   Sun,
+  Tag,
   Trash2,
   X,
 } from "lucide-react"
@@ -3087,6 +3089,11 @@ export function MailPage() {
       onPreviousPage={previousMessagePage}
       onNextPage={() => void nextMessagePage()}
       emptyMessage={uiText(emptyMessage)}
+      emptyIcon={emptyMailIcon(
+        mailView,
+        mailView === "external" ? externalFolder : folder,
+        debouncedQuery.trim() !== ""
+      )}
       selectedId={selectedId}
       selected={selected}
       detailLoading={detail.isLoading}
@@ -3372,9 +3379,14 @@ export function MailPage() {
             {!(mailView === "external" ? externalMessages.isLoading : messages.isLoading) &&
               !(mailView === "external" ? externalMessages.isError : messages.isError) &&
               visibleMessages.length === 0 && (
-                <div className="p-8 text-center text-sm text-muted-foreground">
-                  {uiText(emptyMessage)}
-                </div>
+                <MailEmptyState
+                  text={uiText(emptyMessage)}
+                  icon={emptyMailIcon(
+                    mailView,
+                    mailView === "external" ? externalFolder : folder,
+                    debouncedQuery.trim() !== ""
+                  )}
+                />
               )}
           </ScrollArea>
           <MailPagination
@@ -3979,6 +3991,41 @@ function externalAccountSubtitle(account: ExternalImapAccount) {
   return [name, account.host, mode].filter(Boolean).join(" · ")
 }
 
+function emptyMailIcon(mailView: MailView, folder: string, searching: boolean) {
+  if (searching) return <Search className="h-5 w-5" />
+  if (mailView === "starred") return <Star className="h-5 w-5" />
+  if (mailView === "label") return <Tag className="h-5 w-5" />
+  if (mailView === "scheduled") return <Clock3 className="h-5 w-5" />
+  if (mailView === "sendQueue") return <History className="h-5 w-5" />
+  switch (folder) {
+    case "Inbox":
+      return <Inbox className="h-5 w-5" />
+    case "Sent":
+      return <Send className="h-5 w-5" />
+    case "Drafts":
+      return <PencilLine className="h-5 w-5" />
+    case "Trash":
+      return <Trash2 className="h-5 w-5" />
+    case "Spam":
+      return <Ban className="h-5 w-5" />
+    case "Archive":
+      return <Archive className="h-5 w-5" />
+    default:
+      return <MailOpen className="h-5 w-5" />
+  }
+}
+
+function MailEmptyState({ text, icon }: { text: string; icon?: React.ReactNode }) {
+  return (
+    <div className="mail-empty flex min-h-52 flex-col items-center justify-center gap-3 px-6 py-10 text-center">
+      <div className="mail-empty-icon flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+        {icon ?? <MailOpen className="h-5 w-5" />}
+      </div>
+      <div className="text-sm font-medium text-muted-foreground">{text}</div>
+    </div>
+  )
+}
+
 function NoMailboxState({ onOpenSettings }: { onOpenSettings: () => void }) {
   useUiLanguage()
 
@@ -4070,7 +4117,7 @@ function ScheduledSendView({
       <ScrollArea className="min-h-0 flex-1">
         {loading && <ScheduledSendSkeleton />}
         {!loading && items.length === 0 && (
-          <div className="p-8 text-center text-sm text-muted-foreground">{empty}</div>
+          <MailEmptyState text={empty} icon={<Clock3 className="h-5 w-5" />} />
         )}
         {!loading &&
           items.map((item) => (
@@ -5609,6 +5656,7 @@ function CompactMailView({
   hasNextPage,
   pageLoading,
   emptyMessage,
+  emptyIcon,
   selectedId,
   selected,
   threadMessages,
@@ -5673,6 +5721,7 @@ function CompactMailView({
   hasNextPage: boolean
   pageLoading: boolean
   emptyMessage: string
+  emptyIcon?: React.ReactNode
   selectedId: string | null
   selected?: MailMessage
   threadMessages: MailMessage[]
@@ -5852,9 +5901,7 @@ function CompactMailView({
           />
         ))}
         {!loading && messages.length === 0 && (
-          <div className="p-8 text-center text-sm text-muted-foreground">
-            {uiText(emptyMessage)}
-          </div>
+          <MailEmptyState text={emptyMessage} icon={emptyIcon} />
         )}
       </ScrollArea>
       <MailPagination

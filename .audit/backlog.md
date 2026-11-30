@@ -2012,4 +2012,11 @@
 - 动效：按钮 hover 轻抬/active 缩放、对话框遮罩 blur + 关闭旋转、侧栏与邮件行 2px 品牌指示条、骨架 shimmer；全部受 `prefers-reduced-motion` 降级。
 - 未改布局；外部 IMAP 布局回归三档 4/4，`pnpm run check` rc=0。生产 `.211` healthy、readyz 200；文件夹仍 33。视觉规范见 skill `references/ui-design.md`。
 
+## 2026-11-30 UI 视觉迭代续：列表空状态（仅 GitHub，未部署）
+
+- 目标：邮件列表空掉时不再是一行灰字（原先桌面/手机/待发送三处都是 `p-8 text-center text-sm`），与设置页既有空状态视觉对齐。
+- 改动：`apps/web/src/pages/mail.tsx` 抽出 `MailEmptyState`（圆角图标容器 + 标题，沿用「发送队列为空」现成版式的 `bg-muted` 圆底、`min-h-52` 居中）；`emptyMailIcon()` 按视图/文件夹给图标（搜索→放大镜、星标→星、标签→标签、待发送→时钟、Inbox/Sent/Drafts/Trash/Spam/Archive 各用对应图标，其余→打开的信封）。桌面分栏、移动紧凑列表、待发送三个空状态改用它；紧凑视图加可选 `emptyIcon` 属性，由父层按同一规则传值。
+- 动效：`index.css` 加 `.mail-empty` 260ms `--ease-out-quart` 浮入（位移 4px），`.mail-empty-icon` 内描边一层；`prefers-reduced-motion` 由全局降级规则接管。
+- 未改布局/结构/交互，未动 `.mail-html`。验证：`npx prettier --write` + `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）rc=0，含 shadcn 规则、ESLint、prettier --check、tsc、vite build。未构建镜像、未推 GHCR、未碰生产。
+
 

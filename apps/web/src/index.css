@@ -283,6 +283,26 @@ html.theme-transition::before {
   animation: ui-shimmer 1.6s ease-in-out infinite;
 }
 
+/* 空状态：列表空掉时给图标一点浮入，避免整块留白显得像加载失败 */
+.mail-empty {
+  animation: mail-empty-in 260ms var(--ease-out-quart) both;
+}
+
+.mail-empty-icon {
+  box-shadow: inset 0 0 0 1px hsl(var(--border) / 0.9);
+}
+
+@keyframes mail-empty-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
