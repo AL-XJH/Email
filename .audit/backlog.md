@@ -1934,3 +1934,53 @@
 1. 若用户要「定时发送期间锁定/取消编辑」，先定语义再落代码（第 1 条）；同族的并发去重/首次保存竞态按第 2/3 条择一做。
 2. 「搜索全部文件夹」需要 UI 范围切换，属产品决定（第 4 条）。
 3. 设计级与备份保留策略继续不碰。
+
+## 2026-11-30 本轮进展（6d0b502 / 79ba1b5 / f834301 / 0bf92a9；权限组、规则标签、投递队列按钮、共享元数据）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。上一轮 cron 因 gateway draining 失败，本轮从未提交状态继续。
+- 三个只读子代理分别审「邮箱共享+权限组」「规则+标签」「管理端前端入口↔后端路由」；主线程逐条读码复核后落代码。
+- 门禁：每批后端 `gofmt -l .`（空）+ `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（internal/app 分别 236s / 237s / 250s / 257s）；改动前端的两批另跑 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）通过（含 vite build）。
+- 红绿：新用例都复制到 `git worktree add --detach` 的旧树跑过，全部在旧树失败；投递队列那批旧树没有字段，用 map 断言做了独立红色探针（见下）。
+
+### 6d0b502 权限组清空/删除与用户改名的支配校验（P1 授权）
+
+- 根因①：`handleUpdatePermissionGroup` 的「不能清空队友权限」检查拿组权限和操作者的**有效**权限比，而成员资格本身就带本组权限 → 对成员恒真，是死代码。任何「组内成员 + admin.permission_groups.update」一条请求即可 `permissions=[]`，被清空的人不会回落 `pg_regular`（零组才回落），是硬锁死。修：新增 `permissionsHeldOutsideGroup`，删除某权限要求操作者在其它分组里也持有它。
+- 根因②：`DELETE /admin/permission-groups/{id}` 没有任何支配校验（只要有 delete 权限就能删带高权权限的非系统组）；且「COUNT 成员 → DELETE」两条独立语句，中间并发分配的成员会被 `ON DELETE CASCADE` 删掉，用户失去唯一分组后静默恢复普通用户权限。修：删除前 `actorCanGrantPermissions(组权限)`；DELETE 改成 `... AND NOT EXISTS (SELECT 1 FROM user_permission_groups WHERE group_id=?)` 单语句，affected=0 时区分 404/400。
+- 根因③：`GET /admin/users` 允许 `admin.mailboxes.view` 进入（邮箱归属下拉要用），却对每个用户 `attachUserAuthorization`，把全站权限清单/限额/2FA 一起发给只有邮箱管理权的委派账号。修：只有 `admin.users.view` 才附授权明细，否则清掉 `twoFactorEnabled`（该字段来自 SQL 直查，不随 attach 走）。
+- 根因④：`handleUpdateUser` 只在「停用」「改权限组」时查 `canAdministerTarget`，改显示名不查；只有 `admin.users.update` 的客服用直接 API 可重命名权限更高的账号。修：非本人更新统一先过 `canAdministerTarget`。
+- 证据：`permission_group_isolation_test.go` 四例。旧树：`member-strip ... code=200 body=map[... permissions:[] ...], want 403`；`delegated delete of high-privilege group code=200 body=map[ok:true]`；`mailboxes.view leaked authorization metadata ... [admin.mailboxes.view] / [pg_...]`；`rename of higher-privilege user code=200 ... displayName:hijacked`。新树四例全绿，且「删除在其他分组也持有的权限」仍 200（没有过度收紧）。
+- 未改：成员仍能把本组**限额**压到 1（只影响 SMTP 日限额等，不是授权面），记录待定。
+
+### 79ba1b5 规则标签/发件人匹配（P2 规则误触发与幽灵标签）
+
+- 根因①：`applyRuleLabel` 在 labelId 查不到时回退 `ensureLabel(action.Value)`，用户删掉的标签会被下一封命中邮件重新建出来；建规则时也不校验 labelId（随便写也 201）。修：labelId 查不到直接跳过；建规则校验 labelId 属于操作者名下（`validateRuleLabelTargets`）。
+- 根因②：规则标签动作没排除外部 IMAP 导入件（手工标签接口 5bc0bbb 已排除）。导入件在本地标签视图看不见 → 外部视图行上有色点、点标签 0 封、侧栏计数多 1。修：`messageIsExternalImport` 直接返回。
+- 根因③：`from` 的 equals/not-equals/starts-with/ends-with 把显示名也当候选。`From: "boss@example.com" <attacker@evil.test>` 能命中「发件人 equals boss@example.com / ends-with @example.com」，也能让「不等于」规则漏掉。修：只比较 `FromAddress`。
+- 根因④：「应用到已有邮件」只过滤 forward，telegram-only 规则报告「已应用 N 封」但实际什么都没做。修：同时过滤 telegram。
+- 证据：`mail_rule_label_guard_test.go` 五例。旧树：`from equals "boss@example.com" = true, want false`（4 个操作符全错）、`external import was labeled 1 time(s)`、`deleted label was recreated 1 time(s)`、`rule with unknown labelId code=201`、`telegram-only rule reported applied=2 failed=0`。新树全绿。
+- 未改（产品口径）：跨规则不去重（两条转发规则命中同一封信会发两份）；跨规则 Telegram 同理；规则内部动作（move/trash/label/star）不重查 `mail.messages.organize`/`mail.labels.manage`；数 date 条件按 UTC 日历日比较（CST 00:00–08:00 的邮件会错一天）。
+
+### f834301 投递队列取消/重试按钮（P2 必失败按钮/缺失按钮）
+
+- 根因①：视图把 `send.status='sending'` 归成 `pending`，前端 `cancellable()` 认为 pending 可取消，后端 SQL 只认 queued/failed 且要求无租约 → 恒 409。
+- 根因②：`retryable` 后端只对 send+failed 赋值，webhook/telegram 永远是 false；前端条件 `retryable !== false` 把耗尽次数的 outbox 行「重试」按钮也藏了（反向缺陷：有功能没入口）。
+- 修：`deliveryQueueSelect` 带出原始 status + lease_until，后端计算 `cancelable`（send: queued/failed 且未投递且无租约；outbox: 未投递且无租约）与 `retryable`（send: 报文在且非结果未知且无租约；outbox: attempt>=max 且未投递且无租约）；前端改用 `item.cancelable === true` / `item.retryable === true`。
+- 证据：`delivery_queue_flags_test.go`（8 行旗标断言 + 对 sending 行 DELETE 409、对耗尽 telegram 行 retry 200）；旧树用 map 探针 `queue item exposes status=pending but no cancelable flag` 失败。前端 `pnpm run check` 通过。
+
+### 0bf92a9 共享详情附件元数据与会话计数（P2 信息泄露/口径不一致）
+
+- 根因①：`allowAttachments=false` 只挡下载；详情仍返回附件文件名/大小/cid（文件名常是合同号/账单号）。
+- 根因②：列表行 `threadCount` 与 `/messages/{id}/thread` 的计数子查询没有共享范围条件。只共享 Archive 时行上「会话 3 封」，实际只返回 1 封，N 里泄露未共享 Inbox/Sent 的邮件存在。
+- 根因③：`POST /mail/messages/{id}/translate` 缺 `messageIsExternalImport` 判定（详情/标签/附件都有），scope=all 的共享接收人可翻译本地视图看不见的导入件正文。属纵深防御（id 随机）。
+- 修：详情在 `!Owner && !AllowAttachments` 时清空 `Attachments`；新增 `localThreadCountExpr(access, "m")` 把 share 条件带进计数子查询（列表与 /thread 共用），参数顺序为「计数子查询参数 + 原有 where 参数」；翻译补 404。
+- 证据：`mail_share_metadata_test.go`。旧树：`share without attachments leaked 1 attachment(s)`、`shared threadCount=3, want 1`；新树两例绿（owner 仍是 3、详情仍有附件）。
+- 未验证：翻译接口的导入件 404 没有独立用例（`newTestApp` 默认关闭翻译、开启后会打外部翻译服务），按代码对称性认定。
+
+### 下一轮 resume
+
+1. 管理端「全部邮件」`folder=Inbox|Sent|Spam|Trash` 按名字匹配，外部 IMAP 邮件挂在「外部 · <账号> · 收件箱」镜像文件夹下 → 选任何角色名都 0 行且不报错（`admin_handlers.go` 的 folder 条件 + `admin.tsx` 硬编码选项）。
+2. 管理端委派账号的必 403 入口：创建用户时身份下拉永远有「超级管理员」、对超管行的停用/删除、编辑超管名下邮箱（`handleUpdateMailbox` 对**原 owner** 无条件 adminTargetGuard）；管理端「查看」「附件」按钮未按 `admin.messages.read` / `admin.messages.attachments` 门控（点进去 403 JSON）。
+3. 设置页 `permission-groups` 预取以 `linuxDoRegistrationEnabled` 当权限门 → 非超管 settings 账号必然打出一个 403 噪音。
+4. 规则 date 条件按 UTC 日历日比较（TZ=Asia/Shanghai 下 CST 00:00–08:00 错一天）；`applyRuleToExistingMessages` 不排除 Trash/Spam（产品口径）。
+5. 设计级老项不变：membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿、备份保留策略、stats 未读口径。
+

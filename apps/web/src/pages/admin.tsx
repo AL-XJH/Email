@@ -2481,10 +2481,17 @@ function SystemSettingsSection({
   const [linuxDoSSOEnabled, setLinuxDoSSOEnabled] = React.useState(false)
   const [linuxDoRegistrationEnabled, setLinuxDoRegistrationEnabled] = React.useState(false)
   const [linuxDoRegistrationGroupIds, setLinuxDoRegistrationGroupIds] = React.useState<string[]>([])
+  // 后端允许 admin.permission_groups.view 或 admin.users.view 读分组列表；
+  // 以前拿「Linux.do 注册开关」当权限门，只有 admin.settings.view 的委派账号
+  // 一进设置页就会打出一条必然 403 的请求。
   const settingsPermissionGroups = useQuery({
     queryKey: ["admin", "permission-groups"],
     queryFn: api.permissionGroups,
-    enabled: linuxDoRegistrationEnabled,
+    enabled:
+      linuxDoRegistrationEnabled &&
+      (isSuperAdmin ||
+        hasPermission(user, "admin.permission_groups.view") ||
+        hasPermission(user, "admin.users.view")),
   })
   const [catchAllEnabled, setCatchAllEnabled] = React.useState(false)
   const [mailAutoRefresh, setMailAutoRefresh] = React.useState(true)
