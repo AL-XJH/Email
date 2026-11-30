@@ -2155,3 +2155,15 @@
 - 目标：管理端是最后一块没跟上前几轮表面语言的模块——数据表格已在 `.116` 前统一过，但绕过表格的表面仍是旧写法：概览的「系统状态」瓦片是无底实边块、「首次配置」是 5 个带框按钮堆叠、DNS/运行提示行是 100% 实边、Empty 是裸虚线；6 个页面的移动端列表卡同样是 `rounded-lg border p-4`；权限选择与用户详情弹窗里的只读行也是实边。只改外观，不动栅格、字段顺序、按钮尺寸与任何交互。
 - 改动（`pages/admin.tsx`）：① `Stat` 顶部统计卡图标块改 `bg-muted/60 + ring-border/50`，数值补 `tabular-nums`；② 概览 `InfoBox` 改无边框 `bg-muted/30`、标签补 `mt-1`；`InfoLine` 改无边框软底行、标签 `text-muted-foreground`、值 `tabular-nums`；`DomainBadgeRow` 改 `bg-muted/30`；`Empty` 改 `border-border/80 + bg-muted/20`（与资料页 `EmptyState`、邮件列表空态同套）；③ 「首次配置」按钮由 `outline` 改 `ghost + bg-muted/40`（无硬框），完成图标由 `text-green-600` 改 `text-emerald-600 dark:text-emerald-400`；④ 用户（移动端）、权限组、域名、邮箱（移动端）、别名（移动端）、全部邮件（移动端）、发送审计（移动端）、投递队列（移动端）列表卡统一 `rounded-lg bg-muted/40 p-4`；⑤ 权限分类块/权限选项/账号配额编辑器改 `border-border/70 bg-muted/20`，选项行补 `hover:bg-muted/40`（禁用时保持不可点态）；用户详情配额行、管理端邮件详情元信息与附件区改软底，附件行改白色填充行；⑥ 设置标签条、邀请码表格外壳、DNS 记录卡、两个说明框的 100% 边框收到 `border-border/70`；邮件同步的最近错误行改 `bg-destructive/5`。
 - 验证：`npx prettier --write` → `pnpm run check`（宿主 node 26.12.1 + pnpm 10.28.2；shadcn 规则、ESLint、prettier --check、tsc、vite build 2421 modules）rc=0。新探针 `/root/.hermes/cache/scratch/verify-admin-surface.cjs` 9/9：概览瓦片与信息行 `border-width 0` + 软底、首次配置按钮透明边框 + 软底、域名行无边框、Stat 数值 `tabular-nums`、1440 无横向溢出、深色瓦片 oklab L=0.257 非亮块、390 用户卡无边框软底且无溢出；浅/深/移动三张截图人工复核层次正常。八项红线复跑：`sidebar-width` 18/18、`shell-layout` 4/4、`verify-brand-selection` 5/5、Shift 无蓝框 + 右键菜单无重复直项、头像加载中不闪首字。未构建镜像、未推 GHCR、未碰生产。
+
+## 2026-11-30 UI 视觉迭代续：备份与恢复表面（仅 GitHub，未部署）
+
+- 目标：管理端「备份地点」整块（`backup-*.tsx` 11 个文件）是最后没跟上前几轮表面语言的模块——两张主卡是 `rounded-xl border bg-background`（无阴影、100% 实边），子面板（加密/计划/保留/Drive 授权/云端发现/覆盖恢复）是裸 `border` 描边，说明块与状态块一律 `rounded-md border p-3`，任务行同样是描边按钮；与刚收口的管理端概览/列表（`border-border/70` + `bg-muted/*` 软底 + `--panel-shadow`）不是一套语言。只改外观，不动栅格、字段顺序、按钮尺寸与任何交互。
+- 改动：
+  - 两张主卡（`backup-destinations-section.tsx`、`backup-upload-panel.tsx`）改为 Card 语言：`rounded-lg border border-border/80 bg-card shadow-[var(--panel-shadow)]`；头部与左栏分隔线收到 `border-border/70`，移动端地点选择条同色。
+  - 子面板（加密/计划/保留/Drive 授权/云端发现/覆盖恢复）统一 `border-border/70 bg-muted/40`；`drive-client` 块改 `border-border/70 bg-background` 形成子层级。
+  - 说明/状态/单行任务块从描边改为软底：`rounded-md bg-muted/60 p-3`（任务列表行、采集摘要、manifest 清单、云端索引条目、计划与密码说明全部同套），`border-*` 归零。
+  - 地点选中行由白底实边改 `bg-card + --control-shadow`；左栏列表列 `bg-muted/60` 让选中白卡浮起来；详情头部 12×12 图标块改 `bg-muted/50 + ring-1 ring-border/50`（与统计面板指标块同套）。
+  - 「覆盖恢复」不可逆警告从灰描边改为暖色块 `border-amber-200 bg-amber-50/80 text-amber-950` + 深色变体，并补 `TriangleAlert` 图标（纯颜色提示对色弱不友好）；这是本模块唯一保留的彩色块。
+  - 数据排版：地点只读字段、计划周期/下次触发、任务时间、manifest、云端索引清单统一 `tabular-nums`。
+- 验证：`npx prettier --write` → `pnpm run check` rc=0（shadcn 规则、ESLint、prettier --check、tsc、vite build 2421 modules）。新探针 `verify-backup-surface.cjs` 26/26：主卡 border alpha 0.8 + panel-shadow、头部/分隔线发丝、左栏灰底、选中行控件阴影、图标块 border 0 + ring、字段 tabular-nums、计划/覆盖恢复子面板灰底 + 发丝线、任务行透明边框 + 软底、计划弹窗说明块 border 0 + 软底、任务详情软底块与清单等宽、覆盖恢复警告为暖色（oklab b>0.02）、1440/390 无横向溢出、深色主卡与子面板 oklab L<0.4、控制台无 pageerror。浅/深/移动/警告四张截图人工复核：层次成立、无重叠错位、无刺眼白块。八项红线复跑：`sidebar-width` 18/18、`shell-layout` 4/4、`verify-brand-selection` 5/5（含外部邮箱顺序与三角）、`mail-menu-keyboard` 6/6（键盘菜单/焦点恢复）。未构建镜像、未推 GHCR、未碰生产。
