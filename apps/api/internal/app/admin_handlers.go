@@ -82,10 +82,21 @@ func (a *App) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to list users")
 		return
 	}
-	for i := range items {
-		if err := a.attachUserAuthorization(r.Context(), &items[i].User); err != nil {
-			respondError(w, http.StatusInternalServerError, "failed to load user permissions")
-			return
+	// 只有 admin.users.view 才需要逐用户的授权明细（权限清单、限额、2FA）。
+	// 只被授予 admin.mailboxes.view 的委派账号也能调这个接口（邮箱归属下拉要用），
+	// 但不该顺带拿到全站账号的权限矩阵与 2FA 状态。
+	if userHasPermission(currentUser(r), PermissionUsersView) {
+		for i := range items {
+			if err := a.attachUserAuthorization(r.Context(), &items[i].User); err != nil {
+				respondError(w, http.StatusInternalServerError, "failed to load user permissions")
+				return
+			}
+		}
+	} else {
+		// 不泄露「这个账号开了 2FA」这类元数据：字段来自 SQL 直查，不随
+		// attachUserAuthorization 走，必须单独清掉。
+		for i := range items {
+			items[i].TwoFactorEnabled = false
 		}
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"items": items})
@@ -201,6 +212,13 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if current == nil || (current.Role != "admin" && (existing.Role == "admin" || role == "admin")) {
 		respondError(w, http.StatusForbidden, "only administrators can modify administrator users")
+		return
+	}
+	// 改显示名、改状态都是账号控制面的一部分，统一按「能不能管理这个账号」判定：
+	// 少了这道校验，只有 admin.users.update 的客服可以重命名权限高于自己的账号
+	// （前端会带 permissionGroupIds 被下面那条挡住，直接调 API 却成功）。
+	if current.ID != id && !a.canAdministerTarget(r, id) {
+		respondError(w, http.StatusForbidden, "cannot manage an account with permissions you do not hold")
 		return
 	}
 	disabled := existing.Disabled

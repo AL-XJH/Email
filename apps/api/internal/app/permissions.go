@@ -977,6 +977,33 @@ func actorCanGrantPermissions(actor *User, permissions []string) bool {
 	return true
 }
 
+// permissionsHeldOutsideGroup 返回操作者在 groupID 之外（其它分组）持有的权限集合。
+// 组成员资格会让「操作者持有本组全部权限」恒为真，所以判断「能不能从组里删掉某个
+// 权限」不能拿组权限和操作者的有效权限（含本组）比，必须拿本组之外的来源来比。
+func (a *App) permissionsHeldOutsideGroup(ctx context.Context, userID, groupID string) (map[string]bool, error) {
+	out := map[string]bool{}
+	rows, err := a.db.QueryContext(ctx, `SELECT pg.permissions_json FROM permission_groups pg
+		JOIN user_permission_groups upg ON upg.group_id=pg.id
+		WHERE upg.user_id=? AND pg.id<>?`, userID, groupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		for _, permission := range decodeStoredPermissions(raw) {
+			out[permission] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (a *App) permissionsForGroupIDs(ctx context.Context, tx *sql.Tx, groupIDs []string) ([]string, error) {
 	seen := map[string]bool{}
 	for _, groupID := range cleanIDList(groupIDs) {

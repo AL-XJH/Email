@@ -161,20 +161,20 @@ func (a *App) handleUpdatePermissionGroup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	// 非管理员只能改自己所在的分组，不能顺手把别的团队清空。
+	var existingPermissions []string
 	if actor != nil && actor.Role != "admin" {
 		var member int
 		if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM user_permission_groups WHERE group_id=? AND user_id=?`, id, actor.ID).Scan(&member); err != nil || member == 0 {
 			respondError(w, http.StatusForbidden, "cannot edit a permission group you do not belong to")
 			return
 		}
-		// 成员资格只说明「能改」，不说明「有资格改」：整组权限是覆盖式写入，
-		// 一个成员可以把全组的权限清空，哪怕他自己并没有这些权限。
-		var existingPermissions string
-		if err := a.db.QueryRowContext(r.Context(), `SELECT permissions_json FROM permission_groups WHERE id=?`, id).Scan(&existingPermissions); err != nil {
+		var existingRaw string
+		if err := a.db.QueryRowContext(r.Context(), `SELECT permissions_json FROM permission_groups WHERE id=?`, id).Scan(&existingRaw); err != nil {
 			respondError(w, http.StatusInternalServerError, "failed to load permission group")
 			return
 		}
-		if !actorCanGrantPermissions(actor, decodeStoredPermissions(existingPermissions)) {
+		existingPermissions = decodeStoredPermissions(existingRaw)
+		if !actorCanGrantPermissions(actor, existingPermissions) {
 			respondError(w, http.StatusForbidden, "cannot edit a group with permissions you do not hold")
 			return
 		}
@@ -202,6 +202,27 @@ func (a *App) handleUpdatePermissionGroup(w http.ResponseWriter, r *http.Request
 	if !actorCanGrantPermissions(currentUser(r), permissions) {
 		respondError(w, http.StatusForbidden, "cannot grant permissions you do not hold")
 		return
+	}
+	// 成员资格让上面那条「持有本组权限」检查恒为真，所以清空队友这条路要单独挡：
+	// 从组里删掉一个权限，要求操作者在别的分组里也持有它。否则任何
+	// 「组内成员 + admin.permission_groups.update」都能一条请求把整组权限
+	// （包括别人的 mail.access）抹掉，被清空的成员不会回落到普通用户组，而是被锁死。
+	if actor != nil && actor.Role != "admin" {
+		outside, err := a.permissionsHeldOutsideGroup(r.Context(), actor.ID, id)
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to load actor permissions")
+			return
+		}
+		kept := make(map[string]bool, len(permissions))
+		for _, permission := range permissions {
+			kept[permission] = true
+		}
+		for _, permission := range existingPermissions {
+			if !kept[permission] && !outside[permission] {
+				respondError(w, http.StatusForbidden, "cannot remove a permission you only hold through this group")
+				return
+			}
+		}
 	}
 	limits := defaultPermissionLimits()
 	if req.Limits != nil {
@@ -239,8 +260,9 @@ func (a *App) handleUpdatePermissionGroup(w http.ResponseWriter, r *http.Request
 func (a *App) handleDeletePermissionGroup(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var system int
+	var permissionsRaw string
 	systemColumn := permissionGroupSystemColumnSQL(databaseDriverSQLite)
-	if err := a.db.QueryRowContext(r.Context(), `SELECT `+systemColumn+` FROM permission_groups WHERE id=?`, id).Scan(&system); err != nil {
+	if err := a.db.QueryRowContext(r.Context(), `SELECT `+systemColumn+`,permissions_json FROM permission_groups WHERE id=?`, id).Scan(&system, &permissionsRaw); err != nil {
 		respondError(w, http.StatusNotFound, "permission group not found")
 		return
 	}
@@ -248,23 +270,32 @@ func (a *App) handleDeletePermissionGroup(w http.ResponseWriter, r *http.Request
 		respondError(w, http.StatusForbidden, "system permission groups cannot be deleted")
 		return
 	}
-	var userCount int
-	if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM user_permission_groups WHERE group_id=?`, id).Scan(&userCount); err != nil {
-		respondError(w, http.StatusInternalServerError, "failed to check permission group")
+	// 删除组会连带撤销它的全部权限，所以和编辑一样要受支配校验约束：
+	// 一个只有 admin.permission_groups.delete 的委派账号不能删掉带高权权限的组。
+	if actor := currentUser(r); actor == nil || (actor.Role != "admin" && !actorCanGrantPermissions(actor, decodeStoredPermissions(permissionsRaw))) {
+		respondError(w, http.StatusForbidden, "cannot delete a permission group with permissions you do not hold")
 		return
 	}
-	if userCount > 0 {
-		badRequest(w, errors.New("permission group is assigned to users"))
-		return
-	}
-	res, err := a.db.ExecContext(r.Context(), `DELETE FROM permission_groups WHERE id=?`, id)
+	// 数与删必须是同一条语句：分成 SELECT COUNT 再 DELETE，中间被并发分配
+	// 进来的成员会被 ON DELETE CASCADE 一起删掉，用户失去唯一分组后回落到
+	// 普通用户组（静默恢复 mail.send/mail.read 等权限）。
+	res, err := a.db.ExecContext(r.Context(), `DELETE FROM permission_groups WHERE id=? AND NOT EXISTS (SELECT 1 FROM user_permission_groups WHERE group_id=?)`, id, id)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to delete permission group")
 		return
 	}
 	affected, _ := res.RowsAffected()
 	if affected == 0 {
-		respondError(w, http.StatusNotFound, "permission group not found")
+		var stillExists int
+		if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM permission_groups WHERE id=?`, id).Scan(&stillExists); err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to delete permission group")
+			return
+		}
+		if stillExists == 0 {
+			respondError(w, http.StatusNotFound, "permission group not found")
+			return
+		}
+		badRequest(w, errors.New("permission group is assigned to users"))
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true})
