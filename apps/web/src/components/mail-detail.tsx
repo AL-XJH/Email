@@ -7,7 +7,6 @@ import {
   FolderInput,
   Forward,
   History,
-  Inbox,
   MailCheck,
   PencilLine,
   Plus,
@@ -44,7 +43,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { api } from "@/lib/api"
 import type { MailFolder, MailLabel, MailMessage } from "@/lib/api-types"
 import { uiText, type Language, useLanguage as useUiLanguage } from "@/lib/language"
-import { isArchiveFolder, isSpamFolder, isTrashFolder } from "@/lib/mail-format"
+import { isArchiveFolder } from "@/lib/mail-format"
 import {
   externalActionAllowed,
   externalMirrorRole,
@@ -68,8 +67,6 @@ import {
 import { shouldOfferTranslation } from "@/lib/translation-offer"
 import { cn, formatBytes, formatDate, formatDateTime } from "@/lib/utils"
 
-type DetailOrganizeAction = "trash" | "spam" | "notspam" | "untrash"
-
 // 触屏端没有右键菜单；详情页里的⋯菜单必须能完成列表右键里的整理动作。
 // 文件夹只列可移动的目标：外部导入件只能进该账号的镜像文件夹，后端按角色解析，
 // 任意本地自定义文件夹会被 400 拒绝，所以这里直接不展示。
@@ -79,7 +76,6 @@ function MessageOrganizeMenuItems({
   externalRoles,
   folderLabel,
   canManageBlocked,
-  onOrganizeAction,
   onMoveToFolder,
   onAllowSender,
 }: {
@@ -88,14 +84,11 @@ function MessageOrganizeMenuItems({
   externalRoles: ReadonlySet<string>
   folderLabel: (folder: MailFolder) => string
   canManageBlocked: boolean
-  onOrganizeAction: (action: DetailOrganizeAction, message: MailMessage) => void
   onMoveToFolder: (message: MailMessage, folderName: string) => void
   onAllowSender: (message: MailMessage) => void
 }) {
   useUiLanguage()
   const external = Boolean(message.externalAccountId)
-  const actionAllowed = (action: "trash" | "spam") =>
-    !external || externalActionAllowed(action, message.folder, externalRoles)
   const movableFolders = folders.filter((folder) => {
     if (folder.name === message.folder || folder.name === "Drafts") return false
     if (external)
@@ -109,30 +102,6 @@ function MessageOrganizeMenuItems({
   return (
     <>
       <div role="separator" className="-mx-1 my-1 h-px bg-border" />
-      {actionAllowed("trash") &&
-        (isTrashFolder(message.folder) ? (
-          <DropdownMenuItem onSelect={() => onOrganizeAction("untrash", message)}>
-            <Inbox className="h-4 w-4" />
-            {uiText("移出回收站")}
-          </DropdownMenuItem>
-        ) : (
-          <DropdownMenuItem onSelect={() => onOrganizeAction("trash", message)}>
-            <Trash2 className="h-4 w-4" />
-            {uiText("移入回收站")}
-          </DropdownMenuItem>
-        ))}
-      {actionAllowed("spam") &&
-        (isSpamFolder(message.folder) ? (
-          <DropdownMenuItem onSelect={() => onOrganizeAction("notspam", message)}>
-            <Inbox className="h-4 w-4" />
-            {uiText("移出垃圾邮件")}
-          </DropdownMenuItem>
-        ) : (
-          <DropdownMenuItem onSelect={() => onOrganizeAction("spam", message)}>
-            <Trash2 className="h-4 w-4" />
-            {uiText("移入垃圾邮件")}
-          </DropdownMenuItem>
-        ))}
       {canManageBlocked && (
         <DropdownMenuItem onSelect={() => onAllowSender(message)}>
           <ShieldCheck className="h-4 w-4" />
@@ -181,7 +150,6 @@ export function CompactMessageDetail({
   onToggleRead,
   onAddLabel,
   onRemoveLabel,
-  onOrganizeAction,
   onMoveToFolder,
   onAllowSender,
   folders,
@@ -213,7 +181,6 @@ export function CompactMessageDetail({
   onToggleRead: (message: MailMessage) => void
   onAddLabel: (message: MailMessage, label: MailLabel) => void
   onRemoveLabel: (message: MailMessage, labelId: string) => void
-  onOrganizeAction: (action: DetailOrganizeAction, message: MailMessage) => void
   onMoveToFolder: (message: MailMessage, folderName: string) => void
   onAllowSender: (message: MailMessage) => void
   folders: MailFolder[]
@@ -310,7 +277,6 @@ export function CompactMessageDetail({
                         externalRoles={externalRoles}
                         folderLabel={folderLabel}
                         canManageBlocked={canManageBlocked}
-                        onOrganizeAction={onOrganizeAction}
                         onMoveToFolder={onMoveToFolder}
                         onAllowSender={onAllowSender}
                       />
@@ -408,7 +374,6 @@ export function CompactMessageDetail({
                         externalRoles={externalRoles}
                         folderLabel={folderLabel}
                         canManageBlocked={canManageBlocked}
-                        onOrganizeAction={onOrganizeAction}
                         onMoveToFolder={onMoveToFolder}
                         onAllowSender={onAllowSender}
                       />

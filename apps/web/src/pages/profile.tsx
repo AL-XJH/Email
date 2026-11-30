@@ -1890,7 +1890,7 @@ function MailboxManagement({
       </div>
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {mailboxes.map((m) => (
-          <Card key={m.id} className={cn(selectedMailboxId === m.id && "border-primary")}>
+          <Card key={m.id} className={cn(selectedMailboxId === m.id && "border-brand/60")}>
             <CardHeader>
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -4927,7 +4927,7 @@ function MailboxSharingSection({ mailboxes }: { mailboxes: Mailbox[] }) {
     <div className="space-y-8">
       <section className="overflow-hidden rounded-xl border bg-background">
         <div className="flex items-center gap-3 border-b px-5 py-4">
-          <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+          <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-brand-soft text-brand-strong">
             <UserPlus className="h-4 w-4" />
           </div>
           <div className="min-w-0">
@@ -5066,7 +5066,7 @@ function MailboxSharingSection({ mailboxes }: { mailboxes: Mailbox[] }) {
               </div>
             </div>
             {scope === "custom" && (
-              <div className="grid gap-5 border-l-2 border-primary/30 pl-4 lg:grid-cols-2">
+              <div className="grid gap-5 border-l-2 border-brand/25 pl-4 lg:grid-cols-2">
                 <div className="space-y-2">
                   <div className="text-xs font-medium uppercase text-muted-foreground">
                     {uiText("文件夹")}
@@ -5539,7 +5539,7 @@ function MailboxShareEditDialog({
                 </div>
               </div>
               {scope === "custom" && (
-                <div className="grid gap-5 border-l-2 border-primary/30 pl-4 sm:grid-cols-2">
+                <div className="grid gap-5 border-l-2 border-brand/25 pl-4 sm:grid-cols-2">
                   <div className="space-y-2">
                     <div className="text-xs font-medium uppercase text-muted-foreground">
                       {uiText("文件夹")}
@@ -5668,7 +5668,7 @@ function MailboxShareAuditDialog({
                 key={item.id}
                 className="grid grid-cols-[0.5rem_minmax(0,1fr)_auto] items-start gap-3 px-2 py-2"
               >
-                <span className="mt-1.5 h-2 w-2 rounded-full bg-primary" />
+                <span className="mt-1.5 h-2 w-2 rounded-full bg-brand" />
                 <span className="min-w-0">
                   <span className="block text-sm font-medium">{uiText(labels[item.event])}</span>
                   <span className="block truncate text-xs text-muted-foreground">

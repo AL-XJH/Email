@@ -35,7 +35,7 @@ export function UserAvatar({
     <Avatar
       className={cn(
         "transition-colors duration-200",
-        showFallback ? "bg-primary text-primary-foreground" : "bg-muted",
+        showFallback ? "bg-muted text-foreground" : "bg-muted",
         className
       )}
     >

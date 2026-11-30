@@ -2540,13 +2540,13 @@ export function MailPage() {
             item.custom &&
             draggingFolderId === item.folderId &&
             "opacity-50",
-          folderDropTarget?.key === item.key && "bg-accent/60",
+          folderDropTarget?.key === item.key && "bg-brand-soft/60",
           folderDropTarget?.key === item.key &&
             folderDropTarget.edge === "before" &&
-            "border-t-2 border-t-primary",
+            "border-t-2 border-t-brand",
           folderDropTarget?.key === item.key &&
             folderDropTarget.edge === "after" &&
-            "border-b-2 border-b-primary"
+            "border-b-2 border-b-brand"
         )}
         onClick={() => activateSidebarItem(item)}
       >
@@ -2847,13 +2847,13 @@ export function MailPage() {
                               !sidebarCollapsed &&
                               "cursor-grab active:cursor-grabbing",
                             draggingLabelId === label.id && "opacity-50",
-                            labelDropTarget?.id === label.id && "bg-accent/60",
+                            labelDropTarget?.id === label.id && "bg-brand-soft/60",
                             labelDropTarget?.id === label.id &&
                               labelDropTarget.edge === "before" &&
-                              "border-t-2 border-t-primary",
+                              "border-t-2 border-t-brand",
                             labelDropTarget?.id === label.id &&
                               labelDropTarget.edge === "after" &&
-                              "border-b-2 border-b-primary"
+                              "border-b-2 border-b-brand"
                           )}
                           onClick={() => {
                             if (!labelEditMode) openLabel(label.id)
@@ -3109,7 +3109,6 @@ export function MailPage() {
         folderLabels[item.name] ? uiText(folderLabels[item.name]) : item.name
       }
       canManageBlocked={canManageBlocked}
-      onOrganizeAction={runMessageContextAction}
       onMoveToFolder={moveMessageToFolder}
       onAllowSender={allowSender}
       onMarkAllRead={() => markAllRead.mutate(allMessages)}
@@ -3602,7 +3601,7 @@ export function MailPage() {
                   disabled={refreshing || autoRefreshing}
                   className={cn(
                     "transition-all",
-                    (refreshing || autoRefreshing) && "bg-primary/5 text-primary"
+                    (refreshing || autoRefreshing) && "bg-brand-soft text-brand"
                   )}
                   title={autoRefreshing ? uiText("自动刷新中") : uiText("刷新邮件")}
                 >
@@ -5221,10 +5220,7 @@ function MessageContextMenu({
   const position = contextMenuPosition(state.x, state.y)
   const draft = message.folder === "Drafts"
   const external = Boolean(message.externalAccountId)
-  // 外部导入件的整理动作由后端按镜像角色解析；账号没有该角色时（Gmail/QQ 的
-  // Archive）不能出现在菜单里，点了必然 400。
-  const actionAllowed = (action: "archive" | "trash" | "spam") =>
-    !external || externalActionAllowed(action, message.folder, externalRoles)
+  // 外部导入件的整理动作由后端按镜像角色解析；「移动到」会按实际角色过滤目标。
   const itemClass = "h-auto w-full justify-start rounded-lg px-3 py-2 text-left font-normal"
 
   function item(
@@ -5305,20 +5301,6 @@ function MessageContextMenu({
             />,
             "star"
           )}
-          {actionAllowed("archive") &&
-            item(
-              isArchiveFolder(message.folder) ? uiText("取消归档") : uiText("归档"),
-              <Archive className="h-4 w-4" />,
-              "archive"
-            )}
-          {actionAllowed("trash") &&
-            (isTrashFolder(message.folder)
-              ? item(uiText("移出回收站"), <Inbox className="h-4 w-4" />, "untrash")
-              : item(uiText("移入回收站"), <Trash2 className="h-4 w-4" />, "trash"))}
-          {actionAllowed("spam") &&
-            (isSpamFolder(message.folder)
-              ? item(uiText("移出垃圾邮件"), <Inbox className="h-4 w-4" />, "notspam")
-              : item(uiText("移入垃圾邮件"), <Trash2 className="h-4 w-4" />, "spam"))}
           {canManageBlocked && (
             <Button
               type="button"
@@ -5689,7 +5671,6 @@ function CompactMailView({
   archiveAvailable,
   folderLabel,
   canManageBlocked,
-  onOrganizeAction,
   onMoveToFolder,
   onAllowSender,
   onMarkAllRead,
@@ -5754,7 +5735,6 @@ function CompactMailView({
   archiveAvailable: boolean
   folderLabel: (folder: MailFolder) => string
   canManageBlocked: boolean
-  onOrganizeAction: (action: "trash" | "spam" | "notspam" | "untrash", message: MailMessage) => void
   onMoveToFolder: (message: MailMessage, folderName: string) => void
   onAllowSender: (message: MailMessage) => void
   onMarkAllRead: () => void
@@ -5823,7 +5803,6 @@ function CompactMailView({
         onToggleRead={onToggleRead}
         onAddLabel={onAddLabel}
         onRemoveLabel={onRemoveLabel}
-        onOrganizeAction={onOrganizeAction}
         onMoveToFolder={onMoveToFolder}
         onAllowSender={onAllowSender}
         folders={folders}

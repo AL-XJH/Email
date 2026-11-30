@@ -2026,6 +2026,7 @@
 - 验证：`pnpm run check` rc=0；`go test ./internal/app -run 'TestLabelColor|TestMigrateLabelColors|TestNewLabelGetsDistinctPaletteColor'` PASS；三页侧栏实测 255px。
 - 追加第 5 项：按 Shift 不再给邮件行画蓝框。新增 `InputModalitySync`：只有 Tab/方向键/Enter/空格/Esc 进入 keyboard 模式，pointerdown 进入 pointer 模式；邮件行改用 `.mail-focus-row`，键盘导航仍有 2px inset ring。Playwright 复现：点击行后 Shift `box-shadow: none`，Tab 回焦 `inset 2px` ring。
 - 追加第 6/7 项：侧栏顺序改为「邮件 → 外部邮箱 → 文件夹 → 标签」；外部账户展开三角改为折叠朝右（`-rotate-90`）、展开朝下（0）。Playwright 实测 extY=557 < folderY=637，chevron collapse `rotate:-90deg` / expand `none`。
+- 追加第 8 项：右键菜单删除与「移动到」重复的「归档 / 移入回收站 / 移入垃圾邮件」，只保留「移动到」子菜单；详情页 ⋯ 菜单同步去掉回收站/垃圾邮件直项。Playwright 右键菜单实测只剩 移动到 + 已发送/已归档/垃圾邮件/已删除。
 
 ## 2026-11-30 圆角微调 4px（4b9f613，仅 Bero）
 

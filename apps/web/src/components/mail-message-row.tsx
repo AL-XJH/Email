@@ -80,11 +80,15 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
       }}
       onContextMenu={onContextMenu}
       className={cn(
-        "cursor-pointer border-b border-border/60 px-3 py-3 text-sm transition-colors hover:bg-accent/50 mail-focus-row focus-visible:outline-none sm:grid sm:items-center sm:gap-2 sm:px-4 sm:py-2",
+        "cursor-pointer border-b border-border/60 px-3 py-3 text-sm transition-colors mail-focus-row focus-visible:outline-none sm:grid sm:items-center sm:gap-2 sm:px-4 sm:py-2",
         canOrganize
           ? "sm:grid-cols-[32px_28px_minmax(140px,220px)_minmax(0,1fr)_104px_36px]"
           : "sm:grid-cols-[28px_minmax(140px,220px)_minmax(0,1fr)_104px]",
-        active && "bg-accent"
+        active
+          ? "bg-accent"
+          : checked
+            ? "bg-brand-soft/70 hover:bg-brand-soft"
+            : "hover:bg-accent/50"
       )}
     >
       <div className="flex gap-3 sm:contents">
@@ -272,8 +276,12 @@ export const MessageRow = React.memo(function MessageRow({
       onContextMenu={onContextMenu}
       data-active={active ? "true" : undefined}
       className={cn(
-        "mail-list-row group relative w-full cursor-pointer border-b border-border/60 px-3 py-1.5 transition-colors hover:bg-accent/40 mail-focus-row focus-visible:outline-none",
-        active && "bg-accent"
+        "mail-list-row group relative w-full cursor-pointer border-b border-border/60 px-3 py-1.5 transition-colors mail-focus-row focus-visible:outline-none",
+        active
+          ? "bg-accent"
+          : checked
+            ? "bg-brand-soft/70 hover:bg-brand-soft"
+            : "hover:bg-accent/40"
       )}
     >
       <div className="relative z-10 flex items-start gap-3">
