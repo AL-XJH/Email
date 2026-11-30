@@ -2123,3 +2123,9 @@
 - 目标二（本提交）：三页侧栏「同宽 255px」只在 1440 视口成立。`ResizablePanel` 的 `defaultSize={263}` 与相邻 `85%` 面板混用单位，初次布局按比例压缩：1920=266 / 1440=255 / 1280=249 / 900=231，而后台固定 256。
 - 修法：`mail.tsx` 与 `profile.tsx` 的侧栏 `ResizablePanel` 加 `groupResizeBehavior="preserve-pixel-size"`；挂载后 rAF 内按 `getSize().inPixels` 校正到 255（偏差 >1 才 `resize(255)`）；折叠后的图标按钮补 `aria-label="展开侧栏"`。
 - 验证：`pnpm run check` rc=0（shadcn 规则、ESLint、prettier --check、tsc、vite build）；Playwright 5/5（勾选行品牌底、侧栏 255、外部邮箱在文件夹上方、三角 collapsed `rotate:-90deg` / expanded `none`、移动抽屉 `blur(3px)` + overlay 阴影）；侧栏回归已落库 `apps/web/scripts/sidebar-width-regression.cjs` 18/18（`/` 与 `/profile` × 900/1024/1280/1440/1600/1920 均 255，窗口缩放保持、拖动可调、收起展开正常）；`apps/web/scripts/shell-layout-regression.cjs` 4/4（后台侧栏 256）。未构建镜像、未推 GHCR、未碰生产。
+
+## 2026-11-30 UI 视觉迭代续：个人中心数据卡与容量进度条（仅 GitHub，未部署）
+
+- 目标：个人中心「账号配额」的限值瓦片是 100% 实边、无底色，5 张统计卡只有裸数字（`容量 90.0%` 只是文字），是资料页最像表格的一块；只改外观，不动栅格、字段与任何交互。
+- 改动：`LimitBadge` 改 `border-border/70 bg-muted/30`（软底 + 发丝边，与状态徽章/空态同套），单位降一档 `text-muted-foreground/80`；`StatsSummary` 计数卡 `tabular-nums`、标签上移 1 档间距；容量卡新增 4px `role="progressbar"` 进度条（轨道 `bg-muted`，填充 `bg-brand`，≥90% 转 `bg-destructive`，500ms width 过渡受全局 reduced-motion 降级）；附件/容量两张复合数值改 `text-xl`，避免 1280 视口下 `9.0 GB / 10.0 GB` 折成两行；`EmptyState` 虚线框收到 `border-border/80` + `bg-muted/20`。
+- 验证：`npx prettier --write` + `pnpm run check` rc=0（shadcn 规则、ESLint、prettier --check、tsc、vite build 2421 modules）。Playwright 静态站 mock `/api/me/stats` 三档（1280/900/1600）实测：进度条 1 条、高 4px、填充 90%/42% 与 `aria-valuenow` 一致、90% 填充 `rgb(221,44,44)`、42% 为品牌蓝 `rgb(59,115,237)`、无横向溢出；深色截图确认瓦片与卡片有区分但不发光。回归红线：`verify-brand-selection` 5/5（侧栏 255、外部邮箱在文件夹上方、三角 `-90deg`/`none`、勾选行品牌底、抽屉浮层 token），`check-shift-focus` 空白无蓝框 + 右键菜单无归档/移入回收站直项，`check-avatar-flash` 加载中中性底不闪首字。未构建镜像、未推 GHCR、未碰生产。
