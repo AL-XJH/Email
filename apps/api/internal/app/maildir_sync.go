@@ -361,6 +361,118 @@ func (a *App) syncMaildirOnceDetailed(ctx context.Context) (maildirSyncCounts, e
 	return counts, nil
 }
 
+// legacyExternalMirrorFolderPattern matches mirror names written before .134:
+// "External <account key> <remote-folder hash>". They are product-owned, not
+// folders a user created through an IMAP client.
+var legacyExternalMirrorFolderPattern = regexp.MustCompile(`^External [A-Za-z0-9_-]+ [0-9a-f]{12}(/|$)`)
+
+func maildirFolderIsExternalMirror(name string) bool {
+	name = strings.TrimSpace(name)
+	return strings.HasPrefix(name, "外部 · ") || legacyExternalMirrorFolderPattern.MatchString(name)
+}
+
+// pruneOrphanExternalMirrorFolders removes empty mirror folders whose owning
+// account/state is gone. This is the cleanup half of the guard in
+// discoverMaildirFolders: old releases left `.External …` directories on disk
+// when an account was deleted, and adopting them again would recreate phantom
+// folders in the sidebar. Only truly empty directories are removed; a directory
+// with any file is left untouched for manual recovery.
+func (a *App) pruneOrphanExternalMirrorFolders(ctx context.Context, mailboxID string) {
+	rows, err := a.db.QueryContext(ctx, `SELECT f.id,f.name FROM folders f
+		WHERE f.mailbox_id=? AND (f.name LIKE '外部 · %' OR f.name LIKE 'External %')
+		AND NOT EXISTS (SELECT 1 FROM external_imap_folder_states s WHERE s.local_folder_id=f.id)
+		AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.folder_id=f.id)`, mailboxID)
+	if err != nil {
+		a.log.Warn("failed to list orphan external mirror folders", "mailbox", mailboxID, "error", err)
+		return
+	}
+	type orphan struct{ id, name string }
+	items := []orphan{}
+	for rows.Next() {
+		var item orphan
+		if err := rows.Scan(&item.id, &item.name); err == nil {
+			items = append(items, item)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return
+	}
+	for _, item := range items {
+		if !maildirFolderIsExternalMirror(item.name) {
+			continue
+		}
+		if !a.externalMirrorMaildirFolderEmpty(ctx, mailboxID, item.name) {
+			a.log.Warn("keeping non-empty orphan external mirror folder", "mailbox", mailboxID, "folder", item.name)
+			continue
+		}
+		res, err := a.db.ExecContext(ctx, `DELETE FROM folders WHERE id=? AND mailbox_id=?
+			AND NOT EXISTS (SELECT 1 FROM messages WHERE folder_id=?)
+			AND NOT EXISTS (SELECT 1 FROM external_imap_folder_states WHERE local_folder_id=?)`, item.id, mailboxID, item.id, item.id)
+		if err != nil {
+			a.log.Warn("failed to remove orphan external mirror folder row", "folder", item.id, "error", err)
+			continue
+		}
+		if affected, _ := res.RowsAffected(); affected > 0 {
+			a.removeExternalMirrorMaildirDir(ctx, mailboxID, item.name)
+		}
+	}
+}
+
+func (a *App) externalMirrorMaildirFolderEmpty(ctx context.Context, mailboxID, folderName string) bool {
+	root := strings.TrimSpace(a.config().MaildirRoot)
+	if root == "" || strings.TrimSpace(mailboxID) == "" || strings.TrimSpace(folderName) == "" {
+		return false
+	}
+	mb, err := a.maildirMailboxByID(ctx, mailboxID)
+	if err != nil {
+		return false
+	}
+	base := filepath.Join(root, mb.Domain, mb.LocalPart, "Maildir")
+	dir := maildirFolderPath(base, folderName)
+	if ok, err := pathIsUnderRoot(base, dir); err != nil || !ok {
+		return false
+	}
+	info, err := os.Stat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	// A nested Maildir++ folder lives under this directory (e.g.
+	// `.外部 · Gmail · Work/2026`). Never treat the parent as empty just because
+	// it has no cur/new/tmp of its own.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		switch entry.Name() {
+		case "cur", "new", "tmp":
+			continue
+		}
+		// Dovecot's own metadata is safe to discard.
+		if !entry.IsDir() && strings.HasPrefix(entry.Name(), "dovecot") {
+			continue
+		}
+		return false
+	}
+	// Dovecot writes dovecot-uidlist / dovecot.index.log in the folder root even
+	// for an empty folder. They are not messages; only cur/new/tmp contents
+	// decide whether deleting the directory could lose data.
+	for _, sub := range []string{"cur", "new", "tmp"} {
+		entries, err := os.ReadDir(filepath.Join(dir, sub))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || len(entries) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // discoverMaildirFolders adopts folders a mail client created directly on disk.
 //
 // Maildir++ folders are plain `.Name` directories under the mailbox Maildir, and
@@ -426,6 +538,16 @@ func (a *App) discoverMaildirFolders(ctx context.Context, mailboxID, base string
 		}
 		key := strings.ToLower(name)
 		if existing[key] {
+			continue
+		}
+		// 外部 IMAP 镜像目录由账号同步创建，不是 IMAP 客户端新建的个人文件夹。
+		// 旧版本删账号时可能留下空目录；这里必须跳过，否则每轮扫描都会把
+		// `.External …` / `.外部 · Gmail（旧账号） · …` 重新 ensureFolder 回来。
+		// 空目录顺手清掉；非空目录保留，避免误删尚未入库的用户数据。
+		if maildirFolderIsExternalMirror(name) {
+			if a.externalMirrorMaildirFolderEmpty(ctx, mailboxID, name) {
+				a.removeExternalMirrorMaildirDir(ctx, mailboxID, name)
+			}
 			continue
 		}
 		id, err := a.ensureFolder(ctx, mailboxID, name)
@@ -523,6 +645,7 @@ func (a *App) maildirScanTargets(ctx context.Context, root string, mailboxes []m
 			}
 			continue
 		}
+		a.pruneOrphanExternalMirrorFolders(ctx, mb.ID)
 		folders, err := a.maildirFolders(ctx, mb.ID)
 		if err != nil {
 			return nil, err
