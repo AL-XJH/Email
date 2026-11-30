@@ -8,6 +8,7 @@ import {
   Forward,
   History,
   MailCheck,
+  MailX,
   PencilLine,
   Plus,
   Reply,
@@ -37,7 +38,6 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { Separator } from "@/components/ui/separator"
 import { SidebarMenuButton } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api } from "@/lib/api"
@@ -432,16 +432,34 @@ export function CompactMessageDetail({
         </div>
       </div>
       {loading && (
-        <div className="space-y-4 p-8">
-          <Skeleton className="h-8 w-2/3" />
-          <Skeleton className="h-4 w-1/3" />
-          <Separator />
-          <Skeleton className="h-64 w-full" />
+        <div aria-hidden="true" className="space-y-5 p-4 sm:p-8">
+          <div className="flex items-start justify-between gap-4">
+            <Skeleton className="h-6 w-2/3" />
+            <Skeleton className="h-8 w-8 shrink-0" />
+          </div>
+          <div className="flex items-center gap-3 rounded-lg bg-muted/40 p-3">
+            <Skeleton className="size-9 shrink-0 rounded-full" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <Skeleton className="h-3.5 w-1/3" />
+              <Skeleton className="h-3 w-2/5" />
+            </div>
+          </div>
+          <div className="space-y-2.5 pt-2">
+            <Skeleton className="h-4 w-full" />
+            <Skeleton className="h-4 w-[92%]" />
+            <Skeleton className="h-4 w-[87%]" />
+            <Skeleton className="h-4 w-[64%]" />
+          </div>
         </div>
       )}
       {!loading && !selected && (
-        <div className="grid flex-1 place-items-center text-sm text-muted-foreground">
-          {uiText("邮件不存在")}
+        <div className="mail-empty grid flex-1 place-items-center p-6">
+          <div className="text-center">
+            <div className="mx-auto mb-3 flex size-14 items-center justify-center rounded-xl border border-border/70 bg-muted/80 text-muted-foreground">
+              <MailX className="h-6 w-6" />
+            </div>
+            <p className="text-sm text-muted-foreground">{uiText("邮件不存在")}</p>
+          </div>
         </div>
       )}
       {selected && (

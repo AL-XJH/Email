@@ -58,6 +58,7 @@ import {
   Sun,
   Tag,
   Trash2,
+  TriangleAlert,
   X,
 } from "lucide-react"
 import {
@@ -106,7 +107,6 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { Separator } from "@/components/ui/separator"
 import { Skeleton } from "@/components/ui/skeleton"
 import { UserAvatar } from "@/components/user-avatar"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
@@ -3376,23 +3376,27 @@ export function MailPage() {
             ))}
             {!(mailView === "external" ? externalMessages.isLoading : messages.isLoading) &&
               (mailView === "external" ? externalMessages.isError : messages.isError) && (
-                <div className="space-y-3 p-8 text-center text-sm text-muted-foreground">
-                  <p>
-                    {errorMessage(
+                <div role="alert">
+                  <MailEmptyState
+                    tone="danger"
+                    text={errorMessage(
                       mailView === "external" ? externalMessages.error : messages.error
                     )}
-                  </p>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      void (mailView === "external"
-                        ? externalMessages.refetch()
-                        : messages.refetch())
+                    icon={<TriangleAlert className="h-6 w-6" />}
+                    action={
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          void (mailView === "external"
+                            ? externalMessages.refetch()
+                            : messages.refetch())
+                        }
+                      >
+                        {uiText("重试")}
+                      </Button>
                     }
-                  >
-                    {uiText("重试")}
-                  </Button>
+                  />
                 </div>
               )}
             {!(mailView === "external" ? externalMessages.isLoading : messages.isLoading) &&
@@ -3437,18 +3441,45 @@ export function MailPage() {
             </div>
           )}
           {detail.isLoading && (
-            <div className="space-y-4 p-6">
-              <Skeleton className="h-8 w-2/3" />
-              <Skeleton className="h-4 w-1/3" />
-              <Separator />
-              <Skeleton className="h-40 w-full" />
+            <div aria-hidden="true" className="space-y-5 p-5 sm:p-8">
+              <div className="flex items-start justify-between gap-4">
+                <Skeleton className="h-7 w-2/3 max-w-xl" />
+                <div className="hidden shrink-0 gap-2 sm:flex">
+                  <Skeleton className="h-8 w-16" />
+                  <Skeleton className="h-8 w-16" />
+                  <Skeleton className="h-8 w-16" />
+                </div>
+              </div>
+              <div className="flex items-center gap-3 rounded-lg bg-muted/40 p-3">
+                <Skeleton className="size-9 shrink-0 rounded-full" />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <Skeleton className="h-3.5 w-1/3" />
+                  <Skeleton className="h-3 w-2/5" />
+                </div>
+              </div>
+              <div className="space-y-2.5 pt-2">
+                <Skeleton className="h-4 w-full" />
+                <Skeleton className="h-4 w-[92%]" />
+                <Skeleton className="h-4 w-[84%]" />
+                <Skeleton className="h-4 w-[61%]" />
+              </div>
             </div>
           )}
           {detail.isError && !detail.isLoading && (
-            <div className="flex h-full items-center justify-center p-6">
-              <div className="space-y-3 text-center">
-                <p className="text-sm text-muted-foreground">{errorMessage(detail.error)}</p>
-                <Button variant="outline" size="sm" onClick={() => void detail.refetch()}>
+            <div role="alert" className="flex h-full items-center justify-center p-6">
+              <div className="mail-empty max-w-md text-center">
+                <div className="mx-auto mb-4 flex size-14 items-center justify-center rounded-xl border border-border/70 bg-muted/80 text-destructive/80">
+                  <TriangleAlert className="h-6 w-6" />
+                </div>
+                <p className="text-sm font-medium text-muted-foreground">
+                  {errorMessage(detail.error)}
+                </p>
+                <Button
+                  className="mt-4"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void detail.refetch()}
+                >
                   {uiText("重试")}
                 </Button>
               </div>
@@ -3960,16 +3991,58 @@ function FolderSkeleton() {
     </div>
   )
 }
-function MessageSkeleton() {
+function MessageSkeleton({ compact = false }: { compact?: boolean }) {
   useUiLanguage()
 
+  // 占位行按真实邮件行的节奏排，加载完成后不跳高度。默认详细模式是
+  // 三行（发件人 + 日期 / 主题 / 摘要），紧凑模式是两行网格。
+  const subjectWidths = ["w-[78%]", "w-[62%]", "w-[71%]", "w-[84%]", "w-[57%]", "w-[73%]"]
+  const previewWidths = ["w-[54%]", "w-[66%]", "w-[45%]", "w-[61%]", "w-[40%]", "w-[52%]"]
+
+  if (compact) {
+    return (
+      <div aria-hidden="true">
+        {Array.from({ length: 6 }).map((_, index) => (
+          <div
+            key={index}
+            data-mail-skeleton="row"
+            className="flex items-start gap-3 border-b border-border/60 px-3 py-3 sm:grid sm:grid-cols-[28px_minmax(140px,220px)_minmax(0,1fr)_104px] sm:items-center sm:gap-2 sm:px-4 sm:py-2"
+          >
+            <Skeleton className="hidden h-4 w-4 rounded-full sm:block" />
+            <div className="min-w-0 flex-1 sm:contents">
+              <div className="flex items-center justify-between gap-2 sm:block">
+                <Skeleton className="h-3.5 w-2/5 sm:w-3/4" />
+                <Skeleton className="h-3 w-12 sm:hidden" />
+              </div>
+              <div className="mt-2 space-y-1.5 sm:mt-0.5 sm:space-y-1">
+                <Skeleton className={cn("h-3.5", subjectWidths[index])} />
+                <Skeleton className={cn("h-3", previewWidths[index])} />
+              </div>
+            </div>
+            <Skeleton className="hidden h-3 w-14 sm:block" />
+          </div>
+        ))}
+      </div>
+    )
+  }
+
   return (
-    <div className="space-y-0">
-      {Array.from({ length: 6 }).map((_, i) => (
-        <div className="space-y-2 border-b p-4" key={i}>
-          <Skeleton className="h-4 w-1/2" />
-          <Skeleton className="h-4 w-4/5" />
-          <Skeleton className="h-3 w-full" />
+    <div aria-hidden="true">
+      {Array.from({ length: 6 }).map((_, index) => (
+        <div
+          key={index}
+          data-mail-skeleton="row"
+          className="flex items-start gap-3 border-b border-border/60 px-3 py-1.5"
+        >
+          <div className="hidden w-5 shrink-0 md:block" />
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <Skeleton className="h-4 w-2/5 max-w-[180px]" />
+              <Skeleton className="h-3.5 w-10" />
+            </div>
+            <Skeleton className={cn("h-4", subjectWidths[index])} />
+            <Skeleton className={cn("h-3", previewWidths[index])} />
+          </div>
         </div>
       ))}
     </div>
@@ -4018,26 +4091,26 @@ function externalAccountSubtitle(account: ExternalImapAccount) {
 }
 
 function emptyMailIcon(mailView: MailView, folder: string, searching: boolean) {
-  if (searching) return <Search className="h-5 w-5" />
-  if (mailView === "starred") return <Star className="h-5 w-5" />
-  if (mailView === "label") return <Tag className="h-5 w-5" />
-  if (mailView === "scheduled") return <Clock3 className="h-5 w-5" />
-  if (mailView === "sendQueue") return <History className="h-5 w-5" />
+  if (searching) return <Search className="h-6 w-6" />
+  if (mailView === "starred") return <Star className="h-6 w-6" />
+  if (mailView === "label") return <Tag className="h-6 w-6" />
+  if (mailView === "scheduled") return <Clock3 className="h-6 w-6" />
+  if (mailView === "sendQueue") return <History className="h-6 w-6" />
   switch (folder) {
     case "Inbox":
-      return <Inbox className="h-5 w-5" />
+      return <Inbox className="h-6 w-6" />
     case "Sent":
-      return <Send className="h-5 w-5" />
+      return <Send className="h-6 w-6" />
     case "Drafts":
-      return <PencilLine className="h-5 w-5" />
+      return <PencilLine className="h-6 w-6" />
     case "Trash":
-      return <Trash2 className="h-5 w-5" />
+      return <Trash2 className="h-6 w-6" />
     case "Spam":
-      return <Ban className="h-5 w-5" />
+      return <Ban className="h-6 w-6" />
     case "Archive":
-      return <Archive className="h-5 w-5" />
+      return <Archive className="h-6 w-6" />
     default:
-      return <MailOpen className="h-5 w-5" />
+      return <MailOpen className="h-6 w-6" />
   }
 }
 
@@ -4045,15 +4118,22 @@ function MailEmptyState({
   text,
   icon,
   action,
+  tone = "brand",
 }: {
   text: string
   icon?: React.ReactNode
   action?: React.ReactNode
+  tone?: "brand" | "danger"
 }) {
   return (
     <div className="mail-empty flex min-h-52 flex-col items-center justify-center gap-3 px-6 py-10 text-center">
-      <div className="mail-empty-icon flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-        {icon ?? <MailOpen className="h-5 w-5" />}
+      <div
+        className={cn(
+          "flex size-14 items-center justify-center rounded-xl border border-border/70 bg-muted/80",
+          tone === "danger" ? "text-destructive/80" : "text-brand/70"
+        )}
+      >
+        {icon ?? <MailOpen className="h-6 w-6" />}
       </div>
       <div className="text-sm font-medium text-muted-foreground">{text}</div>
       {action}
@@ -4152,7 +4232,7 @@ function ScheduledSendView({
       <ScrollArea className="min-h-0 flex-1">
         {loading && <ScheduledSendSkeleton />}
         {!loading && items.length === 0 && (
-          <MailEmptyState text={empty} icon={<Clock3 className="h-5 w-5" />} />
+          <MailEmptyState text={empty} icon={<Clock3 className="h-6 w-6" />} />
         )}
         {!loading &&
           items.map((item) => (
@@ -4489,7 +4569,7 @@ function SendQueueView({
         {!loading && items.length === 0 && (
           <MailEmptyState
             text={empty}
-            icon={<History className="h-5 w-5" />}
+            icon={<History className="h-6 w-6" />}
             action={
               hasFilters ? (
                 <Button
@@ -5918,7 +5998,7 @@ function CompactMailView({
         </div>
       </div>
       <ScrollArea key={`compact-mail-page-${pageIndex}`} className="min-h-0 flex-1">
-        {loading && <MessageSkeleton />}
+        {loading && <MessageSkeleton compact />}
         {messages.map((message) => (
           <CompactMessageRow
             key={message.id}

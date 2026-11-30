@@ -118,8 +118,7 @@ async function main() {
   })
   const page = await ctx.newPage()
   page.on("pageerror", (e) => errors.push(e.message))
-  const emptyText = () =>
-    page.locator(".text-center.text-sm.text-muted-foreground").first().innerText()
+  const emptyText = () => page.locator(".mail-empty").first().innerText()
   try {
     await page.goto(`${base}/?mailboxId=${MB}`, { waitUntil: "domcontentloaded", timeout: 30000 })
     await page.waitForSelector('[aria-label="Sender beta invoice"]', { timeout: 20000 })
