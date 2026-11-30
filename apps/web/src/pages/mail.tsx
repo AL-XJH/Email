@@ -21,6 +21,7 @@ import { useNavigate, useSearchParams } from "react-router-dom"
 import type { PanelImperativeHandle } from "react-resizable-panels"
 import {
   Archive,
+  ArchiveRestore,
   ArrowLeft,
   Ban,
   Check,
@@ -2642,6 +2643,81 @@ export function MailPage() {
             {folders.isLoading && <FolderSkeleton />}
           </SidebarGroupContent>
         </SidebarGroup>
+        {externalAccountItems.length > 0 && (
+          <SidebarGroup className="p-0">
+            {!sidebarCollapsed && <SidebarGroupLabel>{uiText("外部邮箱")}</SidebarGroupLabel>}
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {externalAccountItems.map((account) => {
+                  const expanded = expandedExternalAccountIds.includes(account.id)
+                  return (
+                    <React.Fragment key={account.id}>
+                      <SidebarMenuItem>
+                        <SidebarMenuButton
+                          isActive={
+                            mailView === "external" && selectedExternalAccountId === account.id
+                          }
+                          size={sidebarCollapsed ? "default" : "lg"}
+                          className={cn(sidebarCollapsed && "justify-center px-0")}
+                          title={`${externalAccountLabel(account)}${account.name && account.name !== externalAccountLabel(account) ? ` · ${account.name}` : ""}`}
+                          onClick={() => toggleExternalAccount(account)}
+                        >
+                          <Mail className="h-4 w-4" />
+                          {!sidebarCollapsed && (
+                            <>
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate">
+                                  {externalAccountLabel(account)}
+                                </span>
+                                <span className="block truncate text-xs font-normal text-muted-foreground">
+                                  {externalAccountSubtitle(account)}
+                                </span>
+                              </span>
+                              <ChevronDown
+                                className={cn(
+                                  "h-4 w-4 text-muted-foreground transition-transform",
+                                  !expanded && "-rotate-90"
+                                )}
+                              />
+                            </>
+                          )}
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                      {!sidebarCollapsed &&
+                        expanded &&
+                        externalFolderItems.map((item) => (
+                          <SidebarMenuItem key={`${account.id}-${item.name}`}>
+                            <SidebarMenuButton
+                              isActive={externalFolder === item.name}
+                              className="pl-8"
+                              onClick={() => openExternalFolder(account, item.name)}
+                            >
+                              {folderIcons[item.role.toLowerCase()] || (
+                                <Inbox className="h-4 w-4" />
+                              )}
+                              <span>
+                                {folderLabels[item.role] || folderLabels[item.name]
+                                  ? uiText(folderLabels[item.role] || folderLabels[item.name])
+                                  : item.displayName || item.name}
+                              </span>
+                              {item.unreadCount > 0 && (
+                                <span className="ml-auto text-xs tabular-nums text-muted-foreground">
+                                  {uiText("{0}", [item.unreadCount])}
+                                </span>
+                              )}
+                            </SidebarMenuButton>
+                          </SidebarMenuItem>
+                        ))}
+                      {!sidebarCollapsed && expanded && externalFolders.isLoading && (
+                        <FolderSkeleton />
+                      )}
+                    </React.Fragment>
+                  )
+                })}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        )}
         <SidebarGroup className="p-0">
           {!sidebarCollapsed && (
             <div className="flex items-center justify-between px-2 pb-1 pt-3">
@@ -2688,81 +2764,6 @@ export function MailPage() {
             )}
           </SidebarGroupContent>
         </SidebarGroup>
-        {externalAccountItems.length > 0 && (
-          <SidebarGroup className="p-0">
-            {!sidebarCollapsed && <SidebarGroupLabel>{uiText("外部邮箱")}</SidebarGroupLabel>}
-            <SidebarGroupContent>
-              <SidebarMenu>
-                {externalAccountItems.map((account) => {
-                  const expanded = expandedExternalAccountIds.includes(account.id)
-                  return (
-                    <React.Fragment key={account.id}>
-                      <SidebarMenuItem>
-                        <SidebarMenuButton
-                          isActive={
-                            mailView === "external" && selectedExternalAccountId === account.id
-                          }
-                          size={sidebarCollapsed ? "default" : "lg"}
-                          className={cn(sidebarCollapsed && "justify-center px-0")}
-                          title={`${externalAccountLabel(account)}${account.name && account.name !== externalAccountLabel(account) ? ` · ${account.name}` : ""}`}
-                          onClick={() => toggleExternalAccount(account)}
-                        >
-                          <Mail className="h-4 w-4" />
-                          {!sidebarCollapsed && (
-                            <>
-                              <span className="min-w-0 flex-1">
-                                <span className="block truncate">
-                                  {externalAccountLabel(account)}
-                                </span>
-                                <span className="block truncate text-xs font-normal text-muted-foreground">
-                                  {externalAccountSubtitle(account)}
-                                </span>
-                              </span>
-                              <ChevronDown
-                                className={cn(
-                                  "h-4 w-4 text-muted-foreground transition-transform",
-                                  expanded && "rotate-180"
-                                )}
-                              />
-                            </>
-                          )}
-                        </SidebarMenuButton>
-                      </SidebarMenuItem>
-                      {!sidebarCollapsed &&
-                        expanded &&
-                        externalFolderItems.map((item) => (
-                          <SidebarMenuItem key={`${account.id}-${item.name}`}>
-                            <SidebarMenuButton
-                              isActive={externalFolder === item.name}
-                              className="pl-8"
-                              onClick={() => openExternalFolder(account, item.name)}
-                            >
-                              {folderIcons[item.role.toLowerCase()] || (
-                                <Inbox className="h-4 w-4" />
-                              )}
-                              <span>
-                                {folderLabels[item.role] || folderLabels[item.name]
-                                  ? uiText(folderLabels[item.role] || folderLabels[item.name])
-                                  : item.displayName || item.name}
-                              </span>
-                              {item.unreadCount > 0 && (
-                                <span className="ml-auto text-xs tabular-nums text-muted-foreground">
-                                  {uiText("{0}", [item.unreadCount])}
-                                </span>
-                              )}
-                            </SidebarMenuButton>
-                          </SidebarMenuItem>
-                        ))}
-                      {!sidebarCollapsed && expanded && externalFolders.isLoading && (
-                        <FolderSkeleton />
-                      )}
-                    </React.Fragment>
-                  )
-                })}
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-        )}
         {canReadMail && (
           <SidebarGroup className="p-0">
             {!sidebarCollapsed && (
@@ -3494,6 +3495,7 @@ export function MailPage() {
                             })
                           }
                         >
+                          <ArchiveRestore className="h-4 w-4" />
                           {uiText("取消归档")}
                         </Button>
                       ) : (
@@ -3511,6 +3513,7 @@ export function MailPage() {
                             })
                           }
                         >
+                          <Archive className="h-4 w-4" />
                           {uiText("归档")}
                         </Button>
                       ))}
@@ -3522,6 +3525,7 @@ export function MailPage() {
                           className="border-destructive/30 text-destructive hover:border-destructive/50 hover:bg-destructive/10 hover:text-destructive"
                           onClick={() => confirmDeleteMessage(selected)}
                         >
+                          <Trash2 className="h-4 w-4" />
                           {uiText("删除")}
                         </Button>
                       )}
