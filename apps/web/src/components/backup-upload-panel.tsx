@@ -8,7 +8,7 @@ import { BackupRestoreDialog } from "@/components/backup-restore-dialog"
 import { BackupMaintenancePanel } from "@/components/backup-maintenance-panel"
 import { BackupDiscoveryResults } from "@/components/backup-discovery-results"
 import { formatBytes, formatDateTime } from "@/lib/utils"
-import { Badge } from "@/components/ui/badge"
+import { StatusBadge, type StatusTone } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
@@ -89,6 +89,22 @@ function statusText(status: string) {
       return uiText("任务中断，远端结果可能不确定")
     default:
       return uiText("操作未完成，请稍后重试")
+  }
+}
+
+function jobTone(status: string): StatusTone {
+  switch (status) {
+    case "succeeded":
+      return "success"
+    case "partial":
+      return "warning"
+    case "running":
+      return "info"
+    case "failed":
+    case "interrupted":
+      return "danger"
+    default:
+      return "muted"
   }
 }
 
@@ -505,16 +521,12 @@ export function BackupUploadPanel({
                 {formatDateTime(job.createdAt)}
               </span>
             </span>
-            <Badge
-              variant={
-                job.status === "failed" || job.status === "interrupted"
-                  ? "destructive"
-                  : "secondary"
-              }
-              className="max-w-48 shrink-0 whitespace-normal"
+            <StatusBadge
+              tone={jobTone(job.status)}
+              className="h-auto max-w-48 whitespace-normal py-0 leading-[18px]"
             >
               {jobStatusText(job)}
-            </Badge>
+            </StatusBadge>
           </Button>
         ))}
         {(cursor || jobs.data?.nextCursor) && (
@@ -694,7 +706,12 @@ export function BackupUploadPanel({
           )}
           {detail.data && (
             <div className="min-w-0 space-y-4">
-              <Badge variant="secondary">{jobStatusText(detail.data)}</Badge>
+              <StatusBadge
+                tone={jobTone(detail.data.status)}
+                className="h-auto whitespace-normal py-0 leading-[18px]"
+              >
+                {jobStatusText(detail.data)}
+              </StatusBadge>
               <div className="space-y-1">
                 <Label>{uiText("任务 ID")}</Label>
                 <div className="break-all font-mono text-xs">{detail.data.id}</div>
@@ -780,11 +797,20 @@ export function BackupUploadPanel({
               )}
               {detail.data.locations.map((location) => {
                 const result = detail.data?.results.find((r) => r.destination_id === location.id)
+                const locationStatus =
+                  detail.data?.kind === "restore" || detail.data?.kind === "discover"
+                    ? detail.data.status
+                    : active(detail.data) && result?.state !== "succeeded"
+                      ? detail.data.status
+                      : result?.state || detail.data?.status || ""
                 return (
                   <div key={location.id} className="space-y-2 rounded-md bg-muted/60 p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="break-words font-medium">{location.name}</span>
-                      <Badge variant="outline">
+                      <StatusBadge
+                        tone={jobTone(locationStatus)}
+                        className="h-auto whitespace-normal py-0 leading-[18px]"
+                      >
                         {detail.data?.kind === "restore" || detail.data?.kind === "discover"
                           ? jobStatusText(detail.data)
                           : active(detail.data) && result?.state !== "succeeded"
@@ -792,7 +818,7 @@ export function BackupUploadPanel({
                             : result
                               ? statusText(result.state)
                               : jobStatusText(detail.data!)}
-                      </Badge>
+                      </StatusBadge>
                     </div>
                     <div className="break-all text-xs text-muted-foreground">
                       {location.endpoint}

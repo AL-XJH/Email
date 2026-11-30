@@ -4,6 +4,7 @@ import { Check, Copy, KeyRound, Pencil, RefreshCcw, ShieldCheck } from "lucide-r
 import { api, type BackupDriveClientConfiguration } from "@/lib/api"
 import { uiText, useLanguage } from "@/lib/language"
 import { ApiError, errorMessage } from "@/lib/ui-errors"
+import { StatusBadge } from "@/components/status-badge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -119,15 +120,15 @@ export function BackupDriveClientSettings({ userId }: { userId: string }) {
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-medium">{uiText("Google OAuth 客户端")}</span>
-              <Badge variant={configured ? "secondary" : "outline"}>
+              <StatusBadge tone={configured ? "success" : "muted"}>
                 {configuration.isPending
                   ? uiText("加载中...")
                   : configured
                     ? uiText("已配置")
                     : uiText("未配置")}
-              </Badge>
+              </StatusBadge>
               {value.source === "environment" && (
-                <Badge variant="outline">{uiText("服务器环境变量")}</Badge>
+                <Badge variant="secondary">{uiText("服务器环境变量")}</Badge>
               )}
             </div>
             {!configuration.isPending && locked && (

@@ -10,7 +10,7 @@ import {
 import { uiText, useLanguage } from "@/lib/language"
 import { errorMessage } from "@/lib/ui-errors"
 import { formatDateTime } from "@/lib/utils"
-import { Badge } from "@/components/ui/badge"
+import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -206,9 +206,9 @@ export function BackupSchedulePanel({
         </h3>
         <div className="flex flex-wrap items-center gap-2">
           {schedules.data && !schedules.isError && (
-            <Badge variant="secondary">
+            <StatusBadge tone={schedule?.enabled ? "success" : "muted"}>
               {uiText(schedule?.enabled ? "计划已启用" : "未启用计划")}
-            </Badge>
+            </StatusBadge>
           )}
           <Button
             type="button"

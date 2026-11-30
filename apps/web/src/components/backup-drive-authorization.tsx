@@ -5,7 +5,7 @@ import { api, type BackupDestination } from "@/lib/api"
 import { uiText, useLanguage } from "@/lib/language"
 import { errorMessage } from "@/lib/ui-errors"
 import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
+import { StatusBadge } from "@/components/status-badge"
 import { BackupDriveClientSettings } from "@/components/backup-drive-client-settings"
 
 export function BackupDriveAuthorization({
@@ -64,9 +64,9 @@ export function BackupDriveAuthorization({
       data-lanqin-i18n-ignore
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <Badge variant={destination.credentialsSet ? "secondary" : "outline"}>
+        <StatusBadge tone={destination.credentialsSet ? "success" : "warning"}>
           {uiText(destination.credentialsSet ? "Google Drive 已授权" : "Google Drive 需要授权")}
-        </Badge>
+        </StatusBadge>
         <Button
           type="button"
           variant="outline"

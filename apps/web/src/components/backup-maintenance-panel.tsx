@@ -11,7 +11,7 @@ import {
   backupMaintenanceRequestId,
   backupMaintenanceStep,
 } from "@/lib/backup-maintenance"
-import { Badge } from "@/components/ui/badge"
+import { StatusBadge, type StatusTone } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
@@ -48,6 +48,27 @@ function stateText(status?: BackupMaintenanceStatus) {
       return uiText("覆盖恢复需要人工恢复，请联系管理员")
     default:
       return uiText("覆盖恢复请求结果待确认")
+  }
+}
+
+function stateTone(
+  status: BackupMaintenanceStatus | undefined,
+  disconnected: boolean,
+  terminal: boolean
+): StatusTone {
+  if (disconnected && !terminal) return "warning"
+  switch (status?.state) {
+    case "succeeded":
+      return "success"
+    case "failed":
+    case "needsRecovery":
+      return "danger"
+    case "queued":
+    case "preparing":
+    case "maintaining":
+      return "info"
+    default:
+      return "muted"
   }
 }
 
@@ -132,9 +153,9 @@ export function BackupMaintenanceProgress({
       aria-live="polite"
       data-lanqin-i18n-ignore
     >
-      <Badge variant={status?.state === "needsRecovery" ? "destructive" : "secondary"}>
+      <StatusBadge tone={stateTone(status, disconnected, terminal)}>
         {disconnected && !terminal ? uiText("状态连接已中断") : stateText(status)}
-      </Badge>
+      </StatusBadge>
       <dl className="grid gap-3 text-sm sm:grid-cols-2">
         <div className="min-w-0 sm:col-span-2">
           <dt className="text-muted-foreground">

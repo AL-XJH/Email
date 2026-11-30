@@ -4,7 +4,7 @@ import { api, type BackupEncryptionConfiguration } from "@/lib/api"
 import { uiText, useLanguage } from "@/lib/language"
 import { errorMessage } from "@/lib/ui-errors"
 import { validNewBackupPassword } from "@/lib/backup-password"
-import { Badge } from "@/components/ui/badge"
+import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -91,9 +91,9 @@ export function BackupEncryptionSettings({
         <div className="flex flex-wrap items-center gap-2">
           <Label>{uiText("备份加密")}</Label>
           {configuration.data && (
-            <Badge variant={configuration.data.passwordSet ? "secondary" : "outline"}>
+            <StatusBadge tone={configuration.data.passwordSet ? "success" : "muted"}>
               {uiText(configuration.data.passwordSet ? "备份密码已设置" : "尚未设置备份密码")}
-            </Badge>
+            </StatusBadge>
           )}
         </div>
         <Button
