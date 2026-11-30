@@ -440,37 +440,25 @@ func (a *App) externalMirrorMaildirFolderEmpty(ctx context.Context, mailboxID, f
 	if err != nil || !info.IsDir() {
 		return false
 	}
-	// A nested Maildir++ folder lives under this directory (e.g.
-	// `.外部 · Gmail · Work/2026`). Never treat the parent as empty just because
-	// it has no cur/new/tmp of its own.
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
-	for _, entry := range entries {
-		switch entry.Name() {
-		case "cur", "new", "tmp":
-			continue
+	// Walk the whole tree: a Maildir++ parent may only contain child folders
+	// (e.g. `.外部 · Gmail · [Gmail]/所有邮件`). Ignore Dovecot's own metadata,
+	// but any real message file anywhere means the tree is not empty.
+	hasData := false
+	walkErr := filepath.Walk(dir, func(_ string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
 		}
-		// Dovecot's own metadata is safe to discard.
-		if !entry.IsDir() && strings.HasPrefix(entry.Name(), "dovecot") {
-			continue
+		if !info.Mode().IsRegular() {
+			return nil
 		}
-		return false
-	}
-	// Dovecot writes dovecot-uidlist / dovecot.index.log in the folder root even
-	// for an empty folder. They are not messages; only cur/new/tmp contents
-	// decide whether deleting the directory could lose data.
-	for _, sub := range []string{"cur", "new", "tmp"} {
-		entries, err := os.ReadDir(filepath.Join(dir, sub))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
+		name := info.Name()
+		if strings.HasPrefix(name, "dovecot") || name == "maildirfolder" {
+			return nil
 		}
-		if err != nil || len(entries) > 0 {
-			return false
-		}
-	}
-	return true
+		hasData = true
+		return nil
+	})
+	return walkErr == nil && !hasData
 }
 
 // discoverMaildirFolders adopts folders a mail client created directly on disk.
