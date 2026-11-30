@@ -49,9 +49,9 @@ export function MailStatistics({
     <div className="space-y-4" data-lanqin-i18n-ignore>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {metrics.map(({ label, value, icon: Icon }) => (
-          <Card key={label} className="shadow-none">
+          <Card key={label}>
             <CardContent className="flex items-center gap-3 p-4">
-              <div className="rounded-lg bg-muted p-2.5">
+              <div className="rounded-lg bg-muted/60 p-2.5 ring-1 ring-inset ring-border/50">
                 <Icon className="h-4 w-4 text-muted-foreground" aria-hidden />
               </div>
               <div className="min-w-0 flex-1">
@@ -63,23 +63,35 @@ export function MailStatistics({
         ))}
       </div>
       <div className="grid gap-4 xl:grid-cols-3">
-        <Card className="shadow-none xl:col-span-2">
+        <Card className="xl:col-span-2">
           <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0">
             <CardTitle>{uiText("文件夹分布")}</CardTitle>
             <div className="flex gap-1" role="group" aria-label={uiText("统计指标")}>
               <Button
                 size="sm"
-                variant={metric === "count" ? "secondary" : "ghost"}
+                variant="ghost"
                 aria-pressed={metric === "count"}
                 onClick={() => setMetric("count")}
+                className={cn(
+                  "border",
+                  metric === "count"
+                    ? "border-brand/30 bg-brand-soft text-brand hover:bg-brand-soft/80 hover:text-brand"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
               >
                 {uiText("邮件数量")}
               </Button>
               <Button
                 size="sm"
-                variant={metric === "bytes" ? "secondary" : "ghost"}
+                variant="ghost"
                 aria-pressed={metric === "bytes"}
                 onClick={() => setMetric("bytes")}
+                className={cn(
+                  "border",
+                  metric === "bytes"
+                    ? "border-brand/30 bg-brand-soft text-brand hover:bg-brand-soft/80 hover:text-brand"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
               >
                 {uiText("存储用量")}
               </Button>
@@ -97,7 +109,7 @@ export function MailStatistics({
                     <span className="min-w-0 truncate font-medium">
                       {folderLabel(folder.folder)}
                     </span>
-                    <span className="shrink-0 tabular-nums">
+                    <span className="shrink-0 font-medium tabular-nums">
                       {metric === "count"
                         ? uiText("{0} 封", [number(folder.count)])
                         : formatBytes(folder.bytes)}
@@ -105,11 +117,11 @@ export function MailStatistics({
                   </div>
                   <div className="h-2 overflow-hidden rounded-full bg-muted" aria-hidden>
                     <div
-                      className="h-full rounded-full bg-foreground/80 transition-[width] motion-reduce:transition-none"
+                      className="h-full rounded-full bg-brand transition-[width] duration-500 ease-out motion-reduce:transition-none"
                       style={{ width: `${(folder[metric] / max) * 100}%` }}
                     />
                   </div>
-                  <div className="flex justify-between gap-3 text-xs text-muted-foreground">
+                  <div className="flex justify-between gap-3 text-xs tabular-nums text-muted-foreground">
                     <span>{uiText("未读 {0}", [number(folder.unread)])}</span>
                     <span>
                       {metric === "count"
@@ -122,7 +134,7 @@ export function MailStatistics({
             )}
           </CardContent>
         </Card>
-        <Card className="shadow-none">
+        <Card>
           <CardHeader>
             <CardTitle>{uiText("阅读状态")}</CardTitle>
           </CardHeader>
@@ -136,7 +148,7 @@ export function MailStatistics({
                   fill="none"
                   stroke="currentColor"
                   strokeWidth="10"
-                  className="text-muted"
+                  className="text-muted-foreground/20"
                 />
                 <circle
                   cx="60"
@@ -147,7 +159,7 @@ export function MailStatistics({
                   strokeWidth="10"
                   pathLength="100"
                   strokeDasharray={`${readRatio * 100} 100`}
-                  className="text-foreground"
+                  className="text-brand transition-[stroke-dasharray] duration-500 ease-out motion-reduce:transition-none"
                 />
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center">
@@ -155,11 +167,11 @@ export function MailStatistics({
                 <span className="mt-1 text-sm text-muted-foreground">{uiText("已读比例")}</span>
               </div>
             </div>
-            <div className="flex items-center justify-between border-t py-3 text-sm">
+            <div className="flex items-center justify-between border-t border-border/70 py-3 text-sm">
               <span>{uiText("已读")}</span>
               <span className="font-medium tabular-nums">{number(read)}</span>
             </div>
-            <div className="flex items-center justify-between border-t py-3 text-sm">
+            <div className="flex items-center justify-between border-t border-border/70 py-3 text-sm">
               <span>{uiText("未读")}</span>
               <Badge variant="secondary">{number(stats.unreadMessages)}</Badge>
             </div>
@@ -169,7 +181,7 @@ export function MailStatistics({
           </CardContent>
         </Card>
       </div>
-      <Card className="shadow-none">
+      <Card>
         <CardHeader className="flex-row items-center justify-between space-y-0">
           <CardTitle>{uiText("存储用量")}</CardTitle>
           <HardDrive className="h-5 w-5 text-muted-foreground" aria-hidden />
@@ -190,16 +202,16 @@ export function MailStatistics({
           </div>
           {stats.quotaBytes > 0 && (
             <>
-              <div className="h-2.5 overflow-hidden rounded-full bg-muted" aria-hidden>
+              <div className="h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden>
                 <div
                   className={cn(
-                    "h-full rounded-full bg-foreground",
-                    quotaRatio >= 0.9 && "bg-destructive"
+                    "h-full rounded-full transition-[width] duration-500 ease-out motion-reduce:transition-none",
+                    quotaRatio >= 0.9 ? "bg-destructive" : "bg-brand"
                   )}
                   style={{ width: `${Math.min(100, Math.max(0, quotaRatio * 100))}%` }}
                 />
               </div>
-              <div className="flex flex-wrap justify-between gap-2 text-sm text-muted-foreground">
+              <div className="flex flex-wrap justify-between gap-2 text-sm tabular-nums text-muted-foreground">
                 <span>
                   {uiText("剩余容量：{0}", [
                     formatBytes(Math.max(0, stats.quotaBytes - stats.storageBytes)),
@@ -215,7 +227,7 @@ export function MailStatistics({
               </div>
             </>
           )}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-4 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-4 text-sm">
             <span className="text-muted-foreground">{uiText("附件")}</span>
             <span className="tabular-nums">
               {uiText("{0} 个附件 · {1}", [
