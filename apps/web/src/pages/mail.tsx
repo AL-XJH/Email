@@ -1433,6 +1433,11 @@ export function MailPage() {
         // 会话面板单独一条 query（["message-thread", id]），前缀加不上 ["message"]；
         // 不失效的话同会话邮件数与列表项要等重新打开才会更新。
         qc.invalidateQueries({ queryKey: ["message-thread"] })
+        // 外部镜像后台同步导入新邮件时，服务端广播的就是这条 sync；外部列表与
+        // 账号文件夹徽标用的是独立 query key，不失效的话正在看的外部文件夹
+        // 只能等自动刷新（关闭自动刷新时永远不动）。
+        qc.invalidateQueries({ queryKey: ["external-messages"] })
+        qc.invalidateQueries({ queryKey: ["mail-external-folders"] })
       })
       source.onopen = () => {
         attempts = 0
