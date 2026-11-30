@@ -32,8 +32,8 @@ export function ComposeField({
   useUiLanguage()
 
   return (
-    <div className="flex min-h-14 min-w-0 shrink-0 flex-col gap-2 border-b px-4 py-2 sm:flex-row sm:items-center sm:px-6">
-      <Label className="shrink-0 text-base font-normal text-foreground sm:w-20">
+    <div className="group flex min-h-14 min-w-0 shrink-0 flex-col gap-2 border-b border-border/70 px-4 py-2 transition-colors focus-within:border-brand/35 sm:flex-row sm:items-center sm:px-6">
+      <Label className="shrink-0 text-base font-normal text-muted-foreground transition-colors group-focus-within:text-foreground sm:w-20">
         {uiText(label)}
       </Label>
       <div className="flex min-w-0 flex-col gap-2 sm:flex-1 sm:flex-row sm:items-center">

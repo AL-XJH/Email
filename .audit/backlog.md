@@ -2086,3 +2086,9 @@
 - 目标：选择类控件是应用里最后一组「浏览器默认感」明显的元素——列表表头的「选择当前页」在部分选中时仍显示对勾（与全选无法区分）；勾选框没有 hover 反馈；开关 thumb 用 `shadow-lg` 重影、状态切换只有颜色过渡；下拉/选择器里的已选项对勾是默认前景色，与全局品牌激活语言脱节。只改外观与状态提示，不动尺寸、行高、栅格与交互。
 - 改动：`components/ui/checkbox.tsx` 根加 `group/checkbox` 与 150ms 颜色/描边过渡，未选中 hover 品牌描边，半选补 `data-[state=indeterminate]:bg-primary` 并把指示图标拆成 `Check` / `Minus` 两枚按 `data-state` 显隐（半选现在显示减号）；`components/ui/switch.tsx` 轨道过渡改 200ms ease-out、选中 hover `bg-primary/90`、未选中 hover `bg-muted-foreground/30`，thumb 阴影 `shadow-lg` → `shadow-sm` 并补 200ms ease-out；`components/ui/dropdown-menu.tsx` 的 Checkbox/Radio 指示与 `components/ui/select.tsx` 的 Check 改 `text-brand`。
 - 未改布局/结构/交互，未动 `.mail-html`。验证：`npx prettier --write` 四文件无改动；`pnpm run check`（宿主 node 26.12.1 + pnpm）rc=0（shadcn 规则、ESLint、prettier --check、tsc、vite build 2419 modules）；产物 CSS 实查 `:is(:where(.group\/checkbox)[data-state=checked] ...:block)`、`data-[state=indeterminate]:bg-primary`、`data-[state=unchecked]:hover:bg-muted-foreground/30` 与 `.text-brand` 均在，且 group 规则排在 `.hidden{display:none}` 之后。未构建镜像、未推 GHCR、未碰生产。
+
+## 2026-11-30 UI 视觉迭代续：写信窗口表面层级（仅 GitHub，未部署）
+
+- 目标：写信弹窗是应用里最后一处仍用 100% `--border` 的密集表面——标题栏、4 个字段行、两排工具栏、正文区、引用块、附件区与页脚叠了 8~10 条实色分隔线，比邮件页已发丝化的骨架重一档；字段标签与输入值同为 16px 全前景色，层级扁平。
+- 改动：`components/mail-composer-parts.tsx` 的 `ComposeField` 行线改 `border-border/70`，标签 `text-foreground` → `text-muted-foreground`（聚焦时 `group-focus-within:text-foreground`），行加 `group`/`transition-colors` 与 `focus-within:border-brand/35` 作为克制焦点提示；`components/mail-compose-dialog.tsx` 的标题栏、工具栏（两排）、正文区、引用块、附件区与缺失附件提示统一 `/70` 发丝线，页脚改 `bg-muted/20` 与正文分层，工具栏「附件 25 MB」小签和已选附件 chip 由透明描边改为 `bg-muted/30~40` 填充。
+- 未改布局/尺寸/结构/交互，未动 `.mail-html`。验证：`npx prettier --write` 两文件无改动 → `pnpm run check`（宿主 node 26.12.1 + pnpm，与上一轮一致）rc=0（shadcn 规则、ESLint、prettier --check、tsc、vite build 2419 modules）；产物 CSS 实查含 `border-border/70`、`focus-within:border-brand/35`、`group-focus-within:text-foreground` 与 `bg-muted/20|30|40`。未构建镜像、未推 GHCR、未碰生产。

@@ -995,7 +995,7 @@ export function ComposeDialog({
           className="flex min-h-0 min-w-0 flex-1 flex-col sm:max-h-[90dvh]"
           onSubmit={submit}
         >
-          <DialogHeader className="shrink-0 border-b px-4 py-3 text-left sm:px-6 sm:py-4">
+          <DialogHeader className="shrink-0 border-b border-border/70 px-4 py-3 text-left sm:px-6 sm:py-4">
             <DialogTitle className="flex min-w-0 flex-col gap-1 pr-8 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:pr-6">
               <span>{draftId ? uiText("编辑草稿") : uiText("写信")}</span>
               <span
@@ -1159,7 +1159,7 @@ export function ComposeDialog({
               }}
             />
           </div>
-          <DialogFooter className="flex shrink-0 flex-row flex-wrap justify-end gap-2 border-t bg-background px-4 py-3 sm:space-x-0 sm:px-6 sm:py-4">
+          <DialogFooter className="flex shrink-0 flex-row flex-wrap justify-end gap-2 border-t border-border/70 bg-muted/20 px-4 py-3 sm:space-x-0 sm:px-6 sm:py-4">
             <Button
               type="button"
               variant="outline"
@@ -1536,7 +1536,7 @@ function MailBodyComposer({
         className="hidden"
         onChange={handlePickedFiles}
       />
-      <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-1 overflow-visible border-b px-3 py-2 sm:px-6">
+      <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-1 overflow-visible border-b border-border/70 px-3 py-2 sm:px-6">
         <ToolbarButton
           label={uiText("撤销")}
           disabled={!editor?.can().undo()}
@@ -1597,7 +1597,7 @@ function MailBodyComposer({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <span className="rounded-lg border px-2 py-1 text-xs text-muted-foreground">
+        <span className="rounded-lg border border-border/70 bg-muted/40 px-2 py-1 text-xs text-muted-foreground">
           {uiText("附件 {0}", [maxAttachmentText])}
         </span>
         <ToolbarTextButton
@@ -1662,7 +1662,7 @@ function MailBodyComposer({
         </div>
       </div>
       {formatOpen && (
-        <div className="flex min-h-14 shrink-0 flex-wrap items-center gap-1 overflow-visible border-b bg-muted/40 px-3 py-2 sm:px-6">
+        <div className="flex min-h-14 shrink-0 flex-wrap items-center gap-1 overflow-visible border-b border-border/70 bg-muted/40 px-3 py-2 sm:px-6">
           <ToolbarButton
             label={uiText("清除格式")}
             disabled={!editor}
@@ -1944,7 +1944,7 @@ function MailBodyComposer({
       )}
       <div
         className={cn(
-          "composer-editor relative flex min-h-[240px] min-w-0 flex-1 border-b focus-within:bg-card/40 sm:min-h-[280px]",
+          "composer-editor relative flex min-h-[240px] min-w-0 flex-1 border-b border-border/70 focus-within:bg-card/40 sm:min-h-[280px]",
           "[&_.ProseMirror]:min-h-[240px] [&_.ProseMirror]:w-full [&_.ProseMirror]:flex-1 [&_.ProseMirror]:overflow-y-auto [&_.ProseMirror]:px-4 [&_.ProseMirror]:py-4 [&_.ProseMirror]:text-base [&_.ProseMirror]:leading-7 [&_.ProseMirror]:outline-none sm:[&_.ProseMirror]:min-h-[280px] sm:[&_.ProseMirror]:px-6 sm:[&_.ProseMirror]:py-5",
           "[&_.ProseMirror_p.is-editor-empty:first-child::before]:pointer-events-none [&_.ProseMirror_p.is-editor-empty:first-child::before]:float-left [&_.ProseMirror_p.is-editor-empty:first-child::before]:h-0 [&_.ProseMirror_p.is-editor-empty:first-child::before]:text-muted-foreground [&_.ProseMirror_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)]",
           "[&_.ProseMirror_ul]:list-disc [&_.ProseMirror_ol]:list-decimal [&_.ProseMirror_ul]:pl-6 [&_.ProseMirror_ol]:pl-6 [&_.ProseMirror_blockquote]:border-l-4 [&_.ProseMirror_blockquote]:border-border [&_.ProseMirror_blockquote]:pl-4 [&_.ProseMirror_blockquote]:text-muted-foreground [&_.ProseMirror_pre]:rounded-lg [&_.ProseMirror_pre]:bg-muted [&_.ProseMirror_pre]:p-3",
@@ -1954,7 +1954,7 @@ function MailBodyComposer({
         <EditorContent editor={editor} className="flex min-h-0 min-w-0 flex-1" />
       </div>
       {quotedHtml && (
-        <div className="border-b bg-muted/20">
+        <div className="border-b border-border/70 bg-muted/20">
           <div className="flex items-center justify-between gap-2 px-4 py-2 text-xs text-muted-foreground sm:px-6">
             <span className="truncate">{uiText("以下是原邮件，发送时原样附带（只读）")}</span>
             {onRemoveQuote && (
@@ -1967,7 +1967,7 @@ function MailBodyComposer({
               </button>
             )}
           </div>
-          <div className="max-h-[360px] overflow-y-auto overflow-x-hidden border-t bg-white px-2 py-2 sm:px-4">
+          <div className="max-h-[360px] overflow-y-auto overflow-x-hidden border-t border-border/70 bg-white px-2 py-2 sm:px-4">
             <MailHtmlFrame
               key={quotedHtml.slice(0, 64)}
               bodyHtml={quotedHtml}
@@ -1978,7 +1978,7 @@ function MailBodyComposer({
         </div>
       )}
       {missingAttachments.length > 0 && (
-        <div className="border-t px-4 py-3 sm:px-6">
+        <div className="border-t border-border/70 px-4 py-3 sm:px-6">
           <div role="alert" className="text-sm text-destructive">
             {missingAttachments.length} 个附件无法加载，发送时不会包含：
             {missingAttachments.join("、")}
@@ -1987,13 +1987,13 @@ function MailBodyComposer({
         </div>
       )}
       {files.length > 0 && (
-        <div className="border-t px-4 py-3 sm:px-6">
+        <div className="border-t border-border/70 px-4 py-3 sm:px-6">
           <div className="flex flex-wrap gap-2">
             {files.map((file, index) => (
               <Badge
                 key={`${file.name}-${file.size}-${index}`}
                 variant="outline"
-                className="h-8 gap-2 rounded-lg px-2 font-normal"
+                className="h-8 gap-2 rounded-lg border-border/70 bg-muted/30 px-2 font-normal"
               >
                 <Paperclip className="h-3.5 w-3.5" />
                 <span className="max-w-48 truncate">{file.name}</span>
