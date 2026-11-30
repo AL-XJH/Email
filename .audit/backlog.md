@@ -1858,7 +1858,7 @@
 - 根因④（P2 重复投递）：崩溃恢复把最后一次尝试耗尽的行写成 `send attempt interrupted after the last allowed attempt`，但 `sendQueueFailureOutcomeUnknown` 只认 `delivery outcome unknown`，管理端把该行渲染成可点「重试」，一点就重复投递（正文可能已被服务器收下）。
 - 修：前端 `externalBulkFolderName(accountName, folder)` 按 role/displayName 合成镜像名，`currentBulkFolder` 外部视图改用它；`BulkActionMenu` 在 `isArchiveFolder` 里给「取消归档」；批量 action 新增 `unarchive`（→ Inbox），外部账号经镜像角色解析回镜像收件箱。后端 `externalIMAPMirrorFolderNameForRole` 复用 `externalIMAPRemoteFolderForLocal`（带 QQ 名字回退）；批量移动解析后同文件夹记 `alreadyThere` 并返回 `errMessageAlreadyInFolder`，不再 200 假成功；`sendQueueFailureOutcomeUnknown` 同时认「最后一次尝试被中断」。
 - 证据：
-  - 旧树红：`TestBulkRestoreActionsMoveMessagesOutOfSpamAndTrash` → `bulk unarchive code=400`；`TestExternalIMAPMirrorFolderNameForRoleResolvesInbox` → `mirror for role Trash = "" ok=false`；`TestRecoverStaleSendQueueFailsExhaustedRows` → `last attempt interrupted must be treated as unknown outcome`。
+  - 旧树红：`TestBulkRestoreActionsMoveMessagesOutOfSpamAndTrash` → `bulk unarchive code=400`；`TestExternalIMAPMirrorFolderNameForRoleResolvesInbox` → `mirror for role Trash = "" ok=false`；`TestRecoverStaleSendQueueFailsExhaustedRows` → `last attempt interrupted must be treated as unknown outcome`；同一旧树上的 `TestBulkArchiveSameFolderIsNotFakeSuccess` → `same-folder archive updated=1 failed=[] error="", want 0/[id]/non-empty`（坐实 200 假成功）。
   - 新树绿：上述三用例 + 全量 `go test` rc=0。
   - `mail-bulk-folder-actions-regression.cjs` 旧构建红（外部回收站菜单 0/1「移出回收站」），新构建绿（菜单方向、永久删除确认、`untrash`/`unarchive` 请求 action 全部断言通过）。
   - `external-organize.test.mjs` 新增镜像名合成 5 组断言，9/9 通过。
