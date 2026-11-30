@@ -178,10 +178,12 @@ async function scenario(name, run) {
         "file encoding not started"
       )
       assert.equal(f.drafts.length, 0, "draft was saved before attachment encoding completed")
-      assert.equal(await f.page.getByRole("dialog").count(), 0)
       await f.page.evaluate(() => window.__releaseEncoding())
       await until(() => f.drafts.length > 0, "close flush did not survive unmount")
       preserved(f.drafts[0].payload)
+      // 关闭现在会等到保存成功才卸载编辑器（失败时留在原窗口提示），
+      // 不再 fire-and-forget 关掉。
+      await until(async () => (await f.page.getByRole("dialog").count()) === 0, "composer did not close after save")
       assert.deepEqual(f.state.errors, [])
       return { draftCount: f.drafts.length, firstPayload: f.drafts[0].payload }
     } finally {

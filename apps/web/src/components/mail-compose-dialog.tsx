@@ -159,6 +159,12 @@ import {
   estimatedMIMEBytes,
 } from "@/lib/mail-size"
 
+function newDraftClientToken() {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
 export function ComposeDialog({
   mailbox,
   open,
@@ -223,8 +229,15 @@ export function ComposeDialog({
     attachmentFiles?: File[]
   } | null>(null)
   const lastSavedFilesRef = React.useRef<File[] | undefined>(undefined)
-  const savingRef = React.useRef(false)
+  const savePromiseRef = React.useRef<Promise<boolean> | null>(null)
   const pendingSaveRef = React.useRef(false)
+  // 草稿在另一端被删除后，自动保存会 404。只自动重建一次，避免权限/邮箱
+  // 真的不存在时无限重试。
+  const draftRecreateTriedRef = React.useRef(false)
+  const attachmentFailureToastRef = React.useRef(false)
+  // 编辑器切到另一封草稿/回信后，上一封的保存响应不能再改当前会话的
+  // draftId 与状态（否则会把新草稿的 id 换成旧的，或触发错误的补存）。
+  const composeSessionRef = React.useRef(0)
   const maxWaitTimerRef = React.useRef<number | null>(null)
   const dirtyRef = React.useRef(false)
   // 打开草稿/回信时编辑器会把 HTML 规范化（例如丢掉空的 <p><br></p>），这不
@@ -251,11 +264,7 @@ export function ComposeDialog({
   const activeMailboxId = draft?.mailboxId || mailbox?.id || ""
   const maxAttachmentBytes = attachmentLimitBytes(limits)
   const maxAttachmentText = maxAttachmentBytes > 0 ? formatBytes(maxAttachmentBytes) : "不限"
-  const draftClientTokenRef = React.useRef(
-    typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2)}`
-  )
+  const draftClientTokenRef = React.useRef(newDraftClientToken())
   const composePayload = React.useMemo<DraftPayload>(
     () => ({
       mailboxId: activeMailboxId,
@@ -311,91 +320,187 @@ export function ComposeDialog({
   // - 两次保存不会并发 POST 出两份草稿（第二次拿到第一次的 draftId）；
   // - 保存期间又有新输入时，等当前请求结束再补一次；
   // - 关闭对话框时同步发起最后一次保存，未落盘的正文不会丢。
-  const flushDraft = React.useCallback(async () => {
-    if (!open || !canManageDrafts || sendStartedRef.current) return
+  const flushDraft = React.useCallback((): Promise<boolean> => {
+    if (!open || !canManageDrafts || sendStartedRef.current) return Promise.resolve(true)
     // 另一窗口已经保存过：在用户显式选择「覆盖保存」之前，自动保存一律停手。
-    if (draftConflictRef.current) return
+    if (draftConflictRef.current) return Promise.resolve(false)
     const latest = latestDraftRef.current
-    if (!latest || !latest.hasContent) return
+    if (!latest || !latest.hasContent) return Promise.resolve(true)
     const key = draftPayloadKey(latest.payload, draftIdRef.current)
     if (
       key === lastSavedPayloadRef.current &&
       (!latest.attachmentFiles || latest.attachmentFiles === lastSavedFilesRef.current)
     )
-      return
-    if (savingRef.current) {
+      return Promise.resolve(true)
+    if (savePromiseRef.current) {
+      // 同一窗口的保存仍然串行：等这次请求结束再补一次，不并发 POST。
       pendingSaveRef.current = true
-      return
+      return savePromiseRef.current
     }
-    savingRef.current = true
-    try {
-      setDraftStatus("saving")
-      // 关闭窗口也必须等这份文件快照编码完成，不能先把空附件数组存下去。
-      // 既有草稿未动附件时继续省略字段，让服务端保留原附件。
-      const basePayload: DraftPayload =
-        draftIdRef.current && draftBaseModSeqRef.current !== undefined
-          ? { ...latest.payload, baseModseq: draftBaseModSeqRef.current }
-          : latest.payload
-      const payload = latest.attachmentFiles
-        ? {
-            ...basePayload,
-            attachments: await Promise.all(latest.attachmentFiles.map(fileToAttachment)),
+    const session = composeSessionRef.current
+    const task = (async (): Promise<boolean> => {
+      try {
+        setDraftStatus("saving")
+        // 关闭窗口也必须等这份文件快照编码完成，不能先把空附件数组存下去。
+        // 既有草稿未动附件时继续省略字段，让服务端保留原附件。
+        const basePayload: DraftPayload = {
+          ...latest.payload,
+          // 草稿被另一端删除时会在 404 分支换掉幂等键；latest.payload 是
+          // 上一次渲染的快照，发送这一刻必须带当前 token，否则重建草稿会
+          // 撞上已删除行的旧 token。
+          clientToken: draftClientTokenRef.current,
+        }
+        if (draftIdRef.current && draftBaseModSeqRef.current !== undefined) {
+          basePayload.baseModseq = draftBaseModSeqRef.current
+        }
+        let payload = basePayload
+        if (latest.attachmentFiles) {
+          try {
+            payload = {
+              ...basePayload,
+              attachments: await Promise.all(latest.attachmentFiles.map(fileToAttachment)),
+            }
+          } catch {
+            // 附件读不出来（文件被移动、权限变化）不能连正文一起丢：这次只
+            // 保存正文，服务端保留旧附件；下一次自动保存再重试附件。
+            if (!attachmentFailureToastRef.current) {
+              attachmentFailureToastRef.current = true
+              toast({
+                title: "附件保存失败",
+                description: "草稿只保存了正文，请重新添加附件后再发送。",
+              })
+            }
+            payload = basePayload
           }
-        : basePayload
-      if (sendStartedRef.current) return
-      const saved = await api.saveDraft(payload, draftIdRef.current || undefined)
-      if (sendStartedRef.current) {
-        // 保存和发送撞在一起：这次写出来的是「正在发送的那封」的副本，删掉。
-        await api.deleteDraft(saved.id).catch(() => {})
-        return
-      }
-      draftIdRef.current = saved.id
-      setDraftId(saved.id)
-      if (typeof saved.imapModseq === "number") draftBaseModSeqRef.current = saved.imapModseq
-      lastSavedPayloadRef.current = draftPayloadKey(latest.payload, saved.id)
-      // 附件这一刻已经随着草稿落到服务端了：把「动过附件」的标记清掉，之后只改正文
-      // 的保存就省略 attachments 字段（服务端保留原附件）。不清的话每敲几个字都会把
-      // 整份附件重新 base64 编码再 POST 一遍——10 MB 附件就是每次十几 MB。
-      if (
-        latest.attachmentFiles &&
-        latestDraftRef.current?.attachmentFiles === latest.attachmentFiles
-      ) {
-        setAttachmentsTouched(false)
-      }
-      lastSavedFilesRef.current = latest.attachmentFiles
-      setLastSavedAt(new Date())
-      setDraftStatus("saved")
-      dirtyRef.current = false
-      if (maxWaitTimerRef.current) {
-        window.clearTimeout(maxWaitTimerRef.current)
-        maxWaitTimerRef.current = null
-      }
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ["messages"] }),
-        qc.invalidateQueries({ queryKey: ["folders"] }),
-        qc.invalidateQueries({ queryKey: ["mail-stats"] }),
-      ])
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 409) {
-        // 另一个标签页/客户端先保存过。不能把当前内容标成已保存，也不能
-        // 继续自动重试把对方的内容覆盖掉——等用户显式选择。
-        draftConflictRef.current = true
-        setDraftStatus("conflict")
-      } else {
+        }
+        if (sendStartedRef.current) return true
+        const saved = await api.saveDraft(payload, draftIdRef.current || undefined)
+        if (composeSessionRef.current !== session) return true
+        if (sendStartedRef.current) {
+          // 保存和发送撞在一起：这次写出来的是「正在发送的那封」的副本，删掉。
+          await api.deleteDraft(saved.id).catch(() => {})
+          return true
+        }
+        draftIdRef.current = saved.id
+        setDraftId(saved.id)
+        if (typeof saved.imapModseq === "number") draftBaseModSeqRef.current = saved.imapModseq
+        draftRecreateTriedRef.current = false
+        lastSavedPayloadRef.current = draftPayloadKey(latest.payload, saved.id)
+        const current = latestDraftRef.current
+        const stillCurrent =
+          !!current &&
+          current.payload === latest.payload &&
+          current.attachmentFiles === latest.attachmentFiles
+        if (stillCurrent) {
+          // 附件这一刻已经随着草稿落到服务端了：把「动过附件」的标记清掉，之后只改
+          // 正文的保存就省略 attachments 字段（服务端保留原附件）。不清的话每敲几个
+          // 字都会把整份附件重新 base64 编码再 POST 一遍——10 MB 附件就是每次十几 MB。
+          if (latest.attachmentFiles) {
+            setAttachmentsTouched(false)
+          }
+          lastSavedFilesRef.current = latest.attachmentFiles
+          setLastSavedAt(new Date())
+          setDraftStatus("saved")
+          dirtyRef.current = false
+          if (maxWaitTimerRef.current) {
+            window.clearTimeout(maxWaitTimerRef.current)
+            maxWaitTimerRef.current = null
+          }
+        } else {
+          // 保存期间用户还在输入：这次存的是旧快照，不能报「已保存」；
+          // 保持 dirty 并补一次保存（由 finally 触发）。
+          pendingSaveRef.current = true
+        }
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: ["messages"] }),
+          qc.invalidateQueries({ queryKey: ["folders"] }),
+          qc.invalidateQueries({ queryKey: ["mail-stats"] }),
+        ])
+        return true
+      } catch (error) {
+        if (composeSessionRef.current !== session) return true
+        if (error instanceof ApiError && error.status === 409) {
+          // 另一个标签页/客户端先保存过。不能把当前内容标成已保存，也不能
+          // 继续自动重试把对方的内容覆盖掉——等用户显式选择。
+          draftConflictRef.current = true
+          setDraftStatus("conflict")
+          return false
+        }
+        if (
+          error instanceof ApiError &&
+          error.status === 404 &&
+          draftIdRef.current &&
+          !draftRecreateTriedRef.current
+        ) {
+          // 草稿被另一端删除（或定时发送到点删掉）。换一个幂等键、清掉
+          // 死 id，下一次保存走创建接口，当前正文不会跟着消失。
+          draftRecreateTriedRef.current = true
+          draftIdRef.current = ""
+          setDraftId("")
+          draftBaseModSeqRef.current = undefined
+          draftClientTokenRef.current = newDraftClientToken()
+          pendingSaveRef.current = true
+          return true
+        }
         setDraftStatus("error")
+        return false
       }
-    } finally {
-      savingRef.current = false
-      if (pendingSaveRef.current) {
+    })()
+    savePromiseRef.current = task
+    void task.finally(() => {
+      if (savePromiseRef.current === task) savePromiseRef.current = null
+      if (pendingSaveRef.current && composeSessionRef.current === session) {
         pendingSaveRef.current = false
         void flushDraft()
       }
-    }
-  }, [open, canManageDrafts, qc])
+    })
+    return task
+  }, [open, canManageDrafts, qc, toast])
 
-  function requestClose() {
-    // 先捕获最后一次保存，再关闭；附件编码和请求会在卸载后继续完成。
-    if (!sendStartedRef.current) void flushDraft()
+  function closeWithoutSaving() {
+    setSendIntent({
+      title: "草稿未保存",
+      description: {
+        key: "",
+        lines: ["自动保存没有成功。仍然关闭会丢失这次修改。"],
+      },
+      confirmText: "仍然关闭",
+      onConfirm: () => onOpenChange(false),
+    })
+  }
+
+  async function requestClose() {
+    if (sendStartedRef.current) {
+      onOpenChange(false)
+      return
+    }
+    // 关闭前把所有未落盘内容写掉。第一次 await 可能只是正在进行中的旧请求；
+    // 用户在这期间继续输入会保持 dirty，再补一次。任何一次失败都保持窗口
+    // 打开并明确询问，不能像以前那样 fire-and-forget 关掉、失败无提示。
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (!dirtyRef.current || !latestDraftRef.current?.hasContent) break
+      const saved = await flushDraft()
+      if (!saved) {
+        if (draftConflictRef.current) {
+          setSendIntent({
+            title: "草稿已在其他窗口修改",
+            description: {
+              key: "",
+              lines: ["继续关闭会丢失当前编辑器里的修改。可先点「覆盖保存」保留本次内容。"],
+            },
+            confirmText: "仍然关闭",
+            onConfirm: () => onOpenChange(false),
+          })
+          return
+        }
+        closeWithoutSaving()
+        return
+      }
+    }
+    if (dirtyRef.current && latestDraftRef.current?.hasContent) {
+      closeWithoutSaving()
+      return
+    }
     onOpenChange(false)
   }
 
@@ -523,6 +628,9 @@ export function ComposeDialog({
       : plainTextComposerValue(draft?.text ?? "")
     const nextQuotedHtml = nextSplit.quotedHtml
     const nextQuotedText = nextSplit.quotedText
+    composeSessionRef.current += 1
+    draftRecreateTriedRef.current = false
+    attachmentFailureToastRef.current = false
     draftIdRef.current = draft?.id || ""
     draftBaseModSeqRef.current = draft?.imapModseq
     draftConflictRef.current = false
