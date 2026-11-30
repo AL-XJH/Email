@@ -327,12 +327,12 @@ function OverviewSection({
               <Button
                 key={item.key}
                 type="button"
-                variant="outline"
-                className="h-auto w-full justify-start gap-3 px-3 py-2 text-left font-normal"
+                variant="ghost"
+                className="h-auto w-full justify-start gap-3 bg-muted/40 px-3 py-2 text-left font-normal"
                 onClick={() => onSectionChange(item.section)}
               >
                 {item.done ? (
-                  <CheckCircle2 className="h-4 w-4 shrink-0 text-green-600" />
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                 ) : (
                   <Circle className="h-4 w-4 shrink-0 text-muted-foreground" />
                 )}
@@ -459,9 +459,9 @@ function InfoLine({ label, value }: { label: string; value: React.ReactNode }) {
   useUiLanguage()
 
   return (
-    <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2">
-      <span>{uiText(label)}</span>
-      <span className="min-w-0 truncate font-medium text-foreground">
+    <div className="flex items-center justify-between gap-3 rounded-lg bg-muted/30 px-3 py-2">
+      <span className="text-muted-foreground">{uiText(label)}</span>
+      <span className="min-w-0 truncate font-medium tabular-nums text-foreground">
         {typeof value === "string" ? uiText(value) : value}
       </span>
     </div>
@@ -616,7 +616,7 @@ function UsersSection({
               </div>
               <div className="space-y-3 md:hidden">
                 {filteredUsers.map((user) => (
-                  <div key={user.id} className="rounded-lg border p-4">
+                  <div key={user.id} className="rounded-lg bg-muted/40 p-4">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <Button
@@ -840,7 +840,7 @@ function PermissionGroupsSection({
         </div>
         <div className="grid gap-3 lg:grid-cols-2">
           {filtered.map((group) => (
-            <div key={group.id} className="rounded-lg border p-4">
+            <div key={group.id} className="rounded-lg bg-muted/40 p-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1064,8 +1064,11 @@ function PermissionPicker({
         {grouped.map(({ category, items }) => {
           const allChecked = items.every((item) => value.includes(item.key))
           return (
-            <div key={items[0]?.key || category} className="rounded-lg border">
-              <div className="flex items-center justify-between gap-3 border-b px-3 py-2">
+            <div
+              key={items[0]?.key || category}
+              className="rounded-lg border border-border/70 bg-muted/20"
+            >
+              <div className="flex items-center justify-between gap-3 border-b border-border/70 px-3 py-2">
                 <label className="flex items-center gap-2 font-medium">
                   <Checkbox
                     checked={allChecked}
@@ -1082,7 +1085,7 @@ function PermissionPicker({
                 {items.map((item) => (
                   <label
                     key={item.key}
-                    className="flex min-h-16 items-start gap-3 rounded-lg border px-3 py-2"
+                    className="flex min-h-16 items-start gap-3 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 transition-colors hover:bg-muted/40"
                   >
                     <Checkbox
                       checked={value.includes(item.key)}
@@ -1124,7 +1127,7 @@ function PermissionLimitEditor({
     })
   }
   return (
-    <div className="space-y-3 rounded-lg border p-3">
+    <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-3">
       <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
         <Label>{uiText("账号配额")}</Label>
         <span className="text-xs text-muted-foreground">{uiText("填 0 表示不限制")}</span>
@@ -1312,7 +1315,7 @@ function DomainsSection({ domains }: { domains: Domain[] }) {
         {domains.map((domain) => (
           <div
             key={domain.id}
-            className="flex flex-col gap-3 rounded-lg border p-4 md:flex-row md:items-center md:justify-between"
+            className="flex flex-col gap-3 rounded-lg bg-muted/40 p-4 md:flex-row md:items-center md:justify-between"
           >
             <div>
               <div className="font-medium">{domain.name}</div>
@@ -1455,7 +1458,7 @@ function MailboxesSection({
       <CardContent>
         <div className="space-y-3 md:hidden">
           {mailboxes.map((mailbox) => (
-            <div key={mailbox.id} className="rounded-lg border p-4">
+            <div key={mailbox.id} className="rounded-lg bg-muted/40 p-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="truncate font-medium">{mailbox.address}</div>
@@ -1617,7 +1620,7 @@ function AliasesSection({ aliases, domains }: { aliases: Alias[]; domains: Domai
       <CardContent>
         <div className="space-y-3 md:hidden">
           {aliases.map((alias) => (
-            <div key={alias.id} className="rounded-lg border p-4">
+            <div key={alias.id} className="rounded-lg bg-muted/40 p-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="truncate font-medium">{alias.source}</div>
@@ -1837,7 +1840,7 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
         </div>
         <div className="space-y-3 md:hidden">
           {items.map((message) => (
-            <div key={message.id} className="rounded-lg border p-4">
+            <div key={message.id} className="rounded-lg bg-muted/40 p-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="truncate font-medium">{message.subject}</div>
@@ -2049,7 +2052,7 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
         </div>
         <div className="space-y-3 md:hidden">
           {items.map((item) => (
-            <div key={item.id} className="rounded-lg border p-4">
+            <div key={item.id} className="rounded-lg bg-muted/40 p-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="font-medium">{uiText(sendAuditEventLabel(item.event || ""))}</div>
@@ -2247,7 +2250,7 @@ function AdminDeliveryQueueSection({
       <CardContent>
         <div className="space-y-3 md:hidden">
           {items.map((item) => (
-            <div key={`${item.queueType}:${item.id}`} className="rounded-lg border p-4">
+            <div key={`${item.queueType}:${item.id}`} className="rounded-lg bg-muted/40 p-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="font-medium">{uiText(label(item.queueType))}</div>
@@ -2691,7 +2694,7 @@ function SystemSettingsSection({
       }}
       className="space-y-6"
     >
-      <div className="flex flex-wrap gap-2 rounded-xl border bg-card p-2">
+      <div className="flex flex-wrap gap-2 rounded-xl border border-border/70 bg-card p-2">
         {tabs.map((tab) => (
           <Button
             key={tab.key}
@@ -2815,7 +2818,7 @@ function SystemSettingsSection({
             </div>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="rounded-lg border bg-muted/30 p-4 text-sm text-muted-foreground">
+            <div className="rounded-lg border border-border/70 bg-muted/30 p-4 text-sm text-muted-foreground">
               <div className="font-medium text-foreground">{uiText("当前默认：内置 Postfix")}</div>
               <div>
                 {uiText(
@@ -2918,8 +2921,8 @@ function SystemSettingsSection({
                         <label
                           key={domain.id}
                           className={cn(
-                            "flex min-h-11 items-center gap-3 rounded-lg border px-3 py-2",
-                            disabled && "cursor-not-allowed opacity-50"
+                            "flex min-h-11 items-center gap-3 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 transition-colors",
+                            disabled ? "cursor-not-allowed opacity-50" : "hover:bg-muted/40"
                           )}
                         >
                           <Checkbox
@@ -2977,7 +2980,7 @@ function SystemSettingsSection({
             <CardTitle>{uiText("外部 IMAP 接入")}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-5">
-            <div className="rounded-lg border bg-muted/30 p-4 text-sm text-muted-foreground">
+            <div className="rounded-lg border border-border/70 bg-muted/30 p-4 text-sm text-muted-foreground">
               {uiText("默认关闭。关闭后用户端会隐藏外部 IMAP 接入，相关后端接口也会返回禁用。")}
             </div>
             <SwitchRow
@@ -3373,7 +3376,7 @@ function RegistrationInvitesPanel() {
           </DialogContent>
         </Dialog>
       </div>
-      <div className="overflow-x-auto rounded-lg border">
+      <div className="overflow-x-auto rounded-lg border border-border/70">
         <Table>
           <TableHeader>
             <TableRow>
@@ -3583,7 +3586,10 @@ function MaildirSyncHealthCard({
           {recentErrors.length > 0 && (
             <div className="space-y-2">
               {recentErrors.slice(0, 5).map((item, index) => (
-                <div key={`${item}-${index}`} className="rounded-lg border px-3 py-2 text-sm">
+                <div
+                  key={`${item}-${index}`}
+                  className="rounded-lg bg-destructive/5 px-3 py-2 text-sm"
+                >
                   <div className="break-words text-destructive">{uiText(errorMessage(item))}</div>
                 </div>
               ))}
@@ -4068,7 +4074,7 @@ function AdminMessageDialog({
         </DialogHeader>
         {message && (
           <div className="space-y-5">
-            <div className="grid gap-3 rounded-lg border p-4 text-sm md:grid-cols-2">
+            <div className="grid gap-3 rounded-lg bg-muted/30 p-4 text-sm md:grid-cols-2">
               <MessageMeta
                 label={uiText("所属邮箱")}
                 value={message.mailboxAddress || message.recipientAddress || ""}
@@ -4090,12 +4096,12 @@ function AdminMessageDialog({
               />
             </div>
             {message.attachments && message.attachments.length > 0 && (
-              <div className="rounded-lg border p-4">
+              <div className="rounded-lg bg-muted/30 p-4">
                 <div className="mb-3 font-medium">{uiText("附件")}</div>
                 <div className="space-y-2">
                   {message.attachments.map((attachment) => (
                     <a
-                      className="flex items-center justify-between rounded-lg border p-3 text-sm hover:bg-accent"
+                      className="flex items-center justify-between rounded-lg bg-card p-3 text-sm transition-colors hover:bg-accent/70"
                       href={`/api/admin/attachments/${attachment.id}`}
                       key={attachment.id}
                     >
@@ -4197,11 +4203,13 @@ function Stat({
   return (
     <Card>
       <CardContent className="flex items-center gap-3 p-4 sm:gap-4 sm:p-5">
-        <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-muted text-foreground sm:h-10 sm:w-10">
+        <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-muted/60 text-muted-foreground ring-1 ring-inset ring-border/50 sm:h-10 sm:w-10">
           {icon}
         </div>
         <div className="min-w-0">
-          <div className="truncate text-xl font-semibold tracking-tight sm:text-2xl">{value}</div>
+          <div className="truncate text-xl font-semibold tracking-tight tabular-nums sm:text-2xl">
+            {value}
+          </div>
           <div className="text-xs text-muted-foreground">{uiText(label)}</div>
         </div>
       </CardContent>
@@ -4212,9 +4220,9 @@ function InfoBox({ label, value }: { label: string; value: React.ReactNode }) {
   useUiLanguage()
 
   return (
-    <div className="rounded-lg border p-4">
-      <div className="text-xl font-semibold tracking-tight sm:text-2xl">{value}</div>
-      <div className="text-xs text-muted-foreground">{uiText(label)}</div>
+    <div className="rounded-lg bg-muted/30 p-4">
+      <div className="text-xl font-semibold tracking-tight tabular-nums sm:text-2xl">{value}</div>
+      <div className="mt-1 text-xs text-muted-foreground">{uiText(label)}</div>
     </div>
   )
 }
@@ -4222,7 +4230,7 @@ function Empty({ text }: { text: string }) {
   useUiLanguage()
 
   return (
-    <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
+    <div className="rounded-lg border border-dashed border-border/80 bg-muted/20 p-8 text-center text-sm text-muted-foreground">
       {uiText(text)}
     </div>
   )
@@ -4231,7 +4239,7 @@ function DomainBadgeRow({ domain }: { domain: Domain }) {
   useUiLanguage()
 
   return (
-    <div className="flex items-center justify-between rounded-lg border p-3">
+    <div className="flex items-center justify-between rounded-lg bg-muted/30 p-3">
       <span className="font-medium">{domain.name}</span>
       <Badge variant={domain.dnsStatus === "ok" ? "default" : "secondary"}>
         {dnsStatusLabel(domain.dnsStatus)}
@@ -4372,7 +4380,7 @@ function UserDetailsDialog({
             {quotaFields.map(({ label, value }) => (
               <div
                 key={label}
-                className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm"
+                className="flex items-center justify-between gap-3 rounded-lg bg-muted/30 p-3 text-sm"
               >
                 <dt className="text-muted-foreground">{uiText(label)}</dt>
                 <dd className="shrink-0 font-medium">{value}</dd>
@@ -4465,7 +4473,7 @@ function PermissionGroupPicker({
           return (
             <label
               key={group.id}
-              className="flex min-h-16 items-start gap-3 rounded-lg border px-3 py-2"
+              className="flex min-h-16 items-start gap-3 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 transition-colors hover:bg-muted/40"
             >
               <Checkbox
                 checked={checked}
@@ -5432,7 +5440,7 @@ function DNSRecordRow({ record }: { record: DNSRecord }) {
   const text = `${record.type} ${record.name} ${record.value}`
   const desc = dnsDescription(record)
   return (
-    <div className="rounded-xl border bg-card p-3">
+    <div className="rounded-xl border border-border/70 bg-card p-3">
       <div className="mb-2 flex items-center justify-between">
         <Badge variant="outline" className="font-mono">
           {record.type}
