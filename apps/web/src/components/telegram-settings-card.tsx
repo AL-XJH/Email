@@ -4,7 +4,7 @@ import { getInitialLanguage, uiText, useLanguage as useUiLanguage } from "@/lib/
 import * as React from "react"
 import { Bot, RefreshCcw, Trash2 } from "lucide-react"
 import type { TelegramSettings } from "@/lib/api"
-import { Badge } from "@/components/ui/badge"
+import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -64,13 +64,13 @@ export function TelegramSettingsCard({
             <Bot className="h-5 w-5" />
             {uiText("Telegram 通知")}
           </CardTitle>
-          <Badge variant={item?.configured && item.enabled ? "default" : "secondary"}>
+          <StatusBadge tone={item?.configured && item.enabled ? "success" : "muted"}>
             {item?.configured
               ? item.enabled
                 ? uiText("已启用")
                 : uiText("已停用")
               : uiText("未配置")}
-          </Badge>
+          </StatusBadge>
         </div>
         {item?.botUsername && <p className="text-sm text-muted-foreground">@{item.botUsername}</p>}
         <p className="text-sm text-muted-foreground">

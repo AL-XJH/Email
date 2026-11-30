@@ -100,6 +100,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { Badge } from "@/components/ui/badge"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { UserAvatar } from "@/components/user-avatar"
+import { StatusBadge } from "@/components/status-badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Switch } from "@/components/ui/switch"
@@ -1462,9 +1463,9 @@ function ProfileOverview({
             </div>
             <div className="flex items-center justify-between rounded-lg bg-muted/30 px-3 py-2.5 text-sm">
               <span className="text-muted-foreground">{uiText("账号状态")}</span>
-              <Badge variant={user.disabled ? "secondary" : "default"}>
+              <StatusBadge tone={user.disabled ? "muted" : "success"}>
                 {user.disabled ? uiText("已停用") : uiText("正常")}
-              </Badge>
+              </StatusBadge>
             </div>
             <div className="flex items-center justify-between rounded-lg bg-muted/30 px-3 py-2.5 text-sm">
               <span className="text-muted-foreground">{uiText("创建时间")}</span>
@@ -1525,9 +1526,9 @@ function ProfileOverview({
               <KeyRound className="h-4 w-4" />
               {uiText("认证状态")}
             </div>
-            <Badge variant={user.twoFactorEnabled ? "default" : "secondary"}>
+            <StatusBadge tone={user.twoFactorEnabled ? "success" : "muted"}>
               {user.twoFactorEnabled ? uiText("已启用") : uiText("未启用")}
-            </Badge>
+            </StatusBadge>
           </div>
 
           {!user.twoFactorEnabled && !twoFactorAvailable && (
@@ -1745,9 +1746,9 @@ function LinuxDoAuthSection({ twoFactorEnabled }: { twoFactorEnabled: boolean })
               </div>
             )}
           </div>
-          <Badge variant={linked ? "default" : "secondary"}>
+          <StatusBadge tone={linked ? "success" : "muted"}>
             {identity.isLoading ? uiText("加载中") : linked ? uiText("已绑定") : uiText("未绑定")}
-          </Badge>
+          </StatusBadge>
         </div>
         <form
           ref={formRef}
@@ -1980,9 +1981,9 @@ function MailboxManagement({
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <div className="min-w-0 truncate font-medium">{account.name}</div>
-                      <Badge variant={account.enabled ? "secondary" : "outline"}>
+                      <StatusBadge tone={account.enabled ? "success" : "muted"}>
                         {account.enabled ? uiText("已启用") : uiText("已停用")}
-                      </Badge>
+                      </StatusBadge>
                       <Badge variant="outline">
                         {account.storageMode === "local" ? uiText("本地存储") : uiText("远端直连")}
                       </Badge>
@@ -2805,17 +2806,13 @@ function ExternalImapSyncPanel({
           >
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge
-                  variant={
-                    run.status === "ok"
-                      ? "secondary"
-                      : run.status === "failed"
-                        ? "destructive"
-                        : "outline"
+                <StatusBadge
+                  tone={
+                    run.status === "ok" ? "success" : run.status === "failed" ? "danger" : "warning"
                   }
                 >
                   {uiText(externalStatusLabel(run.status))}
-                </Badge>
+                </StatusBadge>
                 <span className="truncate">
                   {run.folder ? folderLabel(run.folder) : uiText("全部文件夹")}
                 </span>
@@ -2929,7 +2926,7 @@ function ClientSettingsSection({
                       ))}
                     </div>
                   </div>
-                  <Badge variant="outline">{uiText("已启用")}</Badge>
+                  <StatusBadge tone="success">{uiText("已启用")}</StatusBadge>
                 </div>
               </div>
 
@@ -3215,13 +3212,13 @@ function ApiTokensSection({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="truncate font-medium">{item.name}</div>
-                    <Badge variant={item.disabled || expired ? "secondary" : "default"}>
+                    <StatusBadge tone={item.disabled ? "muted" : expired ? "warning" : "success"}>
                       {item.disabled
                         ? uiText("已禁用")
                         : expired
                           ? uiText("已过期")
                           : uiText("可用")}
-                    </Badge>
+                    </StatusBadge>
                   </div>
                   <div className="mt-2 grid gap-1 text-xs text-muted-foreground sm:grid-cols-3">
                     <span>{uiText("创建：{0}", [formatDateTime(item.createdAt)])}</span>
@@ -4058,9 +4055,9 @@ function ForwardAddressRow({
     <div className="flex flex-col gap-2 border-t pt-3 sm:flex-row sm:items-center">
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-medium">{item.email}</div>
-        <Badge variant={item.verified ? "default" : "secondary"} className="mt-1">
+        <StatusBadge tone={item.verified ? "success" : "muted"} className="mt-1">
           {item.verified ? uiText("已验证") : uiText("等待验证")}
-        </Badge>
+        </StatusBadge>
       </div>
       {!item.verified && (
         <form className="flex min-w-0 gap-2" onSubmit={verify}>
@@ -4561,9 +4558,9 @@ function RuleListItem({
       <div className="min-w-0 space-y-1">
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium">
           <span className="truncate">{item.name}</span>
-          <Badge variant={item.enabled ? "default" : "secondary"}>
+          <StatusBadge tone={item.enabled ? "success" : "muted"}>
             {item.enabled ? uiText("启用") : uiText("停用")}
-          </Badge>
+          </StatusBadge>
           {item.actions.map((action, index) => (
             <Badge key={`${action.type}-${index}`} variant="outline">
               {actionSummary(action)}
@@ -5721,17 +5718,19 @@ function ShareStatusBadge({ status }: { status: MailboxShare["status"] }) {
     left: "对方已退出",
   }
   return (
-    <Badge
-      variant={
+    <StatusBadge
+      tone={
         status === "expired" || status === "revoked"
-          ? "destructive"
+          ? "danger"
           : status === "active"
-            ? "outline"
-            : "secondary"
+            ? "success"
+            : status === "expiring"
+              ? "warning"
+              : "muted"
       }
     >
       {uiText(labels[status])}
-    </Badge>
+    </StatusBadge>
   )
 }
 

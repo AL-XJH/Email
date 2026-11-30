@@ -103,6 +103,7 @@ import {
   type AdminSection as Section,
 } from "@/components/admin-config"
 import { MailHtmlFrame } from "@/components/mail-html-frame"
+import { StatusBadge, type StatusTone } from "@/components/status-badge"
 import { useMe } from "@/hooks/use-me"
 import { useToast } from "@/hooks/use-toast"
 import { hasAnyPermission, hasPermission } from "@/lib/permissions"
@@ -650,9 +651,9 @@ function UsersSection({
                     </div>
                     <div className="mt-3 flex flex-wrap gap-2">
                       <RoleBadge user={user} />
-                      <Badge variant={user.disabled ? "secondary" : "default"}>
+                      <StatusBadge tone={user.disabled ? "muted" : "success"}>
                         {user.disabled ? uiText("停用") : uiText("正常")}
-                      </Badge>
+                      </StatusBadge>
                       <UserSecurityBadge user={user} />
                     </div>
                     <div className="mt-3">
@@ -712,9 +713,9 @@ function UsersSection({
                           <UserMailboxCell user={user} />
                         </TableCell>
                         <TableCell>
-                          <Badge variant={user.disabled ? "secondary" : "default"}>
+                          <StatusBadge tone={user.disabled ? "muted" : "success"}>
                             {user.disabled ? uiText("停用") : uiText("正常")}
-                          </Badge>
+                          </StatusBadge>
                         </TableCell>
                         <TableCell>
                           <UserSecurityBadge user={user} />
@@ -1325,12 +1326,12 @@ function DomainsSection({ domains }: { domains: Domain[] }) {
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Badge variant={domain.status === "active" ? "default" : "secondary"}>
+              <StatusBadge tone={domain.status === "active" ? "success" : "muted"}>
                 {domain.status === "active" ? uiText("启用") : uiText("停用")}
-              </Badge>
-              <Badge variant={domain.dnsStatus === "ok" ? "default" : "secondary"}>
+              </StatusBadge>
+              <StatusBadge tone={dnsTone(domain.dnsStatus)}>
                 {dnsStatusLabel(domain.dnsStatus)}
-              </Badge>
+              </StatusBadge>
               {canViewDNS && <DomainDNSDialog domain={domain} />}
               {user?.role === "admin" && canUpdate && (
                 <DomainCollectionDialog domainId={domain.id} domainName={domain.name} />
@@ -1484,9 +1485,9 @@ function MailboxesSection({
                 />
               </div>
               <div className="mt-3 flex flex-wrap gap-2">
-                <Badge variant={mailbox.status === "active" ? "default" : "secondary"}>
+                <StatusBadge tone={mailbox.status === "active" ? "success" : "muted"}>
                   {mailbox.status === "active" ? uiText("启用") : uiText("停用")}
-                </Badge>
+                </StatusBadge>
                 <Badge variant="outline">
                   {mailbox.quotaMb > 0 ? `${uiText("{0}", [mailbox.quotaMb])} MB` : uiText("不限")}
                 </Badge>
@@ -1521,9 +1522,9 @@ function MailboxesSection({
                       : uiText("不限")}
                   </TableCell>
                   <TableCell>
-                    <Badge variant={mailbox.status === "active" ? "default" : "secondary"}>
+                    <StatusBadge tone={mailbox.status === "active" ? "success" : "muted"}>
                       {mailbox.status === "active" ? uiText("启用") : uiText("停用")}
-                    </Badge>
+                    </StatusBadge>
                   </TableCell>
                   <TableCell>
                     <MailboxActions
@@ -1658,9 +1659,9 @@ function AliasesSection({ aliases, domains }: { aliases: Alias[]; domains: Domai
                 />
               </div>
               <div className="mt-3 flex flex-wrap gap-2">
-                <Badge variant={alias.enabled ? "default" : "secondary"}>
+                <StatusBadge tone={alias.enabled ? "success" : "muted"}>
                   {alias.enabled ? uiText("启用") : uiText("停用")}
-                </Badge>
+                </StatusBadge>
                 <Badge variant="outline">
                   {domains.find((d) => d.id === alias.domainId)?.name || alias.domainId}
                 </Badge>
@@ -1688,9 +1689,9 @@ function AliasesSection({ aliases, domains }: { aliases: Alias[]; domains: Domai
                     {domains.find((d) => d.id === alias.domainId)?.name || alias.domainId}
                   </TableCell>
                   <TableCell>
-                    <Badge variant={alias.enabled ? "default" : "secondary"}>
+                    <StatusBadge tone={alias.enabled ? "success" : "muted"}>
                       {alias.enabled ? uiText("启用") : uiText("停用")}
-                    </Badge>
+                    </StatusBadge>
                   </TableCell>
                   <TableCell>
                     <AliasActions
@@ -2060,9 +2061,9 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
                     {item.mailboxAddress || item.mailboxId || "-"}
                   </div>
                 </div>
-                <Badge variant={sendAuditBadgeVariant(item.event)}>
+                <StatusBadge tone={sendAuditTone(item.event)}>
                   {uiText(sendAuditEventLabel(item.status || item.event || ""))}
-                </Badge>
+                </StatusBadge>
               </div>
               <div className="mt-3 space-y-2 text-sm text-muted-foreground">
                 <div className="truncate">
@@ -2097,9 +2098,9 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
               {items.map((item) => (
                 <TableRow key={item.id}>
                   <TableCell>
-                    <Badge variant={sendAuditBadgeVariant(item.event)}>
+                    <StatusBadge tone={sendAuditTone(item.event)}>
                       {uiText(sendAuditEventLabel(item.event || ""))}
-                    </Badge>
+                    </StatusBadge>
                   </TableCell>
                   <TableCell className="max-w-[220px] truncate">
                     {item.mailboxAddress || item.mailboxId || "-"}
@@ -2256,9 +2257,9 @@ function AdminDeliveryQueueSection({
                   <div className="font-medium">{uiText(label(item.queueType))}</div>
                   <div className="truncate text-xs text-muted-foreground">{item.id}</div>
                 </div>
-                <Badge variant={item.status === "failed" ? "destructive" : "secondary"}>
+                <StatusBadge tone={queueTone(item.status)}>
                   {uiText(label(item.status))}
-                </Badge>
+                </StatusBadge>
               </div>
               <div className="mt-3 space-y-1 text-xs text-muted-foreground">
                 <div>{uiText("尝试：{0}/{1}", [item.attemptCount, item.maxAttempts])}</div>
@@ -2327,9 +2328,9 @@ function AdminDeliveryQueueSection({
                     {item.id}
                   </TableCell>
                   <TableCell>
-                    <Badge variant={item.status === "failed" ? "destructive" : "secondary"}>
+                    <StatusBadge tone={queueTone(item.status)}>
                       {uiText(label(item.status))}
-                    </Badge>
+                    </StatusBadge>
                   </TableCell>
                   <TableCell>
                     {uiText("{0}", [item.attemptCount])}/{uiText("{0}", [item.maxAttempts])}
@@ -3508,20 +3509,18 @@ function MaildirSyncHealthCard({
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <Badge variant={configured ? "default" : "secondary"}>
+            <StatusBadge tone={configured ? "success" : "muted"}>
               {configured ? uiText("已配置") : uiText("未配置")}
-            </Badge>
-            <Badge
-              variant={
-                health?.running ? "default" : health?.workerStarted ? "outline" : "secondary"
-              }
+            </StatusBadge>
+            <StatusBadge
+              tone={health?.running ? "success" : health?.workerStarted ? "warning" : "muted"}
             >
               {health?.running
                 ? uiText("运行中")
                 : health?.workerStarted
                   ? uiText("worker 已启动")
                   : uiText("worker 未启动")}
-            </Badge>
+            </StatusBadge>
             <Button
               type="button"
               variant="outline"
@@ -3605,19 +3604,17 @@ function MaildirStatusBadge({ status }: { status: string }) {
   useUiLanguage()
 
   const normalized = status.toLowerCase()
-  if (normalized === "running") return <Badge>{uiText("运行中")}</Badge>
-  if (["ok", "success", "succeeded", "idle"].includes(normalized))
-    return (
-      <Badge variant="outline">
-        {normalized === "idle" ? uiText("等待下次扫描") : uiText("正常")}
-      </Badge>
-    )
-  if (normalized === "partial") return <Badge variant="secondary">{uiText("部分成功")}</Badge>
+  if (normalized === "running") return <StatusBadge tone="info">{uiText("运行中")}</StatusBadge>
+  if (["ok", "success", "succeeded"].includes(normalized))
+    return <StatusBadge tone="success">{uiText("正常")}</StatusBadge>
+  if (normalized === "idle") return <StatusBadge tone="muted">{uiText("等待下次扫描")}</StatusBadge>
+  if (normalized === "partial")
+    return <StatusBadge tone="warning">{uiText("部分成功")}</StatusBadge>
   if (["error", "failed", "failure"].includes(normalized))
-    return <Badge variant="destructive">{uiText("失败")}</Badge>
+    return <StatusBadge tone="danger">{uiText("失败")}</StatusBadge>
   if (["disabled", "not_configured"].includes(normalized))
-    return <Badge variant="secondary">{uiText("未启用")}</Badge>
-  return <Badge variant="secondary">{status || "-"}</Badge>
+    return <StatusBadge tone="muted">{uiText("未启用")}</StatusBadge>
+  return <StatusBadge tone="muted">{status || "-"}</StatusBadge>
 }
 
 function maildirCounterRows(counters?: Record<string, number | undefined>) {
@@ -4183,10 +4180,25 @@ function sendAuditEventLabel(event: string) {
   }
 }
 
-function sendAuditBadgeVariant(event?: string) {
-  if (event === "failed") return "destructive"
-  if (event === "delivered" || event === "accepted") return "default"
-  return "secondary"
+function sendAuditTone(event?: string): StatusTone {
+  if (event === "failed") return "danger"
+  if (event === "retry") return "warning"
+  if (event === "delivered") return "success"
+  if (event === "accepted") return "info"
+  return "muted"
+}
+
+function dnsTone(status: string): StatusTone {
+  if (status === "ok") return "success"
+  if (status === "error") return "danger"
+  return "muted"
+}
+
+function queueTone(status: string): StatusTone {
+  if (status === "failed") return "danger"
+  if (status === "delivered") return "success"
+  if (status === "sending" || status === "retrying") return "warning"
+  return "muted"
 }
 
 function Stat({
@@ -4241,9 +4253,7 @@ function DomainBadgeRow({ domain }: { domain: Domain }) {
   return (
     <div className="flex items-center justify-between rounded-lg bg-muted/30 p-3">
       <span className="font-medium">{domain.name}</span>
-      <Badge variant={domain.dnsStatus === "ok" ? "default" : "secondary"}>
-        {dnsStatusLabel(domain.dnsStatus)}
-      </Badge>
+      <StatusBadge tone={dnsTone(domain.dnsStatus)}>{dnsStatusLabel(domain.dnsStatus)}</StatusBadge>
     </div>
   )
 }
@@ -4281,10 +4291,14 @@ function UserMailboxCell({ user }: { user: AdminUser }) {
 function UserSecurityBadge({ user }: { user: AdminUser }) {
   useUiLanguage()
   return (
-    <Badge variant="outline" className="whitespace-nowrap">
-      <ShieldCheck className="mr-1 h-3 w-3" aria-hidden="true" />
+    <StatusBadge
+      tone={user.twoFactorEnabled ? "success" : "muted"}
+      dot={false}
+      className="whitespace-nowrap"
+    >
+      <ShieldCheck className="h-3 w-3" aria-hidden="true" />
       {uiText(user.twoFactorEnabled ? "双因素认证已启用" : "双因素认证未启用")}
-    </Badge>
+    </StatusBadge>
   )
 }
 
@@ -4391,7 +4405,9 @@ function UserDetailsDialog({
         <Separator />
         <section className="space-y-3">
           <h3 className="font-medium">{uiText("已授予权限")}</h3>
-          {user.disabled && <Badge variant="secondary">{uiText("账号已停用，权限暂不可用")}</Badge>}
+          {user.disabled && (
+            <StatusBadge tone="warning">{uiText("账号已停用，权限暂不可用")}</StatusBadge>
+          )}
           {permissions.length ? (
             permissions.map(({ category, items }) => (
               <div key={category} className="space-y-2">
