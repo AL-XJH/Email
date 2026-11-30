@@ -295,6 +295,12 @@ func (s *submissionSession) Data(r io.Reader) error {
 		if errors.As(err, &smtpErr) {
 			return smtpErr
 		}
+		// 发件人自己的邮箱满了是永久失败：以前落到 451 4.0.0，客户端会把
+		// 整封（最多 35MB）反复重传，还永远不知道原因是配额。552 5.2.2
+		// 与收件方「mailbox full」语义一致，客户端会直接退信。
+		if errors.Is(err, errMailboxQuotaExceeded) {
+			return smtpError(552, smtpserver.EnhancedCode{5, 2, 2}, "mailbox quota exceeded")
+		}
 		return smtpError(451, smtpserver.EnhancedCode{4, 0, 0}, "message submission failed")
 	}
 	s.Reset()
