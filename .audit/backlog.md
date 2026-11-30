@@ -2038,3 +2038,9 @@
 - 目标：桌面端已读/未读的区分只剩发件人颜色和小图标（发件人恒 semibold、主题恒 medium），一屏几十封时扫不出哪些读过。只改字重，不动行高、栅格与任何交互。
 - 改动：`components/mail-message-row.tsx` 两套行都把字重绑到 `isRead`——未读发件人/主题 `font-semibold`，已读 `font-normal`（发件人 `text-foreground/75`）；移除紧凑行整行的 `font-semibold`（原先未读时摘要和日期也被一并加粗）。
 - 验证：`npx prettier --write` + `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）rc=0（shadcn 规则、ESLint、prettier --check、tsc、vite build）。未构建镜像、未推 GHCR、未碰生产。
+
+## 2026-11-30 UI 视觉迭代续：附件条目（仅 GitHub，未部署）
+
+- 目标：阅读视图的附件是「上下两层描边 + 一个 16px 回形针」——外层卡片一圈边框、每个附件再一圈边框，图标对文件类型没有任何提示，是详情页里最像表单的一块。只改外观，不动文件名/大小/按钮的位置与交互。
+- 改动：`components/mail-attachment.tsx` 每个附件行由 `rounded-lg border p-3` 改成填充式 `rounded-xl bg-muted/40`（悬停 `bg-muted/60`），文件类型改为 36×36 图标块（`bg-card`，深色 `bg-muted/70`，发丝边 + 极淡阴影），按 MIME/扩展名映射 `FileText/FileImage/FileSpreadsheet/FileArchive/File`；悬停时图标块描边与图标转品牌色（`brand/30`）；文件名加 `font-medium`，大小行加 `tabular-nums`。附件区容器（`mail-detail.tsx` 与 `mail.tsx` 两处）由 `rounded-lg border` 收到 `rounded-xl border-border/70`，去掉双层重描边。
+- 验证：`npx prettier --write` + `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）rc=0。静态构建 + 1440 宽 mock 实测：行高仍 60px（与改动前一致）、图标块 36×36、圆角 6px、无横向溢出；浅/深两套截图确认层次（浅色白块浮在灰行上、深色 `muted/70` 比行底色亮）与悬停品牌色生效。未构建镜像、未推 GHCR、未碰生产。

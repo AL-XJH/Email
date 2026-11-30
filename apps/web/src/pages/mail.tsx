@@ -3538,7 +3538,7 @@ export function MailPage() {
                 <div className="p-6">
                   <TranslatableMailBody key={selected.id} message={selected} language={language} />
                   {selected.attachments && selected.attachments.length > 0 && (
-                    <div className="mt-8 rounded-lg border p-4">
+                    <div className="mt-8 rounded-xl border border-border/70 p-4">
                       <div className="mb-3 font-medium">{uiText("附件")}</div>
                       <div className="space-y-2">
                         {selected.attachments.map((a) => (

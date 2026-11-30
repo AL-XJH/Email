@@ -1,10 +1,32 @@
 import * as React from "react"
-import { Download, Eye, Paperclip } from "lucide-react"
+import {
+  Download,
+  Eye,
+  File,
+  FileArchive,
+  FileImage,
+  FileSpreadsheet,
+  FileText,
+} from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { translateUiText, useLanguage } from "@/lib/language"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 
 const MAX_PREVIEW_BYTES = 25 * 1024 * 1024
+
+// 附件类型只做「图标提示」：视觉上安静，不引入彩色分类。
+function attachmentGlyph(filename: string, mime: string) {
+  const ext = filename.split(".").pop()?.toLowerCase() || ""
+  if (mime.startsWith("image/") || /^(png|jpe?g|gif|webp|bmp|avif|heic|svg)$/.test(ext)) {
+    return <FileImage className="h-4 w-4" />
+  }
+  if (mime === "application/pdf" || /^(pdf|docx?|txt|md|rtf|odt|pages)$/.test(ext)) {
+    return <FileText className="h-4 w-4" />
+  }
+  if (/^(xlsx?|csv|ods|numbers)$/.test(ext)) return <FileSpreadsheet className="h-4 w-4" />
+  if (/^(zip|rar|7z|gz|tgz|tar|bz2|xz)$/.test(ext)) return <FileArchive className="h-4 w-4" />
+  return <File className="h-4 w-4" />
+}
 
 export function MailAttachment({
   filename,
@@ -86,26 +108,28 @@ export function MailAttachment({
     <>
       <div
         data-lanqin-i18n-ignore
-        className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm"
+        className="group flex flex-wrap items-center gap-3 rounded-xl bg-muted/40 p-3 text-sm transition-colors duration-200 ease-out hover:bg-muted/60"
       >
-        <Paperclip className="h-4 w-4 shrink-0 text-muted-foreground" />
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-card text-muted-foreground shadow-[0_1px_1px_hsl(var(--foreground)/0.04)] transition-colors duration-200 group-hover:border-brand/30 group-hover:text-brand dark:bg-muted/70">
+          {attachmentGlyph(filename, mime)}
+        </span>
         <div className="min-w-0 flex-1">
           {allowed && previewable && !tooLarge ? (
             <Button
               type="button"
               variant="link"
-              className="block h-auto max-w-full truncate p-0 text-left font-normal"
+              className="block h-auto max-w-full truncate p-0 text-left font-medium"
               title={filename}
               onClick={() => setOpen(true)}
             >
               {filename}
             </Button>
           ) : (
-            <div className="truncate" title={filename}>
+            <div className="truncate font-medium" title={filename}>
               {filename}
             </div>
           )}
-          <div className="text-xs text-muted-foreground">
+          <div className="text-xs tabular-nums text-muted-foreground">
             {sizeLabel}
             {" · "}
             {t(
