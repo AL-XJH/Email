@@ -678,7 +678,7 @@ function UsersSection({
                       <TableHead>{uiText("状态")}</TableHead>
                       <TableHead>{uiText("双因素认证")}</TableHead>
                       <TableHead>{uiText("创建时间")}</TableHead>
-                      <TableHead className="sticky right-0 z-10 w-40 bg-background text-right">
+                      <TableHead className="sticky right-0 z-10 w-40 bg-muted text-right">
                         {uiText("操作")}
                       </TableHead>
                     </TableRow>
@@ -722,7 +722,7 @@ function UsersSection({
                         <TableCell className="whitespace-nowrap text-muted-foreground">
                           {formatDateTime(user.createdAt)}
                         </TableCell>
-                        <TableCell className="sticky right-0 bg-background">
+                        <TableCell className="sticky right-0" data-sticky-column>
                           <UserActions
                             user={user}
                             permissionGroups={permissionGroups}
