@@ -4583,6 +4583,16 @@ func (a *App) removeExternalMirrorMaildirDir(ctx context.Context, mailboxID, fol
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		a.log.Warn("failed to remove external mirror maildir directory", "folder", folderName, "dir", dir, "error", err)
+		return
+	}
+	// 远端文件夹名带 "/" 时 dir 是 base/.外部 · Gmail · Work/2026 这样的多级
+	// 路径：RemoveAll 只删最里层，留下空的 `.外部 · Gmail · Work`，下一轮扫描
+	// 会把它当成客户端新建的文件夹采纳回来（账号都删了侧栏还挂着幽灵文件夹）。
+	// 从内往外删空目录，遇到非空就停（可能还放着其它镜像文件夹）。
+	for parent := filepath.Dir(dir); parent != base && strings.HasPrefix(parent, base+string(os.PathSeparator)); parent = filepath.Dir(parent) {
+		if err := os.Remove(parent); err != nil {
+			break
+		}
 	}
 }
 

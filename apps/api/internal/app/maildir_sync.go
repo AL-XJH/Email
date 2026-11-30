@@ -414,6 +414,14 @@ func (a *App) discoverMaildirFolders(ctx context.Context, mailboxID, base string
 		if existing[key] {
 			continue
 		}
+		// 镜像文件夹名里带 "/"（Gmail 分层标签、Outlook/QQ 子文件夹）时，
+		// 磁盘上是 base/.外部 · Gmail · Work/2026 两级目录：顶层
+		// `.外部 · Gmail · Work` 并不是任何文件夹，采纳它会在侧栏建出一个
+		// 永远空着的幽灵文件夹，删账号后还会残留。子目录里的邮件由已知的
+		// 镜像文件夹自己扫描，这里跳过「已知文件夹名的上级目录」。
+		if maildirFolderIsParentOfKnown(name, known) {
+			continue
+		}
 		id, err := a.ensureFolder(ctx, mailboxID, name)
 		if err != nil {
 			a.log.Warn("failed to adopt imap-created maildir folder", "mailbox", mailboxID, "folder", name, "error", err)
@@ -423,6 +431,24 @@ func (a *App) discoverMaildirFolders(ctx context.Context, mailboxID, base string
 		out = append(out, maildirFolder{ID: id, Name: name, Role: strings.ToLower(name)})
 	}
 	return out, nil
+}
+
+// maildirFolderIsParentOfKnown 判断顶层目录名是不是某个已知文件夹的上级路径。
+// 只对「已知文件夹名里含 /」这种情况成立——镜像文件夹名由远端名拼接而成，
+// Gmail 分层标签（Work/2026）、Outlook/QQ 子文件夹都会带 /，落盘后变成多级
+// 目录；客户端自己建的嵌套文件夹在 maildir++ 里是 `.Parent.Child` 扁平名，
+// 不会命中这条。
+func maildirFolderIsParentOfKnown(name string, known []maildirFolder) bool {
+	prefix := strings.ToLower(strings.TrimSpace(name)) + "/"
+	if prefix == "/" {
+		return false
+	}
+	for _, folder := range known {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(folder.Name)), prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) maildirScanTargets(ctx context.Context, root string, mailboxes []maildirMailbox) ([]maildirScanTarget, error) {
