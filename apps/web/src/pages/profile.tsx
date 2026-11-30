@@ -2989,7 +2989,9 @@ function ClientConfigRow({
     <div className="grid items-center gap-2 text-sm sm:grid-cols-[120px_minmax(0,1fr)]">
       <div className="text-muted-foreground">{uiText(label)}</div>
       <div className="flex min-w-0 items-center justify-between gap-2">
-        <code className="truncate rounded border bg-background px-2 py-1 text-xs">{value}</code>
+        <code className="truncate rounded border border-border/70 bg-muted/60 px-2 py-1 text-xs">
+          {value}
+        </code>
         <div className="flex shrink-0 items-center gap-1">
           <span className="text-xs font-medium text-emerald-600">{security}</span>
           <Button
@@ -5928,7 +5930,7 @@ function StatsSummary({ stats }: { stats?: MailStats }) {
                 className="mt-3 h-1 overflow-hidden rounded-full bg-muted"
               >
                 <div
-                  className={`h-full rounded-full transition-[width] duration-500 ease-out ${
+                  className={`h-full rounded-full transition-[width] duration-500 ease-out-quart ${
                     quotaPct >= 90 ? "bg-destructive" : "bg-brand"
                   }`}
                   style={{ width: `${quotaPct}%` }}

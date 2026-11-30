@@ -108,7 +108,7 @@ export function MailAttachment({
     <>
       <div
         data-lanqin-i18n-ignore
-        className="group flex flex-wrap items-center gap-3 rounded-xl bg-muted/40 p-3 text-sm transition-colors duration-200 ease-out hover:bg-muted/60"
+        className="group flex flex-wrap items-center gap-3 rounded-xl bg-muted/40 p-3 text-sm transition-colors duration-200 ease-out-quart hover:bg-muted/60"
       >
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-card text-muted-foreground shadow-[var(--control-shadow)] transition-colors duration-200 group-hover:border-brand/30 group-hover:text-brand dark:bg-muted/70">
           {attachmentGlyph(filename, mime)}
@@ -170,7 +170,7 @@ export function MailAttachment({
           <DialogHeader className="min-w-0 pr-6">
             <DialogTitle className="break-all">{filename}</DialogTitle>
           </DialogHeader>
-          <div className="min-h-0 flex-1 overflow-auto rounded-lg border bg-muted/30">
+          <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-border/70 bg-muted/30">
             {error ? (
               <p role="alert" className="p-6 text-sm">
                 {t(error)}

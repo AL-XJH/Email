@@ -1,5 +1,6 @@
 import { type UiText, uiText, useLanguage as useUiLanguage } from "@/lib/language"
 import * as React from "react"
+import { TriangleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -45,7 +46,17 @@ export function ConfirmDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent aria-describedby={undefined}>
         <DialogHeader>
-          <DialogTitle>{uiText(title)}</DialogTitle>
+          <div className="flex items-center justify-center gap-3 sm:justify-start">
+            {destructive && (
+              <span
+                aria-hidden="true"
+                className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-red-200/80 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+              >
+                <TriangleAlert className="h-4 w-4" />
+              </span>
+            )}
+            <DialogTitle className="min-w-0">{uiText(title)}</DialogTitle>
+          </div>
         </DialogHeader>
         {description && (
           <div className="whitespace-pre-line text-sm text-muted-foreground">

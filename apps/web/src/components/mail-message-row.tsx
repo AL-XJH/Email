@@ -401,7 +401,7 @@ export const MessageRow = React.memo(function MessageRow({
                   data-copied={codeCopied ? "true" : undefined}
                   className={cn(
                     "verification-code-chip inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-1.5 py-0.5 text-xs",
-                    "transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out",
+                    "transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out-quart",
                     "active:scale-[0.94]",
                     codeCopied
                       ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 ring-1 ring-emerald-500/20 dark:text-emerald-400"

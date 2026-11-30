@@ -502,7 +502,7 @@ export function CompactMessageDetail({
             </div>
             <div className="py-6 sm:py-8">
               {threadMessages.length > 1 && (
-                <div className="mb-5 rounded-lg border bg-muted/20 p-3">
+                <div className="mb-5 rounded-lg border border-border/70 bg-muted/20 p-3">
                   <div className="mb-2 text-sm font-medium">
                     {uiText("同会话邮件 ({0})", [threadMessages.length])}
                   </div>
@@ -610,7 +610,7 @@ export function TranslatableMailBody({
   return (
     <>
       {(shouldShow || translatedText) && (
-        <div className="mb-4 rounded-lg border bg-muted/30 p-3 text-sm">
+        <div className="mb-4 rounded-lg border border-border/70 bg-muted/30 p-3 text-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-muted-foreground">
               {translatedText

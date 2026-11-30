@@ -200,7 +200,7 @@ function CollectionForm({
         </div>
       )}
       {failedJobs.length > 0 && (
-        <section className="space-y-2 rounded-lg border p-3">
+        <section className="space-y-2 rounded-lg border border-border/70 bg-muted/40 p-3">
           <h3 className="text-sm font-medium">{uiText("本地投递任务")}</h3>
           {failedJobs.slice(0, 5).map((job) => (
             <div key={job.id} className="flex flex-wrap justify-between gap-2 text-sm">

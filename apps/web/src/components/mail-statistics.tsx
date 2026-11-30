@@ -117,7 +117,7 @@ export function MailStatistics({
                   </div>
                   <div className="h-2 overflow-hidden rounded-full bg-muted" aria-hidden>
                     <div
-                      className="h-full rounded-full bg-brand transition-[width] duration-500 ease-out motion-reduce:transition-none"
+                      className="h-full rounded-full bg-brand transition-[width] duration-500 ease-out-quart motion-reduce:transition-none"
                       style={{ width: `${(folder[metric] / max) * 100}%` }}
                     />
                   </div>
@@ -159,7 +159,7 @@ export function MailStatistics({
                   strokeWidth="10"
                   pathLength="100"
                   strokeDasharray={`${readRatio * 100} 100`}
-                  className="text-brand transition-[stroke-dasharray] duration-500 ease-out motion-reduce:transition-none"
+                  className="text-brand transition-[stroke-dasharray] duration-500 ease-out-quart motion-reduce:transition-none"
                 />
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center">
@@ -205,7 +205,7 @@ export function MailStatistics({
               <div className="h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden>
                 <div
                   className={cn(
-                    "h-full rounded-full transition-[width] duration-500 ease-out motion-reduce:transition-none",
+                    "h-full rounded-full transition-[width] duration-500 ease-out-quart motion-reduce:transition-none",
                     quotaRatio >= 0.9 ? "bg-destructive" : "bg-brand"
                   )}
                   style={{ width: `${Math.min(100, Math.max(0, quotaRatio * 100))}%` }}
