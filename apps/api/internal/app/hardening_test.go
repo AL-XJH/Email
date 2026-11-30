@@ -69,12 +69,12 @@ func TestValidatePasswordLengthBounds(t *testing.T) {
 // TestRequireCleanLocalPartRejectsRewrites covers L5: normalizeLocalPart used to strip
 // disallowed characters silently, creating an address the user never asked for.
 func TestRequireCleanLocalPartRejectsRewrites(t *testing.T) {
-	for _, item := range []string{"a/b", "a b", "a@b", "user!", ".leading", "trailing.", strings.Repeat("x", 65), "", "   "} {
+	for _, item := range []string{"a/b", "a b", "a@b", "user!", ".leading", "trailing.", "a.b_c+d-e", "user+tag", strings.Repeat("x", 65), "", "   "} {
 		if got, err := requireCleanLocalPart(item); err == nil {
 			t.Errorf("requireCleanLocalPart(%q) = %q, want an error", item, got)
 		}
 	}
-	for _, item := range []string{"alice", "Alice", "a.b_c+d-e", "user123"} {
+	for _, item := range []string{"alice", "Alice", "a.b_c-d_e", "user123"} {
 		got, err := requireCleanLocalPart(item)
 		if err != nil {
 			t.Errorf("requireCleanLocalPart(%q) failed: %v", item, err)

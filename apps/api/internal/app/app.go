@@ -158,6 +158,7 @@ func New(cfg Config, logger *slog.Logger) (*App, error) {
 		db.Close()
 		return nil, err
 	}
+	a.warnMailboxLocalPartsWithRecipientDelimiter(context.Background())
 	if cfg.DBDriver != databaseDriverSQLite {
 		if err := checkNativeRestoreActivation(context.Background(), db, cfg.DBDriver, cfg.DataDir, cfg.MaildirRoot); err != nil {
 			db.Close()
@@ -2220,6 +2221,38 @@ func messageIndexes() []string {
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_unregistered_raw_path ON messages(raw_path) WHERE raw_path <> '' AND mailbox_id IS NULL`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_maildir_backfill ON messages(created_at) WHERE raw_path='' AND mailbox_id IS NOT NULL AND mailbox_id<>'' AND folder_id IS NOT NULL AND folder_id<>''`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_maildir_cleanup ON messages(updated_at) WHERE raw_path<>'' AND mailbox_id IS NOT NULL AND mailbox_id<>''`,
+	}
+}
+
+// warnMailboxLocalPartsWithRecipientDelimiter 找出历史库里把投递别名分隔符「+」
+// 写进邮箱前缀的行。Postfix/Dovecot 会先按 + 截断再匹配：这类邮箱收不到发给
+// 自己的信，IMAP 登录还会落到去掉后缀那个邮箱的 maildir（同域跨账号读信）。
+// 新建路径已拒绝，存量只告警，不自动改用户数据。
+func (a *App) warnMailboxLocalPartsWithRecipientDelimiter(ctx context.Context) {
+	rows, err := a.db.QueryContext(ctx, `SELECT address FROM mailboxes WHERE instr(local_part,'+')>0 ORDER BY address LIMIT 20`)
+	if err != nil {
+		if a.log != nil {
+			a.log.Warn("failed to check mailboxes with '+' in local part", "error", err)
+		}
+		return
+	}
+	defer rows.Close()
+	addresses := []string{}
+	for rows.Next() {
+		var address string
+		if err := rows.Scan(&address); err == nil && strings.TrimSpace(address) != "" {
+			addresses = append(addresses, address)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		if a.log != nil {
+			a.log.Warn("failed to scan mailboxes with '+' in local part", "error", err)
+		}
+		return
+	}
+	if len(addresses) > 0 && a.log != nil {
+		a.log.Warn("mailboxes with '+' in local part can read the base mailbox over IMAP; rename or remove them",
+			"addresses", strings.Join(addresses, ", "))
 	}
 }
 

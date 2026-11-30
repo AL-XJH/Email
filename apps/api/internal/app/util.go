@@ -637,7 +637,14 @@ func requireCleanLocalPart(value string) (string, error) {
 		return "", errors.New("邮箱前缀无效")
 	}
 	if normalized != strings.ToLower(trimmed) {
-		return "", errors.New("邮箱前缀只能包含字母、数字以及 . _ % + - ，且不能以点开头或结尾")
+		return "", errors.New("邮箱前缀只能包含字母、数字以及 . _ % - ，且不能以点开头或结尾")
+	}
+	// 「+」是投递别名分隔符：Postfix/Dovecot 会先把它截掉再匹配邮箱和 home。
+	// 允许建 user+tag@ 这样的邮箱行时，这行永远收不到属于自己的信，登录却会
+	// 落到 user@ 的 maildir（同域跨账号读信）；没有 user@ 且开了 catch-all 时
+	// 直接落到整个域的 __unregistered__。别名投递仍然照旧支持 user+tag。
+	if strings.Contains(normalized, "+") {
+		return "", errors.New("邮箱前缀不能包含 +（+ 是投递别名分隔符，会被投到去掉后缀的地址）")
 	}
 	if len(normalized) > 64 {
 		return "", errors.New("邮箱前缀过长")
