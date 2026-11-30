@@ -1837,4 +1837,34 @@
 1. 定时发送 `sent` 只代表入队、首条失败留草稿且兄弟排期照发、取消单条不连带兄弟：都需产品口径（是否关联 queue id、是否整批取消）。
 2. 草稿并发更新无版本校验（多标签页后写覆盖先写）；`mailFilter`/`pageSize` 变化时 `placeholderData` 仍会短暂复用上一份列表（客户端会按 filter 过滤，实际只影响页脚区间与页大小切换，P3，未改）。
 3. 老待决项：stats「未读」口径含 Trash/Spam/草稿、`applyRuleToExistingMessages` 不排除 Trash/Spam、规则删除文件夹联动、备份保留策略（restore 暂存 8 个上限、远端 `.index.json`、本地 artifacts）。
-4. 设计级：membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿；外部星标不同步远端（local 模式）。
+
+## 2026-11-30 本轮进展（f5f7fae / ba89354；外部 SSE 刷新、外部回收站批量方向、取消归档、队列结果未知）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰生产。
+- 门禁：前端 `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）rc=0；`node --test apps/web/scripts/external-organize.test.mjs` 9/9；后端 `gofmt -l`（5 个改动文件）空、`go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` rc=0（internal/app 239.2s，日志 `/tmp/gocheck-bulk.log`）。
+- 红绿：Go 用例复制到 `git worktree add --detach /tmp/lq-red-bulk HEAD~2`（旧树 + 兼容声明）跑红，输出见下；前端旧 dist `/tmp/lq-sse-red-dist`（18197）与新构建 `apps/web/dist`（18198）各起静态服务跑同一 Playwright。
+
+### f5f7fae SSE sync 也刷新外部邮箱列表与文件夹徽标
+
+- 根因：外部镜像后台同步导入新邮件时服务端按邮箱广播 `sync`，但前端 `onEvent` 只失效 `messages/message/message-thread/folders/mail-stats/labels/mail-notifications`；外部列表用 `["external-messages"]`、账号文件夹徽标用 `["mail-external-folders"]`，都不在列表里。正在看的外部文件夹只能等自动刷新（关闭自动刷新时永远不动）。
+- 修：`sync` 回调补两条 `invalidateQueries`。
+- 证据：`mail-external-sse-refresh-regression.cjs` 旧构建红（`SSE sync 后没有重新拉取外部列表（仍是 1 次）`，页面只有「外部同步前邮件」），新构建绿（重新请求并渲染「外部同步进来的新邮件」）。
+
+### ba89354 外部回收站批量方向、归档取消归档、队列结果未知不可重试
+
+- 根因①（P1）：`currentBulkFolder` 在外部视图直接用远端原名（`[Gmail]/已删除邮件`），而 `isTrashFolder/isSpamFolder/isArchiveFolder` 只认镜像名（`外部 · Gmail · 已删除邮件`）。回收站里批量「删除」的确认文案走成「移入回收站」，后端按镜像名判定 Trash 直接 `UID EXPUNGE` 永久删除；批量菜单同时显示「移入回收站」（目标=当前文件夹，后端 `continue` 后 200 updated++ 假成功），且永远没有「移出回收站」。
+- 根因②（P2）：`externalIMAPMirrorFolderNameForRole` 只按快照 `Role` 精确匹配；QQ 回收站没有 SPECIAL-USE（Role=Imported，名字 `Deleted Messages`），删除路径有名字回退所以能删，但「移入回收站/归档」报「只能移到镜像文件夹」。
+- 根因③（P3）：归档文件夹里批量「归档」目标解析后等于当前文件夹，`moveMessageMaildir` 空操作但返回成功；没有批量「取消归档」。
+- 根因④（P2 重复投递）：崩溃恢复把最后一次尝试耗尽的行写成 `send attempt interrupted after the last allowed attempt`，但 `sendQueueFailureOutcomeUnknown` 只认 `delivery outcome unknown`，管理端把该行渲染成可点「重试」，一点就重复投递（正文可能已被服务器收下）。
+- 修：前端 `externalBulkFolderName(accountName, folder)` 按 role/displayName 合成镜像名，`currentBulkFolder` 外部视图改用它；`BulkActionMenu` 在 `isArchiveFolder` 里给「取消归档」；批量 action 新增 `unarchive`（→ Inbox），外部账号经镜像角色解析回镜像收件箱。后端 `externalIMAPMirrorFolderNameForRole` 复用 `externalIMAPRemoteFolderForLocal`（带 QQ 名字回退）；批量移动解析后同文件夹记 `alreadyThere` 并返回 `errMessageAlreadyInFolder`，不再 200 假成功；`sendQueueFailureOutcomeUnknown` 同时认「最后一次尝试被中断」。
+- 证据：
+  - 旧树红：`TestBulkRestoreActionsMoveMessagesOutOfSpamAndTrash` → `bulk unarchive code=400`；`TestExternalIMAPMirrorFolderNameForRoleResolvesInbox` → `mirror for role Trash = "" ok=false`；`TestRecoverStaleSendQueueFailsExhaustedRows` → `last attempt interrupted must be treated as unknown outcome`。
+  - 新树绿：上述三用例 + 全量 `go test` rc=0。
+  - `mail-bulk-folder-actions-regression.cjs` 旧构建红（外部回收站菜单 0/1「移出回收站」），新构建绿（菜单方向、永久删除确认、`untrash`/`unarchive` 请求 action 全部断言通过）。
+  - `external-organize.test.mjs` 新增镜像名合成 5 组断言，9/9 通过。
+
+### 仍未做 / 下一轮 resume
+
+1. 外部账号「同步已读状态」只同步已读，星标仍只写本地（local 模式手机看不到）；需先定是否共用同一个账号开关。
+2. 定时发送 `sent` 只代表入队、首条失败留草稿且兄弟照发、取消单条不连带兄弟：仍需产品口径。
+3. 设计级老项不变：membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿、备份保留策略、stats 未读口径、规则应用到已有邮件不排除 Trash/Spam。
