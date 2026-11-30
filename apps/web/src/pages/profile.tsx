@@ -1018,11 +1018,13 @@ export function ProfilePage() {
             <ResizableHandle />
             <ResizablePanel defaultSize="85%" minSize="60%">
               <section className="flex h-full min-h-0 flex-col">
-                <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-border/70 px-5">
-                  <div className="text-sm font-semibold">{uiText(tabs[tab].label)}</div>
+                <header className="flex h-16 shrink-0 items-center border-b border-border/70">
+                  <div className="mx-auto flex w-full max-w-4xl items-center px-6">
+                    <div className="text-sm font-semibold">{uiText(tabs[tab].label)}</div>
+                  </div>
                 </header>
                 <ScrollArea className="min-h-0 flex-1">
-                  <main className="mx-auto w-full max-w-6xl p-6">{renderTab()}</main>
+                  <main className="mx-auto w-full max-w-4xl p-6">{renderTab()}</main>
                 </ScrollArea>
               </section>
             </ResizablePanel>
@@ -1351,37 +1353,6 @@ function ProfileOverview({
     <div className="space-y-6">
       <Card>
         <CardHeader>
-          <CardTitle>{uiText("账号配额")}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-            <LimitBadge label={uiText("附件上限")} value={user.limits?.maxAttachmentMb} unit="MB" />
-            <LimitBadge label={uiText("SMTP 每日")} value={user.limits?.smtpDailyLimit} unit="人" />
-            <LimitBadge
-              label={uiText("SMTP 每分钟")}
-              value={user.limits?.smtpMinuteLimit}
-              unit="封"
-            />
-            <LimitBadge
-              label={uiText("IMAP 每分钟")}
-              value={user.limits?.imapMinuteLimit}
-              unit="次"
-            />
-            <LimitBadge
-              label={uiText("POP3 每分钟")}
-              value={user.limits?.pop3MinuteLimit}
-              unit="次"
-            />
-          </div>
-        </CardContent>
-      </Card>
-
-      {showStats && <StatsSummary stats={stats} />}
-
-      <AdminConsoleCard />
-
-      <Card>
-        <CardHeader>
           <CardTitle>{uiText("账户信息")}</CardTitle>
         </CardHeader>
         <CardContent className="space-y-6">
@@ -1453,31 +1424,59 @@ function ProfileOverview({
 
           <Separator />
 
-          <div className="space-y-3">
-            <div className="flex items-center justify-between rounded-lg bg-muted/30 px-3 py-2.5">
-              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <ShieldCheck className="h-4 w-4" />
-                {uiText("角色")}
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="min-w-0">
+              <div className="text-xs text-muted-foreground">{uiText("角色")}</div>
+              <div className="mt-1">
+                <Badge>{user.role === "admin" ? uiText("超级管理员") : uiText("普通用户")}</Badge>
               </div>
-              <Badge>{user.role === "admin" ? uiText("超级管理员") : uiText("普通用户")}</Badge>
             </div>
-            <div className="flex items-center justify-between rounded-lg bg-muted/30 px-3 py-2.5 text-sm">
-              <span className="text-muted-foreground">{uiText("账号状态")}</span>
-              <StatusBadge tone={user.disabled ? "muted" : "success"}>
-                {user.disabled ? uiText("已停用") : uiText("正常")}
-              </StatusBadge>
+            <div className="min-w-0">
+              <div className="text-xs text-muted-foreground">{uiText("账号状态")}</div>
+              <div className="mt-1">
+                <StatusBadge tone={user.disabled ? "muted" : "success"}>
+                  {user.disabled ? uiText("已停用") : uiText("正常")}
+                </StatusBadge>
+              </div>
             </div>
-            <div className="flex items-center justify-between rounded-lg bg-muted/30 px-3 py-2.5 text-sm">
-              <span className="text-muted-foreground">{uiText("创建时间")}</span>
-              <span className="tabular-nums text-foreground/90">
+            <div className="min-w-0">
+              <div className="text-xs text-muted-foreground">{uiText("创建时间")}</div>
+              <div className="mt-1 text-sm tabular-nums text-foreground/90">
                 {new Date(user.createdAt).toLocaleString(getInitialLanguage())}
-              </span>
+              </div>
             </div>
           </div>
         </CardContent>
       </Card>
 
-      <LinuxDoAuthSection twoFactorEnabled={user.twoFactorEnabled} />
+      <Card>
+        <CardHeader>
+          <CardTitle>{uiText("账号配额")}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-5 lg:gap-x-0">
+            <LimitBadge label={uiText("附件上限")} value={user.limits?.maxAttachmentMb} unit="MB" />
+            <LimitBadge label={uiText("SMTP 每日")} value={user.limits?.smtpDailyLimit} unit="人" />
+            <LimitBadge
+              label={uiText("SMTP 每分钟")}
+              value={user.limits?.smtpMinuteLimit}
+              unit="封"
+            />
+            <LimitBadge
+              label={uiText("IMAP 每分钟")}
+              value={user.limits?.imapMinuteLimit}
+              unit="次"
+            />
+            <LimitBadge
+              label={uiText("POP3 每分钟")}
+              value={user.limits?.pop3MinuteLimit}
+              unit="次"
+            />
+          </div>
+        </CardContent>
+      </Card>
+
+      {showStats && <StatsSummary stats={stats} />}
 
       <Card>
         <CardHeader>
@@ -1694,6 +1693,10 @@ function ProfileOverview({
           </form>
         </CardContent>
       </Card>
+
+      <LinuxDoAuthSection twoFactorEnabled={user.twoFactorEnabled} />
+
+      <AdminConsoleCard />
     </div>
   )
 }
@@ -1803,14 +1806,16 @@ function LimitBadge({ label, value, unit }: { label: string; value?: number; uni
   useUiLanguage()
 
   return (
-    <div className="rounded-lg border border-border/70 bg-muted/30 p-3 text-center">
+    <div className="min-w-0 lg:border-l lg:border-border/60 lg:pl-4 lg:first:border-l-0 lg:first:pl-0">
       <div className="text-xs text-muted-foreground">{uiText(label)}</div>
-      <div className="mt-1 text-lg font-semibold tabular-nums tracking-tight">
-        {value !== undefined && value > 0 ? value : uiText("不限")}
+      <div className="mt-1 flex items-baseline gap-1">
+        <span className="text-base font-semibold tabular-nums tracking-tight">
+          {value !== undefined && value > 0 ? value : uiText("不限")}
+        </span>
+        {value !== undefined && value > 0 && (
+          <span className="text-xs text-muted-foreground/80">{uiText(unit)}</span>
+        )}
       </div>
-      {value !== undefined && value > 0 && (
-        <div className="text-xs text-muted-foreground/80">{uiText(unit)}</div>
-      )}
     </div>
   )
 }
@@ -5908,39 +5913,47 @@ function StatsSummary({ stats }: { stats?: MailStats }) {
     },
   ]
   return (
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-      {cards.map((c) => (
-        <Card key={c.id}>
-          <CardContent className="p-4">
+    <Card>
+      <CardHeader>
+        <CardTitle>{uiText("使用情况")}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-5 lg:gap-x-0">
+          {cards.map((c) => (
             <div
-              className={`font-semibold tabular-nums tracking-tight ${
-                c.dense ? "text-xl" : "text-2xl"
-              }`}
+              key={c.id}
+              className="min-w-0 lg:border-l lg:border-border/60 lg:pl-4 lg:first:border-l-0 lg:first:pl-0"
             >
-              {c.value}
-            </div>
-            <div className="mt-1 text-xs text-muted-foreground">{uiText(c.label)}</div>
-            {c.id === "quota" && stats?.quotaBytes ? (
+              <div className="text-xs text-muted-foreground">{uiText(c.label)}</div>
               <div
-                role="progressbar"
-                aria-label={uiText("容量使用率")}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.round(quotaPct)}
-                className="mt-3 h-1 overflow-hidden rounded-full bg-muted"
+                className={`mt-1 font-semibold tabular-nums tracking-tight ${
+                  c.dense ? "text-base" : "text-lg"
+                }`}
               >
-                <div
-                  className={`h-full rounded-full transition-[width] duration-500 ease-out-quart ${
-                    quotaPct >= 90 ? "bg-destructive" : "bg-brand"
-                  }`}
-                  style={{ width: `${quotaPct}%` }}
-                />
+                {c.value}
               </div>
-            ) : null}
-          </CardContent>
-        </Card>
-      ))}
-    </div>
+              {c.id === "quota" && stats?.quotaBytes ? (
+                <div
+                  role="progressbar"
+                  aria-label={uiText("容量使用率")}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(quotaPct)}
+                  className="mt-2 h-1 overflow-hidden rounded-full bg-muted"
+                >
+                  <div
+                    className={`h-full rounded-full transition-[width] duration-500 ease-out-quart ${
+                      quotaPct >= 90 ? "bg-destructive" : "bg-brand"
+                    }`}
+                    style={{ width: `${quotaPct}%` }}
+                  />
+                </div>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      </CardContent>
+    </Card>
   )
 }
 

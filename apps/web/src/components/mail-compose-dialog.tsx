@@ -114,7 +114,6 @@ import {
   scheduleToFile,
 } from "@/components/mail-schedule-utils"
 import { MailHtmlFrame } from "@/components/mail-html-frame"
-import { useIsMobile } from "@/hooks/use-mobile"
 import { stripHtml } from "@/lib/mail-format"
 import {
   composerFontOptions,
@@ -985,7 +984,7 @@ export function ComposeDialog({
       }}
     >
       <DialogContent
-        className="flex h-dvh w-screen max-w-none overflow-hidden p-0 sm:h-auto sm:max-h-[92dvh] sm:w-[min(96vw,82rem)]"
+        className="flex h-dvh w-screen max-w-none overflow-hidden p-0 sm:h-auto sm:max-h-[92dvh] sm:w-[min(96vw,64rem)]"
         aria-describedby={undefined}
         onInteractOutside={(event) => event.preventDefault()}
         onPointerDownOutside={(event) => event.preventDefault()}
@@ -1041,7 +1040,7 @@ export function ComposeDialog({
               <Input
                 value={mailbox?.address || uiText("未选择")}
                 readOnly
-                className="h-10 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
+                className="h-9 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
               />
             </ComposeField>
             <ComposeField
@@ -1091,7 +1090,7 @@ export function ComposeDialog({
                   setToValue(event.target.value)
                 }}
                 required
-                className="h-10 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
+                className="h-9 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
               />
             </ComposeField>
             {showCc && (
@@ -1104,7 +1103,7 @@ export function ComposeDialog({
                     userEditedRef.current = true
                     setCcValue(event.target.value)
                   }}
-                  className="h-10 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
+                  className="h-9 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
                 />
               </ComposeField>
             )}
@@ -1118,7 +1117,7 @@ export function ComposeDialog({
                     userEditedRef.current = true
                     setBccValue(event.target.value)
                   }}
-                  className="h-10 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
+                  className="h-9 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
                 />
               </ComposeField>
             )}
@@ -1131,7 +1130,7 @@ export function ComposeDialog({
                   userEditedRef.current = true
                   setSubjectValue(event.target.value)
                 }}
-                className="h-10 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
+                className="h-9 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
               />
             </ComposeField>
             <MailBodyComposer
@@ -1159,7 +1158,7 @@ export function ComposeDialog({
               }}
             />
           </div>
-          <DialogFooter className="flex shrink-0 flex-row flex-wrap justify-end gap-2 border-t border-border/70 bg-muted/20 px-4 py-3 sm:space-x-0 sm:px-6 sm:py-4">
+          <DialogFooter className="flex shrink-0 flex-row flex-wrap justify-end gap-2 border-t border-border/70 bg-muted/20 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:space-x-0 sm:px-6 sm:pt-4 sm:pb-4">
             <Button
               type="button"
               variant="outline"
@@ -1316,20 +1315,14 @@ function MailBodyComposer({
   const fileInputRef = React.useRef<HTMLInputElement>(null)
   const dirtyRef = React.useRef(false)
   const lastDefaultRef = React.useRef(`${defaultValue}\n${defaultHtml || ""}`)
-  const isMobile = useIsMobile()
-  const [formatOpen, setFormatOpen] = React.useState(() =>
-    typeof window === "undefined" ? true : window.innerWidth >= 768
-  )
+  // 格式面板按需展开：默认收起，让写作面先于工具存在。
+  const [formatOpen, setFormatOpen] = React.useState(false)
   const [scheduleOpen, setScheduleOpen] = React.useState(false)
   const [emojiOpen, setEmojiOpen] = React.useState(false)
   const [insertDialog, setInsertDialog] = React.useState<InsertDialogState | null>(null)
   const [previewOpen, setPreviewOpen] = React.useState(false)
   const [empty, setEmpty] = React.useState(!defaultValue.trim())
   const [selectionVersion, setSelectionVersion] = React.useState(0)
-
-  React.useEffect(() => {
-    setFormatOpen(!isMobile)
-  }, [isMobile])
 
   const editor = useEditor({
     extensions: [
@@ -1536,7 +1529,7 @@ function MailBodyComposer({
         className="hidden"
         onChange={handlePickedFiles}
       />
-      <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-1 overflow-visible border-b border-border/70 px-4 py-2 sm:px-6">
+      <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-1 overflow-visible border-b border-border/70 px-4 py-1.5 sm:px-6">
         <ToolbarButton
           label={uiText("撤销")}
           disabled={!editor?.can().undo()}
@@ -1597,7 +1590,7 @@ function MailBodyComposer({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <span className="rounded-lg border border-border/70 bg-muted/40 px-2 py-1 text-xs text-muted-foreground">
+        <span className="px-1 text-[11px] tabular-nums text-muted-foreground">
           {uiText("附件 {0}", [maxAttachmentText])}
         </span>
         <ToolbarTextButton
@@ -1662,7 +1655,7 @@ function MailBodyComposer({
         </div>
       </div>
       {formatOpen && (
-        <div className="flex min-h-14 shrink-0 flex-wrap items-center gap-1 overflow-visible border-b border-border/70 bg-muted/40 px-4 py-2 sm:px-6">
+        <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-1 overflow-visible border-b border-border/70 bg-muted/30 px-4 py-1.5 sm:px-6">
           <ToolbarButton
             label={uiText("清除格式")}
             disabled={!editor}
