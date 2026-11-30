@@ -2032,3 +2032,9 @@
 - 目标：桌面端打开邮箱时右侧约 2/3 屏是「灰色信封 + 一行字」，是应用里最大的空白面。延续列表空态，给一个安静的视觉落点，不改文案与任何交互。
 - 改动：`pages/mail.tsx` 详情占位改为 `mail-detail-empty`：64px 圆角图标容器（`bg-muted/80` + 发丝边 + 极淡品牌色投影）、品牌色信封图标（48px→28px 更克制）；`index.css` 新增 `::before` 径向渐变光晕（浅色 `brand/0.055`、深色另设 `0.032` 防发光）与 320ms 浮入（受全局 `prefers-reduced-motion` 降级）。
 - 验证：`pnpm run check` rc=0；静态站 mock 截图浅/深两套，实测光晕峰值仅 249,250,251 → 243,246,251（深色 16,19,27 → 17,22,32），无块状/过亮；浅色图标块 228,232,238 可辨。未构建镜像、未推 GHCR、未碰生产。
+
+## 2026-11-30 UI 视觉迭代续：列表阅读层级（仅 GitHub，未部署）
+
+- 目标：桌面端已读/未读的区分只剩发件人颜色和小图标（发件人恒 semibold、主题恒 medium），一屏几十封时扫不出哪些读过。只改字重，不动行高、栅格与任何交互。
+- 改动：`components/mail-message-row.tsx` 两套行都把字重绑到 `isRead`——未读发件人/主题 `font-semibold`，已读 `font-normal`（发件人 `text-foreground/75`）；移除紧凑行整行的 `font-semibold`（原先未读时摘要和日期也被一并加粗）。
+- 验证：`npx prettier --write` + `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）rc=0（shadcn 规则、ESLint、prettier --check、tsc、vite build）。未构建镜像、未推 GHCR、未碰生产。

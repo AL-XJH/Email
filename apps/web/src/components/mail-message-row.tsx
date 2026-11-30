@@ -84,8 +84,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
         canOrganize
           ? "sm:grid-cols-[32px_28px_minmax(140px,220px)_minmax(0,1fr)_104px_36px]"
           : "sm:grid-cols-[28px_minmax(140px,220px)_minmax(0,1fr)_104px]",
-        active && "bg-accent",
-        !message.isRead && "font-semibold"
+        active && "bg-accent"
       )}
     >
       <div className="flex gap-3 sm:contents">
@@ -105,7 +104,13 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
         )}
         <div className="min-w-0 flex-1 sm:contents">
           <div className="flex min-w-0 items-center justify-between gap-2 sm:block">
-            <div className="min-w-0 truncate" title={senderTitle(message)}>
+            <div
+              className={cn(
+                "min-w-0 truncate",
+                message.isRead ? "font-normal text-foreground/75" : "font-semibold text-foreground"
+              )}
+              title={senderTitle(message)}
+            >
               {senderName}
             </div>
             <div className="flex shrink-0 items-center gap-1 sm:hidden">
@@ -151,7 +156,9 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
             </div>
           </div>
           <div className="mt-1 flex min-w-0 items-center gap-2 sm:mt-0">
-            <span className="truncate font-medium">{message.subject}</span>
+            <span className={cn("truncate", message.isRead ? "font-normal" : "font-semibold")}>
+              {message.subject}
+            </span>
             {(message.threadCount || 0) > 1 && (
               <Badge
                 variant="outline"
@@ -289,8 +296,10 @@ export const MessageRow = React.memo(function MessageRow({
             <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
               <span
                 className={cn(
-                  "max-w-[140px] truncate text-sm font-semibold md:max-w-[180px]",
-                  message.isRead ? "text-foreground/70" : "text-foreground"
+                  "max-w-[140px] truncate text-sm md:max-w-[180px]",
+                  message.isRead
+                    ? "font-normal text-foreground/75"
+                    : "font-semibold text-foreground"
                 )}
                 title={senderTitle(message)}
               >
@@ -352,8 +361,10 @@ export const MessageRow = React.memo(function MessageRow({
               )}
             </div>
           </div>
-          <div className="mb-0.5 flex items-center gap-1.5 truncate text-sm font-medium leading-[18px]">
-            <span className="truncate">{message.subject}</span>
+          <div className="mb-0.5 flex items-center gap-1.5 truncate text-sm leading-[18px]">
+            <span className={cn("truncate", message.isRead ? "font-normal" : "font-semibold")}>
+              {message.subject}
+            </span>
             {scheduled && (
               <Badge
                 variant="secondary"
