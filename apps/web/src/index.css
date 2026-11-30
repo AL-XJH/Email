@@ -42,6 +42,7 @@
     --brand: 221 83% 58%;
     --brand-foreground: 0 0% 100%;
     --brand-soft: 221 90% 96%;
+    --brand-strong: 221 72% 42%;
     --radius: 4px;
     --sidebar-background: 210 25% 97%;
     --sidebar-foreground: 222 22% 30%;
@@ -109,6 +110,7 @@
     --brand: 217 91% 65%;
     --brand-foreground: 224 30% 10%;
     --brand-soft: 221 40% 18%;
+    --brand-strong: 217 91% 72%;
     --sidebar-background: 224 24% 9.5%;
     --sidebar-foreground: 210 20% 88%;
     --sidebar-primary: 0 0% 98%;

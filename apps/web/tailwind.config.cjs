@@ -12,6 +12,7 @@ module.exports = {
           DEFAULT: "hsl(var(--brand))",
           foreground: "hsl(var(--brand-foreground))",
           soft: "hsl(var(--brand-soft))",
+          strong: "hsl(var(--brand-strong))",
         },
         background: "hsl(var(--background))",
         foreground: "hsl(var(--foreground))",

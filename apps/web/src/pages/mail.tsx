@@ -2747,9 +2747,9 @@ export function MailPage() {
                                   : item.displayName || item.name}
                               </span>
                               {item.unreadCount > 0 && (
-                                <Badge variant="secondary" className="ml-auto">
+                                <span className="ml-auto text-xs tabular-nums text-muted-foreground">
                                   {uiText("{0}", [item.unreadCount])}
-                                </Badge>
+                                </span>
                               )}
                             </SidebarMenuButton>
                           </SidebarMenuItem>
