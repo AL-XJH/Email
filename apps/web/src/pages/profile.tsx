@@ -4963,7 +4963,7 @@ function MailboxSharingSection({ mailboxes }: { mailboxes: Mailbox[] }) {
                   className="pl-9"
                 />
                 {!selectedUser && debouncedQuery.length >= 2 && (
-                  <div className="absolute z-20 mt-1 max-h-56 w-full overflow-auto rounded-xl border bg-popover p-1 shadow-md">
+                  <div className="ui-popover-enter absolute z-20 mt-1 max-h-56 w-full overflow-auto rounded-xl border border-border/70 bg-popover p-1 shadow-[var(--overlay-shadow)]">
                     {users.isFetching && (
                       <div className="px-3 py-2 text-sm text-muted-foreground">
                         {uiText("搜索中...")}

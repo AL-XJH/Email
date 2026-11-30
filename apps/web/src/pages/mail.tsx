@@ -4968,7 +4968,7 @@ function SidebarContextMenu({
   return (
     <div
       ref={menuRef}
-      className="fixed z-[110] w-48 overflow-y-auto rounded-xl border bg-popover p-1 text-sm text-popover-foreground shadow-md"
+      className="ui-popover-enter fixed z-[110] w-48 overflow-y-auto rounded-xl border border-border/70 bg-popover p-1 text-sm text-popover-foreground shadow-[var(--overlay-shadow)]"
       style={{ left: position.x, top: position.y, maxHeight: `calc(100vh - ${position.y + 8}px)` }}
       onPointerDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
@@ -4978,7 +4978,7 @@ function SidebarContextMenu({
     >
       {entries.map((entry) => (
         <React.Fragment key={entry.key}>
-          {entry.separatorBefore && <div role="separator" className="my-1 h-px bg-border" />}
+          {entry.separatorBefore && <div role="separator" className="my-1 h-px bg-border/60" />}
           <Button
             type="button"
             variant="ghost"
@@ -5266,7 +5266,7 @@ function MessageContextMenu({
   return (
     <div
       ref={menuRef}
-      className="fixed z-[110] w-52 overflow-y-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-md"
+      className="ui-popover-enter fixed z-[110] w-52 overflow-y-auto rounded-xl border border-border/70 bg-popover p-1 text-popover-foreground shadow-[var(--overlay-shadow)]"
       style={{ left: position.x, top: position.y, maxHeight: `calc(100vh - ${position.y + 8}px)` }}
       onClick={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
@@ -5289,7 +5289,7 @@ function MessageContextMenu({
       )}
       {!draft && canOrganize && (
         <>
-          <div role="separator" className="-mx-1 my-1 h-px bg-border" />
+          <div role="separator" className="-mx-1 my-1 h-px bg-border/60" />
           {item(
             message.isRead ? uiText("标为未读") : uiText("标为已读"),
             <MailCheck className="h-4 w-4" />,
@@ -5336,7 +5336,7 @@ function MessageContextMenu({
       )}
       {!draft && canOrganize && movableFolders.length > 0 && (
         <>
-          <div role="separator" className="-mx-1 my-1 h-px bg-border" />
+          <div role="separator" className="-mx-1 my-1 h-px bg-border/60" />
           <div role="group" aria-label={uiText("移动到")}>
             <div
               aria-hidden="true"
@@ -5372,7 +5372,7 @@ function MessageContextMenu({
       )}
       {canManageLabels && labels.length > 0 && (
         <>
-          <div role="separator" className="-mx-1 my-1 h-px bg-border" />
+          <div role="separator" className="-mx-1 my-1 h-px bg-border/60" />
           <div role="group" aria-label={uiText("标签")}>
             <div
               aria-hidden="true"
@@ -5412,7 +5412,7 @@ function MessageContextMenu({
       )}
       {canOrganize && (
         <>
-          <div role="separator" className="-mx-1 my-1 h-px bg-border" />
+          <div role="separator" className="-mx-1 my-1 h-px bg-border/60" />
           {item(uiText("删除"), <Trash2 className="h-4 w-4" />, "delete", true)}
         </>
       )}
