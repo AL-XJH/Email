@@ -126,6 +126,15 @@ func (a *App) canUseMessageFTS(query string) bool {
 	return a.messageSearchFTS && utf8.RuneCountInString(query) >= 3
 }
 
+// q 里的 NUL 会原样进入 FTS5 MATCH 的引号短语，SQLite 直接报语法错误
+// （HTTP 500）。UI 不会产生这种输入，但 URL 里可以；在进 SQL 前拒绝。
+func validateMessageSearchQuery(query string) error {
+	if strings.ContainsRune(query, 0) {
+		return fmt.Errorf("search query contains invalid control characters")
+	}
+	return nil
+}
+
 func messageFTSLiteralQuery(query, columns string) string {
 	literal := strings.ReplaceAll(query, `"`, `""`)
 	return "{" + columns + `} : "` + literal + `"`

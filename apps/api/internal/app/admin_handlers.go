@@ -1020,14 +1020,18 @@ func (a *App) handleAdminMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if q != "" {
+		if err := validateMessageSearchQuery(q); err != nil {
+			badRequest(w, err)
+			return
+		}
 		if a.canUseMessageFTS(q) {
-			where = append(where, "(m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) OR LOWER(mb.address) LIKE LOWER(?) ESCAPE '\\' OR LOWER(u.email) LIKE LOWER(?) ESCAPE '\\')")
+			where = append(where, "(m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) OR EXISTS (SELECT 1 FROM attachments sa WHERE sa.message_id=m.id AND LOWER(sa.filename) LIKE LOWER(?) ESCAPE '\\') OR LOWER(mb.address) LIKE LOWER(?) ESCAPE '\\' OR LOWER(u.email) LIKE LOWER(?) ESCAPE '\\')")
 			like := "%" + escapeLike(q) + "%"
-			args = append(args, messageFTSLiteralQuery(q, adminSearchColumns), like, like)
+			args = append(args, messageFTSLiteralQuery(q, adminSearchColumns), like, like, like)
 		} else {
-			where = append(where, "(LOWER(m.subject) LIKE LOWER(?) ESCAPE '\\' OR LOWER(m.from_addr) LIKE LOWER(?) ESCAPE '\\' OR LOWER(m.from_name) LIKE LOWER(?) ESCAPE '\\' OR LOWER(m.to_addrs) LIKE LOWER(?) ESCAPE '\\' OR LOWER(m.recipient_addr) LIKE LOWER(?) ESCAPE '\\' OR LOWER(m.snippet) LIKE LOWER(?) ESCAPE '\\' OR LOWER(m.body_text) LIKE LOWER(?) ESCAPE '\\' OR LOWER(mb.address) LIKE LOWER(?) ESCAPE '\\' OR LOWER(u.email) LIKE LOWER(?) ESCAPE '\\')")
+			where = append(where, "(LOWER(m.subject) LIKE LOWER(?) ESCAPE '\\' OR LOWER(m.from_addr) LIKE LOWER(?) ESCAPE '\\' OR LOWER(m.from_name) LIKE LOWER(?) ESCAPE '\\' OR LOWER(m.to_addrs) LIKE LOWER(?) ESCAPE '\\' OR LOWER(m.cc_addrs) LIKE LOWER(?) ESCAPE '\\' OR LOWER(m.bcc_addrs) LIKE LOWER(?) ESCAPE '\\' OR LOWER(m.recipient_addr) LIKE LOWER(?) ESCAPE '\\' OR LOWER(m.snippet) LIKE LOWER(?) ESCAPE '\\' OR LOWER(m.body_text) LIKE LOWER(?) ESCAPE '\\' OR EXISTS (SELECT 1 FROM attachments sa WHERE sa.message_id=m.id AND LOWER(sa.filename) LIKE LOWER(?) ESCAPE '\\') OR LOWER(mb.address) LIKE LOWER(?) ESCAPE '\\' OR LOWER(u.email) LIKE LOWER(?) ESCAPE '\\')")
 			like := "%" + escapeLike(q) + "%"
-			args = append(args, like, like, like, like, like, like, like, like, like)
+			args = append(args, like, like, like, like, like, like, like, like, like, like, like, like)
 		}
 	}
 	if cursorReceivedAt != "" {

@@ -582,6 +582,10 @@ func (a *App) respondMailMessageListInternal(w http.ResponseWriter, r *http.Requ
 	}
 
 	if q != "" {
+		if err := validateMessageSearchQuery(q); err != nil {
+			badRequest(w, err)
+			return
+		}
 		if a.canUseMessageFTS(q) {
 			where += ` AND (m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) OR EXISTS (SELECT 1 FROM attachments sa WHERE sa.message_id=m.id AND LOWER(sa.filename) LIKE LOWER(?) ESCAPE '\'))`
 			args = append(args, messageFTSLiteralQuery(q, webmailSearchColumns), "%"+escapeLike(q)+"%")
