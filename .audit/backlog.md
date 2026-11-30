@@ -1992,4 +1992,11 @@
 - `544e063` 旧幽灵镜像上级目录：`discoverMaildirFolders` 在 `existing` 检查前识别并删除「无邮件、无 folder_state 引用」的镜像上级 `folders` 行；磁盘只用 `os.Remove` 删空目录，绝不 `RemoveAll` 子目录。`TestExistingGhostMirrorParentFolderIsCleanedOnScan` 新树绿，嵌套真实邮件保留；原有两个嵌套镜像用例仍绿。
 - 剩余「值得做」：备份保留策略、定时发送语义、管理端再认证；均涉及删除/产品口径，未擅自落代码。外部账号删除残留、长文件名等仍按原记录。
 
+## 2026-11-30 「值得做」续（8920b68 / 7f1a2ef / d511af1）
+
+- `8920b68` 管理端再认证：建用户、重置他人密码、重置他人 2FA 三个接口要求操作者 `currentPassword`；`requireAdminReauth` 在 `admin_handlers.go`，2FA 在 `two_factor.go`；前端三个入口都加了当前密码字段（2FA 用 `ConfirmDialog requirePassword`）。旧测试客户端登录后自动带密码，专测 `TestAdminSensitiveActionsRequireCurrentPassword` 校验无密码/错密码 401 且不建用户；`go test -parallel 2 ./internal/app` rc=0（261s），`pnpm run check` rc=0。**注意：API token 直接调用仍需带 `currentPassword`，未做 token 豁免。**
+- `7f1a2ef` SMTP 发件邮箱满：`submission.go` 把配额满从 451 4.0.0 改成 552 5.2.2，避免客户端把 35MB 邮件反复重传；`TestSubmissionMailboxQuotaExceededReturnsMailboxFull`。
+- `d511af1` 备份保留（本地）：`catalog.Prune` 保留最新 14 份本地加密产物（只删已认证 catalog 条目，先删 `.json` 再删 `.age`），`pruneBackupRestoreWorkspaces` 每次成功恢复后保留当前 + 最新 2 个共 3 个工作区。远端保留仍由各目的地的 `keepLast` 控制（默认 0 关闭），**远端 `.index.json` 随对象删除尚未实现**；需要时下一步补 `DeleteRecoveryIndex`。
+- 仍待定：定时发送快照/取消语义、搜索全部文件夹范围、maildir 采纳单向、`.Work/.work` 大小写变体、删外部账号残留镜像、cid marker、raw MIME 不保留 Content-ID、跨规则转发去重。
+
 
