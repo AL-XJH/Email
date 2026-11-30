@@ -1010,6 +1010,66 @@ func (a *App) handleListAliases(w http.ResponseWriter, r *http.Request) {
 
 const adminMessagesPageSize = 50
 
+// adminFolderSelectionMatches 判断某文件夹行是否属于管理端「全部邮件」里选中的
+// 文件夹。系统文件夹（Inbox/Sent/Archive/Spam/Trash…）还要覆盖外部 IMAP 的
+// 镜像文件夹：「外部 · Gmail · 收件箱」这类名字永远不等于「收件箱」，只按名字
+// 比较会让管理员筛「收件箱」时看不到所有外部导入的邮件，也不报错。
+func adminFolderSelectionMatches(folderName, selection string) bool {
+	folderName = strings.TrimSpace(folderName)
+	selection = strings.TrimSpace(selection)
+	if folderName == "" || selection == "" {
+		return false
+	}
+	if strings.EqualFold(folderName, selection) {
+		return true
+	}
+	// 只把本产品命名的镜像文件夹（「外部 · 账号 · 名字」）按角色归类；用户
+	// 自建的「账单 · 已删除邮件」不在这里被误当成回收站。
+	if !strings.HasPrefix(folderName, "外部 · ") {
+		return false
+	}
+	leaf, ok := externalIMAPMirrorFolderLeaf(folderName)
+	if !ok {
+		return false
+	}
+	role := normalizeExternalIMAPFolderName(leaf)
+	switch strings.ToLower(selection) {
+	case "inbox", "sent", "drafts", "archive", "spam", "trash":
+		return strings.EqualFold(role, selection)
+	}
+	return false
+}
+
+// adminMessageFolderIDs 把管理端消息列表的文件夹筛选解析成 folder_id 列表。
+// mailboxID 为空/全部时不限邮箱；系统角色名会展开到该邮箱的全部镜像文件夹。
+func (a *App) adminMessageFolderIDs(ctx context.Context, mailboxID, folder string) ([]string, error) {
+	query := `SELECT id,name FROM folders`
+	args := []any{}
+	if mailboxID != "" && mailboxID != "all" && mailboxID != "unregistered" {
+		query += ` WHERE mailbox_id=?`
+		args = append(args, mailboxID)
+	}
+	rows, err := a.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		if adminFolderSelectionMatches(name, folder) {
+			ids = append(ids, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 func (a *App) handleAdminMessages(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	mailboxID := strings.TrimSpace(r.URL.Query().Get("mailboxId"))
@@ -1033,8 +1093,23 @@ func (a *App) handleAdminMessages(w http.ResponseWriter, r *http.Request) {
 		if strings.EqualFold(folder, "Unregistered") {
 			where = append(where, "m.mailbox_id IS NULL")
 		} else {
-			where = append(where, "lower(f.name)=lower(?)")
-			args = append(args, folder)
+			// 外部 IMAP 的镜像文件夹叫「外部 · Gmail · 收件箱」，按名字直接比较
+			// 选「收件箱」永远 0 行。这里先把目标文件夹解析成 id 列表（系统
+			// 文件夹 + 对应角色的镜像文件夹），再按 folder_id 过滤。
+			folderIDs, err := a.adminMessageFolderIDs(r.Context(), mailboxID, folder)
+			if err != nil {
+				respondError(w, http.StatusInternalServerError, "failed to resolve folder filter")
+				return
+			}
+			if len(folderIDs) == 0 {
+				where = append(where, "1=0")
+			} else {
+				placeholders := strings.TrimSuffix(strings.Repeat("?,", len(folderIDs)), ",")
+				where = append(where, "m.folder_id IN ("+placeholders+")")
+				for _, id := range folderIDs {
+					args = append(args, id)
+				}
+			}
 		}
 	}
 	if q != "" {
