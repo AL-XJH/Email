@@ -170,17 +170,27 @@ export interface LabelColorStyle {
 }
 
 /**
- * Generate a deterministic, high-contrast color pair for a label name.
- * Uses FNV-1a hash with position-dependent mixing → HSL mapping.
- * Text is always white (lightness 45 % guarantees dark-enough background).
+ * 按标签创建顺序分配颜色。取 NIPPON COLORS 里低饱和、区分度足够的一组；
+ * 与后端 labelPalette 保持同一顺序，服务端返回后不会跳色。
  */
-/**
- * 按标签创建顺序分配颜色。黄金角 137.508° 让相邻标签在色环上拉开距离；
- * 与后端 labelColorForIndex 保持同一公式。
- */
+export const LABEL_PALETTE = [
+  "#8E354A", // 蘇芳
+  "#CA7A2C", // 琥珀
+  "#42602D", // 松葉
+  "#0D5661", // 藍
+  "#66327C", // 菫
+  "#B5495B", // 苺
+  "#BA9132", // 黄橡
+  "#1B813E", // 常磐
+  "#33A6B8", // 浅葱
+  "#C1328E", // 牡丹
+  "#6C6A2D", // 鶯
+  "#8B81C3", // 藤
+] as const
+
 export function labelColorForIndex(index: number): string {
-  const hue = ((Math.round(index * 137.508) % 360) + 360) % 360
-  return `hsl(${hue}, 70%, 45%)`
+  const normalized = Math.abs(Math.trunc(index))
+  return LABEL_PALETTE[normalized % LABEL_PALETTE.length]
 }
 
 export function generateLabelColor(name: string): LabelColorStyle {
@@ -191,6 +201,6 @@ export function generateLabelColor(name: string): LabelColorStyle {
     h = Math.imul(h, 0x01000193)
     h ^= h >>> 16
   }
-  const hue = (((h >>> 0) % 360) + 360) % 360
-  return { backgroundColor: `hsl(${hue}, 70%, 45%)`, color: "#ffffff" }
+  const color = LABEL_PALETTE[(h >>> 0) % LABEL_PALETTE.length]
+  return { backgroundColor: color, color: "#ffffff" }
 }

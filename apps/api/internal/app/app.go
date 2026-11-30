@@ -1453,7 +1453,7 @@ func (a *App) migrateMailLabelSortOrder(ctx context.Context) error {
 }
 
 func (a *App) migrateLabelColors(ctx context.Context) error {
-	const scheme = "golden-angle-v1"
+	const scheme = "nippon-v1"
 	var current string
 	err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key='labelColorScheme'`).Scan(&current)
 	if err == nil && current == scheme {

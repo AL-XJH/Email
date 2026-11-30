@@ -107,7 +107,7 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Separator } from "@/components/ui/separator"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
+import { UserAvatar } from "@/components/user-avatar"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import { quotedComposerValue, quotedHtmlComposerValue, withPrefix } from "@/components/mail-content"
@@ -129,7 +129,6 @@ import { useMe } from "@/hooks/use-me"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useDebouncedValue } from "@/lib/use-debounced-value"
 import {
-  accountInitial,
   attachmentHref,
   cleanAccountName,
   extractAddress,
@@ -3200,7 +3199,7 @@ export function MailPage() {
                     className={cn(
                       "relative inline-flex h-9 flex-none items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-[border-color,background-color,color,box-shadow] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/20",
                       mailFilter === "all"
-                        ? "border-input bg-background/80 text-muted-foreground shadow-sm hover:border-brand/30 hover:bg-accent/70 hover:text-foreground"
+                        ? "border-input bg-background/80 text-muted-foreground shadow-[var(--control-shadow)] hover:border-brand/30 hover:bg-accent/70 hover:text-foreground"
                         : "border-brand/30 bg-brand-soft text-brand"
                     )}
                   >
@@ -3660,9 +3659,9 @@ export function MailPage() {
               panelRef={sidebarPanelRef}
               collapsible
               collapsedSize="4%"
-              defaultSize="12%"
-              minSize="10%"
-              maxSize="18%"
+              defaultSize={263}
+              minSize={231}
+              maxSize={367}
               onResize={({ asPercentage }) => setSidebarCollapsed(asPercentage <= 5)}
             >
               {sidebarContent}
@@ -4407,7 +4406,7 @@ function SendQueueView({
             </div>
             <div
               className={cn(
-                "flex min-w-0 items-center rounded-lg border bg-background px-2 shadow-sm focus-within:ring-1 focus-within:ring-ring",
+                "flex min-w-0 items-center rounded-lg border bg-background px-2 shadow-[var(--control-shadow)] focus-within:ring-1 focus-within:ring-ring",
                 mobile ? "flex-col items-stretch gap-1 p-2" : "col-span-2 xl:col-span-1"
               )}
             >
@@ -5961,24 +5960,24 @@ function AccountHeader({
   if (collapsed) {
     return (
       <div className="flex justify-center">
-        <Avatar className="size-8 rounded-full">
-          {avatarUrl ? <AvatarImage src={avatarUrl} alt={displayName} /> : null}
-          <AvatarFallback className="bg-primary text-xs font-semibold text-primary-foreground">
-            {accountInitial(displayName, email)}
-          </AvatarFallback>
-        </Avatar>
+        <UserAvatar
+          src={avatarUrl}
+          name={displayName}
+          className="size-8 rounded-full"
+          fallbackClassName="text-xs font-semibold"
+        />
       </div>
     )
   }
   return (
     <div className="flex items-center justify-between gap-2">
       <div className="flex min-w-0 items-center gap-2">
-        <Avatar className="size-8 rounded-full">
-          {avatarUrl ? <AvatarImage src={avatarUrl} alt={displayName} /> : null}
-          <AvatarFallback className="bg-primary text-xs font-semibold text-primary-foreground">
-            {accountInitial(displayName, email)}
-          </AvatarFallback>
-        </Avatar>
+        <UserAvatar
+          src={avatarUrl}
+          name={displayName}
+          className="size-8 shrink-0 rounded-full"
+          fallbackClassName="text-xs font-semibold"
+        />
         <div className="min-w-0 text-sm">
           <div className="truncate text-sm font-semibold leading-5">{displayName}</div>
         </div>

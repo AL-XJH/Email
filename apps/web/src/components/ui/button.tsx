@@ -10,13 +10,14 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default:
-          "bg-primary text-primary-foreground shadow-sm hover:-translate-y-px hover:bg-primary/92 hover:shadow-[0_8px_20px_-10px_hsl(var(--foreground)/0.55)]",
+          "border border-transparent bg-primary text-primary-foreground shadow-[var(--control-shadow)] hover:bg-primary/92 hover:shadow-[var(--control-shadow-hover)]",
         destructive:
-          "bg-destructive text-destructive-foreground shadow-sm hover:-translate-y-px hover:bg-destructive/92 hover:shadow-[0_8px_20px_-10px_hsl(var(--destructive)/0.55)]",
+          "border border-transparent bg-destructive text-destructive-foreground shadow-[var(--control-shadow)] hover:bg-destructive/92 hover:shadow-[var(--control-shadow-hover)]",
         outline:
-          "border border-input bg-background/80 shadow-sm hover:-translate-y-px hover:border-brand/30 hover:bg-accent/70 hover:text-accent-foreground",
-        secondary: "bg-secondary text-secondary-foreground shadow-sm hover:bg-secondary/75",
-        ghost: "hover:bg-accent/80 hover:text-accent-foreground",
+          "border border-input bg-card text-foreground shadow-[var(--control-shadow)] hover:border-brand/30 hover:bg-accent/70 hover:text-accent-foreground hover:shadow-[var(--control-shadow-hover)]",
+        secondary:
+          "border border-transparent bg-secondary text-secondary-foreground shadow-[var(--control-shadow)] hover:bg-secondary/75 hover:shadow-[var(--control-shadow-hover)]",
+        ghost: "border border-transparent hover:bg-accent/80 hover:text-accent-foreground",
         link: "text-primary underline-offset-4 hover:underline",
       },
       size: {

@@ -98,7 +98,8 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Badge } from "@/components/ui/badge"
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
+import { Avatar, AvatarFallback } from "@/components/ui/avatar"
+import { UserAvatar } from "@/components/user-avatar"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Switch } from "@/components/ui/switch"
@@ -994,14 +995,14 @@ export function ProfilePage() {
               panelRef={sidebarPanelRef}
               collapsible
               collapsedSize="4%"
-              defaultSize="15%"
-              minSize="11%"
-              maxSize="24%"
+              defaultSize={263}
+              minSize={231}
+              maxSize={367}
               onResize={({ asPercentage }) => setSidebarCollapsed(asPercentage <= 5)}
             >
               {sidebarContent}
             </ResizablePanel>
-            <ResizableHandle withHandle />
+            <ResizableHandle />
             <ResizablePanel defaultSize="85%" minSize="60%">
               <section className="flex h-full min-h-0 flex-col">
                 <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b px-5">
@@ -1372,12 +1373,12 @@ function ProfileOverview({
         </CardHeader>
         <CardContent className="space-y-6">
           <div className="flex flex-wrap items-center gap-4">
-            <Avatar className="h-16 w-16">
-              {user.avatarUrl ? <AvatarImage src={user.avatarUrl} alt={user.displayName} /> : null}
-              <AvatarFallback className="text-xl font-semibold">
-                {user.displayName.slice(0, 1).toUpperCase()}
-              </AvatarFallback>
-            </Avatar>
+            <UserAvatar
+              src={user.avatarUrl}
+              name={user.displayName}
+              className="h-16 w-16"
+              fallbackClassName="text-xl font-semibold"
+            />
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -6007,23 +6008,23 @@ function AccountHeader({
   if (collapsed)
     return (
       <div className="flex justify-center">
-        <Avatar className="size-9 rounded-full">
-          {avatarUrl ? <AvatarImage src={avatarUrl} alt={displayName} /> : null}
-          <AvatarFallback className="bg-primary text-sm font-semibold text-primary-foreground">
-            {accountInitial(displayName, email)}
-          </AvatarFallback>
-        </Avatar>
+        <UserAvatar
+          src={avatarUrl}
+          name={displayName}
+          className="size-9 rounded-full"
+          fallbackClassName="text-sm font-semibold"
+        />
       </div>
     )
   return (
     <div className="flex items-center justify-between gap-2">
       <div className="flex min-w-0 items-center gap-2">
-        <Avatar className="size-8 shrink-0 rounded-full">
-          {avatarUrl ? <AvatarImage src={avatarUrl} alt={displayName} /> : null}
-          <AvatarFallback className="bg-primary text-xs font-semibold text-primary-foreground">
-            {accountInitial(displayName, email)}
-          </AvatarFallback>
-        </Avatar>
+        <UserAvatar
+          src={avatarUrl}
+          name={displayName}
+          className="size-8 shrink-0 rounded-full"
+          fallbackClassName="text-xs font-semibold"
+        />
         <div className="min-w-0 text-sm">
           <div className="truncate text-sm font-semibold leading-5">{displayName}</div>
         </div>
@@ -6056,9 +6057,4 @@ function cleanAccountName(name: string, email?: string) {
   if (!value || (email && value.toLowerCase() === email.toLowerCase()))
     return email?.split("@")[0] || "用户"
   return value
-}
-function accountInitial(name: string, email?: string) {
-  const source = cleanAccountName(name, email)
-  const first = Array.from(source.trim())[0]
-  return (first || "蓝").toUpperCase()
 }

@@ -79,7 +79,7 @@ func TestMigrateLabelColorsDistributesOldLabels(t *testing.T) {
 		t.Fatalf("migrated colors=%q,%q want %q,%q", firstColor, secondColor, labelColorForIndex(0), labelColorForIndex(1))
 	}
 	var marker string
-	if err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key='labelColorScheme'`).Scan(&marker); err != nil || marker != "golden-angle-v1" {
+	if err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key='labelColorScheme'`).Scan(&marker); err != nil || marker != "nippon-v1" {
 		t.Fatalf("migration marker=%q err=%v", marker, err)
 	}
 	// 再跑一次不能把颜色重新洗一遍。
@@ -124,7 +124,7 @@ func TestLabelColorForIndexMovesAroundWheel(t *testing.T) {
 	seen := map[string]bool{}
 	for index := 0; index < 12; index++ {
 		color := labelColorForIndex(index)
-		if !strings.HasPrefix(color, "hsl(") {
+		if !strings.HasPrefix(color, "#") {
 			t.Fatalf("index %d color=%q", index, color)
 		}
 		if seen[color] {

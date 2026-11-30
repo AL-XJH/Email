@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/textproto"
 	"net/url"
@@ -3847,15 +3846,30 @@ func normalizeLabelName(name string) string {
 	return name
 }
 
-// labelColorForIndex 用黄金角 137.508° 分配色相：相邻索引的颜色在色环上
-// 隔得足够远，比按名字哈希更容易撞到相近颜色。前端 createLabel 的乐观
-// 颜色用同一个公式，服务端返回后不会跳色。
+// labelPalette 取日本传统色（NIPPON COLORS）中低饱和、彼此区分度足够的一组，
+// 避免黄金角 HSL 那种荧光感。颜色只用于标签圆点，不承担正文可读性。
+var labelPalette = []string{
+	"#8E354A", // 蘇芳
+	"#CA7A2C", // 琥珀
+	"#42602D", // 松葉
+	"#0D5661", // 藍
+	"#66327C", // 菫
+	"#B5495B", // 苺
+	"#BA9132", // 黄橡
+	"#1B813E", // 常磐
+	"#33A6B8", // 浅葱
+	"#C1328E", // 牡丹
+	"#6C6A2D", // 鶯
+	"#8B81C3", // 藤
+}
+
+// labelColorForIndex 按创建顺序从传统色板取色；前端 createLabel 的乐观
+// 颜色用同一张色板，服务端返回后不会跳色。
 func labelColorForIndex(index int) string {
-	hue := int(math.Round(float64(index)*137.508)) % 360
-	if hue < 0 {
-		hue += 360
+	if index < 0 {
+		index = -index
 	}
-	return fmt.Sprintf("hsl(%d, 70%%, 45%%)", hue)
+	return labelPalette[index%len(labelPalette)]
 }
 
 func (a *App) nextLabelColor(ctx context.Context, mailboxID string) (string, error) {

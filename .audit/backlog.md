@@ -2017,9 +2017,17 @@
 - 用户反馈整体圆角太圆、不够硬朗科技风；全局 `--radius` 6px → 3px，控件/卡片/弹窗/头像/开关统一收紧，不改布局。
 - `pnpm run check` rc=0；Bero 已构建本地镜像 `v1.3.0-lanqin.213`，**未 push GHCR、未部署**。生产仍 `.212`。
 
+## 2026-11-30 用户点名四项（仅 Bero）
+
+- 侧栏：邮箱/个人中心/后台统一 16rem；`ResizablePanel` `defaultSize={263}`，实测可见 255px，与后台一致；个人中心去掉 `withHandle`。
+- 标签色：NIPPON COLORS 12 色；后端 `labelPalette` + 迁移标记 `nippon-v1`，前端 `LABEL_PALETTE` 同序；旧的 `hsl(...)` 自动色会被覆盖，手设 `#` 色保留。
+- 头像：新增 `UserAvatar`，图片加载中只显示中性底色，不再先闪姓名首字；失败才回落首字。
+- 按钮/阴影：`--control-shadow` / `--control-shadow-hover` / `--panel-shadow` / `--overlay-shadow` 四级 token；Button、Input、Textarea、Select、Card、Dialog、Toast、Tooltip 统一引用，移除 `shadow-sm` 和一次性按钮阴影。
+- 验证：`pnpm run check` rc=0；`go test ./internal/app -run 'TestLabelColor|TestMigrateLabelColors|TestNewLabelGetsDistinctPaletteColor'` PASS；三页侧栏实测 255px。
+
 ## 2026-11-30 圆角微调 4px（4b9f613，仅 Bero）
 
-- 用户看完 .213 后把圆角定为 4px；`--radius` 3px → 4px。`pnpm run check` rc=0；Bero 构建本地镜像 `.214`，未 push/未部署；生产 `.213`。
+- 用户看完 .213 后把圆角定为 4px；`--radius` 3px → 4px。`pnpm run check` rc=0；Bero 构建本地镜像 `.214`，未 push/未部署；生产 `.214`（已由用户要求上线）。
 
 ## 2026-11-30 UI 视觉迭代续：列表空状态（仅 GitHub，未部署）
 
