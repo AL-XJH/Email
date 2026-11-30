@@ -2006,4 +2006,10 @@
 - 修法：`discoverMaildirFolders` 识别 `外部 · ` 前缀与旧 `External <key> <hash>` 格式，未知镜像目录不再采纳；`pruneOrphanExternalMirrorFolders` 在每轮扫描前删除无 state、无 messages、且递归没有邮件文件的孤儿目录（Dovecot 元数据不算数据）。`f126d67` 先修基本孤儿，`9cb2280` 补递归空容器（`[Gmail]/所有邮件`）。回归 `maildir_mirror_orphan_test.go`、`maildir_mirror_container_test.go`；全量 `go test -parallel 2 ./internal/app` rc=0（258s）。
 - 生产 `.210` 实测：文件夹 55→33、旧 `External`/`Gmail（*` 行 0、旧目录 0、总邮件仍 214、外部映射 99、三账号 last_status=ok。回滚 `.env.bak-before-210` / `/data/lanqin.db.before-210`。
 
+## 2026-11-30 UI 视觉迭代（8e5d879，生产 .211）
+
+- 目标：不改排版与功能，只提升观感/动效。新增冷调靛蓝色板（`--brand`/`--brand-soft`）、`--ease-out-quart`、认证页光斑、卡片层次阴影、输入聚焦品牌色。
+- 动效：按钮 hover 轻抬/active 缩放、对话框遮罩 blur + 关闭旋转、侧栏与邮件行 2px 品牌指示条、骨架 shimmer；全部受 `prefers-reduced-motion` 降级。
+- 未改布局；外部 IMAP 布局回归三档 4/4，`pnpm run check` rc=0。生产 `.211` healthy、readyz 200；文件夹仍 33。视觉规范见 skill `references/ui-design.md`。
+
 
