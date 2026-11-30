@@ -99,6 +99,13 @@ func (a *App) handleTranslateMailMessage(w http.ResponseWriter, r *http.Request)
 		respondError(w, http.StatusNotFound, "message not found")
 		return
 	}
+	// 外部邮箱导入件只在外部视图里出现：详情/标签/附件接口都按同一口径 404。
+	// 这里漏了这道判定，scope=all 的共享接收人可以用 message id 翻译
+	// 本地视图里看不见的 Gmail/Outlook 导入件正文。
+	if external, err := a.messageIsExternalImport(r.Context(), msg.ID); err != nil || external {
+		respondError(w, http.StatusNotFound, "message not found")
+		return
+	}
 	a.translateMailContent(w, r, msg.BodyText, msg.BodyHTML, msg.Snippet, target)
 }
 

@@ -31,6 +31,23 @@ const mailMessagesPageSize = 30
 // external view all reuse it so the number on the row matches the detail page.
 const localThreadCountSQL = `(CASE WHEN m.thread_id='' THEN 0 ELSE (SELECT COUNT(*) FROM messages mtt WHERE mtt.mailbox_id=m.mailbox_id AND mtt.thread_id=m.thread_id AND NOT EXISTS (SELECT 1 FROM external_imap_messages emt WHERE emt.local_message_id=mtt.id)) END)`
 
+// localThreadCountExpr 与 localThreadCountSQL 同口径，但会把共享范围条件带进
+// 计数子查询。custom 共享（只共享部分文件夹/标签）以前行上的「会话 N 封」按整个
+// 邮箱数，会把没共享的 Sent / 私人文件夹里的邮件数量也泄露出来，而且和
+// /messages/{id}/thread 实际返回的封数对不上。
+func (a *App) localThreadCountExpr(access *mailboxReadAccess, alias string) (string, []any) {
+	clause, args := a.mailShareVisibilitySQL(access, alias+"t")
+	if clause == "" {
+		// 只有 alias="m" 的调用方；没有共享范围时直接复用常量表达式。
+		return localThreadCountSQL, nil
+	}
+	inner := alias + "t"
+	return `(CASE WHEN ` + alias + `.thread_id='' THEN 0 ELSE (SELECT COUNT(*) FROM messages ` + inner +
+		` WHERE ` + inner + `.mailbox_id=` + alias + `.mailbox_id AND ` + inner + `.thread_id=` + alias +
+		`.thread_id AND NOT EXISTS (SELECT 1 FROM external_imap_messages emt WHERE emt.local_message_id=` + inner + `.id)` +
+		clause + `) END)`, args
+}
+
 func mailMessagePageLimit(r *http.Request) (int, error) {
 	raw := strings.TrimSpace(r.URL.Query().Get("limit"))
 	if raw == "" {
@@ -518,7 +535,11 @@ func (a *App) handleMailMessageThread(w http.ResponseWriter, r *http.Request) {
 	}
 	shareClause, shareArgs := a.mailShareVisibilitySQL(access, "m")
 	threadArgs := append([]any{msg.MailboxID, msg.ThreadID}, shareArgs...)
-	rows, err := a.db.QueryContext(r.Context(), `SELECT m.id,m.mailbox_id,m.folder_id,COALESCE(f.name,''),m.message_uid,m.imap_uid,m.imap_modseq,m.message_id,COALESCE(m.thread_id,''),m.subject,m.from_addr,COALESCE(m.from_name,''),m.to_addrs,m.cc_addrs,m.bcc_addrs,m.sent_at,m.received_at,m.snippet,m.is_read,m.is_starred,m.has_attachments,m.size_bytes,substr(COALESCE(m.body_text,''),1,8000),(SELECT COUNT(*) FROM messages mt WHERE mt.mailbox_id=m.mailbox_id AND mt.thread_id=m.thread_id AND NOT EXISTS (SELECT 1 FROM external_imap_messages emt WHERE emt.local_message_id=mt.id)) FROM messages m LEFT JOIN folders f ON f.id=m.folder_id WHERE m.mailbox_id=? AND m.thread_id=? AND NOT EXISTS (SELECT 1 FROM external_imap_messages em WHERE em.local_message_id=m.id)`+shareClause+` ORDER BY m.received_at,m.id`, threadArgs...)
+	// 会话计数同样要带共享范围：否则详情页每行显示「会话 N 封」，实际返回的
+	// 却是过滤后的 1 封（N 里包含没共享的 Sent/私人文件夹）。
+	countExpr, countArgs := a.localThreadCountExpr(access, "m")
+	query := `SELECT m.id,m.mailbox_id,m.folder_id,COALESCE(f.name,''),m.message_uid,m.imap_uid,m.imap_modseq,m.message_id,COALESCE(m.thread_id,''),m.subject,m.from_addr,COALESCE(m.from_name,''),m.to_addrs,m.cc_addrs,m.bcc_addrs,m.sent_at,m.received_at,m.snippet,m.is_read,m.is_starred,m.has_attachments,m.size_bytes,substr(COALESCE(m.body_text,''),1,8000),` + countExpr + ` FROM messages m LEFT JOIN folders f ON f.id=m.folder_id WHERE m.mailbox_id=? AND m.thread_id=? AND NOT EXISTS (SELECT 1 FROM external_imap_messages em WHERE em.local_message_id=m.id)` + shareClause + ` ORDER BY m.received_at,m.id`
+	rows, err := a.db.QueryContext(r.Context(), query, append(append([]any{}, countArgs...), threadArgs...)...)
 	if err != nil {
 		respondError(w, 500, "failed to load thread")
 		return
@@ -647,9 +668,10 @@ func (a *App) respondMailMessageListInternal(w http.ResponseWriter, r *http.Requ
 	// 会话计数必须与 /thread 接口同一口径：本地视图只数本地自有邮件，
 	// 外部视图只数同一账号导入的副本。以前无条件数全部 messages，
 	// 本地会话里混入外部导入件时行上的「会话 N 封」会比详情页多。
-	threadCountExpr := localThreadCountSQL
+	threadCountExpr, threadCountArgs := a.localThreadCountExpr(access, "m")
 	if includeExternal {
 		threadCountExpr = `(CASE WHEN m.thread_id='' THEN 0 ELSE (SELECT COUNT(*) FROM messages mtt WHERE mtt.mailbox_id=m.mailbox_id AND mtt.thread_id=m.thread_id AND EXISTS (SELECT 1 FROM external_imap_messages emt WHERE emt.local_message_id=mtt.id AND emt.account_id IN (SELECT em2.account_id FROM external_imap_messages em2 WHERE em2.local_message_id=m.id))) END)`
+		threadCountArgs = nil
 	}
 	query := `SELECT m.id,m.mailbox_id,m.folder_id,COALESCE(f.name,''),m.message_uid,m.imap_uid,m.imap_modseq,m.message_id,COALESCE(m.thread_id,''),m.subject,m.from_addr,COALESCE(m.from_name,''),m.to_addrs,m.cc_addrs,m.bcc_addrs,m.sent_at,m.received_at,m.snippet,m.is_read,m.is_starred,m.has_attachments,m.size_bytes,substr(COALESCE(m.body_text,''),1,8000),` + threadCountExpr + `
 		FROM messages m LEFT JOIN folders f ON f.id=m.folder_id WHERE ` + where + ` ORDER BY m.received_at DESC,m.id DESC LIMIT ?`
@@ -657,7 +679,7 @@ func (a *App) respondMailMessageListInternal(w http.ResponseWriter, r *http.Requ
 		query += ` OFFSET ?`
 		args = append(args, offset)
 	}
-	rows, err := a.db.QueryContext(r.Context(), query, args...)
+	rows, err := a.db.QueryContext(r.Context(), query, append(append([]any{}, threadCountArgs...), args...)...)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load messages")
 		return
@@ -962,6 +984,12 @@ func (a *App) handleMailMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	access, _ := a.mailboxReadAccessWithID(r, msg.MailboxID)
+	// 共享里关掉附件下载（allowAttachments=false）时，详情也不能回附件
+	// 文件名/大小/cid：文件名经常就是合同号、账单号这些敏感信息，下载 404
+	// 但元数据照发等于把「里面有这些文件」也给了对方。
+	if access != nil && !access.Owner && !access.AllowAttachments {
+		msg.Attachments = []Attachment{}
+	}
 	if access != nil && access.Owner && r.URL.Query().Get("markRead") != "0" && !msg.IsRead && userHasPermission(currentUser(r), PermissionMailOrganize) {
 		read := true
 		// 只有 maildir 侧真的写成功（或本来就没有磁盘副本）才把库里标成已读：
