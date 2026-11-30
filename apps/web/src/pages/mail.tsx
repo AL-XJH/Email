@@ -4066,9 +4066,9 @@ function NoMailboxState({ onOpenSettings }: { onOpenSettings: () => void }) {
 
   return (
     <div className="grid min-h-0 flex-1 place-items-center p-6">
-      <div className="w-full max-w-md rounded-lg border border-dashed p-8 text-center">
-        <div className="mx-auto mb-4 grid size-12 place-items-center rounded-full bg-muted">
-          <Mail className="h-5 w-5 text-muted-foreground" />
+      <div className="mail-empty w-full max-w-md rounded-xl border border-dashed border-border/80 bg-muted/20 p-8 text-center">
+        <div className="mx-auto mb-4 grid size-16 place-items-center rounded-xl border border-border/70 bg-muted/80">
+          <Mail className="h-7 w-7 text-brand/70" />
         </div>
         <div className="text-lg font-semibold">{uiText("还没有可用邮箱")}</div>
         <div className="mt-2 text-sm text-muted-foreground">
@@ -4096,9 +4096,9 @@ function PermissionEmptyState({
 
   return (
     <div className="grid min-h-0 flex-1 place-items-center p-6">
-      <div className="w-full max-w-md rounded-lg border border-dashed p-8 text-center">
-        <div className="mx-auto mb-4 grid size-12 place-items-center rounded-full bg-muted">
-          <ShieldCheck className="h-5 w-5 text-muted-foreground" />
+      <div className="mail-empty w-full max-w-md rounded-xl border border-dashed border-border/80 bg-muted/20 p-8 text-center">
+        <div className="mx-auto mb-4 grid size-16 place-items-center rounded-xl border border-border/70 bg-muted/80">
+          <ShieldCheck className="h-7 w-7 text-brand/70" />
         </div>
         <div className="text-lg font-semibold">{uiText(title)}</div>
         <div className="mt-2 text-sm text-muted-foreground">{uiText(description)}</div>
