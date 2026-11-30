@@ -294,6 +294,16 @@ html.theme-transition::before {
   background-image: linear-gradient(90deg, hsl(var(--brand) / 0.08), transparent 72%);
 }
 
+/* Shift 单独按下时 Chromium 会把已有点击焦点当成键盘焦点；
+   只有 Tab/方向键/Enter 等导航键才画 ring。 */
+html[data-input="keyboard"] .mail-focus-row:focus-visible {
+  box-shadow: inset 0 0 0 2px hsl(var(--ring));
+}
+
+html[data-input="pointer"] .mail-focus-row:focus-visible {
+  box-shadow: none;
+}
+
 .skeleton-shimmer {
   background-image: linear-gradient(
     100deg,
