@@ -360,7 +360,7 @@ export function CompactMessageDetail({
             ) : (
               <>
                 {selected && canSend && (
-                  <Button variant="outline" size="sm" onClick={() => onReply(selected)}>
+                  <Button variant="default" size="sm" onClick={() => onReply(selected)}>
                     <Reply className="h-4 w-4" />
                     {uiText("回复")}
                   </Button>
@@ -429,7 +429,12 @@ export function CompactMessageDetail({
               </>
             )}
             {selected && canOrganize && (
-              <Button variant="outline" size="sm" onClick={() => onDelete(selected)}>
+              <Button
+                variant="outline"
+                size="sm"
+                className="border-destructive/30 text-destructive hover:border-destructive/50 hover:bg-destructive/10 hover:text-destructive"
+                onClick={() => onDelete(selected)}
+              >
                 <Trash2 className="h-4 w-4" />
                 {uiText("删除")}
               </Button>

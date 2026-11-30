@@ -3442,7 +3442,7 @@ export function MailPage() {
                   <h2 className="text-xl font-semibold">{selected.subject}</h2>
                   <div className="flex flex-wrap justify-end gap-2">
                     {canSendSelectedMailbox && (
-                      <Button variant="outline" size="sm" onClick={() => openReply(selected)}>
+                      <Button variant="default" size="sm" onClick={() => openReply(selected)}>
                         <Reply className="h-4 w-4" />
                         {uiText("回复")}
                       </Button>
@@ -3511,8 +3511,9 @@ export function MailPage() {
                     {(mailView !== "external" || externalMessagesStoredLocally) &&
                       canOrganizeSelectedMailbox && (
                         <Button
-                          variant="destructive"
+                          variant="outline"
                           size="sm"
+                          className="border-destructive/30 text-destructive hover:border-destructive/50 hover:bg-destructive/10 hover:text-destructive"
                           onClick={() => confirmDeleteMessage(selected)}
                         >
                           {uiText("删除")}

@@ -2044,3 +2044,11 @@
 - 目标：阅读视图的附件是「上下两层描边 + 一个 16px 回形针」——外层卡片一圈边框、每个附件再一圈边框，图标对文件类型没有任何提示，是详情页里最像表单的一块。只改外观，不动文件名/大小/按钮的位置与交互。
 - 改动：`components/mail-attachment.tsx` 每个附件行由 `rounded-lg border p-3` 改成填充式 `rounded-xl bg-muted/40`（悬停 `bg-muted/60`），文件类型改为 36×36 图标块（`bg-card`，深色 `bg-muted/70`，发丝边 + 极淡阴影），按 MIME/扩展名映射 `FileText/FileImage/FileSpreadsheet/FileArchive/File`；悬停时图标块描边与图标转品牌色（`brand/30`）；文件名加 `font-medium`，大小行加 `tabular-nums`。附件区容器（`mail-detail.tsx` 与 `mail.tsx` 两处）由 `rounded-lg border` 收到 `rounded-xl border-border/70`，去掉双层重描边。
 - 验证：`npx prettier --write` + `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）rc=0。静态构建 + 1440 宽 mock 实测：行高仍 60px（与改动前一致）、图标块 36×36、圆角 6px、无横向溢出；浅/深两套截图确认层次（浅色白块浮在灰行上、深色 `muted/70` 比行底色亮）与悬停品牌色生效。未构建镜像、未推 GHCR、未碰生产。
+
+
+## 2026-11-30 UI 视觉迭代续：详情动作层级（仅 GitHub，未部署）
+
+- 目标：阅读页操作区是一排同规格描边按钮，唯一的主操作「回复」和辅助动作（全部回复/转发/归档）视觉权重完全相同；同时桌面端「删除」用实心红按钮，成了整个页头最抢眼的一块，危险操作的视觉权重高于主操作。只调外观，不改按钮顺序、尺寸、文案与任何交互。
+- 改动：`pages/mail.tsx`（桌面详情）与 `components/mail-detail.tsx`（紧凑/移动详情）里「回复」由 `variant="outline"` 改为 `variant="default"`（近黑主按钮，沿用 shadcn new-york 的 primary），一屏只留一个主操作；「删除」由实心 `destructive` 改为描边 + 危险色文字（`border-destructive/30 text-destructive`，悬停 `hover:border-destructive/50 hover:bg-destructive/10`），危险语义保留但不再压过主操作。
+- 未改布局/结构/交互，未动 `.mail-html` 正文样式；按钮仍是 `size="sm"`、同一位置、同一顺序，`flex-wrap` 换行行为不变。
+- 验证：`npx prettier --write` 两文件无额外改动；`pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）跑完 shadcn 规则、ESLint、prettier --check、tsc 并完成 vite build（2419 modules，rc=0，日志末尾为 `✓ built in 808ms`）。未构建镜像、未推 GHCR、未碰生产。
