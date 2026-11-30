@@ -3306,15 +3306,15 @@ export function MailPage() {
                   </Button>
                 )}
               </div>
-              <div className="flex flex-none overflow-hidden rounded-lg border border-border">
+              <div className="flex flex-none overflow-hidden rounded-lg border border-border/70 bg-background/60">
                 <button
                   type="button"
                   onClick={() => setMailFilter("all")}
                   className={cn(
                     "whitespace-nowrap px-3 py-1 text-sm transition-colors",
                     mailFilter === "all"
-                      ? "bg-brand-soft text-brand"
-                      : "text-muted-foreground hover:bg-accent"
+                      ? "bg-brand-soft font-medium text-brand"
+                      : "text-muted-foreground hover:bg-accent/60"
                   )}
                 >
                   {uiText("全部")}
@@ -3323,10 +3323,10 @@ export function MailPage() {
                   type="button"
                   onClick={() => setMailFilter("unread")}
                   className={cn(
-                    "whitespace-nowrap border-l border-border px-3 py-1 text-sm transition-colors",
+                    "whitespace-nowrap border-l border-border/70 px-3 py-1 text-sm transition-colors",
                     mailFilter === "unread"
-                      ? "bg-brand-soft text-brand"
-                      : "text-muted-foreground hover:bg-accent"
+                      ? "bg-brand-soft font-medium text-brand"
+                      : "text-muted-foreground hover:bg-accent/60"
                   )}
                 >
                   {uiText("未读")}
@@ -3339,7 +3339,7 @@ export function MailPage() {
                     type="button"
                     onClick={() => setMailFilter("all")}
                     aria-label={uiText("清除筛选 {0}", [uiText(filterLabels[mailFilter])])}
-                    className="whitespace-nowrap border-l border-border bg-accent px-3 py-1 text-sm text-foreground transition-colors hover:bg-accent"
+                    className="whitespace-nowrap border-l border-border/70 bg-brand-soft/60 px-3 py-1 text-sm text-brand-strong transition-colors hover:bg-brand-soft"
                   >
                     {uiText(filterLabels[mailFilter])} ×
                   </button>
@@ -5619,7 +5619,7 @@ function MailPagination({
     itemCount > 0 ? Math.min(totalCount ?? Number.MAX_SAFE_INTEGER, rangeStart + itemCount - 1) : 0
   return (
     <div className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-t border-border/70 bg-background px-3 py-2 text-xs text-muted-foreground">
-      <div className="min-w-0 truncate whitespace-nowrap">
+      <div className="min-w-0 truncate whitespace-nowrap tabular-nums">
         {typeof totalCount === "number"
           ? `${rangeStart}–${rangeEnd} / ${totalCount}`
           : uiText("第 {0} 页", [pageNumber])}
@@ -5655,7 +5655,7 @@ function MailPagination({
         >
           <ChevronLeft className="h-4 w-4" />
         </Button>
-        <span className="min-w-10 whitespace-nowrap text-center text-foreground">
+        <span className="min-w-10 whitespace-nowrap text-center tabular-nums text-foreground">
           {uiText("{0}", [pageNumber])}
           {totalPages ? ` / ${totalPages}` : ""}
         </span>
@@ -5874,7 +5874,7 @@ function CompactMailView({
               type="button"
               onClick={onClearFilter}
               aria-label={uiText("清除筛选 {0}", [filterLabel])}
-              className="max-w-[40vw] truncate rounded-lg bg-accent px-2 py-1 text-xs text-foreground"
+              className="max-w-[40vw] truncate rounded-lg bg-brand-soft px-2 py-1 text-xs font-medium text-brand"
             >
               {filterLabel} ×
             </button>

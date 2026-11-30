@@ -88,7 +88,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
           ? "bg-accent"
           : checked
             ? "bg-brand-soft/70 hover:bg-brand-soft"
-            : "hover:bg-accent/50"
+            : "hover:bg-accent/40"
       )}
     >
       <div className="flex gap-3 sm:contents">
@@ -102,9 +102,9 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
           />
         )}
         {message.isRead ? (
-          <MailCheck className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground/70 sm:mt-0" />
+          <MailCheck className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground/60 sm:mt-0" />
         ) : (
-          <Mail className="mt-0.5 h-4 w-4 shrink-0 fill-yellow-200 text-yellow-500 sm:mt-0" />
+          <Mail className="mt-0.5 h-4 w-4 shrink-0 fill-brand/10 text-brand sm:mt-0" />
         )}
         <div className="min-w-0 flex-1 sm:contents">
           <div className="flex min-w-0 items-center justify-between gap-2 sm:block">
@@ -118,7 +118,12 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
               {senderName}
             </div>
             <div className="flex shrink-0 items-center gap-1 sm:hidden">
-              <span className="text-xs text-muted-foreground">
+              <span
+                className={cn(
+                  "text-xs tabular-nums",
+                  message.isRead ? "text-muted-foreground" : "text-foreground/75"
+                )}
+              >
                 {formatDate(message.receivedAt)}
               </span>
               {canOrganize && (
@@ -203,7 +208,12 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
           </div>
         </div>
       </div>
-      <div className="hidden shrink-0 text-right text-xs text-muted-foreground sm:block">
+      <div
+        className={cn(
+          "hidden shrink-0 text-right text-xs tabular-nums sm:block",
+          message.isRead ? "text-muted-foreground" : "text-foreground/75"
+        )}
+      >
         {formatDate(message.receivedAt)}
       </div>
       {canOrganize && (
@@ -320,7 +330,8 @@ export const MessageRow = React.memo(function MessageRow({
             <div className="relative flex h-5 flex-shrink-0 items-center justify-end">
               <span
                 className={cn(
-                  "pr-5 text-xs tabular-nums text-muted-foreground transition-opacity duration-150",
+                  "pr-5 text-xs tabular-nums transition-opacity duration-150",
+                  message.isRead ? "text-muted-foreground" : "text-foreground/75",
                   "md:group-hover:opacity-0"
                 )}
               >
@@ -394,7 +405,7 @@ export const MessageRow = React.memo(function MessageRow({
                     "active:scale-[0.94]",
                     codeCopied
                       ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 ring-1 ring-emerald-500/20 dark:text-emerald-400"
-                      : "border-border bg-transparent text-foreground hover:border-foreground/25 hover:bg-accent"
+                      : "border-brand/25 bg-brand-soft/60 text-brand-strong hover:border-brand/40 hover:bg-brand-soft"
                   )}
                   title={uiText("复制验证码")}
                   onClick={(event) => {
@@ -414,7 +425,7 @@ export const MessageRow = React.memo(function MessageRow({
                   <span
                     className={cn(
                       "hidden font-medium sm:inline",
-                      codeCopied ? "" : "text-foreground/80"
+                      codeCopied ? "" : "text-brand-strong/80"
                     )}
                   >
                     {codeCopied ? uiText("已复制") : uiText("验证码")}
