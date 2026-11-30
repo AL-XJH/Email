@@ -102,6 +102,33 @@ func (a *App) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+func (a *App) requireAdminReauth(w http.ResponseWriter, r *http.Request, password string) bool {
+	user := currentUser(r)
+	if user == nil {
+		respondError(w, http.StatusUnauthorized, "登录状态已失效")
+		return false
+	}
+	ip := r.RemoteAddr
+	if err := a.beginReauth(r.Context(), user.Email, ip); err != nil {
+		if errors.Is(err, errReauthRateLimited) {
+			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+		} else {
+			respondError(w, http.StatusInternalServerError, "failed to check reauthentication")
+		}
+		return false
+	}
+	if err := a.verifyCurrentPassword(r.Context(), user.ID, password); err != nil {
+		if recordErr := a.recordReauthFailure(r.Context(), user.Email, ip); errors.Is(recordErr, errReauthRateLimited) {
+			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+			return false
+		}
+		respondError(w, http.StatusUnauthorized, "当前密码错误")
+		return false
+	}
+	_ = a.clearLoginAccountFailures(r.Context(), user.Email)
+	return true
+}
+
 func (a *App) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email              string   `json:"email"`
@@ -725,7 +752,7 @@ func (a *App) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 		DisplayName string `json:"displayName"`
 		// Retained for older clients; credentials and role always come from userId.
 		Password   string `json:"password"`
-		QuotaMB    int    `json:"quotaMb"`
+		QuotaMB    *int   `json:"quotaMb"`
 		Role       string `json:"role"`
 		OwnerEmail string `json:"ownerEmail"`
 		UserID     string `json:"userId"`
@@ -756,6 +783,15 @@ func (a *App) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		badRequest(w, err)
 		return
+	}
+	// 省略 = 默认 1024；显式 0 = 不限（前端表单标注的「0 为不限」）。
+	quotaMB := 1024
+	if req.QuotaMB != nil {
+		if *req.QuotaMB < 0 {
+			badRequest(w, errors.New("quotaMb must not be negative"))
+			return
+		}
+		quotaMB = *req.QuotaMB
 	}
 	address := local + "@" + domain.Name
 	// 委派管理员不能把超管的邮箱地址删掉再建到自己名下；创建同样要过 dominance。
@@ -790,7 +826,7 @@ func (a *App) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 	// Administrators may deliberately exceed a user's mailbox quota, so no limit
 	// is enforced here. The creation is still counted against the user's total.
 	// Existing owners keep their password and role; new mailboxes inherit the hash.
-	mailboxID, err := a.createMailboxWithPasswordHashTx(r.Context(), tx, userID, req.DomainID, local, displayName, passwordHash, req.QuotaMB, "active", nil)
+	mailboxID, err := a.createMailboxWithPasswordHashTx(r.Context(), tx, userID, req.DomainID, local, displayName, passwordHash, quotaMB, "active", nil)
 	if err != nil {
 		badRequest(w, err)
 		return

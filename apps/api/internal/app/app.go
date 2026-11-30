@@ -2438,7 +2438,7 @@ func (a *App) createMailboxWithPasswordHashTx(ctx context.Context, tx *sql.Tx, u
 	if localPart == internalCatchAllLocalPart {
 		return "", errors.New("localPart is reserved")
 	}
-	if quotaMB <= 0 {
+	if quotaMB < 0 {
 		quotaMB = 1024
 	}
 	if status == "" {

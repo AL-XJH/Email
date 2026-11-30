@@ -449,10 +449,10 @@ Content-Type: application/json
 | Field 字段 | Required 必填 | Description 说明 |
 |-------|----------|-------------|
 | `domainId` | Yes | ID of an existing domain / 已存在域名的 ID |
-| `localPart` | Yes | Local part of the address. Normalized to lowercase; only `a-z 0-9 . _ % + -` are kept, other characters stripped / 地址本地部分。会规范化为小写，仅保留 `a-z 0-9 . _ % + -`，其余字符会被移除 |
+| `localPart` | Yes | Local part of the address. Normalized to lowercase; only `a-z 0-9 . _ % -` are kept, other characters stripped; `+` is rejected (`+` is the delivery alias separator, mail is delivered to the address without the suffix) / 地址本地部分。会规范化为小写，仅保留 `a-z 0-9 . _ % -`，其余字符会被移除；`+` 会被拒绝（`+` 是投递别名分隔符，邮件会投到去掉后缀的地址） |
 | `password` | Yes | At least 8 characters. Used as the mailbox password / 至少 8 位，用作邮箱密码 |
 | `displayName` | No | Defaults to the mailbox address if omitted / 省略时默认使用邮箱地址 |
-| `quotaMb` | No | Mailbox quota in MB / 邮箱配额（MB） |
+| `quotaMb` | No | Mailbox quota in MB; omitted defaults to 1024, `0` means unlimited / 邮箱配额（MB）；省略默认 1024，`0` 为不限 |
 | `ownerEmail` | No | Owner's email. See owner resolution below / 拥有者邮箱，见下方拥有者解析规则 |
 | `userId` | No | Bind to an existing user by ID. Takes precedence over `ownerEmail` / 绑定到已有用户的 ID，优先级高于 `ownerEmail` |
 

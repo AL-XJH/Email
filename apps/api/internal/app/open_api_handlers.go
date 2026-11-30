@@ -190,7 +190,7 @@ func (a *App) handleOpenAPICreateMailbox(w http.ResponseWriter, r *http.Request)
 		LocalPart   string `json:"localPart"`
 		DisplayName string `json:"displayName"`
 		Password    string `json:"password"`
-		QuotaMB     int    `json:"quotaMb"`
+		QuotaMB     *int   `json:"quotaMb"`
 		OwnerEmail  string `json:"ownerEmail"`
 		UserID      string `json:"userId"`
 	}
@@ -223,6 +223,15 @@ func (a *App) handleOpenAPICreateMailbox(w http.ResponseWriter, r *http.Request)
 	if localPart == "" {
 		badRequest(w, errors.New("localPart is required"))
 		return
+	}
+	// 省略 = 默认 1024；显式 0 = 不限（与 Dovecot 0M、配额校验同一口径）。
+	quotaMB := 1024
+	if req.QuotaMB != nil {
+		if *req.QuotaMB < 0 {
+			badRequest(w, errors.New("quotaMb must not be negative"))
+			return
+		}
+		quotaMB = *req.QuotaMB
 	}
 	address := localPart + "@" + domain.Name
 	displayName := strings.TrimSpace(req.DisplayName)
@@ -285,7 +294,7 @@ func (a *App) handleOpenAPICreateMailbox(w http.ResponseWriter, r *http.Request)
 	passwordHash = []byte(ownerPasswordHash)
 	// Same rationale as the admin panel: an API caller with mailbox-write scope is
 	// trusted to exceed a user's quota, but the creation is still counted.
-	mailboxID, err := a.createMailboxWithPasswordHashTx(r.Context(), tx, userID, req.DomainID, localPart, displayName, string(passwordHash), req.QuotaMB, "active", nil)
+	mailboxID, err := a.createMailboxWithPasswordHashTx(r.Context(), tx, userID, req.DomainID, localPart, displayName, string(passwordHash), quotaMB, "active", nil)
 	if err != nil {
 		badRequest(w, err)
 		return
@@ -320,7 +329,7 @@ func (a *App) handleOpenAPIUpdateMailbox(w http.ResponseWriter, r *http.Request)
 	}
 	var req struct {
 		DisplayName string `json:"displayName"`
-		QuotaMB     int    `json:"quotaMb"`
+		QuotaMB     *int   `json:"quotaMb"`
 		Status      string `json:"status"`
 		UserID      string `json:"userId"`
 	}
@@ -332,9 +341,14 @@ func (a *App) handleOpenAPIUpdateMailbox(w http.ResponseWriter, r *http.Request)
 	if displayName == "" {
 		displayName = current.DisplayName
 	}
-	quotaMB := req.QuotaMB
-	if quotaMB <= 0 {
-		quotaMB = current.QuotaMB
+	// 省略 = 保留原值；显式 0 = 不限（与 Dovecot 0M / 配额校验同一口径）。
+	quotaMB := current.QuotaMB
+	if req.QuotaMB != nil {
+		if *req.QuotaMB < 0 {
+			badRequest(w, errors.New("quotaMb must not be negative"))
+			return
+		}
+		quotaMB = *req.QuotaMB
 	}
 	status := strings.TrimSpace(req.Status)
 	if status == "" {
