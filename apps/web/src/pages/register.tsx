@@ -110,7 +110,7 @@ export function RegisterPage() {
             {publicSettings.data?.siteTitle || "LanQin Email"}
           </h1>
         </div>
-        <div className="auth-card rounded-xl border bg-background p-6 shadow-[var(--panel-shadow)] sm:p-7">
+        <div className="auth-card rounded-xl border border-border/80 bg-card p-6 sm:p-7">
           <div className="mb-6 flex items-center gap-2 text-sm font-medium text-muted-foreground">
             <UserPlus className="h-4 w-4" />
             {linuxDoRegistration ? uiText("补全 Linux.do 注册信息") : uiText("注册账号")}

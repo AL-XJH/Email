@@ -107,7 +107,7 @@ export function LoginPage() {
             {publicSettings.data?.siteTitle || "LanQin Email"}
           </h1>
         </div>
-        <div className="auth-card rounded-xl border bg-background p-6 shadow-[var(--panel-shadow)] sm:p-7">
+        <div className="auth-card rounded-xl border border-border/80 bg-card p-6 sm:p-7">
           <div className="mb-6 flex items-center gap-2 text-sm font-medium text-muted-foreground">
             {challengeToken || linuxDoTwoFactorRequired ? (
               <KeyRound className="h-4 w-4" />
@@ -212,9 +212,9 @@ export function LoginPage() {
             publicSettings.data?.linuxDoSSOEnabled && (
               <>
                 <div className="my-5 flex items-center gap-3 text-xs text-muted-foreground">
-                  <div className="h-px flex-1 bg-border" />
+                  <div className="h-px flex-1 bg-border/60" />
                   <span>{uiText("或")}</span>
-                  <div className="h-px flex-1 bg-border" />
+                  <div className="h-px flex-1 bg-border/60" />
                 </div>
                 <Button
                   type="button"
