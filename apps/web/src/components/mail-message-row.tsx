@@ -286,7 +286,7 @@ export const MessageRow = React.memo(function MessageRow({
       onContextMenu={onContextMenu}
       data-active={active ? "true" : undefined}
       className={cn(
-        "mail-list-row group relative w-full cursor-pointer border-b border-border/60 px-3 py-1.5 transition-colors mail-focus-row focus-visible:outline-none",
+        "mail-list-row group relative w-full cursor-pointer border-b border-border/60 px-3 py-1.5 transition-colors mail-focus-row focus-visible:outline-none sm:px-4",
         active
           ? "bg-accent"
           : checked
