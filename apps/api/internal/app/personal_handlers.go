@@ -526,6 +526,10 @@ func (a *App) handleCreateRule(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
+	if err := a.validateRuleLabelTargets(r.Context(), user.ID, mailboxID, actions); err != nil {
+		badRequest(w, err)
+		return
+	}
 	if ruleHasAction(actions, "telegram") {
 		if !userHasPermission(user, PermissionMailAccess) || !userHasPermission(user, PermissionMailRead) {
 			respondError(w, http.StatusForbidden, "Telegram 通知规则需要邮箱访问和读取邮件权限")
@@ -1551,11 +1555,11 @@ func ruleConditionMatches(condition MailRuleCondition, msg ruleMessage) bool {
 	if operator, exact := ruleExactTextOperator(condition.Operator); exact {
 		switch field {
 		case "from":
-			candidates := []string{msg.FromAddress, msg.FromName}
-			if msg.FromAddress != "" && msg.FromName != "" {
-				candidates = append(candidates, msg.FromName+" <"+msg.FromAddress+">")
-			}
-			return ruleAddressMatches(candidates, operator, condition.Value)
+			// 只比较地址，不比较显示名：显示名是发件人可任意伪造的文本，
+			// From: "boss@example.com" <attacker@evil.test> 会命中
+			// 「发件人 equals boss@example.com / ends-with @example.com」，
+			// 反过来「不等于」规则对这类伪造信又会漏掉。UI 字段名也是「发件人地址」。
+			return ruleAddressMatches([]string{msg.FromAddress}, operator, condition.Value)
 		case "to":
 			return ruleAddressMatches(msg.ToAddrs, operator, condition.Value)
 		case "cc":
@@ -1822,28 +1826,67 @@ func (a *App) applyRuleAction(ctx context.Context, mailboxID, messageID, ruleID 
 }
 
 func (a *App) applyRuleLabel(ctx context.Context, mailboxID, messageID string, action MailRuleAction) error {
+	// 外部邮箱导入件在本地标签视图里看不见（列表、线程、标签接口都排除它们），
+	// 给它打标签只会留下「外部视图行上有色点、点标签 0 封」的幽灵关联，
+	// 并让侧栏标签计数对不上。手工标签接口已经有同一道门，规则路径漏了。
+	if external, err := a.messageIsExternalImport(ctx, messageID); err != nil {
+		return err
+	} else if external {
+		return nil
+	}
 	var label MailLabel
-	var err error
 	if action.LabelID != "" {
 		var count int
-		_ = a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mail_labels WHERE id=? AND mailbox_id=?`, action.LabelID, mailboxID).Scan(&count)
-		if count > 0 {
-			label.ID = action.LabelID
+		if err := a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mail_labels WHERE id=? AND mailbox_id=?`, action.LabelID, mailboxID).Scan(&count); err != nil {
+			return err
 		}
+		if count == 0 {
+			// 规则引用的标签已被删除（或不属于这个邮箱）：什么都不做。
+			// 以前这里会按 action.Value 的名字 ensureLabel，等于规则在下一封
+			// 命中的邮件上把用户刚删掉的标签重新建出来。
+			return nil
+		}
+		label.ID = action.LabelID
 	}
 	if label.ID == "" {
 		name := strings.TrimSpace(action.Value)
 		if name == "" {
 			name = "规则标签"
 		}
+		var err error
 		label, err = a.ensureLabel(ctx, mailboxID, name, "")
 		if err != nil {
 			return err
 		}
 	}
 	query := insertIgnoreSQL(databaseDriverSQLite, `INSERT INTO message_labels(message_id,label_id,created_at) VALUES(?,?,?)`, `(message_id,label_id)`)
-	_, err = a.db.ExecContext(ctx, query, messageID, label.ID, a.now().UTC().Format(time.RFC3339Nano))
+	_, err := a.db.ExecContext(ctx, query, messageID, label.ID, a.now().UTC().Format(time.RFC3339Nano))
 	return err
+}
+
+// validateRuleLabelTargets 在建规则时校验 label 动作指向的标签真实存在于
+// 操作者名下。以前任意 labelId（打错、别的邮箱的、已删的）都能写进规则，
+// 执行时才静默退化成「按名字建标签」，用户看到的是「规则建好了但标签不对」。
+func (a *App) validateRuleLabelTargets(ctx context.Context, userID, mailboxID string, actions []MailRuleAction) error {
+	for _, action := range actions {
+		if action.Type != "label" || action.LabelID == "" {
+			continue
+		}
+		query := `SELECT COUNT(1) FROM mail_labels l JOIN mailboxes mb ON mb.id=l.mailbox_id WHERE l.id=? AND mb.user_id=?`
+		args := []any{action.LabelID, userID}
+		if mailboxID != "" {
+			query += ` AND l.mailbox_id=?`
+			args = append(args, mailboxID)
+		}
+		var count int
+		if err := a.db.QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
+			return err
+		}
+		if count == 0 {
+			return fmt.Errorf("label %q does not belong to this mailbox", action.LabelID)
+		}
+	}
+	return nil
 }
 
 func ruleTargetFolder(value string) string {
@@ -1870,9 +1913,12 @@ func ruleTargetFolder(value string) string {
 }
 
 func (a *App) applyRuleToExistingMessages(ctx context.Context, userID, mailboxID string, rule MailRule) (int64, int64, error) {
+	// 对外投递类动作（转发、Telegram 推送）不参与「应用到已有邮件」：UI 的
+	// 说明就是「不执行自动转发或 Telegram 通知」。之前只过滤了 forward，
+	// telegram-only 规则会报告「已应用 N 封」而实际什么都没做。
 	existingActions := make([]MailRuleAction, 0, len(rule.Actions))
 	for _, action := range normalizeRuleActions(rule.Actions, "") {
-		if action.Type != "forward" {
+		if action.Type != "forward" && action.Type != "telegram" {
 			existingActions = append(existingActions, action)
 		}
 	}
