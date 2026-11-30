@@ -242,6 +242,16 @@ export function ProfilePage() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = React.useState(false)
   const [externalRunAccountId, setExternalRunAccountId] = React.useState("")
   const isMobile = useIsMobile()
+  // 与邮箱页同一口径：挂载后把侧栏校正到 255px，窗口缩放时保持像素宽度。
+  React.useEffect(() => {
+    if (isMobile) return
+    const frame = window.requestAnimationFrame(() => {
+      const panel = sidebarPanelRef.current
+      if (!panel || panel.isCollapsed()) return
+      if (Math.abs(panel.getSize().inPixels - 255) > 1) panel.resize(255)
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [isMobile])
   const themeMountedRef = React.useRef(false)
 
   const rawTab = params.get("tab") as Tab | null
@@ -938,6 +948,7 @@ export function ProfilePage() {
               variant="ghost"
               size={sidebarCollapsed ? "icon" : "sm"}
               className={cn(!sidebarCollapsed && "w-full justify-start")}
+              aria-label={sidebarCollapsed ? uiText("展开侧栏") : undefined}
               onClick={toggleSidebar}
             >
               {sidebarCollapsed ? (
@@ -998,6 +1009,7 @@ export function ProfilePage() {
               defaultSize={263}
               minSize={231}
               maxSize={367}
+              groupResizeBehavior="preserve-pixel-size"
               onResize={({ asPercentage }) => setSidebarCollapsed(asPercentage <= 5)}
             >
               {sidebarContent}

@@ -406,6 +406,18 @@ export function MailPage() {
   const [draggingLabelId, setDraggingLabelId] = React.useState("")
   const [labelDropTarget, setLabelDropTarget] = React.useState<LabelDropTarget | null>(null)
   const sidebarPanelRef = React.useRef<PanelImperativeHandle>(null)
+  // 侧栏像素宽度由 ResizablePanel 的 defaultSize（与相邻 85% 面板混用单位）在
+  // 不同视口会按比例被缩放（1440 下 255px、1920 下 266px），三页侧栏就不再同宽。
+  // 挂载后按像素校正一次，并让面板随窗口缩放保持像素宽度。
+  React.useEffect(() => {
+    if (isMobile) return
+    const frame = window.requestAnimationFrame(() => {
+      const panel = sidebarPanelRef.current
+      if (!panel || panel.isCollapsed()) return
+      if (Math.abs(panel.getSize().inPixels - 255) > 1) panel.resize(255)
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [isMobile])
   const themeMountedRef = React.useRef(false)
   const mailNotifyStateRef = React.useRef<Record<string, MailNotificationState>>({})
   const mailAudioContextRef = React.useRef<AudioContext | null>(null)
@@ -2968,6 +2980,7 @@ export function MailPage() {
             variant="ghost"
             size={sidebarCollapsed ? "icon" : "sm"}
             className={cn(!sidebarCollapsed && "w-full justify-start")}
+            aria-label={sidebarCollapsed ? uiText("展开侧栏") : undefined}
             onClick={toggleSidebar}
           >
             {sidebarCollapsed ? (
@@ -3665,6 +3678,7 @@ export function MailPage() {
               defaultSize={263}
               minSize={231}
               maxSize={367}
+              groupResizeBehavior="preserve-pixel-size"
               onResize={({ asPercentage }) => setSidebarCollapsed(asPercentage <= 5)}
             >
               {sidebarContent}
