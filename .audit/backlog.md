@@ -2026,3 +2026,9 @@
 - 目标：管理端各表格（用户/邮箱/别名/全部邮件/投递队列）此前是裸 shadcn 表格——表头无底色、行悬停偏重、右侧固定操作列用 `bg-background` 在白色卡片上露出一条浅灰竖带。只改外观，不动列宽、行高与任何交互。
 - 改动：`components/ui/table.tsx` 给表格加 `data-table` 类、表头 `bg-muted`、表头字号收到 12px + `tracking-wide`、行分隔线降到 `border-border/60`；`index.css` 新增 `--table-row-hover`（浅色 `#f6f8fa` / 深色 `#1b1f28`）与 `.data-table` 规则（160ms 整行提亮、`tabular-nums` 数字对齐），右侧固定列改用 `data-sticky-column` 标记、底色跟卡片并在悬停时与整行同色。
 - 验证：`npx prettier --write` 三文件无改动；`pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）rc=0（shadcn 规则、ESLint、prettier --check、tsc、vite build 全过），产物 CSS 含 `.data-table` 规则与两套 `--table-row-hover`。未构建镜像、未推 GHCR、未碰生产。
+
+## 2026-11-30 UI 视觉迭代续：详情占位（仅 GitHub，未部署）
+
+- 目标：桌面端打开邮箱时右侧约 2/3 屏是「灰色信封 + 一行字」，是应用里最大的空白面。延续列表空态，给一个安静的视觉落点，不改文案与任何交互。
+- 改动：`pages/mail.tsx` 详情占位改为 `mail-detail-empty`：64px 圆角图标容器（`bg-muted/80` + 发丝边 + 极淡品牌色投影）、品牌色信封图标（48px→28px 更克制）；`index.css` 新增 `::before` 径向渐变光晕（浅色 `brand/0.055`、深色另设 `0.032` 防发光）与 320ms 浮入（受全局 `prefers-reduced-motion` 降级）。
+- 验证：`pnpm run check` rc=0；静态站 mock 截图浅/深两套，实测光晕峰值仅 249,250,251 → 243,246,251（深色 16,19,27 → 17,22,32），无块状/过亮；浅色图标块 228,232,238 可辨。未构建镜像、未推 GHCR、未碰生产。

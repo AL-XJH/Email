@@ -3408,9 +3408,11 @@ export function MailPage() {
       <ResizablePanel defaultSize="68%" minSize="44%">
         <section className="h-full min-h-0">
           {!selectedId && (
-            <div className="flex h-full items-center justify-center text-muted-foreground">
-              <div className="text-center">
-                <Mail className="mx-auto mb-3 h-12 w-12 text-muted-foreground/40" />
+            <div className="mail-detail-empty relative flex h-full items-center justify-center overflow-hidden p-6 text-muted-foreground">
+              <div className="mail-detail-empty-inner relative text-center">
+                <div className="mail-detail-empty-icon mx-auto mb-4 flex size-16 items-center justify-center rounded-xl border border-border/70 bg-muted/80">
+                  <Mail className="h-7 w-7 text-brand/70" />
+                </div>
                 <p className="text-sm">{uiText("选择一封邮件以查看详情")}</p>
               </div>
             </div>

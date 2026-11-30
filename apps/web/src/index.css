@@ -305,6 +305,31 @@ html.theme-transition::before {
   }
 }
 
+/* 详情占位：右侧大留白时给一个安静的落点，避免整块像没加载出来 */
+.mail-detail-empty::before {
+  content: "";
+  position: absolute;
+  width: min(26rem, 60%);
+  aspect-ratio: 1;
+  border-radius: 9999px;
+  background: radial-gradient(closest-side, hsl(var(--brand) / 0.055), transparent 72%);
+  pointer-events: none;
+}
+
+.dark .mail-detail-empty::before {
+  background: radial-gradient(closest-side, hsl(var(--brand) / 0.032), transparent 72%);
+}
+
+.mail-detail-empty-inner {
+  animation: mail-empty-in 320ms var(--ease-out-quart) both;
+}
+
+.mail-detail-empty-icon {
+  box-shadow:
+    0 1px 2px hsl(var(--foreground) / 0.04),
+    0 22px 44px -32px hsl(var(--brand) / 0.55);
+}
+
 /* 管理端数据表格：表头做成安静的分隔带，悬停只提亮整行，右侧操作列同步底色 */
 .data-table {
   font-variant-numeric: tabular-nums;
