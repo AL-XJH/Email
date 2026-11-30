@@ -2858,6 +2858,10 @@ function dateInputToISOString(value: string) {
   return new Date(year, month - 1, day, 23, 59, 59, 999).toISOString()
 }
 
+/** 协议能力标记：与发送状态徽章同一套「柔和色块 + 发丝边 + 圆点」语言，深色不发光。 */
+const capabilityBadgeClass =
+  "gap-1 border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+
 function ClientSettingsSection({
   mailboxes,
   selectedMailboxId,
@@ -2917,15 +2921,12 @@ function ClientSettingsSection({
                   <div className="min-w-0">
                     <div className="truncate font-medium">{selected.address}</div>
                     <div className="mt-3 flex flex-wrap gap-2">
-                      <Badge variant="secondary" className="bg-emerald-100 text-emerald-700">
-                        ● IMAP
-                      </Badge>
-                      <Badge variant="secondary" className="bg-emerald-100 text-emerald-700">
-                        ● POP3
-                      </Badge>
-                      <Badge variant="secondary" className="bg-emerald-100 text-emerald-700">
-                        ● SMTP
-                      </Badge>
+                      {["IMAP", "POP3", "SMTP"].map((protocol) => (
+                        <Badge key={protocol} variant="outline" className={capabilityBadgeClass}>
+                          <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                          {protocol}
+                        </Badge>
+                      ))}
                     </div>
                   </div>
                   <Badge variant="outline">{uiText("已启用")}</Badge>
@@ -3133,10 +3134,10 @@ function ApiTokensSection({
         </CardHeader>
         <CardContent className="space-y-5">
           {createdToken && (
-            <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-amber-950">
+            <div className="rounded-lg border border-amber-200 bg-amber-50/80 p-4 text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-100">
               <div className="text-sm font-medium">{uiText("只显示一次")}</div>
               <div className="mt-2 flex min-w-0 flex-col gap-2 sm:flex-row">
-                <code className="min-w-0 flex-1 overflow-x-auto rounded border bg-background px-3 py-2 text-xs">
+                <code className="min-w-0 flex-1 overflow-x-auto rounded border border-border/70 bg-background/80 px-3 py-2 text-xs">
                   {createdToken}
                 </code>
                 <Button type="button" variant="outline" onClick={() => onCopy(createdToken)}>

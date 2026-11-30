@@ -4041,13 +4041,22 @@ function emptyMailIcon(mailView: MailView, folder: string, searching: boolean) {
   }
 }
 
-function MailEmptyState({ text, icon }: { text: string; icon?: React.ReactNode }) {
+function MailEmptyState({
+  text,
+  icon,
+  action,
+}: {
+  text: string
+  icon?: React.ReactNode
+  action?: React.ReactNode
+}) {
   return (
     <div className="mail-empty flex min-h-52 flex-col items-center justify-center gap-3 px-6 py-10 text-center">
       <div className="mail-empty-icon flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
         {icon ?? <MailOpen className="h-5 w-5" />}
       </div>
       <div className="text-sm font-medium text-muted-foreground">{text}</div>
+      {action}
     </div>
   )
 }
@@ -4166,7 +4175,7 @@ function ScheduledSendSkeleton() {
   return (
     <div className="space-y-0">
       {Array.from({ length: 4 }).map((_, index) => (
-        <div className="space-y-3 border-b p-4" key={index}>
+        <div className="space-y-3 border-b border-border/60 p-4" key={index}>
           <Skeleton className="h-4 w-1/2" />
           <Skeleton className="h-3 w-3/4" />
           <Skeleton className="h-8 w-32" />
@@ -4230,8 +4239,13 @@ function ScheduledSendRow({
         <div className={cn("flex", compact ? "justify-start" : "justify-end")}>
           <Button
             type="button"
-            variant={failed ? "outline" : "destructive"}
+            variant="outline"
             size="sm"
+            className={cn(
+              failed
+                ? "text-muted-foreground hover:text-foreground"
+                : "border-destructive/30 text-destructive hover:border-destructive/50 hover:bg-destructive/10"
+            )}
             disabled={pending || item.status === "sending"}
             onClick={onCancel}
           >
@@ -4256,11 +4270,22 @@ function ScheduledStatusBadge({ status }: { status: ScheduledSend["status"] }) {
           : status === "sent"
             ? "已发送"
             : "已取消"
+  const styles =
+    status === "pending"
+      ? "border-zinc-200 bg-zinc-50 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-zinc-300"
+      : status === "sending"
+        ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300"
+        : status === "failed"
+          ? "border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300"
+          : status === "sent"
+            ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+            : "border-zinc-200 bg-zinc-100 text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400"
   return (
     <Badge
-      variant={status === "failed" ? "destructive" : status === "sending" ? "secondary" : "outline"}
-      className="h-5 shrink-0 rounded-lg px-1.5 text-[11px] font-normal"
+      variant="outline"
+      className={cn("h-5 shrink-0 gap-1 rounded-lg px-1.5 text-[11px] font-medium", styles)}
     >
+      <span className="h-1.5 w-1.5 rounded-full bg-current" />
       {uiText(label)}
     </Badge>
   )
@@ -4340,12 +4365,7 @@ function SendQueueView({
   const empty = hasFilters ? "当前筛选没有匹配的发送任务" : "发送队列为空"
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
-      <div
-        className={cn(
-          "shrink-0 border-b border-border/70 bg-muted/15",
-          mobile ? "px-4 py-3" : "px-5 py-3"
-        )}
-      >
+      <div className={cn("shrink-0 border-b border-border/70", mobile ? "px-4 py-3" : "px-5 py-3")}>
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-base font-semibold">
@@ -4371,7 +4391,7 @@ function SendQueueView({
                 <SlidersHorizontal className="h-4 w-4" />
                 {uiText("筛选")}
                 {activeFilterCount > 0 && (
-                  <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-foreground px-1 text-[11px] text-background">
+                  <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-brand-soft px-1 text-[11px] font-medium text-brand-strong ring-1 ring-inset ring-brand/20">
                     {uiText("{0}", [activeFilterCount])}
                   </span>
                 )}
@@ -4381,7 +4401,7 @@ function SendQueueView({
               value={status}
               onValueChange={(value) => onStatusChange(value as SendQueueStatus | "all")}
             >
-              <SelectTrigger className="h-9 w-[116px] bg-background sm:w-[132px]">
+              <SelectTrigger className="h-9 w-[116px] sm:w-[132px]">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -4409,7 +4429,7 @@ function SendQueueView({
                 value={messageId}
                 onChange={(event) => onMessageIdChange(event.target.value)}
                 placeholder={uiText("搜索 Message-ID")}
-                className="h-9 bg-background pl-9"
+                className="h-9 pl-9"
               />
             </div>
             <div className="relative min-w-0">
@@ -4418,12 +4438,12 @@ function SendQueueView({
                 value={recipient}
                 onChange={(event) => onRecipientChange(event.target.value)}
                 placeholder={uiText("搜索收件人")}
-                className="h-9 bg-background pl-9"
+                className="h-9 pl-9"
               />
             </div>
             <div
               className={cn(
-                "flex min-w-0 items-center rounded-lg border bg-background px-2 shadow-[var(--control-shadow)] focus-within:ring-1 focus-within:ring-ring",
+                "flex min-w-0 items-center rounded-lg border border-input bg-background/60 px-2 shadow-[var(--control-shadow)] transition-[border-color,box-shadow] duration-200 hover:border-input/80 focus-within:border-brand/50 focus-within:ring-2 focus-within:ring-brand/20",
                 mobile ? "flex-col items-stretch gap-1 p-2" : "col-span-2 xl:col-span-1"
               )}
             >
@@ -4467,23 +4487,23 @@ function SendQueueView({
       <ScrollArea className="min-h-0 flex-1">
         {loading && <ScheduledSendSkeleton />}
         {!loading && items.length === 0 && (
-          <div className="flex min-h-52 flex-col items-center justify-center px-6 py-10 text-center">
-            <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-              <History className="h-5 w-5" />
-            </div>
-            <div className="text-sm font-medium">{empty}</div>
-            {hasFilters && (
-              <Button
-                type="button"
-                variant="link"
-                size="sm"
-                className="mt-1 text-muted-foreground"
-                onClick={onClearFilters}
-              >
-                {uiText("重置筛选")}
-              </Button>
-            )}
-          </div>
+          <MailEmptyState
+            text={empty}
+            icon={<History className="h-5 w-5" />}
+            action={
+              hasFilters ? (
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  className="text-muted-foreground"
+                  onClick={onClearFilters}
+                >
+                  {uiText("重置筛选")}
+                </Button>
+              ) : undefined
+            }
+          />
         )}
         {!loading && !mobile && items.length > 0 && (
           <div className="sticky top-0 z-10 hidden grid-cols-[120px_minmax(260px,1.5fr)_minmax(180px,0.75fr)_190px_104px] items-center gap-4 border-b border-border/70 bg-background/95 px-5 py-2 text-[11px] font-medium text-muted-foreground backdrop-blur xl:grid">
@@ -4780,15 +4800,15 @@ function SendQueueAuditDialog({
             </div>
           )}
           {!loading && events.length === 0 && (
-            <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+            <div className="rounded-lg border border-dashed border-border/80 bg-muted/20 p-6 text-center text-sm text-muted-foreground">
               {uiText("暂无投递事件")}
             </div>
           )}
           {!loading && events.length > 0 && (
-            <div className="ml-2 border-l">
+            <div className="ml-2 border-l border-border/70">
               {events.map((event) => (
                 <div key={event.id} className="relative pb-5 pl-5 last:pb-0">
-                  <span className="absolute -left-[5px] top-1.5 h-2.5 w-2.5 rounded-full border-2 border-background bg-foreground" />
+                  <span className="absolute -left-[5px] top-1.5 h-2.5 w-2.5 rounded-full border-2 border-background bg-brand" />
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-sm font-medium">
                       {event.status && <SendQueueStatusBadge status={event.status} />}
