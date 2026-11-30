@@ -1999,4 +1999,11 @@
 - `d511af1` 备份保留（本地）：`catalog.Prune` 保留最新 14 份本地加密产物（只删已认证 catalog 条目，先删 `.json` 再删 `.age`），`pruneBackupRestoreWorkspaces` 每次成功恢复后保留当前 + 最新 2 个共 3 个工作区。远端保留仍由各目的地的 `keepLast` 控制（默认 0 关闭），**远端 `.index.json` 随对象删除尚未实现**；需要时下一步补 `DeleteRecoveryIndex`。
 - 仍待定：定时发送快照/取消语义、搜索全部文件夹范围、maildir 采纳单向、`.Work/.work` 大小写变体、删外部账号残留镜像、cid marker、raw MIME 不保留 Content-ID、跨规则转发去重。
 
+## 2026-11-30 幽灵外部镜像文件夹（f126d67 / 9cb2280，生产 .210）
+
+- 现象：`.208` 部署后侧栏出现 10 个 `External <key> <hash>` 和 9 个 `外部 · Gmail（1kCL/eGLP） · …` 等空文件夹。生产库这些行的 `created_at` 全是 `2026-11-30T04:31:17Z`（容器启动时刻），磁盘目录 mtime 是 11-27/28，说明不是同步新拉，而是重启后被 maildir 扫描重新采纳。
+- 根因：`.208` 首次包含 `e5d0e31 fix(maildir): adopt folders IMAP clients create on disk`，它把 Maildir 顶层任何 `.Name` 目录都当 IMAP 客户端新建文件夹 `ensureFolder`。旧版本删除外部账号时只删有 `external_imap_folder_states` 引用的目录，历史遗留的 `.External …` / 旧 Gmail 账号目录留在磁盘、没有 state，于是被当成用户文件夹重建。
+- 修法：`discoverMaildirFolders` 识别 `外部 · ` 前缀与旧 `External <key> <hash>` 格式，未知镜像目录不再采纳；`pruneOrphanExternalMirrorFolders` 在每轮扫描前删除无 state、无 messages、且递归没有邮件文件的孤儿目录（Dovecot 元数据不算数据）。`f126d67` 先修基本孤儿，`9cb2280` 补递归空容器（`[Gmail]/所有邮件`）。回归 `maildir_mirror_orphan_test.go`、`maildir_mirror_container_test.go`；全量 `go test -parallel 2 ./internal/app` rc=0（258s）。
+- 生产 `.210` 实测：文件夹 55→33、旧 `External`/`Gmail（*` 行 0、旧目录 0、总邮件仍 214、外部映射 99、三账号 last_status=ok。回滚 `.env.bak-before-210` / `/data/lanqin.db.before-210`。
+
 
