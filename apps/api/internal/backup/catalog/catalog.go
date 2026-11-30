@@ -150,6 +150,63 @@ func Publish(ctx context.Context, directory, source, expected string, key []byte
 	return entry, nil
 }
 
+// Prune removes the oldest published artifacts, keeping the newest keep entries.
+// It only considers authenticated catalog descriptors; unrelated files are
+// never touched. Failures are returned to the caller, which treats retention as
+// best-effort so a full disk never blocks a new verified backup.
+func Prune(ctx context.Context, directory string, keep int, key []byte, maxBytes int64) (int, error) {
+	if keep < 1 || keep > 100 || len(key) != 32 {
+		return 0, ErrInvalid
+	}
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return 0, ErrInvalid
+	}
+	defer root.Close()
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return 0, ErrInvalid
+	}
+	type published struct {
+		id string
+		at time.Time
+	}
+	items := []published{}
+	for _, file := range entries {
+		if file.Type().IsRegular() && strings.HasSuffix(file.Name(), ".json") && ValidID(strings.TrimSuffix(file.Name(), ".json")) {
+			id := strings.TrimSuffix(file.Name(), ".json")
+			handle, entry, err := Open(directory, id, key, maxBytes)
+			if err != nil {
+				continue
+			}
+			handle.Close()
+			items = append(items, published{id: id, at: entry.PublishedAt})
+		}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].at.Equal(items[j].at) {
+			return items[i].id > items[j].id
+		}
+		return items[i].at.After(items[j].at)
+	})
+	removed := 0
+	for _, item := range items[min(keep, len(items)):] {
+		if err := ctx.Err(); err != nil {
+			return removed, err
+		}
+		// Remove the descriptor first: an interrupted prune leaves an orphan
+		// ciphertext, never a descriptor pointing at a deleted object.
+		if err := root.Remove(item.id + ".json"); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return removed, err
+		}
+		if err := root.Remove(item.id + ".age"); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return removed, err
+		}
+		removed++
+	}
+	return removed, nil
+}
+
 // Open validates the authenticated descriptor and pins a regular file handle.
 // The consumer must still hash the actual bytes before any network upload.
 func Open(directory, id string, key []byte, maxBytes int64) (*os.File, Entry, error) {

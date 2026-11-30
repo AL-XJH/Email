@@ -201,6 +201,9 @@ func (a *App) createBackupArtifact(ctx context.Context, lease backupLease, job b
 	if err != nil {
 		return job, "artifact_publication_failed"
 	}
+	// Local artifact copies are capped independently of remote retention. A
+	// prune failure must not invalidate the just-published verified artifact.
+	catalog.Prune(ctx, a.config().BackupArtifactDir, 14, key, backupMaxBytes)
 	job, err = a.updateBackupCapture(ctx, lease, "uploading", &entry, nil)
 	if err != nil {
 		return job, "capture_interrupted"

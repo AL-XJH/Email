@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPublishedCatalogAndTamperRejection(t *testing.T) {
@@ -107,5 +109,46 @@ func TestPublishPreflightCleanup(t *testing.T) {
 				t.Fatal("failed publication left artifacts")
 			}
 		})
+	}
+}
+
+func TestPruneKeepsNewestArtifacts(t *testing.T) {
+	dir := t.TempDir()
+	key := bytes.Repeat([]byte{0x72}, 32)
+	entries := []Entry{}
+	for i := 0; i < 3; i++ {
+		data := []byte(fmt.Sprintf("age-encryption.org/v1\nfixture-%d", i))
+		source := filepath.Join(t.TempDir(), "source.age")
+		if err := os.WriteFile(source, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		hash := sha256.Sum256(data)
+		entry, err := Publish(t.Context(), dir, source, hex.EncodeToString(hash[:]), key, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, entry)
+		time.Sleep(2 * time.Millisecond)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "unrelated.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := Prune(t.Context(), dir, 2, key, 1<<20)
+	if err != nil || removed != 1 {
+		t.Fatalf("prune removed=%d err=%v", removed, err)
+	}
+	for _, entry := range entries[1:] {
+		file, _, err := Open(dir, entry.ID, key, 1<<20)
+		if err != nil {
+			t.Fatalf("newest artifact %s removed: %v", entry.ID, err)
+		}
+		file.Close()
+	}
+	if file, _, err := Open(dir, entries[0].ID, key, 1<<20); err == nil {
+		file.Close()
+		t.Fatal("oldest artifact survived prune")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "unrelated.txt")); err != nil {
+		t.Fatal("prune touched an unrelated file")
 	}
 }

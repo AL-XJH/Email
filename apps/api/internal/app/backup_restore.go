@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -371,6 +372,42 @@ func (a *App) runBackupRestore(parent context.Context, execution backupRestoreEx
 	}
 	if err := a.finishBackupUpload(finishCtx, lease, results, code); err != nil && !errors.Is(err, errBackupConflict) {
 		a.log.Warn("backup restore result persistence failed")
+	}
+	if code == "" && job.Restore != nil {
+		// Keep only the three newest verified workspaces; older restore data is
+		// re-downloadable and otherwise grows without bound.
+		pruneBackupRestoreWorkspaces(job.Restore.Root, job.Restore.Directory, 3)
+	}
+}
+
+func pruneBackupRestoreWorkspaces(root, current string, keep int) {
+	if root == "" || current == "" || keep < 1 {
+		return
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	type workspace struct {
+		name string
+		at   time.Time
+	}
+	items := []workspace{}
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), "bkj_") && entry.Name() != current {
+			info, err := entry.Info()
+			if err == nil {
+				items = append(items, workspace{name: entry.Name(), at: info.ModTime()})
+			}
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].at.After(items[j].at) })
+	start := keep - 1
+	if start > len(items) {
+		start = len(items)
+	}
+	for _, item := range items[start:] {
+		os.RemoveAll(filepath.Join(root, item.name))
 	}
 }
 
