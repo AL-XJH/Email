@@ -293,10 +293,19 @@ func handleFakeSMTPConn(conn net.Conn, received chan<- string) {
 }
 
 type testClient struct {
-	t      *testing.T
-	server *httptest.Server
-	cookie *http.Cookie
-	bearer string
+	t        *testing.T
+	server   *httptest.Server
+	cookie   *http.Cookie
+	bearer   string
+	password string
+}
+
+func adminReauthPath(path string) bool {
+	if path == "/api/admin/users" {
+		return true
+	}
+	return strings.HasPrefix(path, "/api/admin/users/") &&
+		(strings.HasSuffix(path, "/password") || strings.HasSuffix(path, "/two-factor/reset"))
 }
 
 func (c *testClient) do(method, path string, body any, out any) int {
@@ -305,6 +314,40 @@ func (c *testClient) do(method, path string, body any, out any) int {
 
 func (c *testClient) doWithHeaders(method, path string, body any, headers map[string]string, out any) int {
 	c.t.Helper()
+	if method == http.MethodPost && path == "/api/auth/login" {
+		switch login := body.(type) {
+		case map[string]string:
+			c.password = login["password"]
+		case map[string]any:
+			if password, ok := login["password"].(string); ok {
+				c.password = password
+			}
+		}
+	}
+	if method == http.MethodPost && c.password != "" && adminReauthPath(path) {
+		switch payload := body.(type) {
+		case map[string]string:
+			if _, exists := payload["currentPassword"]; !exists {
+				copy := make(map[string]string, len(payload)+1)
+				for key, value := range payload {
+					copy[key] = value
+				}
+				copy["currentPassword"] = c.password
+				body = copy
+			}
+		case map[string]any:
+			if _, exists := payload["currentPassword"]; !exists {
+				copy := make(map[string]any, len(payload)+1)
+				for key, value := range payload {
+					copy[key] = value
+				}
+				copy["currentPassword"] = c.password
+				body = copy
+			}
+		case nil:
+			body = map[string]string{"currentPassword": c.password}
+		}
+	}
 	var reader io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)

@@ -1,6 +1,7 @@
 import { type UiText, uiText, useLanguage as useUiLanguage } from "@/lib/language"
 import * as React from "react"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import {
   Dialog,
   DialogContent,
@@ -17,8 +18,9 @@ type ConfirmDialogProps = {
   cancelText?: UiText
   destructive?: boolean
   pending?: boolean
+  requirePassword?: boolean
   onOpenChange: (open: boolean) => void
-  onConfirm: () => void
+  onConfirm: (password?: string) => void
 }
 
 export function ConfirmDialog({
@@ -29,10 +31,15 @@ export function ConfirmDialog({
   cancelText = "取消",
   destructive = false,
   pending = false,
+  requirePassword = false,
   onOpenChange,
   onConfirm,
 }: ConfirmDialogProps) {
   useUiLanguage()
+  const [password, setPassword] = React.useState("")
+  React.useEffect(() => {
+    if (!open) setPassword("")
+  }, [open])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -44,6 +51,15 @@ export function ConfirmDialog({
           <div className="whitespace-pre-line text-sm text-muted-foreground">
             {uiText(description)}
           </div>
+        )}
+        {requirePassword && (
+          <Input
+            type="password"
+            autoComplete="current-password"
+            placeholder={uiText("你的当前密码")}
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+          />
         )}
         <DialogFooter>
           <Button
@@ -57,8 +73,8 @@ export function ConfirmDialog({
           <Button
             type="button"
             variant={destructive ? "destructive" : "default"}
-            onClick={onConfirm}
-            disabled={pending}
+            onClick={() => onConfirm(requirePassword ? password : undefined)}
+            disabled={pending || (requirePassword && !password.trim())}
           >
             {pending ? uiText("处理中...") : uiText(confirmText)}
           </Button>

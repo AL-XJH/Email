@@ -4527,7 +4527,7 @@ function UserActions({
   const canChangeStatus = canUpdate && (user.role !== "admin" || currentUser?.role === "admin")
   const canResetPassword = hasPermission(currentUser, "admin.users.reset_password")
   const resetTwoFactor = useMutation({
-    mutationFn: () => api.resetUserTwoFactor(user.id),
+    mutationFn: (currentPassword: string) => api.resetUserTwoFactor(user.id, currentPassword),
     onSuccess: () => {
       setResetTwoFactorOpen(false)
       invalidateAdmin(qc)
@@ -4644,11 +4644,12 @@ function UserActions({
         confirmText="重置双因素"
         destructive
         pending={resetTwoFactor.isPending}
+        requirePassword
         onOpenChange={(open) => {
           if (!open && !resetTwoFactor.isPending) setResetTwoFactorOpen(false)
         }}
-        onConfirm={() => {
-          if (!resetTwoFactor.isPending) resetTwoFactor.mutate()
+        onConfirm={(password) => {
+          if (!resetTwoFactor.isPending) resetTwoFactor.mutate(password || "")
         }}
       />
       <ConfirmDialog
@@ -4703,6 +4704,7 @@ function CreateUserDialog({ permissionGroups }: { permissionGroups: PermissionGr
         email: String(form.get("email") || ""),
         displayName: String(form.get("displayName") || ""),
         password: String(form.get("password") || ""),
+        currentPassword: String(form.get("currentPassword") || ""),
         role,
         disabled: status === "disabled",
         permissionGroupIds: role === "user" ? permissionGroupIds : [],
@@ -4744,6 +4746,11 @@ function CreateUserDialog({ permissionGroups }: { permissionGroups: PermissionGr
           />
           <Field name="displayName" label={uiText("显示名称")} placeholder={uiText("用户名称")} />
           <Field name="password" label={uiText("初始密码")} type="password" minLength={8} />
+          <Field
+            name="currentPassword"
+            label={uiText("你的当前密码（确认操作）")}
+            type="password"
+          />
           <div className="grid grid-cols-2 gap-3">
             <SelectField
               label={uiText("身份")}
@@ -4969,7 +4976,11 @@ function ResetPasswordDialog({
   const { toast } = useToast()
   const mut = useMutation({
     mutationFn: (form: FormData) =>
-      api.resetUserPassword(user.id, String(form.get("password") || "")),
+      api.resetUserPassword(
+        user.id,
+        String(form.get("password") || ""),
+        String(form.get("currentPassword") || "")
+      ),
     onSuccess: () => {
       onOpenChange(false)
       formRef.current?.reset()
@@ -4994,6 +5005,11 @@ function ResetPasswordDialog({
         >
           <Field name="email" label={uiText("用户")} value={user.email} readOnly />
           <Field name="password" label={uiText("新密码")} type="password" minLength={8} />
+          <Field
+            name="currentPassword"
+            label={uiText("你的当前密码（确认操作）")}
+            type="password"
+          />
           <DialogFooter>
             <Button disabled={mut.isPending}>
               {mut.isPending ? uiText("重置中...") : uiText("重置")}

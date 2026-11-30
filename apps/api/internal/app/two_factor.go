@@ -530,6 +530,16 @@ func (a *App) handleAdminResetTwoFactor(w http.ResponseWriter, r *http.Request) 
 	if !a.adminTargetGuard(w, r, id) {
 		return
 	}
+	var req struct {
+		CurrentPassword string `json:"currentPassword"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		badRequest(w, err)
+		return
+	}
+	if !a.requireAdminReauth(w, r, req.CurrentPassword) {
+		return
+	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {

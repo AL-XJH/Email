@@ -135,11 +135,15 @@ func (a *App) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		DisplayName        string   `json:"displayName"`
 		Role               string   `json:"role"`
 		Password           string   `json:"password"`
+		CurrentPassword    string   `json:"currentPassword"`
 		Disabled           bool     `json:"disabled"`
 		PermissionGroupIDs []string `json:"permissionGroupIds"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		badRequest(w, err)
+		return
+	}
+	if !a.requireAdminReauth(w, r, req.CurrentPassword) {
 		return
 	}
 	actor := currentUser(r)
@@ -356,10 +360,14 @@ func (a *App) handleResetUserPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Password string `json:"password"`
+		Password        string `json:"password"`
+		CurrentPassword string `json:"currentPassword"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		badRequest(w, err)
+		return
+	}
+	if !a.requireAdminReauth(w, r, req.CurrentPassword) {
 		return
 	}
 	if err := validatePasswordLength(req.Password); err != nil {

@@ -452,6 +452,7 @@ export const api = {
     displayName: string
     role: "admin" | "user"
     password: string
+    currentPassword: string
     disabled: boolean
     permissionGroupIds?: string[]
   }) => request<AdminUser>("/api/admin/users", { method: "POST", body: JSON.stringify(payload) }),
@@ -465,13 +466,16 @@ export const api = {
     }
   ) =>
     request<AdminUser>(`/api/admin/users/${id}`, { method: "POST", body: JSON.stringify(payload) }),
-  resetUserPassword: (id: string, password: string) =>
+  resetUserPassword: (id: string, password: string, currentPassword: string) =>
     request<{ ok: boolean }>(`/api/admin/users/${id}/password`, {
       method: "POST",
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, currentPassword }),
     }),
-  resetUserTwoFactor: (id: string) =>
-    request<{ ok: boolean }>(`/api/admin/users/${id}/two-factor/reset`, { method: "POST" }),
+  resetUserTwoFactor: (id: string, currentPassword: string) =>
+    request<{ ok: boolean }>(`/api/admin/users/${id}/two-factor/reset`, {
+      method: "POST",
+      body: JSON.stringify({ currentPassword }),
+    }),
   deleteUser: (id: string) =>
     request<{ ok: boolean }>(`/api/admin/users/${id}`, { method: "DELETE" }),
   domainCollection: (id: string) =>
