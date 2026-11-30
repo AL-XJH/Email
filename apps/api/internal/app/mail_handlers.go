@@ -1924,6 +1924,13 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// 草稿已保存，但如果它有 pending 的定时发送，排期里仍是旧快照；
+	// 用户选择「发最新草稿」，这里同步正文/主题/附件，收件人按批次保留。
+	if err := a.refreshPendingScheduledSendContent(r.Context(), currentUser(r).ID, draftID, compose, subject, req.Attachments); err != nil {
+		a.log.Warn("failed to refresh scheduled send content", "draft", draftID, "error", err)
+		respondError(w, http.StatusInternalServerError, "草稿已保存，但定时发送内容刷新失败，请重新保存或取消排期")
+		return
+	}
 	msg, _ := a.messageByID(r.Context(), draftID, true)
 	respondJSON(w, http.StatusOK, msg)
 }
@@ -2397,6 +2404,61 @@ func validSendQueueStatus(status string) bool {
 	default:
 		return false
 	}
+}
+
+func (a *App) refreshPendingScheduledSendContent(ctx context.Context, userID, draftID string, compose mailComposeInput, subject string, attachments *[]AttachmentInput) error {
+	if strings.TrimSpace(draftID) == "" {
+		return nil
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT id,payload_json FROM scheduled_sends
+		WHERE user_id=? AND status='pending' AND (draft_id=? OR (batch_id<>'' AND batch_id IN (SELECT batch_id FROM scheduled_sends WHERE draft_id=? AND batch_id<>'')))`, userID, draftID, draftID)
+	if err != nil {
+		return err
+	}
+	type pendingPayload struct{ id, raw string }
+	pending := []pendingPayload{}
+	for rows.Next() {
+		var item pendingPayload
+		if err := rows.Scan(&item.id, &item.raw); err != nil {
+			rows.Close()
+			return err
+		}
+		pending = append(pending, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if len(pending) == 0 {
+		return nil
+	}
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	for _, item := range pending {
+		var payload scheduledSendPayload
+		if err := json.Unmarshal([]byte(item.raw), &payload); err != nil {
+			return fmt.Errorf("scheduled payload %s: %w", item.id, err)
+		}
+		payload.Subject = subject
+		payload.Text = compose.Text
+		payload.HTML = compose.HTML
+		payload.InReplyTo = compose.InReplyTo
+		payload.References = compose.References
+		if payload.BatchID == "" {
+			// 单条排期跟随草稿收件人；分别发送的批次每条有自己的收件人，
+			// 不能把当前草稿的全部 To 写进每一条，否则会重复投递。
+			payload.To = compose.To
+			payload.CC = compose.CC
+			payload.BCC = compose.BCC
+		}
+		if attachments != nil {
+			payload.Attachments = *attachments
+		}
+		if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET payload_json=?,updated_at=? WHERE id=? AND status='pending'`, jsonEncode(payload), now, item.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
