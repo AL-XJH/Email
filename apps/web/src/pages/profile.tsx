@@ -969,7 +969,7 @@ export function ProfilePage() {
       <SidebarProvider className="h-full min-h-0 w-full">
         {isMobile ? (
           <div className="flex h-full w-full min-w-0 max-w-full flex-col">
-            <header className="flex h-14 shrink-0 items-center gap-2 border-b px-3">
+            <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border/70 px-3">
               <Sheet open={mobileSidebarOpen} onOpenChange={setMobileSidebarOpen}>
                 <SheetTrigger asChild>
                   <Button size="icon" variant="ghost" aria-label={uiText("打开导航")}>
@@ -1017,7 +1017,7 @@ export function ProfilePage() {
             <ResizableHandle />
             <ResizablePanel defaultSize="85%" minSize="60%">
               <section className="flex h-full min-h-0 flex-col">
-                <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b px-5">
+                <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-border/70 px-5">
                   <div className="text-sm font-semibold">{uiText(tabs[tab].label)}</div>
                 </header>
                 <ScrollArea className="min-h-0 flex-1">
@@ -1453,22 +1453,24 @@ function ProfileOverview({
           <Separator />
 
           <div className="space-y-3">
-            <div className="flex items-center justify-between rounded-lg border p-3">
-              <div className="flex items-center gap-2 text-sm">
+            <div className="flex items-center justify-between rounded-lg bg-muted/30 px-3 py-2.5">
+              <div className="flex items-center gap-2 text-sm text-muted-foreground">
                 <ShieldCheck className="h-4 w-4" />
                 {uiText("角色")}
               </div>
               <Badge>{user.role === "admin" ? uiText("超级管理员") : uiText("普通用户")}</Badge>
             </div>
-            <div className="flex items-center justify-between rounded-lg border p-3 text-sm">
-              <span>{uiText("账号状态")}</span>
+            <div className="flex items-center justify-between rounded-lg bg-muted/30 px-3 py-2.5 text-sm">
+              <span className="text-muted-foreground">{uiText("账号状态")}</span>
               <Badge variant={user.disabled ? "secondary" : "default"}>
                 {user.disabled ? uiText("已停用") : uiText("正常")}
               </Badge>
             </div>
-            <div className="flex items-center justify-between rounded-lg border p-3 text-sm">
-              <span>{uiText("创建时间")}</span>
-              <span>{new Date(user.createdAt).toLocaleString(getInitialLanguage())}</span>
+            <div className="flex items-center justify-between rounded-lg bg-muted/30 px-3 py-2.5 text-sm">
+              <span className="text-muted-foreground">{uiText("创建时间")}</span>
+              <span className="tabular-nums text-foreground/90">
+                {new Date(user.createdAt).toLocaleString(getInitialLanguage())}
+              </span>
             </div>
           </div>
         </CardContent>
@@ -1495,7 +1497,7 @@ function ProfileOverview({
               </SelectContent>
             </Select>
           </Field>
-          <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
+          <div className="flex items-start justify-between gap-4 rounded-lg bg-muted/30 p-3">
             <div className="space-y-1">
               <div className="text-sm font-medium">{uiText("默认显示远程图片")}</div>
               <p className="text-xs text-muted-foreground">
@@ -1518,8 +1520,8 @@ function ProfileOverview({
           <CardTitle>{uiText("双因素认证")}</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="flex items-center justify-between rounded-lg border p-3">
-            <div className="flex items-center gap-2 text-sm">
+          <div className="flex items-center justify-between rounded-lg bg-muted/30 px-3 py-2.5">
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <KeyRound className="h-4 w-4" />
               {uiText("认证状态")}
             </div>
@@ -1731,7 +1733,7 @@ function LinuxDoAuthSection({ twoFactorEnabled }: { twoFactorEnabled: boolean })
         <CardTitle>Linux.do SSO</CardTitle>
       </CardHeader>
       <CardContent className="space-y-5">
-        <div className="flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-3 rounded-lg bg-muted/30 p-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-sm font-medium">
               <Link2 className="h-4 w-4" />
@@ -1973,7 +1975,7 @@ function MailboxManagement({
                 <div
                   key={account.id}
                   data-external-account-id={account.id}
-                  className="space-y-3 rounded-lg border p-3"
+                  className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-3"
                 >
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -2512,14 +2514,14 @@ function ExternalImapDialog({
             </Field>
           )}
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="flex items-center gap-2 rounded-lg border p-3 text-sm">
+            <label className="flex items-center gap-2 rounded-lg border border-border/70 bg-muted/20 p-3 text-sm transition-colors hover:bg-muted/40">
               <Checkbox
                 checked={syncReadState}
                 onCheckedChange={(checked) => setSyncReadState(checked === true)}
               />
               {uiText("同步已读状态")}
             </label>
-            <label className="flex items-center gap-2 rounded-lg border p-3 text-sm">
+            <label className="flex items-center gap-2 rounded-lg border border-border/70 bg-muted/20 p-3 text-sm transition-colors hover:bg-muted/40">
               <Checkbox
                 checked={enabled}
                 onCheckedChange={(checked) => setEnabled(checked === true)}
@@ -2692,7 +2694,7 @@ function ExternalFolderVisibilityDialog({
                   moveFolder(dragging, item.name)
                 }}
                 onDragEnd={() => setDragging("")}
-                className={`flex items-center justify-between gap-3 rounded-md border px-3 py-2 ${
+                className={`flex items-center justify-between gap-3 rounded-md border border-border/70 bg-muted/20 px-3 py-2 ${
                   dragging === item.name ? "opacity-50" : ""
                 }`}
               >
@@ -2792,14 +2794,14 @@ function ExternalImapSyncPanel({
       <div className="mt-3 space-y-2">
         <div className="text-xs font-medium text-muted-foreground">{uiText("最近同步记录")}</div>
         {runs.length === 0 && (
-          <div className="rounded-lg border bg-background p-3 text-sm text-muted-foreground">
+          <div className="rounded-lg bg-muted/30 p-3 text-sm text-muted-foreground">
             {uiText("暂无同步记录")}
           </div>
         )}
         {runs.slice(0, 6).map((run) => (
           <div
             key={run.id}
-            className="grid gap-2 rounded-lg border bg-background p-3 text-sm md:grid-cols-[minmax(0,1fr)_auto] md:items-center"
+            className="grid gap-2 rounded-lg bg-muted/40 p-3 text-sm md:grid-cols-[minmax(0,1fr)_auto] md:items-center"
           >
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
@@ -2910,7 +2912,7 @@ function ClientSettingsSection({
 
           {selected ? (
             <>
-              <div className="rounded-lg border p-4">
+              <div className="rounded-lg border border-border/70 bg-muted/30 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="truncate font-medium">{selected.address}</div>
@@ -3176,7 +3178,7 @@ function ApiTokensSection({
                 {apiTokenScopeOptions.map(([value, label]) => (
                   <label
                     key={value}
-                    className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm"
+                    className="flex items-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-sm"
                   >
                     <Checkbox
                       checked={scopes.includes(value)}
@@ -3207,7 +3209,7 @@ function ApiTokensSection({
             return (
               <div
                 key={item.id}
-                className="grid gap-3 rounded-lg border p-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center"
+                className="grid gap-3 rounded-lg bg-muted/40 p-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center"
               >
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
@@ -3322,7 +3324,7 @@ function ApiTokensSection({
             {apiTokenScopeOptions.map(([value, label]) => (
               <label
                 key={value}
-                className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm"
+                className="flex items-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-sm"
               >
                 <Checkbox
                   checked={editingScopes.includes(value)}
@@ -3486,7 +3488,7 @@ function SignaturesSection({
         </CardHeader>
         <CardContent>
           <form
-            className="space-y-4 rounded-lg border p-4"
+            className="space-y-4 rounded-lg border border-border/70 bg-muted/20 p-4"
             onSubmit={(e) => {
               e.preventDefault()
               const formElement = e.currentTarget
@@ -3536,7 +3538,7 @@ function SignaturesSection({
               ? mailboxes.find((m) => m.id === item.mailboxId)?.address || uiText("未知邮箱")
               : uiText("全局签名")
             return (
-              <div key={item.id} className="rounded-lg border p-4">
+              <div key={item.id} className="rounded-lg bg-muted/40 p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -3739,7 +3741,7 @@ function ContactsSection({
           {items.map((item) => (
             <div
               key={item.id}
-              className="flex items-center justify-between gap-3 rounded-lg border p-3"
+              className="flex items-center justify-between gap-3 rounded-lg bg-muted/40 p-3"
             >
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium">{item.name}</div>
@@ -4554,7 +4556,7 @@ function RuleListItem({
     : "全部邮箱"
   const [confirmOpen, setConfirmOpen] = React.useState(false)
   return (
-    <div className="flex items-center justify-between gap-3 rounded-lg border p-3">
+    <div className="flex items-center justify-between gap-3 rounded-lg bg-muted/40 p-3">
       <div className="min-w-0 space-y-1">
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium">
           <span className="truncate">{item.name}</span>
@@ -4666,7 +4668,7 @@ function BlockedSection({
           {items.map((item) => (
             <div
               key={item.id}
-              className="flex items-center justify-between gap-3 rounded-lg border p-3"
+              className="flex items-center justify-between gap-3 rounded-lg bg-muted/40 p-3"
             >
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium">{item.email}</div>
@@ -4740,7 +4742,7 @@ function BlockedSection({
           {allowedItems.map((item) => (
             <div
               key={item.id}
-              className="flex items-center justify-between gap-3 rounded-lg border p-3"
+              className="flex items-center justify-between gap-3 rounded-lg bg-muted/40 p-3"
             >
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium">{item.email}</div>
@@ -4937,8 +4939,8 @@ function MailboxSharingSection({ mailboxes }: { mailboxes: Mailbox[] }) {
 
   return (
     <div className="space-y-8">
-      <section className="overflow-hidden rounded-xl border bg-background">
-        <div className="flex items-center gap-3 border-b px-5 py-4">
+      <section className="overflow-hidden rounded-xl border border-border/70 bg-card">
+        <div className="flex items-center gap-3 border-b border-border/70 px-5 py-4">
           <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-brand-soft text-brand-strong">
             <UserPlus className="h-4 w-4" />
           </div>
@@ -5212,7 +5214,10 @@ function MailboxSharingSection({ mailboxes }: { mailboxes: Mailbox[] }) {
         ) : (
           <div className="grid gap-3 lg:grid-cols-2">
             {displayedShares.map((share) => (
-              <div key={share.id} className="flex min-w-0 items-start gap-3 rounded-lg border p-4">
+              <div
+                key={share.id}
+                className="flex min-w-0 items-start gap-3 rounded-lg bg-muted/40 p-4"
+              >
                 <Avatar className="h-10 w-10 shrink-0">
                   <AvatarFallback>
                     {Array.from(
@@ -5761,7 +5766,7 @@ function ScopeCheckbox({
   useUiLanguage()
 
   return (
-    <label className="flex min-w-0 cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm hover:bg-accent">
+    <label className="flex min-w-0 cursor-pointer items-center gap-2 rounded-lg border border-border/70 px-3 py-2 text-sm hover:bg-accent">
       <Checkbox checked={checked} onCheckedChange={(value) => onCheckedChange(value === true)} />
       <span className="truncate">{label}</span>
     </label>
@@ -5833,7 +5838,7 @@ function StatsSection({
       ) : loading || !stats ? (
         <div
           role="status"
-          className="rounded-lg border p-12 text-center text-sm text-muted-foreground"
+          className="rounded-lg bg-muted/30 p-12 text-center text-sm text-muted-foreground"
         >
           {uiText("正在加载统计数据...")}
         </div>
