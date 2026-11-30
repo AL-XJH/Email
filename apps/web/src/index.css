@@ -20,34 +20,39 @@
 
 @layer base {
   :root {
-    --background: 0 0% 100%;
-    --foreground: 240 10% 3.9%;
+    --background: 210 25% 98%;
+    --foreground: 222 32% 12%;
     --card: 0 0% 100%;
-    --card-foreground: 240 10% 3.9%;
+    --card-foreground: 222 32% 12%;
     --popover: 0 0% 100%;
-    --popover-foreground: 240 10% 3.9%;
-    --primary: 240 5.9% 10%;
-    --primary-foreground: 0 0% 98%;
-    --secondary: 240 4.8% 95.9%;
-    --secondary-foreground: 240 5.9% 10%;
-    --muted: 240 4.8% 95.9%;
-    --muted-foreground: 240 3.8% 46.1%;
-    --accent: 240 4.8% 95.9%;
-    --accent-foreground: 240 5.9% 10%;
-    --destructive: 0 84.2% 60.2%;
+    --popover-foreground: 222 32% 12%;
+    --primary: 222 36% 15%;
+    --primary-foreground: 210 40% 98%;
+    --secondary: 214 26% 95%;
+    --secondary-foreground: 222 28% 18%;
+    --muted: 214 25% 95.5%;
+    --muted-foreground: 215 15% 40%;
+    --accent: 214 55% 95%;
+    --accent-foreground: 222 30% 16%;
+    --destructive: 0 72% 52%;
     --destructive-foreground: 0 0% 98%;
-    --border: 240 5.9% 90%;
-    --input: 240 5.9% 90%;
-    --ring: 240 5.9% 10%;
+    --border: 215 20% 89%;
+    --input: 215 20% 86%;
+    --ring: 221 83% 58%;
+    --brand: 221 83% 58%;
+    --brand-foreground: 0 0% 100%;
+    --brand-soft: 221 90% 96%;
     --radius: 6px;
-    --sidebar-background: 0 0% 98%;
-    --sidebar-foreground: 240 5.3% 26.1%;
-    --sidebar-primary: 240 5.9% 10%;
-    --sidebar-primary-foreground: 0 0% 98%;
-    --sidebar-accent: 240 4.8% 95.9%;
-    --sidebar-accent-foreground: 240 5.9% 10%;
-    --sidebar-border: 220 13% 91%;
-    --sidebar-ring: 217.2 91.2% 59.8%;
+    --sidebar-background: 210 25% 97%;
+    --sidebar-foreground: 222 22% 30%;
+    --sidebar-primary: 222 36% 15%;
+    --sidebar-primary-foreground: 210 40% 98%;
+    --sidebar-accent: 214 45% 94%;
+    --sidebar-accent-foreground: 222 32% 15%;
+    --sidebar-border: 214 20% 89%;
+    --sidebar-ring: 221 83% 58%;
+    --ease-out-quart: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
   }
 
   * {
@@ -55,6 +60,15 @@
   }
   body {
     @apply bg-background text-foreground antialiased;
+    font-feature-settings:
+      "cv02" 1,
+      "cv03" 1,
+      "cv04" 1,
+      "cv11" 1;
+    background-image:
+      radial-gradient(ellipse 70% 55% at 8% -10%, hsl(var(--brand) / 0.06), transparent 60%),
+      radial-gradient(ellipse 55% 45% at 100% 0%, hsl(190 80% 55% / 0.04), transparent 65%);
+    background-attachment: fixed;
   }
   html,
   body,
@@ -69,33 +83,36 @@
   }
 
   .dark {
-    --background: 240 10% 3.9%;
-    --foreground: 0 0% 98%;
-    --card: 240 10% 3.9%;
-    --card-foreground: 0 0% 98%;
-    --popover: 240 10% 3.9%;
-    --popover-foreground: 0 0% 98%;
-    --primary: 0 0% 98%;
-    --primary-foreground: 240 5.9% 10%;
-    --secondary: 240 3.7% 15.9%;
-    --secondary-foreground: 0 0% 98%;
-    --muted: 240 3.7% 15.9%;
-    --muted-foreground: 240 5% 64.9%;
-    --accent: 240 3.7% 15.9%;
-    --accent-foreground: 0 0% 98%;
-    --destructive: 0 62.8% 30.6%;
+    --background: 224 24% 8.5%;
+    --foreground: 210 25% 96%;
+    --card: 224 22% 10.5%;
+    --card-foreground: 210 25% 96%;
+    --popover: 224 22% 10%;
+    --popover-foreground: 210 25% 96%;
+    --primary: 210 30% 96%;
+    --primary-foreground: 224 30% 12%;
+    --secondary: 224 18% 16%;
+    --secondary-foreground: 210 25% 94%;
+    --muted: 224 18% 15%;
+    --muted-foreground: 215 16% 70%;
+    --accent: 224 22% 17%;
+    --accent-foreground: 210 30% 96%;
+    --destructive: 0 62% 42%;
     --destructive-foreground: 0 0% 98%;
-    --border: 240 3.7% 15.9%;
-    --input: 240 3.7% 15.9%;
-    --ring: 240 4.9% 83.9%;
-    --sidebar-background: 240 5.9% 10%;
-    --sidebar-foreground: 240 4.8% 95.9%;
+    --border: 224 16% 20%;
+    --input: 224 16% 24%;
+    --ring: 217 91% 65%;
+    --brand: 217 91% 65%;
+    --brand-foreground: 224 30% 10%;
+    --brand-soft: 221 40% 18%;
+    --sidebar-background: 224 24% 9.5%;
+    --sidebar-foreground: 210 20% 88%;
     --sidebar-primary: 0 0% 98%;
     --sidebar-primary-foreground: 240 5.9% 10%;
-    --sidebar-accent: 240 3.7% 15.9%;
-    --sidebar-accent-foreground: 240 4.8% 95.9%;
-    --sidebar-border: 240 3.7% 15.9%;
-    --sidebar-ring: 217.2 91.2% 59.8%;
+    --sidebar-accent: 224 22% 16%;
+    --sidebar-accent-foreground: 210 25% 96%;
+    --sidebar-border: 224 16% 18%;
+    --sidebar-ring: 217 91% 65%;
   }
 }
 
@@ -122,6 +139,162 @@ html.theme-transition::before {
   }
   to {
     opacity: 0;
+  }
+}
+
+/* ===== 统一的动效节奏 ===== */
+@keyframes ui-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.995);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ui-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ui-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes ui-orb-drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(12px, -14px, 0) scale(1.06);
+  }
+}
+
+.auth-card {
+  animation: ui-rise-in 520ms var(--ease-out-quart) both;
+  box-shadow:
+    0 1px 2px hsl(var(--foreground) / 0.04),
+    0 24px 70px -32px hsl(222 40% 10% / 0.28);
+}
+
+.auth-orb {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(52px);
+  opacity: 0.55;
+  pointer-events: none;
+  animation: ui-orb-drift 12s ease-in-out infinite;
+}
+
+.auth-orb-one {
+  width: 340px;
+  height: 340px;
+  left: -100px;
+  top: -120px;
+  background: hsl(var(--brand) / 0.18);
+}
+
+.auth-orb-two {
+  width: 300px;
+  height: 300px;
+  right: -80px;
+  bottom: -130px;
+  background: hsl(188 80% 55% / 0.12);
+  animation-delay: -5s;
+}
+
+/* 侧栏当前项：细品牌色指示条，不改变任何盒模型尺寸 */
+[data-sidebar="menu-button"] {
+  position: relative;
+}
+
+[data-sidebar="menu-button"]::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 50%;
+  width: 2px;
+  height: 0;
+  border-radius: 9999px;
+  background: hsl(var(--brand));
+  opacity: 0;
+  transform: translateY(-50%);
+  transition:
+    height 180ms var(--ease-out-quart),
+    opacity 180ms ease;
+}
+
+[data-sidebar="menu-button"][data-active="true"]::before {
+  height: 16px;
+  opacity: 1;
+}
+
+/* 邮件行：hover 只加底色与左侧细线，不占布局 */
+.mail-list-row::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: 9999px;
+  background: hsl(var(--brand));
+  opacity: 0;
+  transform: scaleY(0.35);
+  transition:
+    opacity 180ms ease,
+    transform 220ms var(--ease-out-quart);
+}
+
+.mail-list-row:hover::before {
+  opacity: 0.35;
+  transform: scaleY(0.75);
+}
+
+.mail-list-row[data-active="true"]::before {
+  opacity: 1;
+  transform: scaleY(1);
+}
+
+.mail-list-row[data-active="true"] {
+  background-image: linear-gradient(90deg, hsl(var(--brand) / 0.08), transparent 72%);
+}
+
+.skeleton-shimmer {
+  background-image: linear-gradient(
+    100deg,
+    hsl(var(--muted)) 20%,
+    hsl(var(--muted-foreground) / 0.12) 40%,
+    hsl(var(--muted)) 60%
+  );
+  background-size: 220% 100%;
+  animation: ui-shimmer 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .auth-orb {
+    animation: none;
   }
 }
 

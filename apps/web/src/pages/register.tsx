@@ -99,14 +99,18 @@ export function RegisterPage() {
   const turnstileRequired = !!publicSettings.data?.turnstileEnabled
   if (!me.isError && me.data?.user && me.isFetchedAfterMount) return <Navigate to="/" replace />
   return (
-    <div className="flex min-h-screen items-center justify-center bg-muted/20 px-4 py-10">
-      <div className="w-full max-w-[420px]">
+    <div className="relative isolate flex min-h-screen items-center justify-center overflow-hidden bg-muted/20 px-4 py-10">
+      <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
+        <div className="auth-orb auth-orb-one" />
+        <div className="auth-orb auth-orb-two" />
+      </div>
+      <div className="relative z-10 w-full max-w-[420px]">
         <div className="mb-7 text-center">
           <h1 className="text-3xl font-semibold tracking-tight">
             {publicSettings.data?.siteTitle || "LanQin Email"}
           </h1>
         </div>
-        <div className="rounded-xl border bg-background p-6 shadow-sm sm:p-7">
+        <div className="auth-card rounded-xl border bg-background p-6 shadow-sm sm:p-7">
           <div className="mb-6 flex items-center gap-2 text-sm font-medium text-muted-foreground">
             <UserPlus className="h-4 w-4" />
             {linuxDoRegistration ? uiText("补全 Linux.do 注册信息") : uiText("注册账号")}

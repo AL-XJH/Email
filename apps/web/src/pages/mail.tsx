@@ -3287,7 +3287,7 @@ export function MailPage() {
                   className={cn(
                     "whitespace-nowrap px-3 py-1 text-sm transition-colors",
                     mailFilter === "all"
-                      ? "bg-accent text-foreground"
+                      ? "bg-brand-soft text-brand"
                       : "text-muted-foreground hover:bg-accent"
                   )}
                 >
@@ -3299,7 +3299,7 @@ export function MailPage() {
                   className={cn(
                     "whitespace-nowrap border-l border-border px-3 py-1 text-sm transition-colors",
                     mailFilter === "unread"
-                      ? "bg-accent text-foreground"
+                      ? "bg-brand-soft text-brand"
                       : "text-muted-foreground hover:bg-accent"
                   )}
                 >
