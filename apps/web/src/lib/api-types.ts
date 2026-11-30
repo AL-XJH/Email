@@ -258,6 +258,7 @@ export type BulkMessageAction =
   | "star"
   | "unstar"
   | "archive"
+  | "unarchive"
   | "trash"
   | "spam"
   | "untrash"

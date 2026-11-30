@@ -373,8 +373,12 @@ func (a *App) claimSendQueueItem(ctx context.Context, id string) (sendQueueItem,
 
 // sendQueueFailureOutcomeUnknown 判断失败原因是不是「正文已写完但没读到最终 250」。
 // 这种状态服务器很可能已经把信收下了，任何重试都可能变成重复投递。
+// 崩溃恢复在最后一次尝试时也会留下「send attempt interrupted after the last
+// allowed attempt」——同样是结果未知，必须和 delivery outcome unknown 同等对待，
+// 否则队列行会渲染可点的「重试」，用户一点就重复投递。
 func sendQueueFailureOutcomeUnknown(lastError string) bool {
-	return strings.Contains(lastError, "delivery outcome unknown")
+	return strings.Contains(lastError, "delivery outcome unknown") ||
+		strings.Contains(lastError, "send attempt interrupted after the last allowed attempt")
 }
 
 func (a *App) markSendQueueFailed(ctx context.Context, item sendQueueItem, sendErr error) {

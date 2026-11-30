@@ -143,6 +143,7 @@ import {
 } from "@/lib/mail-format"
 import {
   externalActionAllowed,
+  externalBulkFolderName,
   externalMirrorRole,
   externalMoveTargetAllowed,
   externalRoleSet,
@@ -559,8 +560,6 @@ export function MailPage() {
   // 否则筛选期间的新邮件不会触发声音/toast/系统通知。
   const isPlainInboxView =
     mailView === "folder" && folder === "Inbox" && query.trim() === "" && mailFilter === "all"
-  // 批量菜单按当前文件夹切换「移入/移出」语义；外部视图用远端文件夹名。
-  const currentBulkFolder = mailView === "external" ? externalFolder : folder
   React.useEffect(() => {
     if (externalImapEnabled) return
     setSelectedExternalAccountId("")
@@ -1681,6 +1680,13 @@ export function MailPage() {
   const selectedExternalFolderItem = externalFolderItems.find(
     (item) => item.name === externalFolder
   )
+  // 批量菜单按当前文件夹切换「移入/移出」语义。外部视图的 externalFolder 是远端
+  // 原名，isTrashFolder 等只认镜像名；合成等价镜像名后，回收站里的批量删除才会
+  // 显示「彻底删除」而不是「移入回收站」，菜单方向也才对。
+  const currentBulkFolder =
+    mailView === "external"
+      ? externalBulkFolderName(selectedExternalAccount?.name || "", selectedExternalFolderItem)
+      : folder
   const externalFolderTitle = (() => {
     if (selectedExternalFolderItem) {
       const label =
@@ -4760,6 +4766,7 @@ type BulkAction =
   | "star"
   | "unstar"
   | "archive"
+  | "unarchive"
   | "trash"
   | "spam"
   | "untrash"
@@ -4780,6 +4787,7 @@ function BulkActionMenu({
   useUiLanguage()
   const inTrash = isTrashFolder(currentFolder)
   const inSpam = isSpamFolder(currentFolder)
+  const inArchive = isArchiveFolder(currentFolder)
 
   return (
     <DropdownMenu>
@@ -4797,8 +4805,16 @@ function BulkActionMenu({
         <DropdownMenuItem onSelect={() => onAction("unstar")}>
           {uiText("取消星标")}
         </DropdownMenuItem>
-        {archiveAvailable && (
-          <DropdownMenuItem onSelect={() => onAction("archive")}>{uiText("归档")}</DropdownMenuItem>
+        {inArchive ? (
+          <DropdownMenuItem onSelect={() => onAction("unarchive")}>
+            {uiText("取消归档")}
+          </DropdownMenuItem>
+        ) : (
+          archiveAvailable && (
+            <DropdownMenuItem onSelect={() => onAction("archive")}>
+              {uiText("归档")}
+            </DropdownMenuItem>
+          )
         )}
         <DropdownMenuItem onSelect={() => onAction(inTrash ? "untrash" : "trash")}>
           {inTrash ? uiText("移出回收站") : uiText("移入回收站")}

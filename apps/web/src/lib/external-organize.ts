@@ -60,3 +60,26 @@ export function externalActionAllowed(
   if (target) return roles.has("inbox")
   return roles.has(action)
 }
+
+// 外部视图的 currentFolder 是远端原名（[Gmail]/已删除邮件、Deleted Messages…），
+// 而 isTrashFolder/isSpamFolder/isArchiveFolder 只把「外部 · 账号 · 名字」这种
+// 镜像名当系统文件夹。批量动作若直接拿远端原名判断，回收站里的「删除」会被
+// 当成「移入回收站」（后端实际永久删除），批量菜单也会显示错方向。
+// 这里按角色/后端翻译过的 displayName 合成等价镜像名，让前后端口径一致。
+export function externalBulkFolderName(
+  accountName: string,
+  folder: { role?: string; name?: string; displayName?: string } | undefined
+): string {
+  const roleLeaf: Record<string, string> = {
+    inbox: "收件箱",
+    archive: "归档",
+    spam: "垃圾邮件",
+    trash: "已删除邮件",
+  }
+  const role = (folder?.role || "").trim().toLowerCase()
+  const leaf =
+    roleLeaf[role] ||
+    (folder?.displayName || folder?.name || "").split("/").filter(Boolean).pop() ||
+    ""
+  return `外部 · ${accountName.trim() || "外部邮箱"} · ${leaf}`
+}

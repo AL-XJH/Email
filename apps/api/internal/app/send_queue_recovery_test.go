@@ -46,6 +46,21 @@ func TestRecoverStaleSendQueueFailsExhaustedRows(t *testing.T) {
 	if status != sendQueueStatusFailed {
 		t.Fatalf("status=%q, want %q (last_error=%q)", status, sendQueueStatusFailed, lastError)
 	}
+	if !sendQueueFailureOutcomeUnknown(lastError) {
+		t.Fatalf("last attempt interrupted must be treated as unknown outcome, last_error=%q", lastError)
+	}
+	var userID string
+	if err := a.db.QueryRow(`SELECT user_id FROM send_queue WHERE id=?`, "snd_stuck_exhausted").Scan(&userID); err != nil {
+		t.Fatalf("load owner: %v", err)
+	}
+	entry, err := a.loadSendQueueEntryForUser(context.Background(), "snd_stuck_exhausted", userID)
+	if err != nil {
+		t.Fatalf("load entry: %v", err)
+	}
+	// 结果未知的行不能给「重试」按钮：服务器很可能已经收下这封信。
+	if entry.Retryable {
+		t.Fatalf("recovered last attempt is marked retryable (state=%q error=%q)", entry.RetryState, entry.LastError)
+	}
 }
 
 // 恢复只处理租约，不读正文；坏载荷在 claim 那一步收尾成失败，

@@ -2,8 +2,13 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { sourceLoader } from "./i18n-test-loader.mjs"
 
-const { externalActionAllowed, externalMirrorRole, externalMoveTargetAllowed, externalRoleSet } =
-  sourceLoader()("src/lib/external-organize")
+const {
+  externalActionAllowed,
+  externalBulkFolderName,
+  externalMirrorRole,
+  externalMoveTargetAllowed,
+  externalRoleSet,
+} = sourceLoader()("src/lib/external-organize")
 
 // Gmail 远端文件夹：\All / \Junk / \Trash / \Sent / \Drafts，没有 \Archive。
 const gmailRoles = externalRoleSet([
@@ -78,11 +83,46 @@ test("镜像文件夹名能识别系统角色", () => {
 
 test("移动到与当前文件夹同角色的目标被过滤", () => {
   // 在 Gmail 收件箱镜像里：不能提供「收件箱」，回收站/垃圾邮件仍可用。
-  assert.equal(externalMoveTargetAllowed("inbox", gmailRoles, externalMirrorRole(mirrorInbox)), false)
-  assert.equal(externalMoveTargetAllowed("trash", gmailRoles, externalMirrorRole(mirrorInbox)), true)
+  assert.equal(
+    externalMoveTargetAllowed("inbox", gmailRoles, externalMirrorRole(mirrorInbox)),
+    false
+  )
+  assert.equal(
+    externalMoveTargetAllowed("trash", gmailRoles, externalMirrorRole(mirrorInbox)),
+    true
+  )
   // 在镜像垃圾邮件里不能再选「垃圾邮件」，但可以选收件箱。
   assert.equal(externalMoveTargetAllowed("spam", gmailRoles, externalMirrorRole(mirrorSpam)), false)
   assert.equal(externalMoveTargetAllowed("inbox", gmailRoles, externalMirrorRole(mirrorSpam)), true)
   // 没有当前角色时行为与旧版一致（本地邮件不受影响）。
   assert.equal(externalMoveTargetAllowed("inbox", gmailRoles), true)
+})
+
+test("外部批量动作用角色/展示名合成镜像名", () => {
+  // 远端原名不是镜像名；批量删除/移入移出的方向判断必须靠角色。
+  assert.equal(
+    externalBulkFolderName("Gmail", {
+      name: "[Gmail]/已删除邮件",
+      displayName: "已删除邮件",
+      role: "trash",
+    }),
+    "外部 · Gmail · 已删除邮件"
+  )
+  assert.equal(
+    externalBulkFolderName("Gmail", { name: "Junk", displayName: "垃圾邮件", role: "Spam" }),
+    "外部 · Gmail · 垃圾邮件"
+  )
+  assert.equal(
+    externalBulkFolderName("Outlook", { name: "Archive", displayName: "归档", role: "archive" }),
+    "外部 · Outlook · 归档"
+  )
+  // 没有 SPECIAL-USE 角色时退回后端翻译过的 displayName 末段。
+  assert.equal(
+    externalBulkFolderName("QQ", { name: "Deleted Messages", displayName: "已删除邮件" }),
+    "外部 · QQ · 已删除邮件"
+  )
+  assert.equal(
+    externalBulkFolderName("", { name: "Projects/2026", displayName: "Projects/2026" }),
+    "外部 · 外部邮箱 · 2026"
+  )
 })

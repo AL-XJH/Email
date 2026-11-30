@@ -20,6 +20,10 @@ const (
 // 重导（映射还在），等于静默丢信。
 var errExternalMirrorFolderRequired = errors.New("外部邮箱邮件只能移到该账号的镜像文件夹")
 
+// errMessageAlreadyInFolder：移动目标解析后就是邮件当前所在文件夹。旧代码在
+// 批量路径返回 200 并计入 updated，界面弹「已处理 N 封」但邮件没动。
+var errMessageAlreadyInFolder = errors.New("邮件已在该文件夹中")
+
 // isTrashFolderName 判断文件夹是不是回收站。本地系统文件夹叫 Trash，外部账号
 // 的镜像文件夹叫「外部 · Gmail · 已删除邮件」/「外部 · QQ邮箱 · Deleted Messages」。
 // 「再删一次即彻底删除」依赖这个判断；以前只跟字面量 Trash 比，在外部回收站里
@@ -338,6 +342,9 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 	case "read", "unread", "star", "unstar", "delete":
 	case "archive":
 		folder = "Archive"
+	case "unarchive":
+		// 归档文件夹里的批量「取消归档」：和单封的 toggle 一样回到收件箱。
+		folder = "Inbox"
 	case "trash":
 		folder = "Trash"
 	case "spam":
@@ -542,6 +549,7 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 	missing := make([]string, 0)
 	failed := make([]string, 0)
 	mirrorBlocked := 0
+	alreadyThere := 0
 	for _, id := range ids {
 		msg := owned[id]
 		if msg == nil {
@@ -602,6 +610,13 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if itemErr == nil {
+				if folderID == msg.FolderID {
+					// 目标就是当前文件夹（外部角色解析回同一个镜像、或 Archive→Archive）：
+					// 旧代码返回 200 updated++，用户看到「已处理」但邮件没动。
+					itemErr = errMessageAlreadyInFolder
+					alreadyThere++
+					break
+				}
 				itemErr = a.moveMessageMaildir(r.Context(), msg.ID, folderID)
 			}
 		}
@@ -614,6 +629,9 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 	reason := ""
 	if mirrorBlocked > 0 && mirrorBlocked == len(failed) {
 		reason = errExternalMirrorFolderRequired.Error()
+	}
+	if reason == "" && alreadyThere > 0 && alreadyThere == len(failed) {
+		reason = errMessageAlreadyInFolder.Error()
 	}
 	// 批量标记已读同样要推远端：Gmail/QQ 上几十封逐封开连接会超时，这里按
 	// 账号+远端文件夹合并成一条 STORE（helper 内部分组）。

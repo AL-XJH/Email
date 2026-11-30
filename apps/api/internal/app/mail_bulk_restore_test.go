@@ -80,6 +80,39 @@ func TestBulkRestoreActionsMoveMessagesOutOfSpamAndTrash(t *testing.T) {
 	}
 	run(spamMessageID, "notspam")
 	run(trashMessageID, "untrash")
+
+	// 归档文件夹里的批量「取消归档」：与单封 toggle 一致回到收件箱。
+	archiveID := folder("Archive")
+	archivedMessageID := insert("<msg_bulk_archive@example.test>", archiveID, "restore from archive")
+	run(archivedMessageID, "unarchive")
+
+	// 目标等于当前文件夹时必须记失败，不能返回 200 假成功。
+	inboxMessageID := insert("<msg_bulk_inbox@example.test>", inboxID, "already archived")
+	var archived struct {
+		OK      bool     `json:"ok"`
+		Updated int      `json:"updated"`
+		Failed  []string `json:"failed"`
+		Error   string   `json:"error"`
+	}
+	if code := admin.do("POST", "/api/mail/messages/bulk", map[string]any{"ids": []string{inboxMessageID}, "action": "archive"}, &archived); code != http.StatusOK {
+		t.Fatalf("bulk archive code=%d", code)
+	}
+	if archived.Updated != 1 || len(archived.Failed) != 0 {
+		t.Fatalf("first archive updated=%d failed=%v", archived.Updated, archived.Failed)
+	}
+	if code := admin.do("POST", "/api/mail/messages/bulk", map[string]any{"ids": []string{inboxMessageID}, "action": "archive"}, &archived); code != http.StatusOK {
+		t.Fatalf("repeat archive code=%d", code)
+	}
+	if archived.Updated != 0 || len(archived.Failed) != 1 || archived.Error != errMessageAlreadyInFolder.Error() {
+		t.Fatalf("repeat archive updated=%d failed=%v error=%q, want 0/[id]/%q", archived.Updated, archived.Failed, archived.Error, errMessageAlreadyInFolder.Error())
+	}
+	var folderAfter string
+	if err := a.db.QueryRow(`SELECT folder_id FROM messages WHERE id=?`, inboxMessageID).Scan(&folderAfter); err != nil {
+		t.Fatal(err)
+	}
+	if folderAfter != archiveID {
+		t.Fatalf("repeat archive moved message to %q, want unchanged %q", folderAfter, archiveID)
+	}
 }
 
 // 外部账号的批量「移出」要解析成镜像收件箱，而不是新建本地系统 Inbox。
@@ -101,17 +134,22 @@ func TestExternalIMAPMirrorFolderNameForRoleResolvesInbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for remote, local := range map[string]string{"INBOX": inboxMirror, "Junk": spamMirror} {
+	// QQ 的回收站不带 SPECIAL-USE，快照 Role 是 "Imported"，只能按名字识别。
+	trashMirror, err := a.ensureFolder(ctx, mailbox.ID, "外部 · Gmail · 已删除邮件")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for remote, local := range map[string]string{"INBOX": inboxMirror, "Junk": spamMirror, "Deleted Messages": trashMirror} {
 		if _, err := a.db.Exec(`INSERT INTO external_imap_folder_states(account_id,remote_folder,local_folder_id,uid_validity,last_uid,created_at,updated_at)
 			VALUES(?,?,?,?,?,?,?)`, accountID, remote, local, 1, 0, now, now); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if _, err := a.db.Exec(`INSERT INTO external_imap_folder_snapshots(account_id,payload,fetched_at) VALUES(?,?,?)`,
-		accountID, `[{"name":"INBOX","role":"Inbox"},{"name":"Junk","role":"Spam"}]`, now); err != nil {
+		accountID, `[{"name":"INBOX","role":"Inbox"},{"name":"Junk","role":"Spam"},{"name":"Deleted Messages","role":"Imported"}]`, now); err != nil {
 		t.Fatal(err)
 	}
-	for role, want := range map[string]string{"Inbox": "外部 · Gmail · 收件箱", "Spam": "外部 · Gmail · 垃圾邮件"} {
+	for role, want := range map[string]string{"Inbox": "外部 · Gmail · 收件箱", "Spam": "外部 · Gmail · 垃圾邮件", "Trash": "外部 · Gmail · 已删除邮件"} {
 		got, ok := a.externalIMAPMirrorFolderNameForRole(ctx, accountID, role)
 		if !ok || got != want {
 			t.Fatalf("mirror for role %s = %q ok=%v, want %q", role, got, ok, want)
