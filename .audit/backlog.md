@@ -1984,3 +1984,12 @@
 4. 规则 date 条件按 UTC 日历日比较（TZ=Asia/Shanghai 下 CST 00:00–08:00 错一天）；`applyRuleToExistingMessages` 不排除 Trash/Spam（产品口径）。
 5. 设计级老项不变：membership 建模、移出回收站还原原文件夹、远端移动成功本地失败补偿、备份保留策略、stats 未读口径。
 
+## 2026-11-30 「值得做」批次（a97ea0b / 0074977 / 544e063）
+
+- 只在 DE-Bero 验证并 push GitHub，未构建/推送镜像、未碰 BWG。
+- `a97ea0b` 管理端「全部邮件」文件夹筛选覆盖外部镜像：`folder=Inbox|Sent|Spam|Trash` 不再只按 `lower(f.name)=?` 比较，先把系统角色展开成该邮箱的普通文件夹 + 对应镜像文件夹 ID；`TestAdminMessagesFolderFilterCoversExternalMirrorFolders` 旧树红（选收件箱 0 行）/新树绿；`gofmt` 空。
+- `0074977` 规则日期与范围：日期条件按 `time.Local` 日历日解释（Asia/Shanghai 00:00–08:00 不再错一天）；「应用到已有邮件」跳过 Trash/Spam（含镜像名）。`TestRuleDateConditionUsesLocalCalendarDay`、`TestApplyRuleToExistingSkipsTrashAndSpam` 旧树红/新树绿；定向测试通过。
+- `544e063` 旧幽灵镜像上级目录：`discoverMaildirFolders` 在 `existing` 检查前识别并删除「无邮件、无 folder_state 引用」的镜像上级 `folders` 行；磁盘只用 `os.Remove` 删空目录，绝不 `RemoveAll` 子目录。`TestExistingGhostMirrorParentFolderIsCleanedOnScan` 新树绿，嵌套真实邮件保留；原有两个嵌套镜像用例仍绿。
+- 剩余「值得做」：备份保留策略、定时发送语义、管理端再认证；均涉及删除/产品口径，未擅自落代码。外部账号删除残留、长文件名等仍按原记录。
+
+
