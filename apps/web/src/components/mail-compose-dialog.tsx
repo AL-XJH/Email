@@ -1536,7 +1536,7 @@ function MailBodyComposer({
         className="hidden"
         onChange={handlePickedFiles}
       />
-      <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-1 overflow-visible border-b border-border/70 px-3 py-2 sm:px-6">
+      <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-1 overflow-visible border-b border-border/70 px-4 py-2 sm:px-6">
         <ToolbarButton
           label={uiText("撤销")}
           disabled={!editor?.can().undo()}
@@ -1662,7 +1662,7 @@ function MailBodyComposer({
         </div>
       </div>
       {formatOpen && (
-        <div className="flex min-h-14 shrink-0 flex-wrap items-center gap-1 overflow-visible border-b border-border/70 bg-muted/40 px-3 py-2 sm:px-6">
+        <div className="flex min-h-14 shrink-0 flex-wrap items-center gap-1 overflow-visible border-b border-border/70 bg-muted/40 px-4 py-2 sm:px-6">
           <ToolbarButton
             label={uiText("清除格式")}
             disabled={!editor}

@@ -199,7 +199,7 @@ export function CompactMessageDetail({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
-      <div className="shrink-0 border-b border-border/70 px-3 py-2 sm:px-4">
+      <div className="shrink-0 border-b border-border/70 px-4 py-2 sm:px-8">
         <div className="flex min-h-10 items-center gap-2 sm:hidden">
           <Button variant="ghost" size="icon" onClick={onBack} aria-label={uiText("返回")}>
             <ArrowLeft className="h-4 w-4" />
@@ -319,6 +319,9 @@ export function CompactMessageDetail({
               <ArrowLeft className="h-4 w-4" />
               {uiText("返回")}
             </Button>
+            {selected && (
+              <span aria-hidden="true" className="mx-0.5 h-5 w-px shrink-0 bg-border/70" />
+            )}
             {selected?.folder === "Drafts" ? (
               <Button variant="outline" size="sm" onClick={() => onSelect(selected.id, selected)}>
                 <PencilLine className="h-4 w-4" />
@@ -350,6 +353,16 @@ export function CompactMessageDetail({
                     {uiText("投递时间线")}
                   </Button>
                 )}
+              </>
+            )}
+            {selected &&
+              selected.folder !== "Drafts" &&
+              canOrganize &&
+              (canSend || Boolean(selected.sendQueueId)) && (
+                <span aria-hidden="true" className="mx-0.5 h-5 w-px shrink-0 bg-border/70" />
+              )}
+            {selected?.folder !== "Drafts" && (
+              <>
                 {selected && canOrganize && archiveAllowed && (
                   <Button variant="outline" size="sm" onClick={() => onArchive(selected)}>
                     {isArchiveFolder(selected.folder) ? (
@@ -398,6 +411,9 @@ export function CompactMessageDetail({
                   </Button>
                 )}
               </>
+            )}
+            {selected && canOrganize && (
+              <span aria-hidden="true" className="mx-0.5 h-5 w-px shrink-0 bg-border/70" />
             )}
             {selected && canOrganize && (
               <Button
@@ -759,68 +775,82 @@ export function MessageMetaPanel({
   const cc = cleanAddressList(message.cc)
   const bcc = cleanAddressList(message.bcc)
   const deliveredTo = extractAddress(message.recipientAddress || message.mailboxAddress || "")
+  // 投递地址已经出现在收件人里就不再重复一行；只有别名/密送投递才补出来。
+  const showDeliveredTo = Boolean(deliveredTo) && !to.includes(deliveredTo)
   const showSentAt = Boolean(message.sentAt) && !sameMailTime(message.sentAt, message.receivedAt)
   const labels = message.labels || []
+  const canManageLabels = Boolean(availableLabels && onAddLabel && onRemoveLabel)
 
   return (
-    <div className="space-y-3 rounded-xl border border-border/70 bg-muted/20 p-3 text-sm">
-      <div className="flex min-w-0 items-start gap-3">
-        <Avatar className="size-10 shrink-0">
-          <AvatarFallback className="bg-brand-soft text-sm font-semibold text-brand-strong ring-1 ring-inset ring-brand/20">
-            {accountInitial(fromName, fromAddress)}
-          </AvatarFallback>
-        </Avatar>
-        <div className="min-w-0 flex-1 space-y-2">
-          <MessageMetaRow label={uiText("发件人")}>
-            <span className="break-words font-medium text-foreground" title={senderTitle(message)}>
-              {fromName}
-            </span>
-          </MessageMetaRow>
-          <MessageMetaRow label={uiText("发件人地址")}>
-            <span className="break-all">{fromAddress}</span>
-          </MessageMetaRow>
-          <MessageMetaRow label={uiText("收件人")}>
+    <div data-message-meta className="flex min-w-0 items-start gap-3 text-sm">
+      <Avatar className="size-10 shrink-0">
+        <AvatarFallback className="bg-brand-soft text-sm font-semibold text-brand-strong ring-1 ring-inset ring-brand/20">
+          {accountInitial(fromName, fromAddress)}
+        </AvatarFallback>
+      </Avatar>
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-baseline justify-between gap-3">
+          <span
+            className="min-w-0 truncate font-medium text-foreground"
+            title={senderTitle(message)}
+          >
+            {fromName}
+          </span>
+          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+            {formatDateTime(message.receivedAt)}
+          </span>
+        </div>
+        <div className="mt-0.5 truncate text-xs text-muted-foreground" title={fromAddress}>
+          {fromAddress}
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs leading-5">
+          <div className="flex min-w-0 items-baseline gap-1.5">
+            <span className="shrink-0 text-muted-foreground/70">{uiText("收件人")}</span>
             <AddressList values={to} empty={uiText("未填写收件人")} />
-          </MessageMetaRow>
+          </div>
           {cc.length > 0 && (
-            <MessageMetaRow label={uiText("抄送")}>
+            <div className="flex min-w-0 items-baseline gap-1.5">
+              <span className="shrink-0 text-muted-foreground/70">{uiText("抄送")}</span>
               <AddressList values={cc} />
-            </MessageMetaRow>
+            </div>
           )}
           {bcc.length > 0 && (
-            <MessageMetaRow label={uiText("密送")}>
+            <div className="flex min-w-0 items-baseline gap-1.5">
+              <span className="shrink-0 text-muted-foreground/70">{uiText("密送")}</span>
               <AddressList values={bcc} />
-            </MessageMetaRow>
+            </div>
           )}
-          {deliveredTo && (
-            <MessageMetaRow label={uiText("投递邮箱")}>
-              <span className="break-all">{deliveredTo}</span>
-            </MessageMetaRow>
+          {showDeliveredTo && (
+            <div className="flex min-w-0 items-baseline gap-1.5">
+              <span className="shrink-0 text-muted-foreground/70">{uiText("投递邮箱")}</span>
+              <span className="break-all text-foreground/80">{deliveredTo}</span>
+            </div>
           )}
           {showSentAt && (
-            <MessageMetaRow label={uiText("发送时间")}>
-              <span>{formatDateTime(message.sentAt)}</span>
-            </MessageMetaRow>
+            <div className="flex min-w-0 items-baseline gap-1.5">
+              <span className="shrink-0 text-muted-foreground/70">{uiText("发送时间")}</span>
+              <span className="tabular-nums text-foreground/80">
+                {formatDateTime(message.sentAt)}
+              </span>
+            </div>
           )}
-          <MessageMetaRow label={uiText("接收时间")}>
-            <span>{formatDateTime(message.receivedAt)}</span>
-          </MessageMetaRow>
-          {availableLabels && onAddLabel && onRemoveLabel && (
-            <MessageMetaRow label={uiText("标签")}>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {labels.map((label) => {
-                  const colors = { backgroundColor: labelDotColor(label) }
-                  return (
-                    <Badge
-                      key={label.id}
-                      variant="outline"
-                      className="label-badge group/badge gap-1.5 rounded-lg font-normal"
-                    >
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: colors.backgroundColor }}
-                      />
-                      <span>{label.name}</span>
+          {(labels.length > 0 || canManageLabels) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-muted-foreground/70">{uiText("标签")}</span>
+              {labels.map((label) => {
+                const colors = { backgroundColor: labelDotColor(label) }
+                return (
+                  <Badge
+                    key={label.id}
+                    variant="outline"
+                    className="label-badge group/badge gap-1.5 rounded-lg font-normal"
+                  >
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: colors.backgroundColor }}
+                    />
+                    <span>{label.name}</span>
+                    {onRemoveLabel && (
                       <button
                         type="button"
                         className="label-badge-delete -mr-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full opacity-0 transition-opacity hover:bg-muted group-hover/badge:opacity-100"
@@ -830,9 +860,11 @@ export function MessageMetaPanel({
                       >
                         <X className="h-2.5 w-2.5" />
                       </button>
-                    </Badge>
-                  )
-                })}
+                    )}
+                  </Badge>
+                )
+              })}
+              {availableLabels && onAddLabel && onRemoveLabel && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <button
@@ -870,8 +902,8 @@ export function MessageMetaPanel({
                     })}
                   </DropdownMenuContent>
                 </DropdownMenu>
-              </div>
-            </MessageMetaRow>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -879,35 +911,13 @@ export function MessageMetaPanel({
   )
 }
 
-function MessageMetaRow({ label, children }: { label: string; children: React.ReactNode }) {
-  useUiLanguage()
-
-  return (
-    <div className="grid gap-1 sm:grid-cols-[5rem_minmax(0,1fr)]">
-      <div className="shrink-0 text-xs font-medium text-muted-foreground sm:pt-0.5">
-        {uiText(label)}
-      </div>
-      <div className="min-w-0 text-foreground">{children}</div>
-    </div>
-  )
-}
-
 function AddressList({ values, empty = "无" }: { values: string[]; empty?: string }) {
   useUiLanguage()
 
-  if (values.length === 0) return <span className="text-muted-foreground">{empty}</span>
+  if (values.length === 0) return <span className="text-muted-foreground/70">{empty}</span>
   return (
-    <div className="flex min-w-0 flex-wrap gap-1.5">
-      {values.map((value, index) => (
-        <span
-          key={`${value}-${index}`}
-          className="inline-flex max-w-full rounded-lg bg-background/60 px-2 py-0.5 text-xs text-foreground/90 ring-1 ring-border/70"
-        >
-          <span className="truncate" title={value}>
-            {value}
-          </span>
-        </span>
-      ))}
-    </div>
+    <span className="min-w-0 break-all text-foreground/80" title={values.join(", ")}>
+      {values.join(", ")}
+    </span>
   )
 }

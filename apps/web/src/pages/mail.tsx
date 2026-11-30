@@ -3487,9 +3487,11 @@ export function MailPage() {
           )}
           {selected && (
             <div className="flex h-full min-h-0 flex-col">
-              <div className="border-b border-border/70 p-5">
+              <div className="border-b border-border/70 p-5 sm:p-6">
                 <div className="mb-4 flex items-center justify-between gap-3">
-                  <h2 className="text-xl font-semibold">{selected.subject}</h2>
+                  <h2 className="min-w-0 flex-1 break-words pr-2 text-xl font-semibold tracking-tight">
+                    {selected.subject}
+                  </h2>
                   <div className="flex flex-wrap justify-end gap-2">
                     {canSendSelectedMailbox && (
                       <Button variant="default" size="sm" onClick={() => openReply(selected)}>
@@ -3519,6 +3521,14 @@ export function MailPage() {
                         {uiText("投递时间线")}
                       </Button>
                     )}
+                    {canSendSelectedMailbox &&
+                      canOrganizeSelectedMailbox &&
+                      (mailView !== "external" || externalMessagesStoredLocally) && (
+                        <span
+                          aria-hidden="true"
+                          className="mx-0.5 h-5 w-px shrink-0 self-center bg-border/70"
+                        />
+                      )}
                     {(mailView !== "external" || externalMessagesStoredLocally) &&
                       canOrganizeSelectedMailbox &&
                       (mailView !== "external" ||
@@ -3560,6 +3570,14 @@ export function MailPage() {
                           {uiText("归档")}
                         </Button>
                       ))}
+                    {canSendSelectedMailbox &&
+                      canOrganizeSelectedMailbox &&
+                      (mailView !== "external" || externalMessagesStoredLocally) && (
+                        <span
+                          aria-hidden="true"
+                          className="mx-0.5 h-5 w-px shrink-0 self-center bg-border/70"
+                        />
+                      )}
                     {(mailView !== "external" || externalMessagesStoredLocally) &&
                       canOrganizeSelectedMailbox && (
                         <Button
@@ -5698,7 +5716,7 @@ function MailPagination({
   const rangeEnd =
     itemCount > 0 ? Math.min(totalCount ?? Number.MAX_SAFE_INTEGER, rangeStart + itemCount - 1) : 0
   return (
-    <div className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-t border-border/70 bg-background px-3 py-2 text-xs text-muted-foreground">
+    <div className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-t border-border/70 bg-background px-3 py-2 text-xs text-muted-foreground sm:px-4">
       <div className="min-w-0 truncate whitespace-nowrap tabular-nums">
         {typeof totalCount === "number"
           ? `${rangeStart}–${rangeEnd} / ${totalCount}`
