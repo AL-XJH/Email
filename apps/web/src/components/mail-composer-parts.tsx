@@ -147,11 +147,13 @@ export function ToolbarTextButton({
   return (
     <Button
       type="button"
-      variant={active ? "secondary" : "ghost"}
+      variant="ghost"
       size="sm"
       className={cn(
-        "h-8 gap-1.5 rounded-lg px-2 font-normal transition-all hover:bg-accent hover:text-foreground hover:shadow-sm",
-        active && "border border-primary/30 bg-primary/10 text-primary shadow-sm"
+        "h-8 gap-1.5 rounded-lg px-2 font-normal transition-colors",
+        active
+          ? "border border-brand/30 bg-brand-soft text-brand shadow-sm hover:bg-brand-soft/80"
+          : "hover:bg-accent hover:text-foreground hover:shadow-sm"
       )}
       title={uiText(label)}
       aria-label={uiText(label)}

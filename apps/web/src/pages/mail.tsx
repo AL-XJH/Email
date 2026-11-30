@@ -3184,8 +3184,8 @@ export function MailPage() {
         <div className="flex h-full min-h-0 flex-col">
           <div className="relative z-20 shrink-0 px-4 pb-3 pt-3">
             <div className="flex items-center gap-2">
-              <div className="relative min-w-0 flex-1">
-                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <div className="group relative min-w-0 flex-1">
+                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground transition-colors duration-200 group-focus-within:text-brand/80" />
                 <Input
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
@@ -3197,7 +3197,12 @@ export function MailPage() {
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    className="relative inline-flex h-9 flex-none items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    className={cn(
+                      "relative inline-flex h-9 flex-none items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-[border-color,background-color,color,box-shadow] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/20",
+                      mailFilter === "all"
+                        ? "border-input bg-background/80 text-muted-foreground shadow-sm hover:border-brand/30 hover:bg-accent/70 hover:text-foreground"
+                        : "border-brand/30 bg-brand-soft text-brand"
+                    )}
                   >
                     <SlidersHorizontal className="h-4 w-4" />
                     <span className="hidden sm:inline">{uiText("筛选")}</span>
@@ -3629,8 +3634,8 @@ export function MailPage() {
                   </Button>
                 )}
                 {mailView !== "sendQueue" && (
-                  <div className="relative basis-full">
-                    <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <div className="group relative basis-full">
+                    <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground transition-colors duration-200 group-focus-within:text-brand/80" />
                     <Input
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}

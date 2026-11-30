@@ -2059,3 +2059,9 @@
 - 改动：`pages/mail.tsx` 侧栏右边线/侧栏头部分隔/列表工具条/分栏头（移动 + 紧凑）/定时发送与发送队列头/分页脚/侧栏底部/桌面详情标题块 → `border-border/70`，两个列表的行线 → `border-border/60`；`components/mail-message-row.tsx` 紧凑行 `border-b` 补 `border-border/60`（桌面行本来就是 /60，之前两套不一致）；`components/mail-detail.tsx` 头部分隔与主题块分隔同档；`components/ui/resizable.tsx` 两个分栏手柄 `bg-border` → `bg-border/70`。
 - 结论值：浅色下 1px 线由 ≈`#e3e6ea` 降到 ≈`#edeff2`，深色由 ≈`#2b2f3a` 降到 ≈`#222631`，与既有卡片/发丝边语言统一；选中行左侧品牌指示条因此更突出。
 - 验证：`npx prettier --write` 四文件 → `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）rc=0（shadcn 规则、ESLint、prettier --check、tsc、vite build 2419 modules）；产物 CSS 实查含 `.border-border\/70{border-color:color-mix(in oklab, hsl(var(--border)) 70%, transparent)}`、`.border-border\/60`、`.bg-border\/70`（Tailwind 4 用 color-mix 落地，另有不支持的浏览器回退到实色）。未构建镜像、未推 GHCR、未碰生产。
+
+## 2026-11-30 UI 视觉迭代续：激活态/聚焦态统一（仅 GitHub，未部署）
+
+- 目标：应用里「激活」有两种语言——侧栏、列表筛选、邮件行用品牌靛蓝（`bg-brand-soft text-brand`），而写信工具栏的加粗/斜体/字号/颜色/高亮/表情等按下态仍是旧的 `bg-primary/10 text-primary`（近黑灰），看起来像未选中的普通按钮；列表「筛选」下拉也没有任何生效反馈。
+- 改动：`components/mail-compose-dialog.tsx` 与 `components/mail-composer-parts.tsx` 的 7 处按下态统一改成 `border-brand/35 bg-brand-soft text-brand shadow-sm hover:bg-brand-soft/80`，并把原先靠 `variant={active ? "secondary" : "ghost"}` 切换的背景改为显式类（避免 secondary 底色与品牌底色互相覆盖）；`pages/mail.tsx` 桌面列表「筛选」触发器在 `mailFilter !== "all"` 时显示品牌底色，默认态与搜索框对齐（`border-input bg-background/80 shadow-sm`）并补 `focus-visible` 品牌环；两处列表搜索框图标加 `group-focus-within:text-brand/80` 过渡。
+- 未改布局/尺寸/结构/交互，未动 `.mail-html`。验证：`npx prettier --write` 三文件（无改动）→ `pnpm run check`（node:26-bookworm-slim + pnpm@12.23.0）rc=0（shadcn 规则、ESLint、prettier --check、tsc、vite build 2419 modules）；产物 CSS 含 `.border-brand\/35`、`.bg-brand-soft`、`.hover\:bg-brand-soft\/80`、`.group-focus-within\:text-brand\/80`，且已无 `border-primary/35`。未构建镜像、未推 GHCR、未碰生产。

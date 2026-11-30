@@ -1609,11 +1609,13 @@ function MailBodyComposer({
           <DropdownMenuTrigger asChild>
             <Button
               type="button"
-              variant={emojiOpen ? "secondary" : "ghost"}
+              variant="ghost"
               size="sm"
               className={cn(
-                "h-8 gap-1.5 rounded-lg px-2 font-normal hover:bg-accent hover:shadow-sm",
-                emojiOpen && "border border-primary/30 bg-primary/10 text-primary"
+                "h-8 gap-1.5 rounded-lg px-2 font-normal transition-colors",
+                emojiOpen
+                  ? "border border-brand/30 bg-brand-soft text-brand hover:bg-brand-soft/80"
+                  : "hover:bg-accent hover:shadow-sm"
               )}
               onMouseDown={(event) => event.preventDefault()}
             >
@@ -1676,8 +1678,10 @@ function MailBodyComposer({
                 variant="ghost"
                 size="sm"
                 className={cn(
-                  "h-8 min-w-[112px] justify-between rounded-lg border border-transparent px-2 font-normal hover:border-border hover:bg-accent hover:shadow-sm",
-                  activeFont && "border-primary/35 bg-primary/10 text-primary shadow-sm"
+                  "h-8 min-w-[112px] justify-between rounded-lg border px-2 font-normal transition-colors",
+                  activeFont
+                    ? "border-brand/35 bg-brand-soft text-brand shadow-sm hover:bg-brand-soft/80"
+                    : "border-transparent hover:border-border hover:bg-accent hover:shadow-sm"
                 )}
                 onMouseDown={(event) => event.preventDefault()}
                 disabled={!editor}
@@ -1708,8 +1712,10 @@ function MailBodyComposer({
                 variant="ghost"
                 size="sm"
                 className={cn(
-                  "h-8 min-w-[84px] justify-between rounded-lg border border-transparent px-2 font-normal hover:border-border hover:bg-accent hover:shadow-sm",
-                  activeFontSize !== "3" && "border-primary/35 bg-primary/10 text-primary shadow-sm"
+                  "h-8 min-w-[84px] justify-between rounded-lg border px-2 font-normal transition-colors",
+                  activeFontSize !== "3"
+                    ? "border-brand/35 bg-brand-soft text-brand shadow-sm hover:bg-brand-soft/80"
+                    : "border-transparent hover:border-border hover:bg-accent hover:shadow-sm"
                 )}
                 onMouseDown={(event) => event.preventDefault()}
                 disabled={!editor}
@@ -1773,8 +1779,10 @@ function MailBodyComposer({
                 variant="ghost"
                 size="icon"
                 className={cn(
-                  "h-8 w-8 rounded-lg border border-transparent text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground hover:shadow-sm",
-                  activeColor && "border-primary/35 bg-primary/10 text-primary shadow-sm"
+                  "h-8 w-8 rounded-lg border transition-colors",
+                  activeColor
+                    ? "border-brand/35 bg-brand-soft text-brand shadow-sm hover:bg-brand-soft/80"
+                    : "border-transparent text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground hover:shadow-sm"
                 )}
                 title={uiText("文字颜色")}
                 aria-label={uiText("文字颜色")}
@@ -1819,8 +1827,10 @@ function MailBodyComposer({
                 variant="ghost"
                 size="icon"
                 className={cn(
-                  "h-8 w-8 rounded-lg border border-transparent text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground hover:shadow-sm",
-                  activeHighlight && "border-primary/35 bg-primary/10 text-primary shadow-sm"
+                  "h-8 w-8 rounded-lg border transition-colors",
+                  activeHighlight
+                    ? "border-brand/35 bg-brand-soft text-brand shadow-sm hover:bg-brand-soft/80"
+                    : "border-transparent text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground hover:shadow-sm"
                 )}
                 title={uiText("高亮")}
                 aria-label={uiText("高亮")}
@@ -2309,9 +2319,10 @@ function ToolbarButton({
       variant="ghost"
       size="icon"
       className={cn(
-        "h-8 w-8 rounded-lg border border-transparent text-muted-foreground transition-all hover:border-border hover:bg-accent hover:text-foreground hover:shadow-sm",
-        active &&
-          "border-primary/35 bg-primary/10 text-primary shadow-sm hover:bg-primary/15 hover:text-primary"
+        "h-8 w-8 rounded-lg border transition-colors",
+        active
+          ? "border-brand/35 bg-brand-soft text-brand shadow-sm hover:bg-brand-soft/80"
+          : "border-transparent text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground hover:shadow-sm"
       )}
       title={uiText(label)}
       aria-label={uiText(label)}
