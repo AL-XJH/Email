@@ -385,6 +385,7 @@ export function CompactMessageDetail({
                 )}
                 {selected && canOrganize && archiveAllowed && (
                   <Button variant="outline" size="sm" onClick={() => onArchive(selected)}>
+                    <Archive className="h-4 w-4" />
                     {isArchiveFolder(selected.folder) ? uiText("取消归档") : uiText("归档")}
                   </Button>
                 )}
