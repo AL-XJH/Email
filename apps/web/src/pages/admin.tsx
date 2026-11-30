@@ -2174,13 +2174,10 @@ function AdminDeliveryQueueSection({
   const items = queue.data?.pages.flatMap((page) => page.items) || []
   const total = queue.data?.pages[0]?.totalCount ?? items.length
   const [confirmCancel, setConfirmCancel] = React.useState<AdminDeliveryQueueItem | null>(null)
-  // 后端只允许取消 send 的 queued/failed 行；webhook/telegram 只要未投递即可删。
-  // 已取消的行再点必然 409，按 status 渲染按钮而不是只看 delivered。
-  const cancellable = (item: import("@/lib/api-types").AdminDeliveryQueueItem) => {
-    if (item.status === "delivered" || item.status === "canceled") return false
-    if (item.queueType !== "send") return item.status === "pending"
-    return item.status === "pending" || item.status === "failed"
-  }
+  // 取消按钮直接跟后端的取消守卫（cancelable）：视图状态把 send 的
+  // status='sending' 归成 pending，单看 status 会渲染出一个点了必然 409 的按钮。
+  const cancellable = (item: import("@/lib/api-types").AdminDeliveryQueueItem) =>
+    item.cancelable === true
   const retry = useMutation({
     mutationFn: (item: import("@/lib/api-types").AdminDeliveryQueueItem) =>
       api.retryAdminDeliveryQueue(item.queueType, item.id),
@@ -2281,18 +2278,16 @@ function AdminDeliveryQueueSection({
                 )}
               </div>
               <div className="mt-3 flex gap-2">
-                {canUpdate &&
-                  item.status === "failed" &&
-                  (item.queueType !== "send" || item.retryable !== false) && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => retry.mutate(item)}
-                      disabled={retry.isPending}
-                    >
-                      {uiText("重试")}
-                    </Button>
-                  )}
+                {canUpdate && item.retryable === true && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => retry.mutate(item)}
+                    disabled={retry.isPending}
+                  >
+                    {uiText("重试")}
+                  </Button>
+                )}
                 {canUpdate && cancellable(item) && (
                   <Button
                     size="sm"

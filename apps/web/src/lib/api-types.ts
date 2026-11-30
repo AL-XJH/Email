@@ -422,8 +422,10 @@ export type AdminDeliveryQueueItem = {
   retryState?: "scheduled" | "terminal"
   /** send 队列的原始报文是否还在；7 天清理后为 false，重试必然 409。 */
   payloadAvailable?: boolean
-  /** 与重试接口守卫一致：failed、报文在、且上次不是「结果未知」才为 true。 */
+  /** 与重试接口守卫一致：failed、报文在、上次不是「结果未知」、且当前无租约。 */
   retryable?: boolean
+  /** 与取消接口守卫一致：send 只允许 queued/failed，webhook/telegram 未投递即可；都要求无租约。 */
+  cancelable?: boolean
   lastError?: string
   createdAt: string
   updatedAt: string

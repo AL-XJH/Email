@@ -29,7 +29,11 @@ type AdminDeliveryQueueItem struct {
 	// Retryable 与重试接口的守卫一致：只有 failed、报文还在、且上次不是
 	// 「结果未知」的发送行才能重试。管理端以前只看 status，结果未知的行
 	// 会渲染出一个点了必然 409 的按钮。
-	Retryable   bool   `json:"retryable"`
+	Retryable bool `json:"retryable"`
+	// Cancelable 与取消接口的 SQL 守卫一致（send 只允许 queued/failed，
+	// webhook/telegram 只要未投递，两者都要求当前没有租约）。视图状态会把
+	// status='sending' 归成 pending，UI 单看 status 会渲染出必然 409 的按钮。
+	Cancelable  bool   `json:"cancelable"`
 	LastError   string `json:"lastError,omitempty"`
 	CreatedAt   string `json:"createdAt"`
 	UpdatedAt   string `json:"updatedAt"`
@@ -126,21 +130,33 @@ func (a *App) handleAdminDeliveryQueue(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusInternalServerError, "failed to list delivery queue")
 			return
 		}
+		now := a.now().UTC()
 		for rows.Next() {
 			var item AdminDeliveryQueueItem
 			var payloadAvailable int
-			if err := rows.Scan(&item.ID, &item.QueueType, &item.Status, &item.AttemptCount, &item.MaxAttempts, &item.NextAttemptAt, &item.LastError, &item.CreatedAt, &item.UpdatedAt, &item.DeliveredAt, &payloadAvailable); err != nil {
+			var rawStatus, leaseUntil string
+			if err := rows.Scan(&item.ID, &item.QueueType, &item.Status, &item.AttemptCount, &item.MaxAttempts, &item.NextAttemptAt, &item.LastError, &item.CreatedAt, &item.UpdatedAt, &item.DeliveredAt, &payloadAvailable, &rawStatus, &leaseUntil); err != nil {
 				rows.Close()
 				respondError(w, http.StatusInternalServerError, "failed to scan delivery queue")
 				return
 			}
 			item.LastError = sanitizeAdminQueueError(item.LastError)
 			item.PayloadAvailable = payloadAvailable != 0
+			leaseFree := strings.TrimSpace(leaseUntil) == "" || !parseTime(leaseUntil).After(now)
+			undelivered := strings.TrimSpace(item.DeliveredAt) == ""
 			// 管理端以前直接展示 next_attempt_at：终态行被写成 365 天后的
 			// 「下次重试：2027-…」，看起来还在计划中。
-			if item.QueueType == "send" && item.Status == "failed" {
-				item.RetryState = sendQueueRetryState(sendQueueStatusFailed, item.AttemptCount, item.MaxAttempts, parseTime(item.NextAttemptAt), a.now().UTC())
-				item.Retryable = item.PayloadAvailable && !sendQueueFailureOutcomeUnknown(item.LastError)
+			if item.QueueType == "send" {
+				raw := strings.ToLower(strings.TrimSpace(rawStatus))
+				item.Cancelable = undelivered && leaseFree && (raw == "queued" || raw == "failed")
+				if item.Status == "failed" {
+					item.RetryState = sendQueueRetryState(sendQueueStatusFailed, item.AttemptCount, item.MaxAttempts, parseTime(item.NextAttemptAt), now)
+					item.Retryable = item.PayloadAvailable && !sendQueueFailureOutcomeUnknown(item.LastError) && leaseFree
+				}
+			} else {
+				// webhook/telegram 的取消就是删除未投递行；重试要求次数耗尽。
+				item.Cancelable = undelivered && leaseFree
+				item.Retryable = undelivered && leaseFree && item.AttemptCount >= item.MaxAttempts
 			}
 			merged = append(merged, item)
 		}
@@ -268,16 +284,24 @@ func deliveryQueueTable(name string) string {
 func deliveryQueueSelect(name string) string {
 	switch name {
 	case "webhook", "telegram":
+		// 末尾两列给「取消/重试按钮该不该出现」用：视图状态把
+		// attempt_count>=10 归成 failed，但删除（取消）只要求未投递且没有租约，
+		// 重试则要求 attempt_count>=10。原始列一起带出来，避免 UI 猜。
 		return `SELECT id,'` + name + `' AS queue_type,
 			CASE WHEN delivered_at IS NOT NULL THEN 'delivered' WHEN attempt_count>=10 THEN 'failed' ELSE 'pending' END AS queue_status,
 			attempt_count,10 AS max_attempts,next_attempt_at,last_error,created_at,updated_at,COALESCE(delivered_at,'') AS delivered_at,
-			0 AS payload_available
+			0 AS payload_available,
+			'' AS raw_status,COALESCE(lease_until,'') AS lease_until
 			FROM ` + deliveryQueueTable(name)
 	default:
+		// send 的视图状态会把 status='sending' 归成 pending；取消只允许
+		// queued/failed，所以必须把原始 status 和 lease 一起带出来，
+		// 否则正在投递的行会渲染一个点了必然 409 的「取消」。
 		return `SELECT id,'send' AS queue_type,
 			CASE WHEN delivered_at IS NOT NULL OR status='delivered' THEN 'delivered' WHEN status='canceled' THEN 'canceled' WHEN status='failed' THEN 'failed' ELSE 'pending' END AS queue_status,
 			attempt_count,max_attempts,next_attempt_at,last_error,created_at,updated_at,COALESCE(delivered_at,'') AS delivered_at,
-			CASE WHEN LENGTH(COALESCE(mime_base64,''))>0 THEN 1 ELSE 0 END AS payload_available
+			CASE WHEN LENGTH(COALESCE(mime_base64,''))>0 THEN 1 ELSE 0 END AS payload_available,
+			COALESCE(status,'') AS raw_status,COALESCE(lease_until,'') AS lease_until
 			FROM send_queue`
 	}
 }
