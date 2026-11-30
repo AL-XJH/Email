@@ -2135,3 +2135,9 @@
 - 目标：数据统计页最后两块「自成一套」的表面——`MailStatistics` 三张卡显式 `shadow-none`，与同页顶部刚做过的个人中心统计卡（`--panel-shadow`）不是一层；文件夹分布条与阅读圆环用近黑前景色，存储条 10px 实红；切换钮 `secondary/ghost` 在浅色下几乎看不出选中。只改外观，不动栅格、字段与交互。
 - 改动：三张卡去掉 `shadow-none`；指标图标块 `bg-muted/60` + `ring-border/50`；`邮件数量/存储用量` 改 `variant="ghost"` + 品牌软底按下态（`border-brand/30 bg-brand-soft text-brand`）；文件夹条、圆环进度统一 `bg-brand` / `text-brand`，圆环底轨 `muted-foreground/20`；存储条 10px→6px，≥90% 仍 `destructive`；三处进度条统一 500ms `ease-out` + `motion-reduce:transition-none`；阅读/未读与附件分隔线 `border-border/70`，数值 `tabular-nums`。
 - 验证：`npx prettier --write`（无改动）+ `pnpm run check` rc=0（shadcn 规则、ESLint、prettier --check、tsc、vite build 2421 modules）。新探针 `verify-stats-visual.cjs` 8/8：四张卡 panel shadow 完全一致、切换钮品牌底（b>r+8）、6 条文件夹条为品牌蓝、圆环底轨 alpha 0.2、90% 存储条红/6px、分隔线 alpha 0.7、深色卡阴影+品牌条、reduced-motion 下 `transition-property=none` 且 42% 填充为品牌蓝。八项红线：`sidebar-width` 18/18、`shell-layout` 4/4、`verify-brand-selection` 5/5、Shift 无蓝框 + 右键菜单无重复直项、外部邮箱 557<637 且三角 `-90deg`/`none`、头像加载中不闪首字。未构建镜像、未推 GHCR、未碰生产。
+
+## 2026-11-30 UI 视觉迭代续：个人中心表面去边框化（仅 GitHub，未部署）
+
+- 目标：个人中心的只读信息行与列表条目仍是「白底 + 100% 实边 + p-3」的输入框语言，和同页已软底化的配额头像、空状态、容量瓦片不是一套；同一页面里左侧表单是白底描边，右侧列表也白底描边，联系人/签名条目看起来像未填写的输入框。只改表面，不动布局、间距档与任何交互。
+- 改动：`pages/profile.tsx` ① 角色/账号状态/创建时间、2FA 认证状态、Linux.do 绑定状态改为无边框 `bg-muted/30` 数据瓦片，标签文字降为 `text-muted-foreground`，创建时间 `tabular-nums`；② 联系人、签名、收件规则、被拦截/白名单、邮箱共享、API Token、外部同步记录等列表条目去掉边框，改 `bg-muted/40`（同步空记录/统计加载 `bg-muted/30`），与左侧白底描边输入框形成「展示 vs 编辑」区分；③ 外部账号卡、签名表单、勾选范围项保留 `border-border/70` + `bg-muted/20` 软底（可交互需要边界），hover 仅对勾选项加 `bg-muted/40`；④ 页面头部与共享区外壳分隔线统一 `border-border/70`。
+- 验证：`npx prettier --write` 后 `pnpm run check` rc=0（shadcn 规则、ESLint、prettier --check、tsc、vite build）。Playwright 1440 浅/深 + 390 移动端：`overflowX=0`，只读瓦片 computed 为 0px 边框 + `bg-muted/30`，截图确认联系人/Token 条目不再像输入框；八项红线 `sidebar-width` 18/18、`shell-layout` 4/4、`verify-brand-selection` 5/5、Shift 无蓝框 + 右键菜单无重复直项、外部邮箱 557<637 且三角 `-90deg`/`none`、头像加载中不闪首字。未构建镜像、未推 GHCR、未碰生产。
