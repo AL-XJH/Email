@@ -359,16 +359,18 @@ export const MessageRow = React.memo(function MessageRow({
             />
           </div>
         )}
+        <div className="mt-1 flex w-1.5 shrink-0 justify-center">
+          <span
+            className={cn(
+              "h-1.5 w-1.5 rounded-full transition-colors",
+              message.isRead ? "bg-transparent" : "bg-brand"
+            )}
+            aria-label={message.isRead ? uiText("已读") : uiText("未读")}
+          />
+        </div>
         <div className="min-w-0 flex-1">
           <div className="mb-0.5 flex items-center justify-between gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-              <span
-                className={cn(
-                  "h-1.5 w-1.5 shrink-0 rounded-full transition-colors",
-                  message.isRead ? "bg-transparent" : "bg-brand"
-                )}
-                aria-label={message.isRead ? uiText("已读") : uiText("未读")}
-              />
               <span
                 className={cn(
                   "max-w-[140px] truncate text-sm md:max-w-[180px]",
