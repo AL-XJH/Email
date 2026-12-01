@@ -2404,3 +2404,10 @@
 - HTML 正文：营销邮件常用 `table width=650` 和 `td padding 40px`，仅加 `max-width` 仍会被 min-content 撑开；注入 `table { width:100%!important }`、`td/th { white-space:normal!important }`，并在窄屏把横向 padding >24px 的元素压平。实测 Cloudflare 通知 iframe `scrollWidth=380`、正文段落 x=0（+ iframe 16 = 16），无横向溢出。
 - 验证：Pixel 7 + 真实 Cloudflare HTML 样本；`pnpm run check` rc=0；`.230` 镜像自检后上线，容器 healthy、RESTARTS=0、WEB=200；`data-lq-mobile-flush` 在生产 bundle 命中 2 处。
 - 回滚：`.229` 仅发件人块、`.230` 含正文兼容；BWG `.env.bak-before-229`/`.env.bak-before-230`、`data/lanqin.db.before-230`（49,356,800 B）。
+
+## 2026-12-01 详细列表发件人对齐（.231 已上线）
+
+- 用户截图指出列表里发件人比主题/正文更靠右：`MessageRow` 把未读点放在发件人前作为 flex item，主题和正文没有这个占位，导致发件人右移 14px。
+- 修法：把未读点移到独立的左侧 6px rail（在复选框之后、正文列之前），发件人/主题/正文共用同一个起点；`CompactMessageRow` 原本已有同样 rail，保持不变。
+- 验证：详细模式 1024px 下三行起点均为 `x=322`，未读点可见且不压字；`pnpm run check` rc=0；`.231` 已上线 healthy、RESTARTS=0、readyz/web 200。
+- 回滚：`.env.bak-before-231`、`data/lanqin.db.before-231`（49,356,800 B）。
