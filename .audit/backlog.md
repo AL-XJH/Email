@@ -2304,12 +2304,12 @@
 - 验证：prettier + `pnpm run check` rc=0（shadcn/ESLint/prettier/tsc/vite build 2423 modules）；Go `gofmt` + `go test ./internal/app -run 'TestExternal|Test.*Account'` 通过；新增 `TestExternalIMAPAccountOrderPersists`（POST 后 GET 顺序为 B,A）通过。Playwright mock 8/8：勾选行品牌底、侧栏 255、外部邮箱在文件夹上、折叠-90°、写邮件按钮为冷黑且无 inset 高光、标签色标 rgb(142,53,74) 且 10px 方形/文字偏移 37px、Gmail 拖到 Outlook 后 POST `["acc2","acc1"]`、移动抽屉 overlay/blur 不移除。
 - 截图 `ui-feedback-1201.png`；2026-12-01 已构建/推送 `.218` 并部署生产：healthy、readyz 200、web 200，36 文件夹/226 邮件，`external_imap_account_order` 已建；回滚 `.env.bak-before-218`、`docker-compose.yml.bak-before-218`、`/data/lanqin.db.before-218`（600，49356800 B）。源码 commit `bab5db3`（排序/菜单）+ `4345fb6`（冷黑扁平按钮/方形色标）+ `df831c8`（记录）已 push GitHub `ui/dense`。
 
-## 2026-12-01 主按钮 hover / press 手感（本地 .219，未部署）
+## 2026-12-01 主按钮 hover / press 手感（.219 已上线）
 
 - 用户原话要点：白色图标按钮 hover 有反应，黑色按钮反应太淡看不出来；黑色按钮没有白色按钮四周那种阴影；按下去没有动效、手感生硬。
 - 改动：主按钮从 `shadow-none` 改为外投影 `--button-ink-shadow`（浅色 `0 1px 2px hsl(222 32% 12% / 0.16)`，hover `0 3px 8px -2px …/0.26`；深色单独一套），hover 背景从 `222 25% 19%` 提到 `222 26% 24%`（深色 `220 12% 31%`）；按下 `active:translate-y-0.5 active:scale-[0.98] active:bg-[hsl(var(--button-ink-active))] active:shadow-none active:duration-75`。只做外投影，不引入内高光/渐变，保持扁平。
 - 验证：`pnpm run check` rc=0；Playwright 9/9，新增 `primary-hover-and-press-feedback`：hover 背景 `rgb(45,55,77)` 对比静止 `rgb(23,29,43)`，外投影由 `0 1px 2px` 变 `0 3px 8px`；按下 translate `0px 2px`、scale `0.98`、阴影收起；截图 `ui-button-hover-1201.png` / `ui-button-press-1201.png`。
-- 本地镜像 `.219` 构建（`sha256:230ae679f991b7d1b6d402c82fbe41b262d1e0c7f37100ab15984e3f15bcc2a0`）；生产仍 `.218`，未推送 GHCR、未部署。commit `75513da` 已 push GitHub `ui/dense`。
+- 本地镜像 `.219` 构建（`sha256:230ae679f991b7d1b6d402c82fbe41b262d1e0c7f37100ab15984e3f15bcc2a0`）；2026-12-01 已推 GHCR 并部署生产：healthy、readyz 200、web 200，36 文件夹/226 邮件，`external_imap_account_order` 已建、CSS 含 `--button-ink-*`；回滚 `.env.bak-before-219`、`docker-compose.yml.bak-before-219`、`/data/lanqin.db.before-219`（600，49356800 B）。commit `75513da`（风格）+ `f1f5c45`（记录）已 push GitHub `ui/dense`。
 
 ## 2026-12-01 UI 视觉迭代续：认证入口 / 统计空态 / 备份详情（仅 GitHub，未部署）
 
