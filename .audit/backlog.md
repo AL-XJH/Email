@@ -2334,4 +2334,4 @@
 - 后端：新增 `GET /api/mail/sender-avatar`（`mail.access` + `mail.read`），按域名优先、名称精确/单词兜底；免费邮箱和 ESP 直接 404。SVG 走 XML token 清洗（script/foreignObject/iframe/object/embed/on*/外部 href），响应带 CSP、nosniff、same-origin、30 天 immutable 缓存和 ETag；PNG/ICO 也支持。
 - 前端：`SenderAvatar` 列表 28px、详情 40px；未知/加载失败回退 `accountInitial`；设置页「显示发件人图标」开关默认开（localStorage，同浏览器即时生效）。列表紧凑行按开关动态收放 28px 网格列。
 - 验证：Bero 本机临时 API 实测 Microsoft/Google/GitHub/Apple 子域/腾讯云/DMIT/AdsPower/Gate 200，Gmail 404，ETag 304；Go 定向用例 `TestResolveSenderLogoSlug` / `TestSanitizeSenderLogoSVG` 通过，`go build ./...` 通过；`pnpm run check` rc=0；Playwright 12/12（新增桌面列表/详情与 390 手机品牌图标用例）。截图 `ui-sender-avatar-1201.png` / `ui-sender-avatar-mobile-1201.png`，vision 复核无挤压/遮挡。
-- 未构建镜像、未推 GHCR、未碰 BWG 生产；`logos/` 需在部署时 rsync 到 compose 同级并由 `LANQIN_SENDER_LOGO_DIR` 只读挂载。
+- Bero 本地构建 `.221`：`sha256:1fc05fcda5d3dcdbb82d164813b33767ef2a6188f65260501943b8c60d90f71b`（556427726 B）；镜像内 `nginx -t`/`postfix check`/`doveconf -n` 通过，前端产物含 `sender-avatar`；用 `--entrypoint /usr/local/bin/lanqin-api` + `logos:/app/logos:ro` 起临时容器，Microsoft/Aliyun 200、Gmail 404。未推 GHCR、未碰 BWG 生产；`logos/` 需在部署时 rsync 到 compose 同级并由 `LANQIN_SENDER_LOGO_DIR` 只读挂载。
