@@ -24,6 +24,7 @@ import { Badge } from "@/components/ui/badge"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { hasAnyPermission } from "@/lib/permissions"
 import type { PermissionKey } from "@/lib/api-types"
+import { adminSectionLabels, type AdminSection } from "@/components/admin-config"
 import {
   Sidebar,
   SidebarContent,
@@ -187,7 +188,8 @@ function ProtectedContent() {
             <div className="min-w-0 flex-1 truncate text-sm font-semibold">
               {isAdminRoute
                 ? uiText(
-                    visibleAdminSections.find((item) => item.key === adminSection)?.label ||
+                    adminSectionLabels[adminSection as AdminSection] ||
+                      visibleAdminSections.find((item) => item.key === adminSection)?.label ||
                       "系统管理"
                   )
                 : publicSettings.data?.siteTitle || "LanQin Email"}

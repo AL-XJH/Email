@@ -17,7 +17,6 @@ import {
   BookOpen,
   CheckCircle2,
   Circle,
-  ClipboardList,
   Copy,
   ExternalLink,
   GitBranch,
@@ -1808,54 +1807,60 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
   }
   return (
     <Card>
-      <CardHeader>
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <CardTitle>{uiText("全部邮件")}</CardTitle>
-          <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={refreshing}>
-            <RefreshCcw className={cn("h-4 w-4", refreshing && "animate-spin")} />
-            {refreshing ? uiText("刷新中...") : uiText("刷新")}
-          </Button>
-        </div>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <div className="flex flex-col gap-3 xl:flex-row">
-          <div className="relative flex-1">
-            <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-            <Input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={uiText("搜索主题、发件人、收件人、邮箱")}
-              className="pl-9"
-            />
+      <CardContent className="space-y-4 p-6">
+        <div className="flex flex-col gap-3 xl:flex-row xl:items-center">
+          <div className="flex items-center gap-2 xl:flex-1">
+            <div className="relative flex-1">
+              <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={uiText("搜索主题、发件人或邮箱")}
+                className="pl-9"
+              />
+            </div>
+            <Button
+              variant="outline"
+              size="icon"
+              className="shrink-0"
+              aria-label={refreshing ? uiText("刷新中...") : uiText("刷新")}
+              title={refreshing ? uiText("刷新中...") : uiText("刷新")}
+              onClick={() => void refresh()}
+              disabled={refreshing}
+            >
+              <RefreshCcw className={cn("h-4 w-4", refreshing && "animate-spin")} />
+            </Button>
           </div>
-          <Select value={mailboxId} onValueChange={setMailboxId}>
-            <SelectTrigger className="xl:w-72">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{uiText("全部邮箱")}</SelectItem>
-              <SelectItem value="unregistered">{uiText("未注册收件")}</SelectItem>
-              {mailboxes.map((mailbox) => (
-                <SelectItem key={mailbox.id} value={mailbox.id}>
-                  {mailbox.address}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={folder} onValueChange={setFolder}>
-            <SelectTrigger className="xl:w-40">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{uiText("全部文件夹")}</SelectItem>
-              <SelectItem value="Inbox">{uiText("收件箱")}</SelectItem>
-              <SelectItem value="Sent">{uiText("已发送")}</SelectItem>
-              <SelectItem value="Archive">{uiText("归档")}</SelectItem>
-              <SelectItem value="Spam">{uiText("垃圾邮件")}</SelectItem>
-              <SelectItem value="Trash">{uiText("回收站")}</SelectItem>
-              <SelectItem value="Unregistered">{uiText("未注册收件")}</SelectItem>
-            </SelectContent>
-          </Select>
+          <div className="grid grid-cols-2 gap-3 xl:flex xl:items-center">
+            <Select value={mailboxId} onValueChange={setMailboxId}>
+              <SelectTrigger className="xl:w-64">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{uiText("全部邮箱")}</SelectItem>
+                <SelectItem value="unregistered">{uiText("未注册收件")}</SelectItem>
+                {mailboxes.map((mailbox) => (
+                  <SelectItem key={mailbox.id} value={mailbox.id}>
+                    {mailbox.address}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={folder} onValueChange={setFolder}>
+              <SelectTrigger className="xl:w-40">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{uiText("全部文件夹")}</SelectItem>
+                <SelectItem value="Inbox">{uiText("收件箱")}</SelectItem>
+                <SelectItem value="Sent">{uiText("已发送")}</SelectItem>
+                <SelectItem value="Archive">{uiText("归档")}</SelectItem>
+                <SelectItem value="Spam">{uiText("垃圾邮件")}</SelectItem>
+                <SelectItem value="Trash">{uiText("回收站")}</SelectItem>
+                <SelectItem value="Unregistered">{uiText("未注册收件")}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
         </div>
         <div className="space-y-3 md:hidden">
           {items.map((message) => (
@@ -1871,22 +1876,29 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
                   {uiText("查看")}
                 </Button>
               </div>
-              <div className="mt-3 space-y-2 text-sm">
-                <div className="truncate text-muted-foreground">
-                  {uiText("邮箱：{0}", [message.mailboxAddress || message.recipientAddress || "-"])}
-                </div>
-                <div className="truncate text-muted-foreground">
+              <div className="mt-3 space-y-1.5 text-xs text-muted-foreground">
+                <div className="truncate">
                   {uiText("发件人：{0}", [adminSenderDisplayName(message)])}
                 </div>
-                <div className="truncate text-muted-foreground">
-                  {uiText("收件人：{0}", [
-                    message.recipientAddress || message.to?.join(", ") || "",
-                  ])}
+                <div className="truncate">
+                  {uiText("邮箱：{0}", [message.mailboxAddress || message.recipientAddress || "-"])}
                 </div>
+                {message.ownerEmail && message.ownerEmail !== message.mailboxAddress && (
+                  <div className="truncate">{uiText("归属：{0}", [message.ownerEmail])}</div>
+                )}
+                {message.mailboxAddress &&
+                  !adminMessageRecipientSummary(message).sameAsMailbox &&
+                  adminMessageRecipientSummary(message).text && (
+                    <div className="truncate" title={adminMessageRecipientSummary(message).text}>
+                      {uiText("收件人：{0}", [adminMessageRecipientSummary(message).text])}
+                    </div>
+                  )}
               </div>
-              <div className="mt-3 flex flex-wrap gap-2">
+              <div className="mt-3 flex items-center gap-2">
                 <Badge variant="secondary">{folderName(message.folder)}</Badge>
-                <Badge variant="outline">{formatDate(message.receivedAt)}</Badge>
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {formatDate(message.receivedAt)}
+                </span>
               </div>
             </div>
           ))}
@@ -1898,10 +1910,9 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
                 <TableHead>{uiText("邮件")}</TableHead>
                 <TableHead>{uiText("邮箱")}</TableHead>
                 <TableHead>{uiText("发件人")}</TableHead>
-                <TableHead>{uiText("收件人")}</TableHead>
                 <TableHead>{uiText("文件夹")}</TableHead>
                 <TableHead>{uiText("时间")}</TableHead>
-                <TableHead className="w-20"></TableHead>
+                <TableHead className="w-20 text-right">{uiText("操作")}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -1911,27 +1922,36 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
                     <div className="truncate font-medium">{message.subject}</div>
                     <div className="truncate text-xs text-muted-foreground">{message.snippet}</div>
                   </TableCell>
-                  <TableCell>
-                    <div className="font-medium">
+                  <TableCell className="max-w-[260px]">
+                    <div className="truncate font-medium">
                       {message.mailboxAddress || message.recipientAddress || "-"}
                     </div>
-                    {message.ownerEmail && (
-                      <div className="text-xs text-muted-foreground">{message.ownerEmail}</div>
+                    {message.ownerEmail && message.ownerEmail !== message.mailboxAddress && (
+                      <div className="truncate text-xs text-muted-foreground">
+                        {uiText("归属：{0}", [message.ownerEmail])}
+                      </div>
                     )}
+                    {message.mailboxAddress &&
+                      !adminMessageRecipientSummary(message).sameAsMailbox &&
+                      adminMessageRecipientSummary(message).text && (
+                        <div
+                          className="truncate text-xs text-muted-foreground"
+                          title={adminMessageRecipientSummary(message).text}
+                        >
+                          {uiText("收件人：{0}", [adminMessageRecipientSummary(message).text])}
+                        </div>
+                      )}
                   </TableCell>
                   <TableCell className="max-w-[220px] truncate" title={adminSenderTitle(message)}>
                     {adminSenderDisplayName(message)}
                   </TableCell>
-                  <TableCell className="max-w-[220px] truncate">
-                    {message.recipientAddress || message.to?.join(", ") || ""}
-                  </TableCell>
                   <TableCell>
                     <Badge variant="secondary">{folderName(message.folder)}</Badge>
                   </TableCell>
-                  <TableCell className="text-muted-foreground">
+                  <TableCell className="whitespace-nowrap tabular-nums text-muted-foreground">
                     {formatDate(message.receivedAt)}
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="text-right">
                     <Button variant="ghost" size="sm" onClick={() => setSelectedId(message.id)}>
                       {uiText("查看")}
                     </Button>
@@ -2007,87 +2027,105 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
   }
   return (
     <Card>
-      <CardHeader>
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <CardTitle className="flex items-center gap-2">
-            <ClipboardList className="h-5 w-5" />
-            {uiText("发送审计")}
-          </CardTitle>
-          <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={refreshing}>
-            <RefreshCcw className={cn("h-4 w-4", refreshing && "animate-spin")} />
-            {refreshing ? uiText("刷新中...") : uiText("刷新")}
-          </Button>
-        </div>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_180px_180px_160px_160px]">
-          <div className="relative">
-            <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-            <Input
-              value={messageId}
-              onChange={(event) => setMessageId(event.target.value)}
-              placeholder={uiText("Message-ID 或已发送邮件 ID")}
-              className="pl-9"
-            />
+      <CardContent className="space-y-4 p-6">
+        <div className="flex flex-col gap-3 xl:flex-row xl:items-center">
+          <div className="flex items-center gap-2 xl:flex-1">
+            <div className="relative flex-1">
+              <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                value={messageId}
+                onChange={(event) => setMessageId(event.target.value)}
+                placeholder={uiText("Message-ID 或已发送邮件 ID")}
+                className="pl-9"
+              />
+            </div>
+            <Button
+              variant="outline"
+              size="icon"
+              className="shrink-0"
+              aria-label={refreshing ? uiText("刷新中...") : uiText("刷新")}
+              title={refreshing ? uiText("刷新中...") : uiText("刷新")}
+              onClick={() => void refresh()}
+              disabled={refreshing}
+            >
+              <RefreshCcw className={cn("h-4 w-4", refreshing && "animate-spin")} />
+            </Button>
           </div>
-          <Select value={mailboxId} onValueChange={setMailboxId}>
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{uiText("全部邮箱")}</SelectItem>
-              {mailboxes.map((mailbox) => (
-                <SelectItem key={mailbox.id} value={mailbox.id}>
-                  {mailbox.address}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={event} onValueChange={setEvent}>
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{uiText("全部事件")}</SelectItem>
-              {sendAuditEvents.map((item) => (
-                <SelectItem key={item} value={item}>
-                  {uiText(sendAuditEventLabel(item))}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Input
-            type="date"
-            value={from}
-            onChange={(event) => setFrom(event.target.value)}
-            aria-label={uiText("开始日期")}
-          />
-          <Input
-            type="date"
-            value={to}
-            onChange={(event) => setTo(event.target.value)}
-            aria-label={uiText("结束日期")}
-          />
+          <div className="grid grid-cols-2 gap-3 xl:flex xl:items-center">
+            <Select value={mailboxId} onValueChange={setMailboxId}>
+              <SelectTrigger className="xl:w-[170px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{uiText("全部邮箱")}</SelectItem>
+                {mailboxes.map((mailbox) => (
+                  <SelectItem key={mailbox.id} value={mailbox.id}>
+                    {mailbox.address}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={event} onValueChange={setEvent}>
+              <SelectTrigger className="xl:w-[150px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{uiText("全部事件")}</SelectItem>
+                {sendAuditEvents.map((item) => (
+                  <SelectItem key={item} value={item}>
+                    {uiText(sendAuditEventLabel(item))}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="grid grid-cols-2 gap-3 xl:flex xl:items-center">
+            <div className="relative xl:w-[150px]">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
+                {uiText("起")}
+              </span>
+              <Input
+                type="date"
+                value={from}
+                onChange={(event) => setFrom(event.target.value)}
+                aria-label={uiText("开始日期")}
+                title={uiText("开始日期")}
+                className="pl-8"
+              />
+            </div>
+            <div className="relative xl:w-[150px]">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
+                {uiText("止")}
+              </span>
+              <Input
+                type="date"
+                value={to}
+                onChange={(event) => setTo(event.target.value)}
+                aria-label={uiText("结束日期")}
+                title={uiText("结束日期")}
+                className="pl-8"
+              />
+            </div>
+          </div>
         </div>
         <div className="space-y-3 md:hidden">
           {items.map((item) => (
             <div key={item.id} className="rounded-lg bg-muted/40 p-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="font-medium">{uiText(sendAuditEventLabel(item.event || ""))}</div>
+                  <div className="truncate font-medium" title={(item.recipients || []).join(", ")}>
+                    {(item.recipients || [])[0] || "-"}
+                  </div>
                   <div className="mt-1 truncate text-xs text-muted-foreground">
-                    {item.mailboxAddress || item.mailboxId || "-"}
+                    {uiText("发件邮箱：{0}", [item.mailboxAddress || item.mailboxId || "-"])}
                   </div>
                 </div>
                 <StatusBadge tone={sendAuditTone(item.event)}>
-                  {uiText(sendAuditEventLabel(item.status || item.event || ""))}
+                  {uiText(sendAuditEventLabel(item.event || ""))}
                 </StatusBadge>
               </div>
-              <div className="mt-3 space-y-2 text-sm text-muted-foreground">
-                <div className="truncate">
-                  {uiText("收件人：{0}", [(item.recipients || []).join(", ") || "-"])}
-                </div>
-                <div className="truncate">
+              <div className="mt-2 space-y-1 text-xs text-muted-foreground">
+                <div className="truncate" title={item.messageId || item.sentMessageId || ""}>
                   Message-ID：{item.messageId || item.sentMessageId || "-"}
                 </div>
                 {item.error && (
@@ -2096,7 +2134,15 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
                   </div>
                 )}
               </div>
-              <div className="mt-3 text-xs text-muted-foreground">{formatDate(item.createdAt)}</div>
+              <div className="mt-2 flex items-center gap-1.5 text-xs tabular-nums text-muted-foreground">
+                <span>{formatDate(item.createdAt)}</span>
+                {(item.recipients || []).length > 1 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{uiText("{0} 个收件人", [(item.recipients || []).length])}</span>
+                  </>
+                )}
+              </div>
             </div>
           ))}
         </div>
@@ -2105,7 +2151,7 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
             <TableHeader>
               <TableRow>
                 <TableHead>{uiText("事件")}</TableHead>
-                <TableHead>{uiText("邮箱")}</TableHead>
+                <TableHead>{uiText("发件邮箱")}</TableHead>
                 <TableHead>{uiText("收件人")}</TableHead>
                 <TableHead>Message-ID</TableHead>
                 <TableHead>{uiText("错误")}</TableHead>
@@ -2141,7 +2187,7 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
                   >
                     {item.error ? uiText(errorMessage(item.error)) : "-"}
                   </TableCell>
-                  <TableCell className="whitespace-nowrap text-muted-foreground">
+                  <TableCell className="whitespace-nowrap tabular-nums text-muted-foreground">
                     {formatDate(item.createdAt)}
                   </TableCell>
                 </TableRow>
@@ -2233,40 +2279,32 @@ function AdminDeliveryQueueSection({
     )[value] || value
   return (
     <Card>
-      <CardHeader>
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <CardTitle className="flex items-center gap-2">
-            <RefreshCcw className="h-5 w-5" />
-            {uiText("投递队列")}
-          </CardTitle>
-          <div className="flex flex-wrap gap-2">
-            <Select value={type} onValueChange={setType}>
-              <SelectTrigger className="w-[140px]">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">{uiText("全部类型")}</SelectItem>
-                <SelectItem value="send">{uiText("发信")}</SelectItem>
-                <SelectItem value="webhook">{uiText("状态 Webhook")}</SelectItem>
-                <SelectItem value="telegram">Telegram</SelectItem>
-              </SelectContent>
-            </Select>
-            <Select value={status} onValueChange={setStatus}>
-              <SelectTrigger className="w-[120px]">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">{uiText("全部状态")}</SelectItem>
-                <SelectItem value="pending">{uiText("待处理")}</SelectItem>
-                <SelectItem value="failed">{uiText("失败")}</SelectItem>
-                <SelectItem value="delivered">{uiText("已投递")}</SelectItem>
-                <SelectItem value="canceled">{uiText("已取消")}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
+      <CardContent className="space-y-4 p-6">
+        <div className="grid grid-cols-2 gap-3 sm:flex sm:items-center">
+          <Select value={type} onValueChange={setType}>
+            <SelectTrigger className="sm:w-[140px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{uiText("全部类型")}</SelectItem>
+              <SelectItem value="send">{uiText("发信")}</SelectItem>
+              <SelectItem value="webhook">{uiText("状态 Webhook")}</SelectItem>
+              <SelectItem value="telegram">Telegram</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={status} onValueChange={setStatus}>
+            <SelectTrigger className="sm:w-[120px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{uiText("全部状态")}</SelectItem>
+              <SelectItem value="pending">{uiText("待处理")}</SelectItem>
+              <SelectItem value="failed">{uiText("失败")}</SelectItem>
+              <SelectItem value="delivered">{uiText("已投递")}</SelectItem>
+              <SelectItem value="canceled">{uiText("已取消")}</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
-      </CardHeader>
-      <CardContent>
         <div className="space-y-3 md:hidden">
           {items.map((item) => (
             <div key={`${item.queueType}:${item.id}`} className="rounded-lg bg-muted/40 p-4">
@@ -2313,7 +2351,8 @@ function AdminDeliveryQueueSection({
                 {canUpdate && cancellable(item) && (
                   <Button
                     size="sm"
-                    variant="ghost"
+                    variant="outline"
+                    className="border-destructive/30 text-destructive hover:border-destructive/50 hover:bg-destructive/10"
                     onClick={() => setConfirmCancel(item)}
                     disabled={cancel.isPending}
                   >
@@ -2400,7 +2439,8 @@ function AdminDeliveryQueueSection({
                       {canUpdate && cancellable(item) && (
                         <Button
                           size="sm"
-                          variant="ghost"
+                          variant="outline"
+                          className="border-destructive/30 text-destructive hover:border-destructive/50 hover:bg-destructive/10"
                           onClick={() => setConfirmCancel(item)}
                           disabled={cancel.isPending}
                         >
@@ -4169,6 +4209,20 @@ function adminSenderDisplayName(message: MailMessage) {
   if (name) return name
   const address = text.match(/<([^>]+)>/)?.[1]?.trim() || text
   return address.split("@")[0]?.trim() || text || "未知发件人"
+}
+
+// 收件人与邮箱地址一致时不再重复展示（投递到本地邮箱的常态）；别名/未注册收件等
+// 两者不同的场景仍保留两处信息。
+function adminMessageRecipientSummary(message: MailMessage): {
+  text: string
+  sameAsMailbox: boolean
+} {
+  const text = message.recipientAddress || message.to?.join(", ") || ""
+  const mailbox = message.mailboxAddress || ""
+  return {
+    text,
+    sameAsMailbox: !!text && !!mailbox && text.toLowerCase() === mailbox.toLowerCase(),
+  }
 }
 
 function adminSenderTitle(message: MailMessage) {

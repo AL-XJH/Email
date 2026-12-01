@@ -2261,3 +2261,16 @@
 - 红线复跑（10 项）：`sidebar-width` 18/18、`shell-layout` 4/4、`sidebar-rhythm` 4/4（rc=0）、`mail-row-end-actions` pass、`verify-brand-selection` 5/5、Shift 无蓝框 + 右键菜单无重复（`check-shift-focus` rc=0）、头像加载不闪首字（`check-avatar-flash` rc=0）、`status-badge-semantics` 9/9、`mail-noncontent-states` rc=0、`mail-send-status-visual` 6/6、`mail-mobile-actions` rc=0、`compose-profile-density` 20/20。截图：rules 1440/1440-dark/390/390-dark，admin-users 1440/390/390-dark，admin-mailboxes 390，compose 1440/390/390-dark；vision 复核规则行三行等高、无重复标签、右侧列对齐，管理端首屏直接见首条用户，写信激活态与分隔线可见。
 - 未构建镜像、未推 GHCR、未碰 `/opt/lanqin-email` 与生产；工作树 4 个源文件 + 2 个回归脚本（新增 1、修正 1）+ backlog。
 - 下一轮候选：① 管理端「全部邮件 / 发送审计 / 投递队列」390 的筛选与卡片节奏（本轮只覆盖用户/邮箱）；② 个人中心其余 tab（API Token、邮件清理）在 390 的密度（本轮只覆盖收件规则）；③ 规则详情只有删除、没有编辑入口，属后端能力缺口，先不做假入口；④ 数据统计页深色图表可读性。
+
+## 2026-12-01 UI 视觉迭代续：管理端三个数据面的工具条化（仅 GitHub，未部署）
+
+- 参考取舍：借 Stripe Filter controls 的「筛选条与 DataTable 同层、筛选前置于数据」（docs.stripe.com/stripe-apps/patterns/filter-controls）与 Stripe Empty state 的「空态就近给出下一步」；借 Vercel 审计日志的「单色、紧凑表格、颜色只表达含义」；借 Linear「Don't compete for attention you haven't earned」——页面标题只属于页面，不再在卡片里重复一遍。不借它们的 chip 化筛选、命令面板、日期范围弹层（本分支不新增交互组件）。
+- 目标（三天数据页实测）：① 页面 h1 与卡片头重复写「全部邮件/发送审计/投递队列」；② 390 下筛选全是全宽控件，全部邮件 3 行、发送审计 5 行，首卡被推到 y≈330/400；投递队列的筛选又在卡头右侧，三页位置不一致；③ 收件人与邮箱地址在本地投递时完全重复（桌面两列、手机三行），发送审计卡片标题与徽章都写事件；④ 两个日期筛选是裸 date，没有可见的起止标识。
+- 改动：`pages/admin.tsx`
+  - 全部邮件：删除 CardHeader；工具条改「搜索 + 36px 描边刷新」一行、「邮箱/文件夹」两列（xl 单行）；表格删除独立「收件人」列（别名/未注册等地址不同时在邮箱格内补「收件人：…」），邮箱格补「归属：…」（仅与 mailboxAddress 不同才显示），时间列 `tabular-nums`，末列补「操作」表头并右对齐；手机卡片改「发件人 / 邮箱 /（归属）/（收件人仅在差异时）」`text-xs` 节奏，日期从 outline 徽章改为 muted `tabular-nums` 文本。
+  - 发送审计：删除 CardHeader；工具条改「搜索+刷新」/「邮箱+事件」两列/「起止日期」两列，390 从 5 行压到 3 行；日期框加固定「起」「止」前缀（aria-label/title 仍为开始/结束日期，实测前缀右缘 8px 内不压文本）；表头「邮箱」→「发件邮箱」；手机卡片标题改首收件人，徽章只表达事件，多收件人在时间行显示「· N 个收件人」，副标题加「发件邮箱：」。
+  - 投递队列：删除 CardHeader；筛选移入内容区工具条，390 两列等宽、sm 起 140/120px；取消按钮由 ghost 改为 outline + `border-destructive/30 text-destructive`（与列表破坏性次操作同一语言）。
+- `components/protected-layout.tsx`：移动端顶栏标题改用 `adminSectionLabels[adminSection]` 回退（发送审计/投递队列不在顶层导航，之前只在卡片标题显示；去掉卡头后若顶栏仍是「系统管理」会造成移动端无页名）。
+- 验证：prettier → `pnpm run check` rc=0（shadcn/ESLint/prettier/tsc/vite 2423 modules）。新回归 `apps/web/scripts/admin-data-surfaces-regression.cjs` 24/24：三页 1440 标题唯一、工具条单行且右缘与表格一致（1391）、刷新 36px 描边、390 顶栏名称正确、首卡 y=189/237/141、筛选两行等宽（148）、别名行才出现收件人/归属、审计多收件人事件只出现一次且数量在时间行、日期前缀不重叠、队列取消危险描边、深色徽章无发光。十项红线复跑：`sidebar-width` 18/18、`shell-layout` 4/4、`sidebar-rhythm` pass、`mail-row-end-actions` pass、`verify-brand-selection` 5/5、`check-shift-focus` pass（Shift 无蓝框/右键菜单无重复）、`check-avatar-flash` pass、`status-badge-semantics` 9/9、`mail-noncontent-states` pass、`verify-list-state-marks` 11/11、`rules-admin-compose-density` 47/47、`ui-detail-density` 10/10、NIPPON 12 色前后端同序。截图 `ship-admin-{messages,sendaudit,queue}-{1440,390,1440-dark}.png`，vision 复核通过。
+- 未构建镜像、未推 GHCR、未碰 `/opt/lanqin-email` 与生产；工作树 2 个源文件 + 1 个新回归脚本 + backlog。
+- 下一轮候选：① 管理端「概览」统计卡与快捷入口在 390 的密度；② 管理端用户/邮箱卡片与表格行操作的按钮形态收口；③ 发送审计 Message-ID 复制入口（属交互新增，需先确认）；④ 数据统计页深色图表可读性。
