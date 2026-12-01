@@ -2316,7 +2316,7 @@
 - 用户指出：动效不能只改黑色按钮，所有按钮要保持一致。
 - 改动：把 `active:translate-y-0.5 active:scale-[0.98] active:shadow-none active:duration-75` 以及 `disabled:active:translate-y-0 disabled:active:scale-100` 提到 `buttonVariants` 的 base；default 只保留自己的颜色/外投影，outline/secondary/destructive/ghost 各自补 `active` 背景（outline 再补 `active:border-brand/40`），link 显式覆盖回 `active:translate-y-0 active:scale-100`。hover 阴影/背景仍按变体区分，节奏统一。
 - 验证：`pnpm run check` rc=0；Playwright 10/10，新增 `detail-buttons-share-hover-press`，逐一测「回复 / 全部回复 / 转发」的 hover 背景或阴影变化、press translate/scale、`transitionDuration<=0.1s`、外投影收起；截图 `ui-outline-hover-1201.png` / `ui-outline-press-1201.png`。
-- 本地镜像 `.220` 构建；生产仍 `.219`，未推 GHCR、未部署。commit 待补。
+- 本地镜像 `.220` 构建（`sha256:c3b0fb577c501498603fa4225207c684290367356a2678ce87b0d0d4c4f888a1`）；生产仍 `.219`，未推 GHCR、未部署。commit `375b9b1` 已 push GitHub `ui/dense`。后台 cron 的邮件工具条 WIP 已 `git stash`（`cron mail toolbar WIP 2026-12-01 13:50`），未混入 `.220`。
 
 ## 2026-12-01 UI 视觉迭代续：认证入口 / 统计空态 / 备份详情（仅 GitHub，未部署）
 
