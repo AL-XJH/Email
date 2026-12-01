@@ -2335,3 +2335,12 @@
 - 前端：`SenderAvatar` 列表 28px、详情 40px；未知/加载失败回退 `accountInitial`；设置页「显示发件人图标」开关默认开（localStorage，同浏览器即时生效）。列表紧凑行按开关动态收放 28px 网格列。
 - 验证：Bero 本机临时 API 实测 Microsoft/Google/GitHub/Apple 子域/腾讯云/DMIT/AdsPower/Gate 200，Gmail 404，ETag 304；Go 定向用例 `TestResolveSenderLogoSlug` / `TestSanitizeSenderLogoSVG` 通过，`go build ./...` 通过；`pnpm run check` rc=0；Playwright 12/12（新增桌面列表/详情与 390 手机品牌图标用例）。截图 `ui-sender-avatar-1201.png` / `ui-sender-avatar-mobile-1201.png`，vision 复核无挤压/遮挡。
 - Bero 构建 `.221`：`sha256:1fc05fcda5d3dcdbb82d164813b33767ef2a6188f65260501943b8c60d90f71b`（556427726 B）；镜像内 `nginx -t`/`postfix check`/`doveconf -n` 通过，前端产物含 `sender-avatar`；临时容器实测 Microsoft/Aliyun 200、Gmail 404。已推 GHCR 并上线 BWG `.221`：`/opt/lanqin-email/logos` 14,957 文件/141MB，compose 只读挂载 `./logos:/app/logos:ro`，`LANQIN_SENDER_LOGO_DIR=/app/logos`；容器 healthy、readyz 200、web 200、未登录图标接口 401，DB 48 文件夹/232 封。回滚：`.env.bak-before-221`、`docker-compose.yml.bak-before-221`、`data/lanqin.db.before-221`。
+
+## 2026-12-01 13 条交互修复（.222 已上线）
+
+- 用户点名 13 条：收件箱列表不显示发件人 logo；右键标未读要点两次；外部邮箱总收纳+加号；文件夹右键去掉无用移动项与三点按钮；标签右键菜单替代铅笔；外部邮箱右键菜单；手机长按菜单/长按拖拽；个人中心头部与分组标题对齐/字形；三处侧栏 active 框长短不一；侧栏宽度缓存；写信输入框底色；右侧弹层从左侧滑入；紧凑布局去掉全部/未读。
+- 关键根因：详情自动补标的 effect 在用户手动标未读后又发一次 `markRead(true)`；`markRead`/`markExternalRead` 的 `onMutate` 现在把目标 id 写入 `autoReadMessageRef`，详情补标跳过该 id。Playwright 实测第一次请求 `{"read":false}` 后 1.5s DB 仍为 false。
+- 移动端：450ms 长按激活手势，未移动则打开对应右键菜单，移动则按 `data-touch-*` 落点排序；`touchend` preventDefault + 500ms 点击抑制，避免菜单打开后补发 click。消息行单独 500ms 长按 hook。CDP 实测文件夹/标签/外部邮箱拖拽顺序持久化，消息长按菜单可用。
+- 侧栏：三处 active 统一 254×36、图标 x=12/文字 x=36；后台分组 `p-0 pr-px`，分组标题统一 12px/600；宽度存 `lanqin:sidebar-width`（231–367，默认 255），拖动 320px 后刷新/切页保持。
+- 样式：写信收件人/主题/发件人输入 `bg-muted/70 + border-border/50`；Dropdown/Select/Tooltip 去掉横向 `slide-in-from-*`，保留触发原点 zoom/fade；紧凑布局删除「全部/未读」按钮，筛选下拉继续承担。
+- 验证：`pnpm run check` rc=0（2426 modules）；`TMPDIR=/tmp go test ./...` 全绿；生产 `.222` healthy、readyz 200、web 200、未登录标签重命名路由 401、产物含 `lanqin:sidebar-width`；DB 48 文件夹/233 封/3 标签。回滚 `.env.bak-before-222`、`docker-compose.yml.bak-before-222`、`data/lanqin.db.before-222`（600，48MB）。
