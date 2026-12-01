@@ -2309,7 +2309,7 @@
 - 用户原话要点：白色图标按钮 hover 有反应，黑色按钮反应太淡看不出来；黑色按钮没有白色按钮四周那种阴影；按下去没有动效、手感生硬。
 - 改动：主按钮从 `shadow-none` 改为外投影 `--button-ink-shadow`（浅色 `0 1px 2px hsl(222 32% 12% / 0.16)`，hover `0 3px 8px -2px …/0.26`；深色单独一套），hover 背景从 `222 25% 19%` 提到 `222 26% 24%`（深色 `220 12% 31%`）；按下 `active:translate-y-0.5 active:scale-[0.98] active:bg-[hsl(var(--button-ink-active))] active:shadow-none active:duration-75`。只做外投影，不引入内高光/渐变，保持扁平。
 - 验证：`pnpm run check` rc=0；Playwright 9/9，新增 `primary-hover-and-press-feedback`：hover 背景 `rgb(45,55,77)` 对比静止 `rgb(23,29,43)`，外投影由 `0 1px 2px` 变 `0 3px 8px`；按下 translate `0px 2px`、scale `0.98`、阴影收起；截图 `ui-button-hover-1201.png` / `ui-button-press-1201.png`。
-- 本地镜像 `.219` 构建；生产仍 `.218`，未推送 GHCR、未部署。commit 待补。
+- 本地镜像 `.219` 构建（`sha256:230ae679f991b7d1b6d402c82fbe41b262d1e0c7f37100ab15984e3f15bcc2a0`）；生产仍 `.218`，未推送 GHCR、未部署。commit `75513da` 已 push GitHub `ui/dense`。
 
 ## 2026-12-01 UI 视觉迭代续：认证入口 / 统计空态 / 备份详情（仅 GitHub，未部署）
 
