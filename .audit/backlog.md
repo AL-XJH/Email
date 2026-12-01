@@ -2311,6 +2311,13 @@
 - 验证：`pnpm run check` rc=0；Playwright 9/9，新增 `primary-hover-and-press-feedback`：hover 背景 `rgb(45,55,77)` 对比静止 `rgb(23,29,43)`，外投影由 `0 1px 2px` 变 `0 3px 8px`；按下 translate `0px 2px`、scale `0.98`、阴影收起；截图 `ui-button-hover-1201.png` / `ui-button-press-1201.png`。
 - 本地镜像 `.219` 构建（`sha256:230ae679f991b7d1b6d402c82fbe41b262d1e0c7f37100ab15984e3f15bcc2a0`）；2026-12-01 已推 GHCR 并部署生产：healthy、readyz 200、web 200，36 文件夹/226 邮件，`external_imap_account_order` 已建、CSS 含 `--button-ink-*`；回滚 `.env.bak-before-219`、`docker-compose.yml.bak-before-219`、`/data/lanqin.db.before-219`（600，49356800 B）。commit `75513da`（风格）+ `f1f5c45`（记录）已 push GitHub `ui/dense`。
 
+## 2026-12-01 按钮动效全变体一致（本地 .220，未部署）
+
+- 用户指出：动效不能只改黑色按钮，所有按钮要保持一致。
+- 改动：把 `active:translate-y-0.5 active:scale-[0.98] active:shadow-none active:duration-75` 以及 `disabled:active:translate-y-0 disabled:active:scale-100` 提到 `buttonVariants` 的 base；default 只保留自己的颜色/外投影，outline/secondary/destructive/ghost 各自补 `active` 背景（outline 再补 `active:border-brand/40`），link 显式覆盖回 `active:translate-y-0 active:scale-100`。hover 阴影/背景仍按变体区分，节奏统一。
+- 验证：`pnpm run check` rc=0；Playwright 10/10，新增 `detail-buttons-share-hover-press`，逐一测「回复 / 全部回复 / 转发」的 hover 背景或阴影变化、press translate/scale、`transitionDuration<=0.1s`、外投影收起；截图 `ui-outline-hover-1201.png` / `ui-outline-press-1201.png`。
+- 本地镜像 `.220` 构建；生产仍 `.219`，未推 GHCR、未部署。commit 待补。
+
 ## 2026-12-01 UI 视觉迭代续：认证入口 / 统计空态 / 备份详情（仅 GitHub，未部署）
 
 - 参考取舍：借 Linear 认证页（uitaste.dev/library/linear-auth；标题 18px、品牌 logo + 单一任务、等比递减间距）——把登录标题从 30px 收到 20px、加 40px 品牌图标块、去掉背景漂移光斑；借 Vercel Geist「Draw each border once / 单色、发丝线、颜色只表达含义」（vercel.com/geist/colors）——认证卡片换成面板阴影 + 1px 边框，不再用 24px/70px 大投影；借 Stripe Empty state（docs.stripe.com/stripe-apps/patterns/empty-state）「没有数据时只给一个空态，不要满屏 0」——空邮箱隐藏 0% 环与全 0 指标，只留一处「暂无邮件数据」；借 OpenShip Backups 与 UX Patterns Guide 的渐进披露（openship.io/docs/dashboard/backups；uxpatternsguide.com 备份设置对比）——备份详情把「执行」前置、短字段两列、计划/保留改发丝分隔行，不再卡片套卡片。不借它们的多步向导、chip 筛选、命令面板。
