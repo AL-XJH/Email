@@ -77,6 +77,7 @@ import {
 import { cn, formatBytes, formatDateTime, labelColorForIndex } from "@/lib/utils"
 import { applyTheme, getInitialTheme } from "@/lib/theme"
 import { useDisplayMode } from "@/lib/display-mode"
+import { useShowSenderAvatars } from "@/lib/sender-avatars"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -343,6 +344,7 @@ export function MailPage() {
   const [darkMode, setDarkMode] = React.useState(getInitialTheme)
   const [language] = useLanguage()
   const [displayMode] = useDisplayMode()
+  const [showSenderAvatars] = useShowSenderAvatars()
   const isMobile = useIsMobile()
 
   // 手机端读邮件时往 history 里压一条记录：
@@ -3464,6 +3466,7 @@ export function MailPage() {
                     star.mutate({ id: m.id, starred: !m.isStarred })
                 }}
                 canOrganize={canOrganizeCurrentView}
+                showSenderAvatars={showSenderAvatars}
               />
             ))}
             {!(mailView === "external" ? externalMessages.isLoading : messages.isLoading) &&
@@ -5999,6 +6002,7 @@ function CompactMailView({
   language: Language
 }) {
   useUiLanguage()
+  const [showSenderAvatars] = useShowSenderAvatars()
 
   const selectedIndex = selectedId ? messages.findIndex((message) => message.id === selectedId) : -1
   const previousMessage = selectedIndex > 0 ? messages[selectedIndex - 1] : undefined
@@ -6124,6 +6128,7 @@ function CompactMailView({
             onMenu={canOrganize ? (event) => onActionsMenu(event, message) : undefined}
             onStar={() => onStar(message)}
             canOrganize={canOrganize}
+            showSenderAvatars={showSenderAvatars}
           />
         ))}
         {!loading && messages.length === 0 && (

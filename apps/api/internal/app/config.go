@@ -71,6 +71,7 @@ type Config struct {
 	ExternalIMAPOutlookClientSecret string
 	MailTranslateEnabled            bool
 	MailTranslateMaxChars           int
+	SenderLogoDir                   string
 	NotificationSecretKey           string
 	// 补同步/历史导入进来的旧邮件不该再推 Telegram；0 表示不限制。
 	TelegramNotifyMaxAgeMinutes int
@@ -155,6 +156,7 @@ func LoadConfig() Config {
 		ExternalIMAPOutlookClientSecret: getenv("LANQIN_EXTERNAL_IMAP_OUTLOOK_CLIENT_SECRET", ""),
 		MailTranslateEnabled:            getenvBool("LANQIN_MAIL_TRANSLATE_ENABLED", true),
 		MailTranslateMaxChars:           getenvInt("LANQIN_MAIL_TRANSLATE_MAX_CHARS", 8000),
+		SenderLogoDir:                   getenv("LANQIN_SENDER_LOGO_DIR", filepath.Join(dataDir, "logos")),
 		NotificationSecretKey:           getenv("LANQIN_NOTIFICATION_SECRET_KEY", ""),
 		TelegramNotifyMaxAgeMinutes:     getenvInt("LANQIN_TELEGRAM_NOTIFY_MAX_AGE_MINUTES", 60),
 		ExternalIMAPVerifyOnCreate:      getenvBool("LANQIN_EXTERNAL_IMAP_VERIFY_ON_CREATE", true),

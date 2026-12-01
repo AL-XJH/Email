@@ -86,6 +86,7 @@ import {
 import { cn, formatBytes } from "@/lib/utils"
 import { applyTheme, getInitialTheme } from "@/lib/theme"
 import { DisplayMode, useDisplayMode } from "@/lib/display-mode"
+import { useShowSenderAvatars } from "@/lib/sender-avatars"
 import { useMe } from "@/hooks/use-me"
 import { hasAdminAccess } from "@/lib/permissions"
 import { useLogout } from "@/hooks/use-logout"
@@ -1324,6 +1325,7 @@ function ProfileOverview({
   onCopy: (text: string) => void
 }) {
   useUiLanguage()
+  const [showSenderAvatars, setShowSenderAvatars] = useShowSenderAvatars()
   const qc = useQueryClient()
   const { toast } = useToast()
   // Same query key as the page-level query, so this reads the shared cache.
@@ -1510,6 +1512,20 @@ function ProfileOverview({
               checked={showRemoteImages}
               onCheckedChange={(checked) => updatePreferences.mutate({ showRemoteImages: checked })}
               disabled={updatePreferences.isPending}
+            />
+          </div>
+          <div className="flex items-start justify-between gap-4 rounded-lg bg-muted/30 p-3">
+            <div className="space-y-1">
+              <div className="text-sm font-medium">{uiText("显示发件人图标")}</div>
+              <p className="text-xs text-muted-foreground">
+                {uiText(
+                  "用本地品牌图标替换发件人首字母；不加载任何第三方图片，未知品牌仍显示首字母。"
+                )}
+              </p>
+            </div>
+            <Switch
+              checked={showSenderAvatars}
+              onCheckedChange={(checked) => setShowSenderAvatars(checked)}
             />
           </div>
         </CardContent>

@@ -30,8 +30,10 @@ services:
       - LANQIN_PUBLIC_BASE_URL=http://localhost:5173
       - LANQIN_ALLOW_INSECURE_HTTP=true
       - LANQIN_LOG_LEVEL=debug
+      - LANQIN_SENDER_LOGO_DIR=/app/logos
     volumes:
       - ./apps/api:/workspace/apps/api
+      - ./logos:/app/logos:ro
       - go-pkg-cache:/go/pkg/mod
       - go-build-cache:/root/.cache/go-build
       - dev-data:/data

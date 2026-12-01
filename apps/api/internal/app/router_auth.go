@@ -134,6 +134,7 @@ func (a *App) Router() http.Handler {
 			r.With(a.requirePermission(PermissionMailLabels)).Post("/mail/labels/reorder", a.handleReorderMailLabels)
 			r.With(a.requirePermission(PermissionMailLabels)).Delete("/mail/labels/{id}", a.handleDeleteMailLabel)
 			r.With(a.requirePermission(PermissionMailRead)).Get("/mail/messages", a.handleMailMessages)
+			r.With(a.requirePermission(PermissionMailAccess), a.requirePermission(PermissionMailRead)).Get("/mail/sender-avatar", a.handleMailSenderAvatar)
 			r.With(a.requirePermission(PermissionMailRead)).Get("/mail/threads", a.handleMailThreads)
 			r.With(a.requirePermission(PermissionMailRead)).Get("/mail/starred", a.handleStarredMessages)
 			r.With(a.requirePermission(PermissionMailRead)).Get("/mail/messages/{id}", a.handleMailMessage)

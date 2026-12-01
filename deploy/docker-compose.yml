@@ -10,12 +10,15 @@ services:
       - "587:587"
       - "993:993"
       - "995:995"
+    # 生产环境如需第三方客户端校验证书，请取消下面挂载，并在 .env 配置：
+    # - /etc/letsencrypt:/etc/letsencrypt:ro
     volumes:
       - ./data:/data
       - ./mail:/var/mail/vhosts
       - ./dkim:/var/lib/rspamd/dkim
-      # 生产环境如需第三方客户端校验证书，请取消下面挂载，并在 .env 配置：
-      # - /etc/letsencrypt:/etc/letsencrypt:ro
+      - ./logos:/app/logos:ro
+    environment:
+      LANQIN_SENDER_LOGO_DIR: /app/logos
     healthcheck:
       test: ["CMD", "/usr/local/bin/lanqin-healthcheck"]
       interval: 10s

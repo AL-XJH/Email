@@ -4,6 +4,7 @@ import { Check, Copy, MoreVertical, Paperclip, Star } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
+import { SenderAvatar } from "@/components/sender-avatar"
 import { useToast } from "@/hooks/use-toast"
 import type { MailLabel, MailMessage } from "@/lib/api-types"
 import { uiText, useLanguage as useUiLanguage } from "@/lib/language"
@@ -23,6 +24,7 @@ type MessageRowProps = {
   onMenu?: (event: React.MouseEvent) => void
   onStar: () => void
   canOrganize: boolean
+  showSenderAvatars: boolean
 }
 
 // 行组件只在「这封信本身」或选中态变化时重渲染：父级每次渲染都会新建
@@ -33,7 +35,8 @@ function messageRowPropsEqual(prev: MessageRowProps, next: MessageRowProps) {
     prev.active === next.active &&
     prev.checked === next.checked &&
     Boolean(prev.scheduled) === Boolean(next.scheduled) &&
-    prev.canOrganize === next.canOrganize
+    prev.canOrganize === next.canOrganize &&
+    prev.showSenderAvatars === next.showSenderAvatars
   )
 }
 
@@ -48,6 +51,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
   onMenu,
   onStar,
   canOrganize,
+  showSenderAvatars,
 }: {
   message: MailMessage
   active: boolean
@@ -59,6 +63,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
   onMenu?: (event: React.MouseEvent) => void
   onStar: () => void
   canOrganize: boolean
+  showSenderAvatars: boolean
 }) {
   useUiLanguage()
 
@@ -82,8 +87,12 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
       className={cn(
         "cursor-pointer border-b border-border/60 px-3 py-3 text-sm transition-colors mail-focus-row focus-visible:outline-none sm:grid sm:items-center sm:gap-2 sm:px-4 sm:py-2",
         canOrganize
-          ? "sm:grid-cols-[32px_28px_minmax(140px,220px)_minmax(0,1fr)_104px_36px]"
-          : "sm:grid-cols-[28px_minmax(140px,220px)_minmax(0,1fr)_104px]",
+          ? showSenderAvatars
+            ? "sm:grid-cols-[32px_28px_28px_minmax(140px,220px)_minmax(0,1fr)_104px_36px]"
+            : "sm:grid-cols-[32px_28px_minmax(140px,220px)_minmax(0,1fr)_104px_36px]"
+          : showSenderAvatars
+            ? "sm:grid-cols-[28px_28px_minmax(140px,220px)_minmax(0,1fr)_104px]"
+            : "sm:grid-cols-[28px_minmax(140px,220px)_minmax(0,1fr)_104px]",
         active
           ? "bg-accent"
           : checked
@@ -112,6 +121,14 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
             )}
           />
         </span>
+        {showSenderAvatars && (
+          <SenderAvatar
+            name={message.fromName}
+            address={message.from}
+            size={28}
+            className="mt-0.5 self-start sm:mt-0 sm:self-center"
+          />
+        )}
         <div className="min-w-0 flex-1 sm:contents">
           <div className="flex min-w-0 items-center justify-between gap-2 sm:block">
             <div
@@ -252,6 +269,7 @@ export const MessageRow = React.memo(function MessageRow({
   onMenu,
   onStar,
   canOrganize,
+  showSenderAvatars,
 }: {
   message: MailMessage
   active: boolean
@@ -263,6 +281,7 @@ export const MessageRow = React.memo(function MessageRow({
   onMenu?: (event: React.MouseEvent) => void
   onStar: () => void
   canOrganize: boolean
+  showSenderAvatars: boolean
 }) {
   useUiLanguage()
   const { toast } = useToast()
@@ -318,6 +337,9 @@ export const MessageRow = React.memo(function MessageRow({
         <div className="min-w-0 flex-1">
           <div className="mb-0.5 flex items-center justify-between gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+              {showSenderAvatars && (
+                <SenderAvatar name={message.fromName} address={message.from} size={28} />
+              )}
               <span
                 className={cn(
                   "h-1.5 w-1.5 shrink-0 rounded-full transition-colors",

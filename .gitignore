@@ -71,3 +71,6 @@ desktop.ini
 /A/
 CLAUDE.md
 .playwright-mcp
+
+# Sender logo library (104MB of third-party SVGs, synced to the host separately)
+/logos/

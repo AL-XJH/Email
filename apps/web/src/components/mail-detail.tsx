@@ -23,7 +23,7 @@ import { useMutation } from "@tanstack/react-query"
 
 import { MailAttachment } from "@/components/mail-attachment"
 import { MailHtmlFrame } from "@/components/mail-html-frame"
-import { Avatar, AvatarFallback } from "@/components/ui/avatar"
+import { SenderAvatar } from "@/components/sender-avatar"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -52,7 +52,6 @@ import {
 import { useToast } from "@/hooks/use-toast"
 import { errorMessage } from "@/lib/ui-errors"
 import {
-  accountInitial,
   attachmentHref,
   extractAddress,
   inlineImageSources,
@@ -770,7 +769,8 @@ export function MessageMetaPanel({
   useUiLanguage()
 
   const fromName = senderDisplayName(message)
-  const fromAddress = senderAddress(message) || uiText("未知发件人地址")
+  const fromAddressRaw = senderAddress(message)
+  const fromAddress = fromAddressRaw || uiText("未知发件人地址")
   const to = cleanAddressList(message.to)
   const cc = cleanAddressList(message.cc)
   const bcc = cleanAddressList(message.bcc)
@@ -783,11 +783,7 @@ export function MessageMetaPanel({
 
   return (
     <div data-message-meta className="flex min-w-0 items-start gap-3 text-sm">
-      <Avatar className="size-10 shrink-0">
-        <AvatarFallback className="bg-brand-soft text-sm font-semibold text-brand-strong ring-1 ring-inset ring-brand/20">
-          {accountInitial(fromName, fromAddress)}
-        </AvatarFallback>
-      </Avatar>
+      <SenderAvatar name={fromName} address={fromAddressRaw} size={40} />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline justify-between gap-3">
           <span
