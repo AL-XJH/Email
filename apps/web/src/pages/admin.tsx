@@ -20,8 +20,6 @@ import {
   Copy,
   ExternalLink,
   GitBranch,
-  Globe2,
-  Mailbox,
   MoreHorizontal,
   Plus,
   RefreshCcw,
@@ -221,20 +219,16 @@ export function AdminPage() {
         </div>
 
         {section === "overview" && canOverview && (
-          <div className="mb-6 grid gap-4 md:grid-cols-4">
-            <Stat icon={<Users />} label={uiText("用户")} value={overview.data?.users || 0} />
-            <Stat icon={<Globe2 />} label={uiText("域名")} value={overview.data?.domains || 0} />
-            <Stat
-              icon={<Mailbox />}
-              label={uiText("邮箱账号")}
-              value={overview.data?.mailboxes || 0}
-            />
-            <Stat
-              icon={<ShieldCheck />}
-              label={uiText("存储")}
-              value={formatBytes(overview.data?.storageBytes || 0)}
-            />
-          </div>
+          <OverviewMetrics
+            users={overview.data?.users || 0}
+            domains={overview.data?.domains || 0}
+            mailboxes={overview.data?.mailboxes || 0}
+            storageBytes={overview.data?.storageBytes || 0}
+            activeUsers={overview.data?.activeUsers || 0}
+            activeMailboxes={overview.data?.activeMailboxes || 0}
+            aliases={overview.data?.aliases || 0}
+            unreadMessages={overview.data?.unreadMessages || 0}
+          />
         )}
 
         {section === "overview" && (
@@ -305,66 +299,21 @@ function OverviewSection({
     visibleSections.includes(item.section)
   )
   return (
-    <div className="space-y-6">
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
-        <Card>
-          <CardHeader>
-            <CardTitle>{uiText("系统状态")}</CardTitle>
-          </CardHeader>
-          <CardContent className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-            <InfoBox label={uiText("活跃用户")} value={overview?.activeUsers || 0} />
-            <InfoBox label={uiText("活跃邮箱")} value={overview?.activeMailboxes || 0} />
-            <InfoBox label={uiText("别名转发")} value={overview?.aliases || 0} />
-            <InfoBox label={uiText("未读邮件")} value={overview?.unreadMessages || 0} />
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle>{uiText("首次配置")}</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            {checklist.map((item) => (
-              <Button
-                key={item.key}
-                type="button"
-                variant="ghost"
-                className="h-auto w-full justify-start gap-3 bg-muted/40 px-3 py-2 text-left font-normal"
-                onClick={() => onSectionChange(item.section)}
-              >
-                {item.done ? (
-                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                ) : (
-                  <Circle className="h-4 w-4 shrink-0 text-muted-foreground" />
-                )}
-                <span className="min-w-0 flex-1">
-                  <span className="block font-medium">{uiText(item.title)}</span>
-                  <span className="block truncate text-xs text-muted-foreground">
-                    {uiText(item.detail)}
-                  </span>
-                </span>
-                <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground" />
-              </Button>
-            ))}
-          </CardContent>
-        </Card>
-      </div>
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
-        <Card>
-          <CardHeader>
-            <CardTitle>{uiText("DNS 状态")}</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2">
+    <div className="grid items-start gap-6 xl:grid-cols-2">
+      <Card>
+        <CardHeader>
+          <CardTitle>{uiText("系统状态")}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <div className="space-y-2">
+            <div className="text-xs font-medium text-muted-foreground">{uiText("DNS 状态")}</div>
             {domains.map((domain) => (
               <DomainBadgeRow key={domain.id} domain={domain} />
             ))}
             {domains.length === 0 && <Empty text={uiText("暂无域名")} />}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle>{uiText("运行提示")}</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3 text-sm text-muted-foreground">
+          </div>
+          <div className="space-y-3 border-t border-border/70 pt-4 text-sm text-muted-foreground">
+            <div className="text-xs font-medium text-muted-foreground">{uiText("运行提示")}</div>
             <InfoLine label={uiText("公网地址")} value={settings?.publicBaseUrl || "-"} />
             <InfoLine
               label="SMTP"
@@ -384,10 +333,96 @@ function OverviewSection({
               label={uiText("用户自助申请")}
               value={settings?.userMailboxApplyEnabled ? "已启用" : "已关闭"}
             />
-          </CardContent>
-        </Card>
-      </div>
+          </div>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>{uiText("首次配置")}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          {checklist.map((item) => (
+            <Button
+              key={item.key}
+              type="button"
+              variant="ghost"
+              className="h-auto w-full justify-start gap-3 bg-muted/40 px-3 py-2 text-left font-normal"
+              onClick={() => onSectionChange(item.section)}
+            >
+              {item.done ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Circle className="h-4 w-4 shrink-0 text-muted-foreground" />
+              )}
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium">{uiText(item.title)}</span>
+                <span className="block truncate text-xs text-muted-foreground">
+                  {uiText(item.detail)}
+                </span>
+              </span>
+              <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+            </Button>
+          ))}
+        </CardContent>
+      </Card>
     </div>
+  )
+}
+
+function OverviewMetrics({
+  users,
+  domains,
+  mailboxes,
+  storageBytes,
+  activeUsers,
+  activeMailboxes,
+  aliases,
+  unreadMessages,
+}: {
+  users: number
+  domains: number
+  mailboxes: number
+  storageBytes: number
+  activeUsers: number
+  activeMailboxes: number
+  aliases: number
+  unreadMessages: number
+}) {
+  useUiLanguage()
+
+  const metrics = [
+    { label: "用户", value: users },
+    { label: "域名", value: domains },
+    { label: "邮箱账号", value: mailboxes },
+    { label: "存储", value: formatBytes(storageBytes) },
+    { label: "活跃用户", value: activeUsers },
+    { label: "活跃邮箱", value: activeMailboxes },
+    { label: "别名转发", value: aliases },
+    { label: "未读邮件", value: unreadMessages },
+  ]
+  return (
+    <Card className="mb-6 overflow-hidden" data-overview-kpi>
+      <div className="grid grid-cols-2 sm:grid-cols-4">
+        {metrics.map((metric, index) => (
+          <div
+            key={metric.label}
+            data-overview-metric
+            className={cn(
+              "border-border/70 px-4 py-3",
+              index % 2 === 1 && "border-l",
+              index % 4 !== 0 && "sm:border-l",
+              index >= 2 && "border-t",
+              index < 4 && "sm:border-t-0"
+            )}
+          >
+            <div className="text-xs leading-4 text-muted-foreground">{uiText(metric.label)}</div>
+            <div className="mt-1 truncate text-lg font-semibold tracking-tight tabular-nums sm:text-xl xl:text-2xl">
+              {typeof metric.value === "string" ? metric.value : uiText("{0}", [metric.value])}
+            </div>
+          </div>
+        ))}
+      </div>
+    </Card>
   )
 }
 

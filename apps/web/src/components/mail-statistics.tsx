@@ -47,21 +47,29 @@ export function MailStatistics({
   ]
   return (
     <div className="space-y-4" data-lanqin-i18n-ignore>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {metrics.map(({ label, value, icon: Icon }) => (
-          <Card key={label}>
-            <CardContent className="flex items-center gap-3 p-4">
-              <div className="rounded-lg bg-muted/60 p-2.5 ring-1 ring-inset ring-border/50">
-                <Icon className="h-4 w-4 text-muted-foreground" aria-hidden />
+      <Card className="overflow-hidden">
+        <div className="grid grid-cols-2 xl:grid-cols-4">
+          {metrics.map(({ label, value, icon: Icon }, index) => (
+            <div
+              key={label}
+              data-stats-metric
+              className={cn(
+                "border-border/70 px-4 py-3",
+                index % 2 === 1 && "border-l",
+                index % 4 !== 0 && "xl:border-l",
+                index >= 2 && "border-t",
+                index < 2 && "xl:border-t-0"
+              )}
+            >
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                <span className="truncate">{label}</span>
               </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-sm text-muted-foreground">{label}</div>
-                <div className="mt-1 text-xl font-semibold tabular-nums">{value}</div>
-              </div>
-            </CardContent>
-          </Card>
-        ))}
-      </div>
+              <div className="mt-1 text-lg font-semibold tabular-nums sm:text-xl">{value}</div>
+            </div>
+          ))}
+        </div>
+      </Card>
       <div className="grid gap-4 xl:grid-cols-3">
         <Card className="xl:col-span-2">
           <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0">
@@ -115,7 +123,7 @@ export function MailStatistics({
                         : formatBytes(folder.bytes)}
                     </span>
                   </div>
-                  <div className="h-2 overflow-hidden rounded-full bg-muted" aria-hidden>
+                  <div className="h-2 overflow-hidden rounded-full bg-foreground/15" aria-hidden>
                     <div
                       className="h-full rounded-full bg-brand transition-[width] duration-500 ease-out-quart motion-reduce:transition-none"
                       style={{ width: `${(folder[metric] / max) * 100}%` }}
@@ -148,7 +156,8 @@ export function MailStatistics({
                   fill="none"
                   stroke="currentColor"
                   strokeWidth="10"
-                  className="text-muted-foreground/20"
+                  data-ring-track
+                  className="text-foreground/20"
                 />
                 <circle
                   cx="60"
@@ -202,7 +211,7 @@ export function MailStatistics({
           </div>
           {stats.quotaBytes > 0 && (
             <>
-              <div className="h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden>
+              <div className="h-1.5 overflow-hidden rounded-full bg-foreground/15" aria-hidden>
                 <div
                   className={cn(
                     "h-full rounded-full transition-[width] duration-500 ease-out-quart motion-reduce:transition-none",
