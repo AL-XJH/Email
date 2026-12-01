@@ -55,7 +55,7 @@ function useLongPressMenu(onLongPress?: (x: number, y: number) => void) {
       onTouchMove: (event: React.TouchEvent) => {
         if (!timer.current || event.touches.length !== 1) return
         const touch = event.touches[0]
-        if (Math.hypot(touch.clientX - origin.current.x, touch.clientY - origin.current.y) > 10) {
+        if (Math.hypot(touch.clientX - origin.current.x, touch.clientY - origin.current.y) > 14) {
           clear()
         }
       },
@@ -136,7 +136,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
       }}
       onContextMenu={onContextMenu}
       className={cn(
-        "cursor-pointer border-b border-border/60 px-3 py-3 text-sm transition-colors mail-focus-row focus-visible:outline-none sm:grid sm:items-center sm:gap-2 sm:px-4 sm:py-2",
+        "cursor-pointer select-none border-b border-border/60 px-3 py-3 text-sm transition-colors mail-focus-row [-webkit-touch-callout:none] focus-visible:outline-none sm:grid sm:items-center sm:gap-2 sm:px-4 sm:py-2",
         canOrganize
           ? "sm:grid-cols-[32px_28px_minmax(140px,220px)_minmax(0,1fr)_104px_36px]"
           : "sm:grid-cols-[28px_minmax(140px,220px)_minmax(0,1fr)_104px]",
@@ -355,7 +355,7 @@ export const MessageRow = React.memo(function MessageRow({
       onContextMenu={onContextMenu}
       data-active={active ? "true" : undefined}
       className={cn(
-        "mail-list-row group relative w-full cursor-pointer border-b border-border/60 px-3 py-1.5 transition-colors mail-focus-row focus-visible:outline-none sm:px-4",
+        "mail-list-row group relative w-full cursor-pointer select-none border-b border-border/60 px-3 py-1.5 transition-colors mail-focus-row [-webkit-touch-callout:none] focus-visible:outline-none sm:px-4",
         active
           ? "bg-accent"
           : checked

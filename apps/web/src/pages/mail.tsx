@@ -434,7 +434,10 @@ export function MailPage() {
     active: boolean
     moved: boolean
     timer: number
+    distance: number
     drop?: { id: string; edge: "before" | "after" }
+    nativeElement?: HTMLElement
+    nativeMove?: (event: TouchEvent) => void
   } | null>(null)
   const suppressTouchClickUntilRef = React.useRef(0)
   // 详情自动补标的「已读」只应发生一次；用户手动标未读后要把 id 记下来，
@@ -2465,9 +2468,19 @@ export function MailPage() {
   function openExternalAccountContextMenuAt(account: ExternalImapAccount, x: number, y: number) {
     setExternalAccountContextMenu({ account, x, y })
   }
+  function detachTouchMove(gesture: NonNullable<typeof touchGestureRef.current>) {
+    if (gesture.nativeElement && gesture.nativeMove) {
+      gesture.nativeElement.removeEventListener("touchmove", gesture.nativeMove)
+    }
+    gesture.nativeElement = undefined
+    gesture.nativeMove = undefined
+  }
   function clearTouchGesture() {
     const gesture = touchGestureRef.current
-    if (gesture) window.clearTimeout(gesture.timer)
+    if (gesture) {
+      window.clearTimeout(gesture.timer)
+      detachTouchMove(gesture)
+    }
     touchGestureRef.current = null
     setDraggingFolderId("")
     setFolderDropTarget(null)
@@ -2492,6 +2505,7 @@ export function MailPage() {
       active: false,
       moved: false,
       timer: 0,
+      distance: 0,
     } as NonNullable<typeof touchGestureRef.current>
     gesture.timer = window.setTimeout(() => {
       if (touchGestureRef.current !== gesture) return
@@ -2501,17 +2515,33 @@ export function MailPage() {
       if (kind === "external") setDraggingExternalAccountId(id)
     }, 450)
     touchGestureRef.current = gesture
+    // React 的 touchmove 在 iOS 上是 passive 的，preventDefault 不能阻止页面滚动。
+    // 长按激活后挂一条原生非 passive 监听，拖拽时真正把滚动拦下来。
+    const nativeElement = event.currentTarget as HTMLElement | null
+    if (nativeElement) {
+      const nativeMove = (nativeEvent: TouchEvent) => {
+        if (touchGestureRef.current !== gesture || !gesture.active) return
+        nativeEvent.preventDefault()
+        moveTouchGesture(nativeEvent as unknown as React.TouchEvent)
+      }
+      gesture.nativeElement = nativeElement
+      gesture.nativeMove = nativeMove
+      nativeElement.addEventListener("touchmove", nativeMove, { passive: false })
+    }
   }
   function moveTouchGesture(event: React.TouchEvent) {
     const gesture = touchGestureRef.current
     if (!gesture || event.touches.length !== 1) return
     const touch = event.touches[0]
     const distance = Math.hypot(touch.clientX - gesture.startX, touch.clientY - gesture.startY)
+    gesture.distance = distance
     if (!gesture.active) {
-      if (distance > 8) clearTouchGesture()
+      // 真手指长按时会有几像素漂移；阈值太小会把长按误判成滚动。
+      if (distance > 12) clearTouchGesture()
       return
     }
-    event.preventDefault()
+    // 滚动拦截由 beginTouchGesture 里挂的原生非 passive touchmove 完成；
+    // React 的 touchmove 是 passive 的，这里再 preventDefault 只会刷控制台警告。
     gesture.moved = true
     const target = document.elementFromPoint(touch.clientX, touch.clientY) as Element | null
     const selector =
@@ -2549,6 +2579,7 @@ export function MailPage() {
     const gesture = touchGestureRef.current
     if (!gesture) return
     window.clearTimeout(gesture.timer)
+    detachTouchMove(gesture)
     touchGestureRef.current = null
     if (!gesture.active) {
       clearTouchGesture()
@@ -2564,7 +2595,8 @@ export function MailPage() {
       } else {
         reorderExternalAccount(gesture.id, { id: gesture.drop.id, edge: gesture.drop.edge })
       }
-    } else if (!gesture.moved) {
+    } else if (!gesture.moved || gesture.distance <= 14) {
+      // 长按后手指轻微抖动仍应打开菜单；只有真正拖到别的行才走排序。
       if (gesture.kind === "folder") {
         const item = mailMenuItems.find(
           (entry) =>
@@ -2793,10 +2825,14 @@ export function MailPage() {
   const renderMailMenuItem = (item: MailMenuItem) => (
     <SidebarMenuItem
       key={item.key}
-      className="select-none"
+      className="select-none [-webkit-touch-callout:none]"
       data-touch-folder={item.key}
       draggable={
-        item.type === "folder" && item.custom && canOrganizeSelectedMailbox && !sidebarCollapsed
+        !isMobile &&
+        item.type === "folder" &&
+        item.custom &&
+        canOrganizeSelectedMailbox &&
+        !sidebarCollapsed
       }
       onDragStart={(event) => handleFolderDragStart(event, item)}
       onDragOver={(event) => handleFolderDragOver(event, item)}
@@ -2963,6 +2999,7 @@ export function MailPage() {
                       <React.Fragment key={account.id}>
                         <SidebarMenuItem
                           data-touch-external={account.id}
+                          className="select-none [-webkit-touch-callout:none]"
                           onTouchStart={(event) => beginTouchGesture(event, "external", account.id)}
                           onTouchMove={moveTouchGesture}
                           onTouchEnd={endTouchGesture}
@@ -2973,7 +3010,9 @@ export function MailPage() {
                               mailView === "external" && selectedExternalAccountId === account.id
                             }
                             size={sidebarCollapsed ? "default" : "lg"}
-                            draggable={!sidebarCollapsed && externalAccountItems.length > 1}
+                            draggable={
+                              !isMobile && !sidebarCollapsed && externalAccountItems.length > 1
+                            }
                             onDragStart={(event) => handleExternalAccountDragStart(event, account)}
                             onDragOver={(event) => handleExternalAccountDragOver(event, account)}
                             onDrop={(event) => handleExternalAccountDrop(event, account)}
@@ -3154,9 +3193,9 @@ export function MailPage() {
                     return (
                       <SidebarMenuItem
                         key={label.id}
-                        className="select-none"
+                        className="select-none [-webkit-touch-callout:none]"
                         data-touch-label={label.id}
-                        draggable={canManageSelectedLabels && !sidebarCollapsed}
+                        draggable={!isMobile && canManageSelectedLabels && !sidebarCollapsed}
                         onDragStart={(event) => handleLabelDragStart(event, label)}
                         onDragOver={(event) => handleLabelDragOver(event, label)}
                         onDragLeave={() => {

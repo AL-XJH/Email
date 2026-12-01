@@ -2352,3 +2352,10 @@
 - `buttonVariants.destructive` 去掉 `--control-shadow` / hover 投影，改 `shadow-none`；`ConfirmDialog` 警示瓦片从写死 `red-50/red-700` 改为 `border-destructive/20 bg-destructive/10 text-destructive`。全局 `text-destructive`/`bg-destructive` 同步换色，其他实心删除按钮一致。
 - 验证：Bero 本地 Playwright 打开删除标签确认框，计算样式 `box-shadow` 五层全透明，底色对齐 Nippon `#8E354A`；截图 vision 复核无高光/渐变/内阴影；`pnpm run check` rc=0（2426 modules）。
 - 上线：`.223` 已推 GHCR，digest `sha256:7e850f6992a184f735afb9b8098549256b7c874d09a8cc85fafaecc03ddfa3ec`；BWG `LANQIN_IMAGE` 已切、容器 healthy、RESTARTS=0、readyz/web 200；线上 CSS 实测含 `--destructive:345.8 45.6% 38.2%`；DB 48 文件夹/233 封/3 标签，`PRAGMA integrity_check` ok。回滚：`.env.bak-before-223`、`docker-compose.yml.bak-before-223`、`data/lanqin.db.before-223`（600，49,356,800 B）。
+
+## 2026-12-01 手机长按/拖拽真机兼容修复（仅 GitHub，未部署）
+
+- 现象：iPhone 上长按文件夹/标签/外部邮箱/邮件行不弹自定义菜单，长按后拖拽也不排序；桌面与 Chromium touch 模拟正常。
+- 根因三层：① React 的 `onTouchMove` 在 iOS 是 passive，`preventDefault()` 拦不住滚动，长按激活后手势被页面滚动/`touchcancel` 吃掉；② 激活前 8px 阈值对真手指抖动太紧，长按常在计时器到点前被清掉；③ HTML5 `draggable` 在移动端与自定义 touch 手势抢事件，iOS 还会先弹系统文字 callout。
+- 修法：长按激活后在行元素挂原生 `touchmove`（`passive:false`）拦截滚动；激活前阈值 12px、邮件行 14px；touchend 时总位移 ≤14px 且无落点仍打开菜单；移动端关闭 `draggable`；行加 `select-none` + `-webkit-touch-callout:none`。
+- 验证：iPhone 13 模拟（`hasTouch`）长按标签带 7px 抖动仍出「打开标签/重命名标签/删除标签」；拖拽标签「客户 2026」到「账单」前，顺序从 `账单,待办,客户` 变为 `客户,账单,待办`；邮件行带 4px 抖动出「打开邮件/标为未读」等菜单；控制台无 passive 警告。`pnpm run check` rc=0（2426 modules）。
