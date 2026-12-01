@@ -2435,3 +2435,10 @@
 - 实测：手机 checkbox/sender cy=26，dot cx=16、cy=46；桌面 compact checkbox/sender cy=22，dot cx=288、cy=42；详细列表 checkbox/sender cy=16。
 - 验证：`pnpm run check` rc=0；`.234` healthy、RESTARTS=0、readyz/web 200；生产 CSS `--star:49.5`。
 - 回滚：`.env.bak-before-234`、`data/lanqin.db.before-234`（49,356,800 B）。
+
+## 2026-12-01 未读点与标题齐平（.235 已上线）
+
+- 用户明确未读点要和邮件标题同一水平线。此前点是“在勾选框下方”，但比标题高 8px（手机）/1px（桌面详细）。
+- 修法：Compact 手机点下移 8px（`mt-3`，桌面 `sm:mt-1` 保持）；详细列表点下移 1px（`mt-[5px]`）；横向仍在 16px 勾选框列内居中。
+- 实测：手机 subject cy=54、dot cy=54，dot cx=16；1024 详细 subject cy=37、dot cy=37，dot cx=282；`pnpm run check` rc=0。
+- 上线：`.235` digest `sha256:ad54e8667ef8f56d072718aede5d81fdb259372e2a1b9db71a7994d1a3c10b3f`，healthy、RESTARTS=0、readyz/web 200；回滚 `.env.bak-before-235`、`data/lanqin.db.before-235`。
