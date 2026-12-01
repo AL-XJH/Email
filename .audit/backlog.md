@@ -2375,3 +2375,10 @@
 - 侧边栏拖拽：长按 `contextmenu` 在移动端 suppress，菜单只在 touchend 且总位移 ≤14px 时打开；拖到目标行只排序，不弹菜单。
 - 验证：Pixel 7 触摸模拟长按邮件后列表仍 13 行、菜单打开；外部账号点击后抽屉仍打开；标签拖拽过程中/结束后菜单文本均不存在；`pnpm run check` rc=0（2426 modules）。
 - 上线：`.225` digest `sha256:1d8a7224620f71c10f8019a963e3401836d4f0470f1d9173654d66f57b1f4f00`，healthy、RESTARTS=0、readyz/web 200；回滚 `.env.bak-before-225`、`docker-compose.yml.bak-before-225`、`data/lanqin.db.before-225`。
+
+## 2026-12-01 磨砂去渐变并增强透明（.226 已上线）
+
+- 用户反馈 `.225` 的冷暖渐变观感不协调，且抽屉太实、看不出透明；只保留单色磨砂，不改 4px 圆角/320px 宽度/布局。
+- 实现：`.sidebar-glass` 改为单色 `rgba(249,250,251,0.38)` + `backdrop-filter: blur(24px) saturate(1.02)`；暗色 `rgba(24,28,34,0.46)`；无 background-image。
+- 验证：Bero Pixel 7 截图确认底层邮件列表形状透出、文字可读、计算圆角 4px/宽 320px；线上 CSS 为 `background-color:#f9fafb61`（0.38）；`pnpm run check` rc=0。
+- 上线：`.226` digest `sha256:1516d93724298336cb68965914922fdf0a088f9df798264ef848805a0a1a87b8`；容器 healthy、RESTARTS=0、readyz/web 200；回滚 `.env.bak-before-226`、`data/lanqin.db.before-226`。
