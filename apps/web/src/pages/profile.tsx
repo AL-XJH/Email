@@ -86,6 +86,12 @@ import {
 import { cn, formatBytes } from "@/lib/utils"
 import { applyTheme, getInitialTheme } from "@/lib/theme"
 import { DisplayMode, useDisplayMode } from "@/lib/display-mode"
+import {
+  getSidebarWidth,
+  saveSidebarWidth,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+} from "@/lib/sidebar-width"
 import { useShowSenderAvatars } from "@/lib/sender-avatars"
 import { useMe } from "@/hooks/use-me"
 import { hasAdminAccess } from "@/lib/permissions"
@@ -244,13 +250,14 @@ export function ProfilePage() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = React.useState(false)
   const [externalRunAccountId, setExternalRunAccountId] = React.useState("")
   const isMobile = useIsMobile()
-  // 与邮箱页同一口径：挂载后把侧栏校正到 255px，窗口缩放时保持像素宽度。
+  // 与邮箱页同一口径：优先恢复浏览器缓存的像素宽度，没有缓存时用 255px。
   React.useEffect(() => {
     if (isMobile) return
     const frame = window.requestAnimationFrame(() => {
       const panel = sidebarPanelRef.current
       if (!panel || panel.isCollapsed()) return
-      if (Math.abs(panel.getSize().inPixels - 255) > 1) panel.resize(255)
+      const width = getSidebarWidth()
+      if (Math.abs(panel.getSize().inPixels - width) > 1) panel.resize(width)
     })
     return () => window.cancelAnimationFrame(frame)
   }, [isMobile])
@@ -897,7 +904,9 @@ export function ProfilePage() {
 
   const sidebarContent = (
     <Sidebar collapsible="none" className="h-full w-full border-r bg-sidebar">
-      <SidebarHeader className={cn("border-b py-4", sidebarCollapsed ? "px-2" : "px-4")}>
+      <SidebarHeader
+        className={cn("border-b border-border/70 py-3", sidebarCollapsed ? "px-2" : "px-3")}
+      >
         <AccountHeader
           collapsed={sidebarCollapsed}
           name={user.displayName || selectedMailbox?.address || "LanQin"}
@@ -909,15 +918,21 @@ export function ProfilePage() {
         />
       </SidebarHeader>
       <SidebarContent>
-        <SidebarGroup>
-          {!sidebarCollapsed && <SidebarGroupLabel>{uiText("个人中心")}</SidebarGroupLabel>}
+        <SidebarGroup className="p-0">
+          {!sidebarCollapsed && (
+            <div className="flex items-center justify-between px-2 pb-1 pt-3">
+              <SidebarGroupLabel className="m-0 h-5 p-0 text-xs font-semibold uppercase text-muted-foreground">
+                {uiText("个人中心")}
+              </SidebarGroupLabel>
+            </div>
+          )}
           <SidebarGroupContent>
             <SidebarMenu>
               {visibleTabKeys.map((key) => (
                 <SidebarMenuItem key={key}>
                   <SidebarMenuButton
                     isActive={tab === key}
-                    className={cn(sidebarCollapsed && "justify-center px-0")}
+                    className={cn("h-9 px-3 text-sm", sidebarCollapsed && "justify-center px-0")}
                     onClick={() => setTab(key)}
                   >
                     {tabs[key].icon}
@@ -1008,11 +1023,15 @@ export function ProfilePage() {
               panelRef={sidebarPanelRef}
               collapsible
               collapsedSize="4%"
-              defaultSize={263}
-              minSize={231}
-              maxSize={367}
+              defaultSize={getSidebarWidth()}
+              minSize={SIDEBAR_MIN_WIDTH}
+              maxSize={SIDEBAR_MAX_WIDTH}
               groupResizeBehavior="preserve-pixel-size"
-              onResize={({ asPercentage }) => setSidebarCollapsed(asPercentage <= 5)}
+              onResize={({ asPercentage }) => {
+                setSidebarCollapsed(asPercentage <= 5)
+                const width = sidebarPanelRef.current?.getSize().inPixels
+                if (width) saveSidebarWidth(width)
+              }}
             >
               {sidebarContent}
             </ResizablePanel>
@@ -6145,13 +6164,13 @@ function AccountHeader({
         <UserAvatar
           src={avatarUrl}
           name={displayName}
-          className="size-9 rounded-full"
+          className="size-8 rounded-full"
           fallbackClassName="text-sm font-semibold"
         />
       </div>
     )
   return (
-    <div className="flex items-center justify-between gap-2">
+    <div className="flex h-8 items-center justify-between gap-2">
       <div className="flex min-w-0 items-center gap-2">
         <UserAvatar
           src={avatarUrl}

@@ -22,13 +22,11 @@ import type { PanelImperativeHandle } from "react-resizable-panels"
 import {
   Archive,
   ArchiveRestore,
-  ArrowLeft,
   Ban,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   ChevronsUpDown,
   Clock3,
   Copy,
@@ -77,7 +75,12 @@ import {
 import { cn, formatBytes, formatDateTime, labelColorForIndex } from "@/lib/utils"
 import { applyTheme, getInitialTheme } from "@/lib/theme"
 import { useDisplayMode } from "@/lib/display-mode"
-import { useShowSenderAvatars } from "@/lib/sender-avatars"
+import {
+  getSidebarWidth,
+  saveSidebarWidth,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+} from "@/lib/sidebar-width"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -121,7 +124,6 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
-  SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarProvider,
@@ -344,7 +346,6 @@ export function MailPage() {
   const [darkMode, setDarkMode] = React.useState(getInitialTheme)
   const [language] = useLanguage()
   const [displayMode] = useDisplayMode()
-  const [showSenderAvatars] = useShowSenderAvatars()
   const isMobile = useIsMobile()
 
   // 手机端读邮件时往 history 里压一条记录：
@@ -394,8 +395,16 @@ export function MailPage() {
   const [sendQueueAuditId, setSendQueueAuditId] = React.useState("")
   const [sendQueuePendingId, setSendQueuePendingId] = React.useState("")
   const [mobileSidebarOpen, setMobileSidebarOpen] = React.useState(false)
-  const [labelEditMode, setLabelEditMode] = React.useState(false)
   const [labelsCollapsed, setLabelsCollapsed] = React.useState(false)
+  const [labelContextMenu, setLabelContextMenu] = React.useState<{
+    label: MailLabel
+    x: number
+    y: number
+  } | null>(null)
+  const [labelRename, setLabelRename] = React.useState<{ label: MailLabel; name: string } | null>(
+    null
+  )
+  const [externalCollapsed, setExternalCollapsed] = React.useState(false)
   const [foldersCollapsed, setFoldersCollapsed] = React.useState(false)
   const [newLabelEditing, setNewLabelEditing] = React.useState(false)
   const [messageContextMenu, setMessageContextMenu] =
@@ -412,16 +421,35 @@ export function MailPage() {
     id: string
     edge: "before" | "after"
   } | null>(null)
+  const [externalAccountContextMenu, setExternalAccountContextMenu] = React.useState<{
+    account: ExternalImapAccount
+    x: number
+    y: number
+  } | null>(null)
+  const touchGestureRef = React.useRef<{
+    kind: "folder" | "label" | "external"
+    id: string
+    startX: number
+    startY: number
+    active: boolean
+    moved: boolean
+    timer: number
+    drop?: { id: string; edge: "before" | "after" }
+  } | null>(null)
+  const suppressTouchClickUntilRef = React.useRef(0)
+  // 详情自动补标的「已读」只应发生一次；用户手动标未读后要把 id 记下来，
+  // 否则详情重拉看到未读会立刻自动标回已读（右键标未读要点两次的根因）。
+  const autoReadMessageRef = React.useRef("")
   const sidebarPanelRef = React.useRef<PanelImperativeHandle>(null)
-  // 侧栏像素宽度由 ResizablePanel 的 defaultSize（与相邻 85% 面板混用单位）在
-  // 不同视口会按比例被缩放（1440 下 255px、1920 下 266px），三页侧栏就不再同宽。
-  // 挂载后按像素校正一次，并让面板随窗口缩放保持像素宽度。
+  // 像素宽度优先读浏览器缓存；没有缓存时用 255px。ResizablePanel 的百分比
+  // 宽度在不同视口会漂移，挂载后按像素校正一次。
   React.useEffect(() => {
     if (isMobile) return
     const frame = window.requestAnimationFrame(() => {
       const panel = sidebarPanelRef.current
       if (!panel || panel.isCollapsed()) return
-      if (Math.abs(panel.getSize().inPixels - 255) > 1) panel.resize(255)
+      const width = getSidebarWidth()
+      if (Math.abs(panel.getSize().inPixels - width) > 1) panel.resize(width)
     })
     return () => window.cancelAnimationFrame(frame)
   }, [isMobile])
@@ -869,15 +897,36 @@ export function MailPage() {
       toast({ title: "操作失败", description: errorMessage(error) })
     },
   })
+  const deleteExternalAccount = useMutation({
+    mutationFn: (id: string) => api.deleteExternalImapAccount(id),
+    onSuccess: async (_data, id) => {
+      setPendingConfirm(null)
+      if (selectedExternalAccountId === id) {
+        setSelectedExternalAccountId("")
+        setMailView("folder")
+        setFolder("Inbox")
+        setSelectedId(null)
+      }
+      await qc.invalidateQueries({ queryKey: ["mail-external-accounts"] })
+      await qc.invalidateQueries({ queryKey: ["mail-external-folders"] })
+      await qc.invalidateQueries({ queryKey: ["external-messages"] })
+      await qc.invalidateQueries({ queryKey: ["folders"] })
+      toast({ title: "外部邮箱已删除" })
+    },
+    onError: (error) => toast({ title: "删除外部邮箱失败", description: errorMessage(error) }),
+  })
   const markRead = useMutation({
     mutationFn: ({ id, read }: { id: string; read: boolean }) => api.markRead(id, read),
     onMutate: ({ id, read }) => {
+      if (!read) autoReadMessageRef.current = id
       const snapshot = snapshotMessageCaches()
       updateCachedMessage(id, { isRead: read })
       return snapshot
     },
     onSuccess: async (_, variables) => {
-      await qc.invalidateQueries({ queryKey: ["messages"] })
+      // 乐观点已经把这封信的 isRead 写进列表缓存。这里不要再立刻重拉列表：
+      // 详情自动补标的 effect 会把刚标出来的未读又打回已读；onMutate 已把 id
+      // 记进 autoReadMessageRef 抑制那次补标。计数仍即时失效。
       await qc.invalidateQueries({ queryKey: ["message", variables.id] })
       await qc.invalidateQueries({ queryKey: ["folders"] })
       await qc.invalidateQueries({ queryKey: ["mail-stats"] })
@@ -893,12 +942,14 @@ export function MailPage() {
         ? api.markRead(remoteId, read)
         : api.markExternalRead(id, remoteId, read),
     onMutate: ({ remoteId, read }) => {
+      if (!read) autoReadMessageRef.current = remoteId
       const snapshot = snapshotMessageCaches()
       updateCachedMessage(remoteId, { isRead: read })
       return snapshot
     },
     onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ["external-messages"] })
+      // 同上：列表靠 onMutate 乐观更新；远端刚 SetRead 完，立即重拉可能拿到
+      // 旧的 \Seen 快照，把用户刚点的「未读」又覆盖回已读。
       await qc.invalidateQueries({ queryKey: ["message"] })
       await qc.invalidateQueries({ queryKey: ["mail-external-folders"] })
       await qc.invalidateQueries({ queryKey: ["folders"] })
@@ -1003,6 +1054,28 @@ export function MailPage() {
       toast({ title: "标签排序失败", description: errorMessage(error) })
     },
     onSettled: () => qc.invalidateQueries({ queryKey: ["labels", activeMailboxId] }),
+  })
+  const updateLabel = useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) =>
+      api.updateLabel(id, { mailboxId: activeMailboxId, name }),
+    onSuccess: (label) => {
+      qc.setQueryData<ListResponse<MailLabel>>(["labels", activeMailboxId], (current) =>
+        current
+          ? {
+              ...current,
+              items: (current.items || []).map((item) => (item.id === label.id ? label : item)),
+            }
+          : current
+      )
+      setLabelRename(null)
+      toast({ title: "标签已重命名" })
+    },
+    onError: (error) => toast({ title: "重命名标签失败", description: errorMessage(error) }),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["labels"] })
+      qc.invalidateQueries({ queryKey: ["messages"] })
+      qc.invalidateQueries({ queryKey: ["message"] })
+    },
   })
   const deleteLabel = useMutation({
     mutationFn: (id: string) => api.deleteLabel(id, activeMailboxId),
@@ -1649,7 +1722,6 @@ export function MailPage() {
   // openMessage 的「列表行未读 → 标已读」分支；那条路拿不到行对象，正文读完
   // 角标却不减、刷新后仍是未读。详情回来看服务端状态补一次；同一个 id 只补一次，
   // 失败不自动重试（避免每轮渲染都打接口，切走再回来会重试）。
-  const autoReadMessageRef = React.useRef("")
   React.useEffect(() => {
     const message = detail.data
     if (!message || message.isRead) return
@@ -2148,6 +2220,10 @@ export function MailPage() {
     event.stopPropagation()
     setMessageContextMenu({ message, ...contextMenuAnchorPoint(event) })
   }
+  function openMessageMenuAt(x: number, y: number, message: MailMessage) {
+    if (mailView === "external" && !externalMessagesStoredLocally) return
+    setMessageContextMenu({ message, x, y })
+  }
   function openSidebarContextMenu(event: React.MouseEvent, item: MailMenuItem) {
     event.preventDefault()
     event.stopPropagation()
@@ -2155,6 +2231,31 @@ export function MailPage() {
   }
   function closeSidebarContextMenu() {
     setSidebarContextMenu(null)
+  }
+  function openLabelContextMenu(event: React.MouseEvent, label: MailLabel) {
+    if (!canManageSelectedLabels) return
+    event.preventDefault()
+    event.stopPropagation()
+    setLabelContextMenu({ label, ...contextMenuAnchorPoint(event) })
+  }
+  function closeLabelContextMenu() {
+    setLabelContextMenu(null)
+  }
+  function openExternalAccountContextMenu(event: React.MouseEvent, account: ExternalImapAccount) {
+    event.preventDefault()
+    event.stopPropagation()
+    setExternalAccountContextMenu({ account, ...contextMenuAnchorPoint(event) })
+  }
+  function closeExternalAccountContextMenu() {
+    setExternalAccountContextMenu(null)
+  }
+  function confirmDeleteExternalAccount(account: ExternalImapAccount) {
+    setPendingConfirm({
+      title: uiMessage("删除外部邮箱“{0}”？", [externalAccountLabel(account)]),
+      description: "会删除这个账号的本地同步邮件和映射；远端邮箱本身不会被删除。",
+      confirmText: "删除外部邮箱",
+      onConfirm: () => deleteExternalAccount.mutate(account.id),
+    })
   }
   function activateSidebarItem(item: MailMenuItem) {
     if (item.type === "starred") openStarred()
@@ -2228,38 +2329,6 @@ export function MailPage() {
     const next = [...withoutDragged]
     next.splice(insertIndex, 0, dragged)
     reorderLabels.mutate(next.map((item) => item.id))
-  }
-  // 触屏/键盘没有 HTML5 拖拽，编辑模式下用上下移按钮替代。
-  function moveLabelByStep(label: MailLabel, direction: -1 | 1) {
-    if (!canManageSelectedLabels || reorderLabels.isPending) return
-    const index = labelItems.findIndex((item) => item.id === label.id)
-    if (index < 0) return
-    const target = labelItems[index + direction]
-    if (!target) return
-    reorderLabel(label.id, { id: target.id, edge: direction < 0 ? "before" : "after" })
-  }
-  function moveSidebarFolder(item: MailMenuItem, action: "top" | "up" | "down" | "bottom") {
-    if (item.type !== "folder" || !item.custom) return
-    const currentIndex = mailMenuItems.findIndex((entry) => entry.key === item.key)
-    if (currentIndex < 0) return
-    if (action === "top") {
-      reorderCustomFolder(item.folderId, {
-        key: mailMenuItems[0]?.key || "__end__",
-        edge: "before",
-      })
-      return
-    }
-    if (action === "bottom") {
-      reorderCustomFolder(item.folderId, { key: "__end__", edge: "end" })
-      return
-    }
-    const targetIndex = action === "up" ? currentIndex - 1 : currentIndex + 1
-    const target = mailMenuItems[targetIndex]
-    if (!target) return
-    reorderCustomFolder(item.folderId, {
-      key: target.key,
-      edge: action === "up" ? "before" : "after",
-    })
   }
   function confirmDeleteFolder(item: MailMenuItem) {
     if (item.type !== "folder" || !item.custom) return
@@ -2385,6 +2454,135 @@ export function MailPage() {
   function clearExternalAccountDragState() {
     setDraggingExternalAccountId("")
     setExternalAccountDropTarget(null)
+  }
+  function openSidebarContextMenuAt(item: MailMenuItem, x: number, y: number) {
+    setSidebarContextMenu({ item, x, y })
+  }
+  function openLabelContextMenuAt(label: MailLabel, x: number, y: number) {
+    if (!canManageSelectedLabels) return
+    setLabelContextMenu({ label, x, y })
+  }
+  function openExternalAccountContextMenuAt(account: ExternalImapAccount, x: number, y: number) {
+    setExternalAccountContextMenu({ account, x, y })
+  }
+  function clearTouchGesture() {
+    const gesture = touchGestureRef.current
+    if (gesture) window.clearTimeout(gesture.timer)
+    touchGestureRef.current = null
+    setDraggingFolderId("")
+    setFolderDropTarget(null)
+    setDraggingLabelId("")
+    setLabelDropTarget(null)
+    setDraggingExternalAccountId("")
+    setExternalAccountDropTarget(null)
+  }
+  function beginTouchGesture(
+    event: React.TouchEvent,
+    kind: "folder" | "label" | "external",
+    id: string
+  ) {
+    if (event.touches.length !== 1) return
+    clearTouchGesture()
+    const touch = event.touches[0]
+    const gesture = {
+      kind,
+      id,
+      startX: touch.clientX,
+      startY: touch.clientY,
+      active: false,
+      moved: false,
+      timer: 0,
+    } as NonNullable<typeof touchGestureRef.current>
+    gesture.timer = window.setTimeout(() => {
+      if (touchGestureRef.current !== gesture) return
+      gesture.active = true
+      if (kind === "folder") setDraggingFolderId(id)
+      if (kind === "label") setDraggingLabelId(id)
+      if (kind === "external") setDraggingExternalAccountId(id)
+    }, 450)
+    touchGestureRef.current = gesture
+  }
+  function moveTouchGesture(event: React.TouchEvent) {
+    const gesture = touchGestureRef.current
+    if (!gesture || event.touches.length !== 1) return
+    const touch = event.touches[0]
+    const distance = Math.hypot(touch.clientX - gesture.startX, touch.clientY - gesture.startY)
+    if (!gesture.active) {
+      if (distance > 8) clearTouchGesture()
+      return
+    }
+    event.preventDefault()
+    gesture.moved = true
+    const target = document.elementFromPoint(touch.clientX, touch.clientY) as Element | null
+    const selector =
+      gesture.kind === "folder"
+        ? "[data-touch-folder]"
+        : gesture.kind === "label"
+          ? "[data-touch-label]"
+          : "[data-touch-external]"
+    const row = target?.closest(selector) as HTMLElement | null
+    if (!row) {
+      gesture.drop = undefined
+      if (gesture.kind === "folder") setFolderDropTarget(null)
+      if (gesture.kind === "label") setLabelDropTarget(null)
+      if (gesture.kind === "external") setExternalAccountDropTarget(null)
+      return
+    }
+    const targetID =
+      gesture.kind === "folder"
+        ? row.getAttribute("data-touch-folder") || ""
+        : gesture.kind === "label"
+          ? row.getAttribute("data-touch-label") || ""
+          : row.getAttribute("data-touch-external") || ""
+    if (!targetID || targetID === gesture.id) {
+      gesture.drop = undefined
+      return
+    }
+    const rect = row.getBoundingClientRect()
+    const edge = touch.clientY < rect.top + rect.height / 2 ? "before" : "after"
+    gesture.drop = { id: targetID, edge }
+    if (gesture.kind === "folder") setFolderDropTarget({ key: targetID, edge })
+    if (gesture.kind === "label") setLabelDropTarget({ id: targetID, edge })
+    if (gesture.kind === "external") setExternalAccountDropTarget({ id: targetID, edge })
+  }
+  function endTouchGesture(event: React.TouchEvent) {
+    const gesture = touchGestureRef.current
+    if (!gesture) return
+    window.clearTimeout(gesture.timer)
+    touchGestureRef.current = null
+    if (!gesture.active) {
+      clearTouchGesture()
+      return
+    }
+    event.preventDefault()
+    suppressTouchClickUntilRef.current = Date.now() + 500
+    if (gesture.moved && gesture.drop) {
+      if (gesture.kind === "folder") {
+        reorderCustomFolder(gesture.id, { key: gesture.drop.id, edge: gesture.drop.edge })
+      } else if (gesture.kind === "label") {
+        reorderLabel(gesture.id, { id: gesture.drop.id, edge: gesture.drop.edge })
+      } else {
+        reorderExternalAccount(gesture.id, { id: gesture.drop.id, edge: gesture.drop.edge })
+      }
+    } else if (!gesture.moved) {
+      if (gesture.kind === "folder") {
+        const item = mailMenuItems.find(
+          (entry) =>
+            entry.type === "folder" && (entry.folderId === gesture.id || entry.key === gesture.id)
+        )
+        if (item) openSidebarContextMenuAt(item, gesture.startX, gesture.startY)
+      } else if (gesture.kind === "label") {
+        const label = labelItems.find((item) => item.id === gesture.id)
+        if (label) openLabelContextMenuAt(label, gesture.startX, gesture.startY)
+      } else {
+        const account = externalAccountItems.find((item) => item.id === gesture.id)
+        if (account) openExternalAccountContextMenuAt(account, gesture.startX, gesture.startY)
+      }
+    }
+    clearTouchGesture()
+  }
+  function tapAllowed() {
+    return Date.now() >= suppressTouchClickUntilRef.current
   }
   function runMessageContextAction(
     action:
@@ -2595,6 +2793,8 @@ export function MailPage() {
   const renderMailMenuItem = (item: MailMenuItem) => (
     <SidebarMenuItem
       key={item.key}
+      className="select-none"
+      data-touch-folder={item.key}
       draggable={
         item.type === "folder" && item.custom && canOrganizeSelectedMailbox && !sidebarCollapsed
       }
@@ -2606,6 +2806,12 @@ export function MailPage() {
       onDrop={(event) => handleFolderDrop(event, item)}
       onDragEnd={clearFolderDragState}
       onContextMenu={(event) => openSidebarContextMenu(event, item)}
+      onTouchStart={(event) =>
+        beginTouchGesture(event, "folder", item.type === "folder" ? item.folderId : item.key)
+      }
+      onTouchMove={moveTouchGesture}
+      onTouchEnd={endTouchGesture}
+      onTouchCancel={clearTouchGesture}
     >
       <SidebarMenuButton
         isActive={
@@ -2637,7 +2843,9 @@ export function MailPage() {
             folderDropTarget.edge === "after" &&
             "border-b-2 border-b-brand"
         )}
-        onClick={() => activateSidebarItem(item)}
+        onClick={() => {
+          if (tapAllowed()) activateSidebarItem(item)
+        }}
       >
         {item.icon}
         {!sidebarCollapsed && (
@@ -2649,26 +2857,6 @@ export function MailPage() {
           </span>
         )}
       </SidebarMenuButton>
-      {item.type === "folder" && item.custom && canOrganizeSelectedMailbox && !sidebarCollapsed && (
-        <FolderActionsMenu
-          item={item}
-          canOrganize={canOrganizeSelectedMailbox}
-          pending={reorderFolders.isPending}
-          onOpen={() => activateSidebarItem(item)}
-          onRefresh={() => void refreshMail()}
-          onCreateFolder={() => setFolderDialogOpen(true)}
-          onMove={(action) => moveSidebarFolder(item, action)}
-          onDelete={() => confirmDeleteFolder(item)}
-        >
-          <SidebarMenuAction
-            showOnHover
-            aria-label={uiText("文件夹操作")}
-            title={uiText("文件夹操作")}
-          >
-            <Ellipsis className="h-4 w-4" />
-          </SidebarMenuAction>
-        </FolderActionsMenu>
-      )}
     </SidebarMenuItem>
   )
 
@@ -2732,95 +2920,144 @@ export function MailPage() {
             {folders.isLoading && <FolderSkeleton />}
           </SidebarGroupContent>
         </SidebarGroup>
-        {externalAccountItems.length > 0 && (
+        {externalImapEnabled && (
           <SidebarGroup className="p-0">
-            {!sidebarCollapsed && <SidebarGroupLabel>{uiText("外部邮箱")}</SidebarGroupLabel>}
+            {!sidebarCollapsed && (
+              <div className="flex items-center justify-between px-2 pb-1 pt-3">
+                <button
+                  type="button"
+                  className="flex items-center gap-1 text-xs font-semibold uppercase text-muted-foreground transition-colors hover:text-foreground"
+                  aria-expanded={!externalCollapsed}
+                  onClick={() => setExternalCollapsed((value) => !value)}
+                >
+                  <ChevronDown
+                    className={cn(
+                      "h-3.5 w-3.5 transition-transform",
+                      externalCollapsed && "-rotate-90"
+                    )}
+                  />
+                  <SidebarGroupLabel className="m-0 h-5 p-0 text-xs font-semibold uppercase text-muted-foreground">
+                    {uiText("外部邮箱")}
+                  </SidebarGroupLabel>
+                </button>
+                {canAccessMail && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-5 w-5"
+                    aria-label={uiText("添加外部邮箱")}
+                    onClick={() => navigate("/profile?tab=mailboxes")}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+              </div>
+            )}
             <SidebarGroupContent>
-              <SidebarMenu>
-                {externalAccountItems.map((account) => {
-                  const expanded = expandedExternalAccountIds.includes(account.id)
-                  return (
-                    <React.Fragment key={account.id}>
-                      <SidebarMenuItem>
-                        <SidebarMenuButton
-                          isActive={
-                            mailView === "external" && selectedExternalAccountId === account.id
-                          }
-                          size={sidebarCollapsed ? "default" : "lg"}
-                          draggable={!sidebarCollapsed && externalAccountItems.length > 1}
-                          onDragStart={(event) => handleExternalAccountDragStart(event, account)}
-                          onDragOver={(event) => handleExternalAccountDragOver(event, account)}
-                          onDrop={(event) => handleExternalAccountDrop(event, account)}
-                          onDragEnd={clearExternalAccountDragState}
-                          className={cn(
-                            sidebarCollapsed && "justify-center px-0",
-                            !sidebarCollapsed &&
-                              externalAccountItems.length > 1 &&
-                              "cursor-grab active:cursor-grabbing",
-                            draggingExternalAccountId === account.id && "opacity-50",
-                            externalAccountDropTarget?.id === account.id &&
-                              externalAccountDropTarget.edge === "before" &&
-                              "shadow-[inset_0_2px_0_hsl(var(--brand))]",
-                            externalAccountDropTarget?.id === account.id &&
-                              externalAccountDropTarget.edge === "after" &&
-                              "shadow-[inset_0_-2px_0_hsl(var(--brand))]"
-                          )}
-                          title={`${externalAccountLabel(account)}${account.name && account.name !== externalAccountLabel(account) ? ` · ${account.name}` : ""}`}
-                          onClick={() => toggleExternalAccount(account)}
+              {!externalCollapsed && (
+                <SidebarMenu>
+                  {externalAccountItems.map((account) => {
+                    const expanded = expandedExternalAccountIds.includes(account.id)
+                    return (
+                      <React.Fragment key={account.id}>
+                        <SidebarMenuItem
+                          data-touch-external={account.id}
+                          onTouchStart={(event) => beginTouchGesture(event, "external", account.id)}
+                          onTouchMove={moveTouchGesture}
+                          onTouchEnd={endTouchGesture}
+                          onTouchCancel={clearTouchGesture}
                         >
-                          <Mail className="h-4 w-4" />
-                          {!sidebarCollapsed && (
-                            <>
-                              <span className="min-w-0 flex-1">
-                                <span className="block truncate">
-                                  {externalAccountLabel(account)}
+                          <SidebarMenuButton
+                            isActive={
+                              mailView === "external" && selectedExternalAccountId === account.id
+                            }
+                            size={sidebarCollapsed ? "default" : "lg"}
+                            draggable={!sidebarCollapsed && externalAccountItems.length > 1}
+                            onDragStart={(event) => handleExternalAccountDragStart(event, account)}
+                            onDragOver={(event) => handleExternalAccountDragOver(event, account)}
+                            onDrop={(event) => handleExternalAccountDrop(event, account)}
+                            onDragEnd={clearExternalAccountDragState}
+                            className={cn(
+                              sidebarCollapsed && "justify-center px-0",
+                              !sidebarCollapsed &&
+                                externalAccountItems.length > 1 &&
+                                "cursor-grab active:cursor-grabbing",
+                              draggingExternalAccountId === account.id && "opacity-50",
+                              externalAccountDropTarget?.id === account.id &&
+                                externalAccountDropTarget.edge === "before" &&
+                                "shadow-[inset_0_2px_0_hsl(var(--brand))]",
+                              externalAccountDropTarget?.id === account.id &&
+                                externalAccountDropTarget.edge === "after" &&
+                                "shadow-[inset_0_-2px_0_hsl(var(--brand))]"
+                            )}
+                            title={`${externalAccountLabel(account)}${account.name && account.name !== externalAccountLabel(account) ? ` · ${account.name}` : ""}`}
+                            onClick={() => {
+                              if (tapAllowed()) toggleExternalAccount(account)
+                            }}
+                            onContextMenu={(event) =>
+                              openExternalAccountContextMenu(event, account)
+                            }
+                          >
+                            <Mail className="h-4 w-4" />
+                            {!sidebarCollapsed && (
+                              <>
+                                <span className="min-w-0 flex-1">
+                                  <span className="block truncate">
+                                    {externalAccountLabel(account)}
+                                  </span>
+                                  <span className="block truncate text-xs font-normal text-muted-foreground">
+                                    {externalAccountSubtitle(account)}
+                                  </span>
                                 </span>
-                                <span className="block truncate text-xs font-normal text-muted-foreground">
-                                  {externalAccountSubtitle(account)}
-                                </span>
-                              </span>
-                              <ChevronDown
-                                className={cn(
-                                  "h-4 w-4 text-muted-foreground transition-transform",
-                                  !expanded && "-rotate-90"
+                                <ChevronDown
+                                  className={cn(
+                                    "h-4 w-4 text-muted-foreground transition-transform",
+                                    !expanded && "-rotate-90"
+                                  )}
+                                />
+                              </>
+                            )}
+                          </SidebarMenuButton>
+                        </SidebarMenuItem>
+                        {!sidebarCollapsed &&
+                          expanded &&
+                          externalFolderItems.map((item) => (
+                            <SidebarMenuItem key={`${account.id}-${item.name}`}>
+                              <SidebarMenuButton
+                                isActive={externalFolder === item.name}
+                                className="pl-8"
+                                onClick={() => openExternalFolder(account, item.name)}
+                              >
+                                {folderIcons[item.role.toLowerCase()] || (
+                                  <Inbox className="h-4 w-4" />
                                 )}
-                              />
-                            </>
-                          )}
-                        </SidebarMenuButton>
-                      </SidebarMenuItem>
-                      {!sidebarCollapsed &&
-                        expanded &&
-                        externalFolderItems.map((item) => (
-                          <SidebarMenuItem key={`${account.id}-${item.name}`}>
-                            <SidebarMenuButton
-                              isActive={externalFolder === item.name}
-                              className="pl-8"
-                              onClick={() => openExternalFolder(account, item.name)}
-                            >
-                              {folderIcons[item.role.toLowerCase()] || (
-                                <Inbox className="h-4 w-4" />
-                              )}
-                              <span>
-                                {folderLabels[item.role] || folderLabels[item.name]
-                                  ? uiText(folderLabels[item.role] || folderLabels[item.name])
-                                  : item.displayName || item.name}
-                              </span>
-                              {item.unreadCount > 0 && (
-                                <span className="ml-auto text-xs tabular-nums text-muted-foreground">
-                                  {uiText("{0}", [item.unreadCount])}
+                                <span>
+                                  {folderLabels[item.role] || folderLabels[item.name]
+                                    ? uiText(folderLabels[item.role] || folderLabels[item.name])
+                                    : item.displayName || item.name}
                                 </span>
-                              )}
-                            </SidebarMenuButton>
-                          </SidebarMenuItem>
-                        ))}
-                      {!sidebarCollapsed && expanded && externalFolders.isLoading && (
-                        <FolderSkeleton />
-                      )}
-                    </React.Fragment>
-                  )
-                })}
-              </SidebarMenu>
+                                {item.unreadCount > 0 && (
+                                  <span className="ml-auto text-xs tabular-nums text-muted-foreground">
+                                    {uiText("{0}", [item.unreadCount])}
+                                  </span>
+                                )}
+                              </SidebarMenuButton>
+                            </SidebarMenuItem>
+                          ))}
+                        {!sidebarCollapsed && expanded && externalFolders.isLoading && (
+                          <FolderSkeleton />
+                        )}
+                      </React.Fragment>
+                    )
+                  })}
+                  {!sidebarCollapsed && externalAccountItems.length === 0 && (
+                    <div className="py-2 pl-8 pr-3 text-sm text-muted-foreground">
+                      {uiText("暂无外部邮箱")}
+                    </div>
+                  )}
+                </SidebarMenu>
+              )}
             </SidebarGroupContent>
           </SidebarGroup>
         )}
@@ -2900,27 +3137,10 @@ export function MailPage() {
                       aria-label={uiText("新建标签")}
                       onClick={() => {
                         setNewLabelEditing(true)
-                        setLabelEditMode(true)
                       }}
                     >
                       <Plus className="h-3.5 w-3.5" />
                     </Button>
-                    {labelItems.length > 0 && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-5 w-5"
-                        aria-label={labelEditMode ? uiText("完成标签排序") : uiText("标签排序")}
-                        onClick={() => setLabelEditMode((v) => !v)}
-                      >
-                        {labelEditMode ? (
-                          <Check className="h-3 w-3" />
-                        ) : (
-                          <Pencil className="h-3 w-3" />
-                        )}
-                      </Button>
-                    )}
                   </div>
                 )}
               </div>
@@ -2929,11 +3149,13 @@ export function MailPage() {
               <SidebarMenu>
                 {canReadMail &&
                   !labelsCollapsed &&
-                  labelItems.map((label, labelIndex) => {
+                  labelItems.map((label) => {
                     const colors = { backgroundColor: labelDotColor(label) }
                     return (
                       <SidebarMenuItem
                         key={label.id}
+                        className="select-none"
+                        data-touch-label={label.id}
                         draggable={canManageSelectedLabels && !sidebarCollapsed}
                         onDragStart={(event) => handleLabelDragStart(event, label)}
                         onDragOver={(event) => handleLabelDragOver(event, label)}
@@ -2942,11 +3164,14 @@ export function MailPage() {
                         }}
                         onDrop={(event) => handleLabelDrop(event, label)}
                         onDragEnd={clearLabelDragState}
+                        onContextMenu={(event) => openLabelContextMenu(event, label)}
+                        onTouchStart={(event) => beginTouchGesture(event, "label", label.id)}
+                        onTouchMove={moveTouchGesture}
+                        onTouchEnd={endTouchGesture}
+                        onTouchCancel={clearTouchGesture}
                       >
                         <SidebarMenuButton
-                          isActive={
-                            !labelEditMode && mailView === "label" && selectedLabelId === label.id
-                          }
+                          isActive={mailView === "label" && selectedLabelId === label.id}
                           className={cn(
                             sidebarCollapsed && "justify-center px-0",
                             canManageSelectedLabels &&
@@ -2962,7 +3187,7 @@ export function MailPage() {
                               "border-b-2 border-b-brand"
                           )}
                           onClick={() => {
-                            if (!labelEditMode) openLabel(label.id)
+                            if (tapAllowed()) openLabel(label.id)
                           }}
                         >
                           <span className="flex w-4 shrink-0 items-center justify-center">
@@ -2973,52 +3198,6 @@ export function MailPage() {
                           </span>
                           {!sidebarCollapsed && (
                             <span className="min-w-0 flex-1 truncate text-sm">{label.name}</span>
-                          )}
-                          {!sidebarCollapsed && labelEditMode && canManageSelectedLabels && (
-                            <>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="ml-auto h-5 w-5"
-                                aria-label={uiText("上移标签 {0}", [label.name])}
-                                disabled={labelIndex === 0 || reorderLabels.isPending}
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  moveLabelByStep(label, -1)
-                                }}
-                              >
-                                <ChevronUp className="h-3.5 w-3.5" />
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="h-5 w-5"
-                                aria-label={uiText("下移标签 {0}", [label.name])}
-                                disabled={
-                                  labelIndex === labelItems.length - 1 || reorderLabels.isPending
-                                }
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  moveLabelByStep(label, 1)
-                                }}
-                              >
-                                <ChevronDown className="h-3.5 w-3.5" />
-                              </Button>
-                              <button
-                                type="button"
-                                className="flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  confirmDeleteLabel(label)
-                                }}
-                                disabled={deleteLabel.isPending}
-                                aria-label={uiText("删除标签 {0}", [label.name])}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </>
                           )}
                         </SidebarMenuButton>
                       </SidebarMenuItem>
@@ -3033,7 +3212,7 @@ export function MailPage() {
                       {uiText("暂无标签")}
                     </div>
                   )}
-                {canManageSelectedLabels && labelEditMode && newLabelEditing && (
+                {canManageSelectedLabels && newLabelEditing && (
                   <SidebarMenuItem>
                     <NewLabelButton
                       collapsed={sidebarCollapsed}
@@ -3278,6 +3457,7 @@ export function MailPage() {
       onBulkAction={runBulkAction}
       onContextMenu={openMessageContextMenu}
       onActionsMenu={openMessageActionsMenu}
+      onLongPressMenu={openMessageMenuAt}
       canSend={canSendSelectedMailbox}
       canOrganize={canOrganizeCurrentView}
       canManageLabels={canManageSelectedLabels && mailView !== "external"}
@@ -3400,45 +3580,6 @@ export function MailPage() {
                   </Button>
                 )}
               </div>
-              <div className="flex flex-none overflow-hidden rounded-lg border border-border/70 bg-background/60">
-                <button
-                  type="button"
-                  onClick={() => setMailFilter("all")}
-                  className={cn(
-                    "whitespace-nowrap px-3 py-1 text-sm transition-colors",
-                    mailFilter === "all"
-                      ? "bg-brand-soft font-medium text-brand"
-                      : "text-muted-foreground hover:bg-accent/60"
-                  )}
-                >
-                  {uiText("全部")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMailFilter("unread")}
-                  className={cn(
-                    "whitespace-nowrap border-l border-border/70 px-3 py-1 text-sm transition-colors",
-                    mailFilter === "unread"
-                      ? "bg-brand-soft font-medium text-brand"
-                      : "text-muted-foreground hover:bg-accent/60"
-                  )}
-                >
-                  {uiText("未读")}
-                </button>
-                {/* 紧凑布局没有「筛选」下拉（星标/有附件只在宽屏选）。
-                    切到窄屏后如果还留着这两种筛选，列表被过滤却没有任何控件能
-                    清掉；这里把当前生效的筛选显出来，点一下即可回到全部。 */}
-                {(mailFilter === "starred" || mailFilter === "attachments") && (
-                  <button
-                    type="button"
-                    onClick={() => setMailFilter("all")}
-                    aria-label={uiText("清除筛选 {0}", [uiText(filterLabels[mailFilter])])}
-                    className="whitespace-nowrap border-l border-border/70 bg-brand-soft/60 px-3 py-1 text-sm text-brand-strong transition-colors hover:bg-brand-soft"
-                  >
-                    {uiText(filterLabels[mailFilter])} ×
-                  </button>
-                )}
-              </div>
             </div>
           </div>
           <ScrollArea
@@ -3458,6 +3599,7 @@ export function MailPage() {
                 onCheckedChange={(checked) => toggleCompactSelect(m.id, checked)}
                 onClick={() => openMessage(m.id)}
                 onContextMenu={(event) => openMessageContextMenu(event, m)}
+                onLongPress={(x, y) => openMessageMenuAt(x, y, m)}
                 onMenu={
                   canOrganizeCurrentView ? (event) => openMessageActionsMenu(event, m) : undefined
                 }
@@ -3466,7 +3608,6 @@ export function MailPage() {
                     star.mutate({ id: m.id, starred: !m.isStarred })
                 }}
                 canOrganize={canOrganizeCurrentView}
-                showSenderAvatars={showSenderAvatars}
               />
             ))}
             {!(mailView === "external" ? externalMessages.isLoading : messages.isLoading) &&
@@ -3819,11 +3960,15 @@ export function MailPage() {
               panelRef={sidebarPanelRef}
               collapsible
               collapsedSize="4%"
-              defaultSize={263}
-              minSize={231}
-              maxSize={367}
+              defaultSize={getSidebarWidth()}
+              minSize={SIDEBAR_MIN_WIDTH}
+              maxSize={SIDEBAR_MAX_WIDTH}
               groupResizeBehavior="preserve-pixel-size"
-              onResize={({ asPercentage }) => setSidebarCollapsed(asPercentage <= 5)}
+              onResize={({ asPercentage }) => {
+                setSidebarCollapsed(asPercentage <= 5)
+                const width = sidebarPanelRef.current?.getSize().inPixels
+                if (width) saveSidebarWidth(width)
+              }}
             >
               {sidebarContent}
             </ResizablePanel>
@@ -3917,13 +4062,63 @@ export function MailPage() {
           closeSidebarContextMenu()
           setFolderDialogOpen(true)
         }}
-        onMove={(item, action) => {
-          closeSidebarContextMenu()
-          moveSidebarFolder(item, action)
-        }}
         onDelete={(item) => {
           closeSidebarContextMenu()
           confirmDeleteFolder(item)
+        }}
+      />
+      <LabelContextMenu
+        state={labelContextMenu}
+        onClose={closeLabelContextMenu}
+        onOpen={(label) => {
+          closeLabelContextMenu()
+          openLabel(label.id)
+        }}
+        onRename={(label) => {
+          closeLabelContextMenu()
+          setLabelRename({ label, name: label.name })
+        }}
+        onDelete={(label) => {
+          closeLabelContextMenu()
+          confirmDeleteLabel(label)
+        }}
+      />
+      <ExternalAccountContextMenu
+        state={externalAccountContextMenu}
+        onClose={closeExternalAccountContextMenu}
+        onOpen={() => {
+          if (!externalAccountContextMenu) return
+          const account = externalAccountContextMenu.account
+          closeExternalAccountContextMenu()
+          openExternalFolder(account, "INBOX")
+        }}
+        onRefresh={() => {
+          closeExternalAccountContextMenu()
+          void externalFolders.refetch()
+        }}
+        onSettings={() => {
+          closeExternalAccountContextMenu()
+          navigate("/profile?tab=mailboxes")
+        }}
+        onDelete={() => {
+          if (!externalAccountContextMenu) return
+          const account = externalAccountContextMenu.account
+          closeExternalAccountContextMenu()
+          confirmDeleteExternalAccount(account)
+        }}
+      />
+      <RenameLabelDialog
+        state={labelRename}
+        pending={updateLabel.isPending}
+        onOpenChange={(open) => {
+          if (!open) setLabelRename(null)
+        }}
+        onNameChange={(name) =>
+          setLabelRename((current) => (current ? { ...current, name } : current))
+        }
+        onSave={(name) => {
+          if (!labelRename) return
+          updateLabel.mutate({ id: labelRename.label.id, name })
         }}
       />
       <CreateFolderDialog
@@ -3938,7 +4133,13 @@ export function MailPage() {
         description={pendingConfirm?.description}
         confirmText={pendingConfirm?.confirmText || uiText("确认")}
         destructive
-        pending={deleteLabel.isPending || del.isPending || bulkPending || deleteFolder.isPending}
+        pending={
+          deleteLabel.isPending ||
+          deleteExternalAccount.isPending ||
+          del.isPending ||
+          bulkPending ||
+          deleteFolder.isPending
+        }
         onOpenChange={(open) => {
           if (!open) setPendingConfirm(null)
         }}
@@ -5133,7 +5334,6 @@ function SidebarContextMenu({
   onOpen,
   onRefresh,
   onCreateFolder,
-  onMove,
   onDelete,
 }: {
   state: SidebarContextMenuState | null
@@ -5143,7 +5343,6 @@ function SidebarContextMenu({
   onOpen: (item: MailMenuItem) => void
   onRefresh: () => void
   onCreateFolder: () => void
-  onMove: (item: MailMenuItem, action: "top" | "up" | "down" | "bottom") => void
   onDelete: (item: MailMenuItem) => void
 }) {
   useUiLanguage()
@@ -5191,7 +5390,6 @@ function SidebarContextMenu({
     onOpen: () => onOpen(item),
     onRefresh,
     onCreateFolder,
-    onMove: (action) => onMove(item, action),
     onDelete: () => onDelete(item),
   })
   return (
@@ -5249,7 +5447,6 @@ function sidebarMenuEntries(
     onOpen: () => void
     onRefresh: () => void
     onCreateFolder: () => void
-    onMove: (action: "top" | "up" | "down" | "bottom") => void
     onDelete: () => void
   }
 ): SidebarMenuEntry[] {
@@ -5271,102 +5468,256 @@ function sidebarMenuEntries(
     })
   }
   if (actions.canOrganize && item.type === "folder" && item.custom) {
-    entries.push(
-      {
-        key: "move-top",
-        label: "移到最上",
-        icon: <ArrowLeft className="h-4 w-4 rotate-90" />,
-        onSelect: () => actions.onMove("top"),
-        disabled: actions.pending,
-        separatorBefore: true,
-      },
-      {
-        key: "move-up",
-        label: "上移一位",
-        icon: <ChevronDown className="h-4 w-4 rotate-180" />,
-        onSelect: () => actions.onMove("up"),
-        disabled: actions.pending,
-      },
-      {
-        key: "move-down",
-        label: "下移一位",
-        icon: <ChevronDown className="h-4 w-4" />,
-        onSelect: () => actions.onMove("down"),
-        disabled: actions.pending,
-      },
-      {
-        key: "move-bottom",
-        label: "移到最下",
-        icon: <ArrowLeft className="h-4 w-4 -rotate-90" />,
-        onSelect: () => actions.onMove("bottom"),
-        disabled: actions.pending,
-      },
-      {
-        key: "delete",
-        label: "删除文件夹",
-        icon: <Trash2 className="h-4 w-4" />,
-        onSelect: actions.onDelete,
-        destructive: true,
-        separatorBefore: true,
-      }
-    )
+    entries.push({
+      key: "delete",
+      label: "删除文件夹",
+      icon: <Trash2 className="h-4 w-4" />,
+      onSelect: actions.onDelete,
+      destructive: true,
+      separatorBefore: true,
+    })
   }
   return entries
 }
 
-// 触屏入口：侧栏自定义文件夹行的「⋯」。用 DropdownMenu 而不是复用 fixed 菜单，
-// 因为移动端侧栏在 Radix Sheet（dialog）里，外部渲染的菜单会被 aria-hidden 且
-// 点不到；DropdownMenu 是 Radix 的嵌套层，弹层留在无障碍树里。
-function FolderActionsMenu({
-  item,
-  canOrganize,
-  pending,
+function LabelContextMenu({
+  state,
+  onClose,
   onOpen,
-  onRefresh,
-  onCreateFolder,
-  onMove,
+  onRename,
   onDelete,
-  children,
 }: {
-  item: MailMenuItem
-  canOrganize: boolean
-  pending: boolean
-  onOpen: () => void
-  onRefresh: () => void
-  onCreateFolder: () => void
-  onMove: (action: "top" | "up" | "down" | "bottom") => void
-  onDelete: () => void
-  children: React.ReactNode
+  state: { label: MailLabel; x: number; y: number } | null
+  onClose: () => void
+  onOpen: (label: MailLabel) => void
+  onRename: (label: MailLabel) => void
+  onDelete: (label: MailLabel) => void
 }) {
   useUiLanguage()
-  const entries = sidebarMenuEntries(item, {
-    canOrganize,
-    pending,
-    onOpen,
-    onRefresh,
-    onCreateFolder,
-    onMove,
-    onDelete,
-  })
+  const menuRef = React.useRef<HTMLDivElement>(null)
+
+  React.useEffect(() => {
+    if (!state) return
+    const close = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return
+      onClose()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose()
+    }
+    window.addEventListener("pointerdown", close)
+    window.addEventListener("resize", close)
+    window.addEventListener("scroll", close, true)
+    window.addEventListener("keydown", onKeyDown)
+    return () => {
+      window.removeEventListener("pointerdown", close)
+      window.removeEventListener("resize", close)
+      window.removeEventListener("scroll", close, true)
+      window.removeEventListener("keydown", onKeyDown)
+    }
+  }, [state, onClose])
+  useContextMenuA11y(Boolean(state), menuRef, onClose)
+
+  if (!state) return null
+  const position = contextMenuPosition(state.x, state.y)
+  const itemClass = "h-auto w-full justify-start rounded px-2 py-1.5 text-left font-normal"
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-48">
-        {entries.map((entry) => (
-          <React.Fragment key={entry.key}>
-            {entry.separatorBefore && <DropdownMenuSeparator />}
-            <DropdownMenuItem
-              disabled={entry.disabled}
-              onSelect={entry.onSelect}
-              className={cn("gap-2", entry.destructive && "text-destructive")}
-            >
-              {entry.icon}
-              {uiText(entry.label)}
-            </DropdownMenuItem>
-          </React.Fragment>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <div
+      ref={menuRef}
+      className="ui-popover-enter fixed z-[110] w-44 overflow-y-auto rounded-xl border border-border/70 bg-popover p-1 text-sm text-popover-foreground shadow-[var(--overlay-shadow)]"
+      style={{ left: position.x, top: position.y, maxHeight: `calc(100vh - ${position.y + 8}px)` }}
+      onPointerDown={(event) => event.stopPropagation()}
+      onContextMenu={(event) => event.preventDefault()}
+      onKeyDown={(event) => handleContextMenuKeyDown(event, onClose)}
+      role="menu"
+      aria-label={uiText("标签操作")}
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        role="menuitem"
+        tabIndex={-1}
+        className={itemClass}
+        onClick={() => onOpen(state.label)}
+      >
+        <Tag className="h-4 w-4" />
+        <span>{uiText("打开标签")}</span>
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        role="menuitem"
+        tabIndex={-1}
+        className={itemClass}
+        onClick={() => onRename(state.label)}
+      >
+        <PencilLine className="h-4 w-4" />
+        <span>{uiText("重命名标签")}</span>
+      </Button>
+      <div role="separator" className="my-1 h-px bg-border/60" />
+      <Button
+        type="button"
+        variant="ghost"
+        role="menuitem"
+        tabIndex={-1}
+        className={cn(itemClass, "text-destructive hover:bg-destructive/10 hover:text-destructive")}
+        onClick={() => onDelete(state.label)}
+      >
+        <Trash2 className="h-4 w-4" />
+        <span>{uiText("删除标签")}</span>
+      </Button>
+    </div>
+  )
+}
+
+function RenameLabelDialog({
+  state,
+  pending,
+  onOpenChange,
+  onNameChange,
+  onSave,
+}: {
+  state: { label: MailLabel; name: string } | null
+  pending: boolean
+  onOpenChange: (open: boolean) => void
+  onNameChange: (name: string) => void
+  onSave: (name: string) => void
+}) {
+  useUiLanguage()
+  return (
+    <Dialog open={!!state} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>{uiText("重命名标签")}</DialogTitle>
+        </DialogHeader>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            const name = state?.name.trim() || ""
+            if (name) onSave(name)
+          }}
+        >
+          <Input
+            autoFocus
+            value={state?.name || ""}
+            onChange={(event) => onNameChange(event.target.value)}
+            disabled={pending}
+            placeholder={uiText("标签名称")}
+          />
+          <DialogFooter className="mt-4">
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              {uiText("取消")}
+            </Button>
+            <Button type="submit" disabled={pending || !state?.name.trim()}>
+              {uiText("保存")}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function ExternalAccountContextMenu({
+  state,
+  onClose,
+  onOpen,
+  onRefresh,
+  onSettings,
+  onDelete,
+}: {
+  state: { account: ExternalImapAccount; x: number; y: number } | null
+  onClose: () => void
+  onOpen: () => void
+  onRefresh: () => void
+  onSettings: () => void
+  onDelete: () => void
+}) {
+  useUiLanguage()
+  const menuRef = React.useRef<HTMLDivElement>(null)
+
+  React.useEffect(() => {
+    if (!state) return
+    const close = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return
+      onClose()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose()
+    }
+    window.addEventListener("pointerdown", close)
+    window.addEventListener("resize", close)
+    window.addEventListener("scroll", close, true)
+    window.addEventListener("keydown", onKeyDown)
+    return () => {
+      window.removeEventListener("pointerdown", close)
+      window.removeEventListener("resize", close)
+      window.removeEventListener("scroll", close, true)
+      window.removeEventListener("keydown", onKeyDown)
+    }
+  }, [state, onClose])
+  useContextMenuA11y(Boolean(state), menuRef, onClose)
+
+  if (!state) return null
+  const position = contextMenuPosition(state.x, state.y)
+  const itemClass = "h-auto w-full justify-start rounded px-2 py-1.5 text-left font-normal"
+  return (
+    <div
+      ref={menuRef}
+      className="ui-popover-enter fixed z-[110] w-48 overflow-y-auto rounded-xl border border-border/70 bg-popover p-1 text-sm text-popover-foreground shadow-[var(--overlay-shadow)]"
+      style={{ left: position.x, top: position.y, maxHeight: `calc(100vh - ${position.y + 8}px)` }}
+      onPointerDown={(event) => event.stopPropagation()}
+      onContextMenu={(event) => event.preventDefault()}
+      onKeyDown={(event) => handleContextMenuKeyDown(event, onClose)}
+      role="menu"
+      aria-label={uiText("外部邮箱操作")}
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        role="menuitem"
+        tabIndex={-1}
+        className={itemClass}
+        onClick={onOpen}
+      >
+        <Mail className="h-4 w-4" />
+        <span>{uiText("打开收件箱")}</span>
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        role="menuitem"
+        tabIndex={-1}
+        className={itemClass}
+        onClick={onRefresh}
+      >
+        <RefreshCcw className="h-4 w-4" />
+        <span>{uiText("刷新文件夹")}</span>
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        role="menuitem"
+        tabIndex={-1}
+        className={itemClass}
+        onClick={onSettings}
+      >
+        <Settings className="h-4 w-4" />
+        <span>{uiText("在设置中管理")}</span>
+      </Button>
+      <div role="separator" className="my-1 h-px bg-border/60" />
+      <Button
+        type="button"
+        variant="ghost"
+        role="menuitem"
+        tabIndex={-1}
+        className={cn(itemClass, "text-destructive hover:bg-destructive/10 hover:text-destructive")}
+        onClick={onDelete}
+      >
+        <Trash2 className="h-4 w-4" />
+        <span>{uiText("删除外部邮箱")}</span>
+      </Button>
+    </div>
   )
 }
 
@@ -5930,6 +6281,7 @@ function CompactMailView({
   onBulkAction,
   onContextMenu,
   onActionsMenu,
+  onLongPressMenu,
   canSend,
   canOrganize,
   canManageLabels,
@@ -5995,6 +6347,7 @@ function CompactMailView({
   onBulkAction: (action: BulkAction) => void
   onContextMenu: (event: React.MouseEvent, message: MailMessage) => void
   onActionsMenu: (event: React.MouseEvent, message: MailMessage) => void
+  onLongPressMenu: (x: number, y: number, message: MailMessage) => void
   canSend: boolean
   canOrganize: boolean
   canManageLabels: boolean
@@ -6002,7 +6355,6 @@ function CompactMailView({
   language: Language
 }) {
   useUiLanguage()
-  const [showSenderAvatars] = useShowSenderAvatars()
 
   const selectedIndex = selectedId ? messages.findIndex((message) => message.id === selectedId) : -1
   const previousMessage = selectedIndex > 0 ? messages[selectedIndex - 1] : undefined
@@ -6125,10 +6477,10 @@ function CompactMailView({
             onCheckedChange={(checked) => onToggleSelected(message.id, checked)}
             onClick={() => onSelect(message.id)}
             onContextMenu={(event) => onContextMenu(event, message)}
+            onLongPress={(x, y) => onLongPressMenu(x, y, message)}
             onMenu={canOrganize ? (event) => onActionsMenu(event, message) : undefined}
             onStar={() => onStar(message)}
             canOrganize={canOrganize}
-            showSenderAvatars={showSenderAvatars}
           />
         ))}
         {!loading && messages.length === 0 && (
@@ -6184,7 +6536,7 @@ function AccountHeader({
     )
   }
   return (
-    <div className="flex items-center justify-between gap-2">
+    <div className="flex h-8 items-center justify-between gap-2">
       <div className="flex min-w-0 items-center gap-2">
         <UserAvatar
           src={avatarUrl}

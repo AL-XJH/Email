@@ -1040,7 +1040,7 @@ export function ComposeDialog({
               <Input
                 value={mailbox?.address || uiText("未选择")}
                 readOnly
-                className="h-9 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
+                className="h-9 min-w-0 flex-none rounded-md border border-border/50 bg-muted/70 px-2 shadow-none focus-visible:ring-1 focus-visible:ring-brand/20 sm:flex-1"
               />
             </ComposeField>
             <ComposeField
@@ -1100,7 +1100,7 @@ export function ComposeDialog({
                   setToValue(event.target.value)
                 }}
                 required
-                className="h-9 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
+                className="h-9 min-w-0 flex-none rounded-md border border-border/50 bg-muted/70 px-2 shadow-none focus-visible:ring-1 focus-visible:ring-brand/20 sm:flex-1"
               />
             </ComposeField>
             {showCc && (
@@ -1113,7 +1113,7 @@ export function ComposeDialog({
                     userEditedRef.current = true
                     setCcValue(event.target.value)
                   }}
-                  className="h-9 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
+                  className="h-9 min-w-0 flex-none rounded-md border border-border/50 bg-muted/70 px-2 shadow-none focus-visible:ring-1 focus-visible:ring-brand/20 sm:flex-1"
                 />
               </ComposeField>
             )}
@@ -1127,7 +1127,7 @@ export function ComposeDialog({
                     userEditedRef.current = true
                     setBccValue(event.target.value)
                   }}
-                  className="h-9 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
+                  className="h-9 min-w-0 flex-none rounded-md border border-border/50 bg-muted/70 px-2 shadow-none focus-visible:ring-1 focus-visible:ring-brand/20 sm:flex-1"
                 />
               </ComposeField>
             )}
@@ -1140,7 +1140,7 @@ export function ComposeDialog({
                   userEditedRef.current = true
                   setSubjectValue(event.target.value)
                 }}
-                className="h-9 min-w-0 flex-none rounded-none border-0 px-0 shadow-none focus-visible:ring-0 sm:flex-1"
+                className="h-9 min-w-0 flex-none rounded-md border border-border/50 bg-muted/70 px-2 shadow-none focus-visible:ring-1 focus-visible:ring-brand/20 sm:flex-1"
               />
             </ComposeField>
             <MailBodyComposer

@@ -115,7 +115,7 @@ function ProtectedContent() {
 
   return (
     <SidebarProvider>
-      <Sidebar collapsible="icon">
+      <Sidebar collapsible="icon" className="border-r border-border/70">
         <SidebarHeader>
           <SidebarMenu>
             <SidebarMenuItem>
@@ -136,7 +136,7 @@ function ProtectedContent() {
         </SidebarHeader>
         <SidebarContent>
           {isAdminRoute && visibleAdminSections.length > 0 && (
-            <SidebarGroup>
+            <SidebarGroup className="p-0 pr-px">
               <SidebarGroupContent>
                 <SidebarMenu>
                   <AdminSectionItems activeSection={adminSection} sections={visibleAdminSections} />
@@ -218,7 +218,12 @@ function AdminSectionItems({
   }
   return sections.map((item) => (
     <SidebarMenuItem key={item.key}>
-      <SidebarMenuButton asChild isActive={activeSection === item.key} tooltip={uiText(item.label)}>
+      <SidebarMenuButton
+        asChild
+        isActive={activeSection === item.key}
+        tooltip={uiText(item.label)}
+        className="h-9 w-full px-3 text-sm"
+      >
         <Link to={`/admin?section=${item.key}`} onClick={closeMobile}>
           {item.icon}
           <span>{uiText(item.label)}</span>

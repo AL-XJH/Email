@@ -4,7 +4,6 @@ import { Check, Copy, MoreVertical, Paperclip, Star } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import { SenderAvatar } from "@/components/sender-avatar"
 import { useToast } from "@/hooks/use-toast"
 import type { MailLabel, MailMessage } from "@/lib/api-types"
 import { uiText, useLanguage as useUiLanguage } from "@/lib/language"
@@ -24,19 +23,66 @@ type MessageRowProps = {
   onMenu?: (event: React.MouseEvent) => void
   onStar: () => void
   canOrganize: boolean
-  showSenderAvatars: boolean
+  onLongPress?: (x: number, y: number) => void
 }
 
 // 行组件只在「这封信本身」或选中态变化时重渲染：父级每次渲染都会新建
 // onClick/onStar 闭包，默认的浅比较会让 memo 完全失效。
+function useLongPressMenu(onLongPress?: (x: number, y: number) => void) {
+  const timer = React.useRef<number | undefined>(undefined)
+  const origin = React.useRef({ x: 0, y: 0 })
+  const fired = React.useRef(false)
+  const clear = () => {
+    if (timer.current !== undefined) window.clearTimeout(timer.current)
+    timer.current = undefined
+  }
+  React.useEffect(() => () => clear(), [])
+  return {
+    handlers: {
+      onTouchStart: (event: React.TouchEvent) => {
+        if (!onLongPress || event.touches.length !== 1) return
+        const target = event.target instanceof Element ? event.target : null
+        if (target?.closest("button,a,input,textarea,[role=menu]")) return
+        clear()
+        fired.current = false
+        const touch = event.touches[0]
+        origin.current = { x: touch.clientX, y: touch.clientY }
+        timer.current = window.setTimeout(() => {
+          fired.current = true
+          onLongPress(origin.current.x, origin.current.y)
+        }, 500)
+      },
+      onTouchMove: (event: React.TouchEvent) => {
+        if (!timer.current || event.touches.length !== 1) return
+        const touch = event.touches[0]
+        if (Math.hypot(touch.clientX - origin.current.x, touch.clientY - origin.current.y) > 10) {
+          clear()
+        }
+      },
+      onTouchEnd: (event: React.TouchEvent) => {
+        clear()
+        if (fired.current) {
+          event.preventDefault()
+          fired.current = false
+        }
+      },
+      onTouchCancel: clear,
+    },
+    consumeClick: () => {
+      if (!fired.current) return false
+      fired.current = false
+      return true
+    },
+  }
+}
+
 function messageRowPropsEqual(prev: MessageRowProps, next: MessageRowProps) {
   return (
     prev.message === next.message &&
     prev.active === next.active &&
     prev.checked === next.checked &&
     Boolean(prev.scheduled) === Boolean(next.scheduled) &&
-    prev.canOrganize === next.canOrganize &&
-    prev.showSenderAvatars === next.showSenderAvatars
+    prev.canOrganize === next.canOrganize
   )
 }
 
@@ -51,7 +97,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
   onMenu,
   onStar,
   canOrganize,
-  showSenderAvatars,
+  onLongPress,
 }: {
   message: MailMessage
   active: boolean
@@ -63,9 +109,10 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
   onMenu?: (event: React.MouseEvent) => void
   onStar: () => void
   canOrganize: boolean
-  showSenderAvatars: boolean
+  onLongPress?: (x: number, y: number) => void
 }) {
   useUiLanguage()
+  const longPress = useLongPressMenu(onLongPress)
 
   const visibleLabels = (message.labels || []).slice(0, 2)
   const hiddenLabelCount = Math.max((message.labels?.length || 0) - visibleLabels.length, 0)
@@ -75,7 +122,11 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
       role="button"
       tabIndex={0}
       aria-label={`${senderName} ${message.subject}`.trim()}
-      onClick={onClick}
+      {...longPress.handlers}
+      onClick={() => {
+        if (longPress.consumeClick()) return
+        onClick()
+      }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return
         if (event.key === "Enter" || event.key === " ") {
@@ -87,12 +138,8 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
       className={cn(
         "cursor-pointer border-b border-border/60 px-3 py-3 text-sm transition-colors mail-focus-row focus-visible:outline-none sm:grid sm:items-center sm:gap-2 sm:px-4 sm:py-2",
         canOrganize
-          ? showSenderAvatars
-            ? "sm:grid-cols-[32px_28px_28px_minmax(140px,220px)_minmax(0,1fr)_104px_36px]"
-            : "sm:grid-cols-[32px_28px_minmax(140px,220px)_minmax(0,1fr)_104px_36px]"
-          : showSenderAvatars
-            ? "sm:grid-cols-[28px_28px_minmax(140px,220px)_minmax(0,1fr)_104px]"
-            : "sm:grid-cols-[28px_minmax(140px,220px)_minmax(0,1fr)_104px]",
+          ? "sm:grid-cols-[32px_28px_minmax(140px,220px)_minmax(0,1fr)_104px_36px]"
+          : "sm:grid-cols-[28px_minmax(140px,220px)_minmax(0,1fr)_104px]",
         active
           ? "bg-accent"
           : checked
@@ -121,14 +168,6 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
             )}
           />
         </span>
-        {showSenderAvatars && (
-          <SenderAvatar
-            name={message.fromName}
-            address={message.from}
-            size={28}
-            className="mt-0.5 self-start sm:mt-0 sm:self-center"
-          />
-        )}
         <div className="min-w-0 flex-1 sm:contents">
           <div className="flex min-w-0 items-center justify-between gap-2 sm:block">
             <div
@@ -269,7 +308,7 @@ export const MessageRow = React.memo(function MessageRow({
   onMenu,
   onStar,
   canOrganize,
-  showSenderAvatars,
+  onLongPress,
 }: {
   message: MailMessage
   active: boolean
@@ -281,9 +320,10 @@ export const MessageRow = React.memo(function MessageRow({
   onMenu?: (event: React.MouseEvent) => void
   onStar: () => void
   canOrganize: boolean
-  showSenderAvatars: boolean
+  onLongPress?: (x: number, y: number) => void
 }) {
   useUiLanguage()
+  const longPress = useLongPressMenu(onLongPress)
   const { toast } = useToast()
 
   const visibleLabels = (message.labels || []).slice(0, 2)
@@ -299,7 +339,11 @@ export const MessageRow = React.memo(function MessageRow({
       role="button"
       tabIndex={0}
       aria-label={`${senderName} ${message.subject}`.trim()}
-      onClick={onClick}
+      {...longPress.handlers}
+      onClick={() => {
+        if (longPress.consumeClick()) return
+        onClick()
+      }}
       onKeyDown={(event) => {
         // 事件从星标/验证码按钮冒泡上来时不能抢 Enter/Space，否则按钮点了没反应。
         if (event.target !== event.currentTarget) return
@@ -337,9 +381,6 @@ export const MessageRow = React.memo(function MessageRow({
         <div className="min-w-0 flex-1">
           <div className="mb-0.5 flex items-center justify-between gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-              {showSenderAvatars && (
-                <SenderAvatar name={message.fromName} address={message.from} size={28} />
-              )}
               <span
                 className={cn(
                   "h-1.5 w-1.5 shrink-0 rounded-full transition-colors",

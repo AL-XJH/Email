@@ -852,6 +852,56 @@ func (a *App) handleCreateMailLabel(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusCreated, label)
 }
 
+func (a *App) handleUpdateMailLabel(w http.ResponseWriter, r *http.Request) {
+	mb, err := a.mailboxForCurrentUser(r)
+	if err != nil {
+		respondError(w, http.StatusNotFound, "mailbox not found")
+		return
+	}
+	labelID := chi.URLParam(r, "id")
+	if labelID == "" || !a.labelBelongsToMailbox(r.Context(), labelID, mb.ID) {
+		respondError(w, http.StatusNotFound, "label not found")
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		badRequest(w, err)
+		return
+	}
+	name := normalizeLabelName(req.Name)
+	if name == "" {
+		badRequest(w, errors.New("label name is required"))
+		return
+	}
+	var duplicate string
+	err = a.db.QueryRowContext(r.Context(), `SELECT id FROM mail_labels WHERE mailbox_id=? AND lower(name)=lower(?) AND id<>?`, mb.ID, name, labelID).Scan(&duplicate)
+	if err == nil {
+		respondError(w, http.StatusConflict, "label name already exists")
+		return
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		respondError(w, http.StatusInternalServerError, "failed to check label name")
+		return
+	}
+	result, err := a.db.ExecContext(r.Context(), `UPDATE mail_labels SET name=?,updated_at=? WHERE id=? AND mailbox_id=?`, name, a.now().UTC().Format(time.RFC3339Nano), labelID, mb.ID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to update label")
+		return
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		respondError(w, http.StatusNotFound, "label not found")
+		return
+	}
+	var label MailLabel
+	if err := a.db.QueryRowContext(r.Context(), `SELECT id,mailbox_id,name,color,sort_order FROM mail_labels WHERE id=? AND mailbox_id=?`, labelID, mb.ID).Scan(&label.ID, &label.MailboxID, &label.Name, &label.Color, &label.SortOrder); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load label")
+		return
+	}
+	respondJSON(w, http.StatusOK, label)
+}
+
 func (a *App) handleDeleteMailLabel(w http.ResponseWriter, r *http.Request) {
 	mb, err := a.mailboxForCurrentUser(r)
 	if err != nil {

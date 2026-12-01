@@ -887,6 +887,13 @@ export const api = {
       `/api/mail/labels/${id}${mailboxId ? `?mailboxId=${encodeURIComponent(mailboxId)}` : ""}`,
       { method: "DELETE" }
     ),
+  updateLabel: (id: string, payload: { mailboxId?: string; name: string }) => {
+    const query = payload.mailboxId ? `?mailboxId=${encodeURIComponent(payload.mailboxId)}` : ""
+    return request<MailLabel>(`/api/mail/labels/${id}${query}`, {
+      method: "POST",
+      body: JSON.stringify({ name: payload.name }),
+    })
+  },
   messages: (
     folder: string,
     q = "",
