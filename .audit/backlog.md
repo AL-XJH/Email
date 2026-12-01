@@ -2302,7 +2302,7 @@
 - 标签菜单：色标外层从 8px 圆点直接当 flex 子项改为 `flex h-4 w-4 items-center justify-center` 容器，内部改为 10px 方形 `rounded-[2px]`；侧栏标签、邮件行标签徽章、详情标签与菜单统一为方形，这样与标签管理面板一致，也不再是圆点。颜色继续走 `labelDotColor`（Nippon 12 色），不再另造一套；勾选仍只在 active 时放右侧 `ml-auto text-brand`。
 - 主按钮：用户纠正——不是要换颜色，而是不要拟物。`components/ui/button.tsx` 默认 variant 改为冷黑/墨色 `--button-ink`（浅色 `222 30% 13%`、深色 `220 14% 20%`）+ `shadow-none`，去掉 `--control-shadow` 的内高光、hover 高光和 `active:scale`；不再使用品牌蓝。
 - 验证：prettier + `pnpm run check` rc=0（shadcn/ESLint/prettier/tsc/vite build 2423 modules）；Go `gofmt` + `go test ./internal/app -run 'TestExternal|Test.*Account'` 通过；新增 `TestExternalIMAPAccountOrderPersists`（POST 后 GET 顺序为 B,A）通过。Playwright mock 8/8：勾选行品牌底、侧栏 255、外部邮箱在文件夹上、折叠-90°、写邮件按钮为冷黑且无 inset 高光、标签色标 rgb(142,53,74) 且 10px 方形/文字偏移 37px、Gmail 拖到 Outlook 后 POST `["acc2","acc1"]`、移动抽屉 overlay/blur 不移除。
-- 截图 `ui-feedback-1201.png`；未构建镜像、未推 GHCR、未碰 `/opt/lanqin-email` 与生产。commit `bab5db3` 已 push GitHub `ui/dense`。
+- 截图 `ui-feedback-1201.png`；未构建镜像、未推 GHCR、未碰 `/opt/lanqin-email` 与生产。commit `bab5db3`（排序/菜单）+ `4345fb6`（冷黑扁平按钮/方形色标）已 push GitHub `ui/dense`。
 
 ## 2026-12-01 UI 视觉迭代续：认证入口 / 统计空态 / 备份详情（仅 GitHub，未部署）
 
