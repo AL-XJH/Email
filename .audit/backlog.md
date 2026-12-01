@@ -2426,3 +2426,12 @@
 - 未读栏：Compact 行左 padding 12→8、列间距 12→8，文字起点 x40→32；复选框加 `mt-1.5`，与发件人垂直中心齐平；未读点用 absolute + inset/m-auto 在 16px 列内水平居中，置于框下。
 - 验证：Pixel 7 下 checkbox/sender center 均 y=175，dot center x16；详细列表 1024 checkbox/sender cy 均 16；点击星标 computed `rgb(186,145,50)`；`pnpm run check` rc=0；生产 CSS 含 `--star:41.9`。
 - 回滚：`.env.bak-before-233`、`data/lanqin.db.before-233`（49,356,800 B）。
+
+## 2026-12-01 星标 #F7D94C 与未读点最终对齐（.234 已上线）
+
+- 用户嫌 #BA9132 太深，指定 #F7D94C；并要求电脑/手机复选框都与发件人齐平，未读点在框下居中、不能贴框。
+- 星标：token 改 `--star: 49.5 91.4% 63.3%`（#F7D94C），active computed `rgb(247,217,76)`。
+- 未读栏：Compact 桌面网格去掉独立 dot 列，checkbox+dot 收进同一左 rail；dot 用 absolute 放在 checkbox 下方 4px，自身 16px 框内居中。手机 self-start、桌面 grid self-center，保证 checkbox 与发件人中心一致。
+- 实测：手机 checkbox/sender cy=26，dot cx=16、cy=46；桌面 compact checkbox/sender cy=22，dot cx=288、cy=42；详细列表 checkbox/sender cy=16。
+- 验证：`pnpm run check` rc=0；`.234` healthy、RESTARTS=0、readyz/web 200；生产 CSS `--star:49.5`。
+- 回滚：`.env.bak-before-234`、`data/lanqin.db.before-234`（49,356,800 B）。
