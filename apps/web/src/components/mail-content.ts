@@ -188,6 +188,33 @@ export function escapeHtml(value: string) {
     .replace(/'/g, "&#39;")
 }
 
+// 营销邮件经常用 40px 左右的 td padding 来做桌面留白；在手机 iframe 里
+// 这会凭空吃掉 80px，正文比主题/发件人缩进一大截。只给横向 padding
+// 超过 24px 的元素打标记，窄屏时压平；桌面宽度下保持原样。
+function markMobileFlushPadding(html: string) {
+  const wholeDocument = /<html[\s>]|<body[\s>]/i.test(html)
+  const doc = new DOMParser().parseFromString(html, "text/html")
+  for (const el of Array.from(doc.querySelectorAll<HTMLElement>("[style]"))) {
+    const style = el.getAttribute("style") || ""
+    let flush = false
+    for (const match of style.matchAll(/(?:^|;)\s*padding(?:-(left|right))?\s*:\s*([^;]+)/gi)) {
+      const side = (match[1] || "").toLowerCase()
+      const values = match[2]
+        .trim()
+        .split(/\s+/)
+        .map((value) => Number.parseFloat(value))
+      if (values.some((value) => Number.isFinite(value) && value > 24)) {
+        if (!side || side === "left" || side === "right") {
+          flush = true
+          break
+        }
+      }
+    }
+    if (flush) el.setAttribute("data-lq-mobile-flush", "true")
+  }
+  return wholeDocument ? doc.documentElement.outerHTML : doc.body.innerHTML
+}
+
 export function buildMailFrameSrcDoc(
   bodyHtml: string,
   bodyText: string,
@@ -217,14 +244,15 @@ export function buildMailFrameSrcDoc(
     ),
     cidImages
   )
-  if (/<html[\s>]/i.test(sanitized) || /<body[\s>]/i.test(sanitized)) {
-    const hasHead = /<head[\s>]/i.test(sanitized)
+  const normalized = markMobileFlushPadding(sanitized)
+  if (/<html[\s>]/i.test(normalized) || /<body[\s>]/i.test(normalized)) {
+    const hasHead = /<head[\s>]/i.test(normalized)
     const withBase = hasHead
-      ? sanitized.replace(
+      ? normalized.replace(
           /<head([^>]*)>/i,
           `<head$1><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><base target="_self">${mailFrameBaseStyle()}`
         )
-      : sanitized.replace(
+      : normalized.replace(
           /<html([^>]*)>/i,
           `<html$1><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><base target="_self">${mailFrameBaseStyle()}</head>`
         )
@@ -239,7 +267,7 @@ export function buildMailFrameSrcDoc(
 <base target="_self">
 ${mailFrameBaseStyle()}
 </head>
-<body>${sanitized}</body>
+<body>${normalized}</body>
 </html>`
 }
 
@@ -358,12 +386,20 @@ function mailFrameBaseStyle() {
   }
   *, *::before, *::after { box-sizing: border-box; }
   img { max-width: 100%; height: auto; }
-  table { max-width: 100%; }
+  /* 营销邮件常见 650px 定宽 table；手机 iframe 只有约 380px。只加
+     max-width 仍会被 table 的 min-content 撑到 650px，必须把表格宽度
+     也压回容器，并允许 nowrap 单元格换行。 */
+  table { width: 100% !important; max-width: 100% !important; }
+  td, th { max-width: 100% !important; }
+  tr, td, th { white-space: normal !important; }
   pre { white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   a { color: #2563eb; }
   blockquote { margin: 16px 0; padding-left: 16px; border-left: 3px solid #d1d5db; color: #6b7280; }
   .mail-quoted-history { margin-top: 20px; }
   .mail-quoted-history > summary { cursor: pointer; color: #6b7280; font-size: 13px; }
+  @media (max-width: 640px) {
+    [data-lq-mobile-flush] { padding-left: 0 !important; padding-right: 0 !important; }
+  }
 </style>`
 }
 
