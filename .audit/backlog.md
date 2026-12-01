@@ -2418,3 +2418,11 @@
 - 修法：`MessageMetaPanel` 恢复头像在左、文字列在右；主题/正文位置不变，发件人文字随头像缩进。
 - 验证：Pixel 7 详情页头像可见在左，meta 根节点 x=16；`pnpm run check` rc=0；`.232` 上线 healthy、RESTARTS=0、readyz/web 200。
 - 回滚：`.env.bak-before-232`、`data/lanqin.db.before-232`（49,356,800 B）。
+
+## 2026-12-01 星标高级色与未读栏（.233 已上线）
+
+- 用户嫌星标亮黄丑，要求 Nippon 高级色；勾选框在手机上偏上，要求桌面/手机均与发件人齐平，未读点居中放在框下，并收紧左侧空白。
+- 星标：新增 `--star` / `--star-hover` token（浅色 `#BA9132` 黄橡，深色提亮），`mail-star-active` / `mail-star-hover` / `mail-star-color` 统一替换所有黄星。
+- 未读栏：Compact 行左 padding 12→8、列间距 12→8，文字起点 x40→32；复选框加 `mt-1.5`，与发件人垂直中心齐平；未读点用 absolute + inset/m-auto 在 16px 列内水平居中，置于框下。
+- 验证：Pixel 7 下 checkbox/sender center 均 y=175，dot center x16；详细列表 1024 checkbox/sender cy 均 16；点击星标 computed `rgb(186,145,50)`；`pnpm run check` rc=0；生产 CSS 含 `--star:41.9`。
+- 回滚：`.env.bak-before-233`、`data/lanqin.db.before-233`（49,356,800 B）。
