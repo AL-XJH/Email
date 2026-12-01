@@ -2295,14 +2295,14 @@
 - 未构建镜像、未推 GHCR、未碰 `/opt/lanqin-email` 与生产；工作树 3 个源文件 + 1 个新回归脚本 + 1 个旧探针修正 + backlog。
 - 下一轮候选：① 发送审计 Message-ID 复制入口（属交互新增，需先确认）；② 管理端备份页在 390 的密度与状态分组；③ 数据统计无邮件/无容量上限时的空态与危险态；④ 管理端移动端用户卡把权限组/创建时间改为渐进披露（避免首卡比第二卡高）。
 
-## 2026-12-01 用户反馈：外部邮箱排序 / 标签菜单 / 主按钮黑块（仅 GitHub，未部署）
+## 2026-12-01 用户反馈：外部邮箱排序 / 标签菜单 / 主按钮黑块（.218 已上线）
 
 - 用户原话要点：外部邮箱不能调顺序，希望跟标签/文件夹一样可拖；菜单里的标签文字要和其它项对齐；标签色标要跟侧栏一致；图二的近黑「写邮件」按钮与整体画风不一致，丑。
 - 外部邮箱账户排序：新增 `external_imap_account_order(user_id,account_id,position,created_at)`，两个账户查询改为 `LEFT JOIN` + `COALESCE(position, 1e9)`；新增 `POST /api/me/external-imap-account-order`，只接受当前用户自己的账户、去重后整表替换。前端 `draggingExternalAccountId` + `externalAccountDropTarget`，按鼠标落在行上半/下半算 before/after，`shadow-[inset_0_±2px_0_hsl(var(--brand))]` 画插入线；乐观更新 `mail-external-accounts`，失败回滚并 toast。未改外部账户的增删改/同步逻辑。
 - 标签菜单：色标外层从 8px 圆点直接当 flex 子项改为 `flex h-4 w-4 items-center justify-center` 容器，内部改为 10px 方形 `rounded-[2px]`；侧栏标签、邮件行标签徽章、详情标签与菜单统一为方形，这样与标签管理面板一致，也不再是圆点。颜色继续走 `labelDotColor`（Nippon 12 色），不再另造一套；勾选仍只在 active 时放右侧 `ml-auto text-brand`。
 - 主按钮：用户纠正——不是要换颜色，而是不要拟物。`components/ui/button.tsx` 默认 variant 改为冷黑/墨色 `--button-ink`（浅色 `222 30% 13%`、深色 `220 14% 20%`）+ `shadow-none`，去掉 `--control-shadow` 的内高光、hover 高光和 `active:scale`；不再使用品牌蓝。
 - 验证：prettier + `pnpm run check` rc=0（shadcn/ESLint/prettier/tsc/vite build 2423 modules）；Go `gofmt` + `go test ./internal/app -run 'TestExternal|Test.*Account'` 通过；新增 `TestExternalIMAPAccountOrderPersists`（POST 后 GET 顺序为 B,A）通过。Playwright mock 8/8：勾选行品牌底、侧栏 255、外部邮箱在文件夹上、折叠-90°、写邮件按钮为冷黑且无 inset 高光、标签色标 rgb(142,53,74) 且 10px 方形/文字偏移 37px、Gmail 拖到 Outlook 后 POST `["acc2","acc1"]`、移动抽屉 overlay/blur 不移除。
-- 截图 `ui-feedback-1201.png`；未构建镜像、未推 GHCR、未碰 `/opt/lanqin-email` 与生产。commit `bab5db3`（排序/菜单）+ `4345fb6`（冷黑扁平按钮/方形色标）已 push GitHub `ui/dense`。
+- 截图 `ui-feedback-1201.png`；2026-12-01 已构建/推送 `.218` 并部署生产：healthy、readyz 200、web 200，36 文件夹/226 邮件，`external_imap_account_order` 已建；回滚 `.env.bak-before-218`、`docker-compose.yml.bak-before-218`、`/data/lanqin.db.before-218`（600，49356800 B）。源码 commit `bab5db3`（排序/菜单）+ `4345fb6`（冷黑扁平按钮/方形色标）+ `df831c8`（记录）已 push GitHub `ui/dense`。
 
 ## 2026-12-01 UI 视觉迭代续：认证入口 / 统计空态 / 备份详情（仅 GitHub，未部署）
 
