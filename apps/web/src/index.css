@@ -201,47 +201,9 @@ html.theme-transition::before {
   }
 }
 
-@keyframes ui-orb-drift {
-  0%,
-  100% {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  50% {
-    transform: translate3d(12px, -14px, 0) scale(1.06);
-  }
-}
-
 .auth-card {
-  animation: ui-rise-in 520ms var(--ease-out-quart) both;
-  box-shadow:
-    0 1px 2px hsl(var(--foreground) / 0.04),
-    0 24px 70px -32px hsl(222 40% 10% / 0.28);
-}
-
-.auth-orb {
-  position: absolute;
-  border-radius: 9999px;
-  filter: blur(52px);
-  opacity: 0.55;
-  pointer-events: none;
-  animation: ui-orb-drift 12s ease-in-out infinite;
-}
-
-.auth-orb-one {
-  width: 340px;
-  height: 340px;
-  left: -100px;
-  top: -120px;
-  background: hsl(var(--brand) / 0.18);
-}
-
-.auth-orb-two {
-  width: 300px;
-  height: 300px;
-  right: -80px;
-  bottom: -130px;
-  background: hsl(188 80% 55% / 0.12);
-  animation-delay: -5s;
+  animation: ui-rise-in 200ms var(--ease-out-quart) both;
+  box-shadow: var(--panel-shadow);
 }
 
 /* 侧栏当前项：细品牌色指示条，不改变任何盒模型尺寸 */
@@ -408,10 +370,6 @@ html[data-input="pointer"] .mail-focus-row:focus-visible {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
-  }
-
-  .auth-orb {
-    animation: none;
   }
 }
 

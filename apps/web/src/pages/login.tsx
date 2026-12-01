@@ -7,6 +7,7 @@ import { ArrowRight, KeyRound, Link2, LockKeyhole } from "lucide-react"
 import { api } from "@/lib/api"
 import { startAuthSession } from "@/lib/auth-session"
 import { useMe } from "@/hooks/use-me"
+import { AuthShell } from "@/components/auth-shell"
 import { TurnstileBox } from "@/components/turnstile-box"
 import { PasswordInput } from "@/components/ui/password-input"
 import { Button } from "@/components/ui/button"
@@ -95,148 +96,133 @@ export function LoginPage() {
   // 同样不能相信 hydrate 回来的 me：等挂载后的校验完成再跳转。
   if (!me.isError && me.data?.user && me.isFetchedAfterMount)
     return <Navigate to={returnTo} replace />
+  const verifying = !!challengeToken || linuxDoTwoFactorRequired
   return (
-    <div className="relative isolate flex min-h-screen items-center justify-center overflow-hidden bg-muted/20 px-4 py-10">
-      <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
-        <div className="auth-orb auth-orb-one" />
-        <div className="auth-orb auth-orb-two" />
-      </div>
-      <div className="relative z-10 w-full max-w-[420px]">
-        <div className="mb-7 text-center">
-          <h1 className="text-3xl font-semibold tracking-tight">
-            {publicSettings.data?.siteTitle || "LanQin Email"}
-          </h1>
-        </div>
-        <div className="auth-card rounded-xl border border-border/80 bg-card p-6 sm:p-7">
-          <div className="mb-6 flex items-center gap-2 text-sm font-medium text-muted-foreground">
-            {challengeToken || linuxDoTwoFactorRequired ? (
-              <KeyRound className="h-4 w-4" />
-            ) : (
-              <LockKeyhole className="h-4 w-4" />
-            )}
-            {challengeToken || linuxDoTwoFactorRequired ? uiText("双因素验证") : uiText("账号登录")}
-          </div>
-          <form
-            className="space-y-5"
-            onSubmit={(e) => {
-              e.preventDefault()
-              if (linuxDoTwoFactorRequired) {
-                linuxDoTwoFactor.mutate(new FormData(e.currentTarget))
-                return
-              }
-              if (!challengeToken && turnstileRequired && !turnstileToken) {
-                toast({ title: "请先完成人机验证" })
-                return
-              }
-              login.mutate(new FormData(e.currentTarget))
-            }}
-          >
-            {!challengeToken && !linuxDoTwoFactorRequired ? (
-              <>
-                <div className="space-y-2">
-                  <Label htmlFor="email" className="text-sm font-medium">
-                    {uiText("邮箱")}
-                  </Label>
-                  <Input
-                    id="email"
-                    name="email"
-                    type="email"
-                    autoComplete="username"
-                    required
-                    className="h-11 text-base"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="password" className="text-sm font-medium">
-                    {uiText("密码")}
-                  </Label>
-                  <PasswordInput
-                    id="password"
-                    name="password"
-                    autoComplete="current-password"
-                    required
-                    className="h-11 text-base"
-                  />
-                </div>
-              </>
-            ) : (
-              <div className="space-y-2">
-                <Label htmlFor="twoFactorCode" className="text-sm font-medium">
-                  {uiText("双因素验证码")}
-                </Label>
-                <Input
-                  id="twoFactorCode"
-                  name="twoFactorCode"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  minLength={6}
-                  maxLength={6}
-                  required
-                  className="h-11 text-center text-lg tracking-[0.35em]"
-                />
-              </div>
-            )}
-            {!challengeToken && !linuxDoTwoFactorRequired && turnstileRequired && (
-              <TurnstileBox
-                key={turnstileResetKey}
-                siteKey={publicSettings.data?.turnstileSiteKey || ""}
-                onToken={setTurnstileToken}
-              />
-            )}
-            <Button
-              className="h-11 w-full text-base"
-              disabled={login.isPending || linuxDoTwoFactor.isPending}
-            >
-              {login.isPending || linuxDoTwoFactor.isPending
-                ? uiText("登录中...")
-                : challengeToken || linuxDoTwoFactorRequired
-                  ? uiText("验证登录")
-                  : uiText("登录")}
-              {!login.isPending && !linuxDoTwoFactor.isPending && (
-                <ArrowRight className="h-4 w-4" />
-              )}
-            </Button>
-            {challengeToken && (
-              <Button
-                type="button"
-                variant="ghost"
-                className="w-full"
-                onClick={() => setChallengeToken("")}
-              >
-                {uiText("返回登录")}
-              </Button>
-            )}
-          </form>
-          {!challengeToken &&
-            !linuxDoTwoFactorRequired &&
-            publicSettings.data?.linuxDoSSOEnabled && (
-              <>
-                <div className="my-5 flex items-center gap-3 text-xs text-muted-foreground">
-                  <div className="h-px flex-1 bg-border/60" />
-                  <span>{uiText("或")}</span>
-                  <div className="h-px flex-1 bg-border/60" />
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="h-11 w-full text-base"
-                  onClick={() => window.location.assign("/api/auth/linuxdo/start")}
-                >
-                  <Link2 className="h-4 w-4" />
-                  {uiText("使用 Linux.do 登录")}
-                </Button>
-              </>
-            )}
-        </div>
-        {!challengeToken && !linuxDoTwoFactorRequired && (
-          <div className="mt-5 flex items-center justify-center gap-2 text-sm text-muted-foreground">
+    <AuthShell
+      siteTitle={publicSettings.data?.siteTitle || "LanQin Email"}
+      icon={verifying ? <KeyRound className="h-4 w-4" /> : <LockKeyhole className="h-4 w-4" />}
+      heading={verifying ? uiText("双因素验证") : uiText("账号登录")}
+      footer={
+        !verifying && (
+          <>
             <span>{uiText("没有账号？")}</span>
-            <Button type="button" variant="link" className="h-auto px-0 text-sm" asChild>
-              <Link to="/register">{uiText("注册账号")}</Link>
-            </Button>
+            <Link
+              to="/register"
+              className="font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground"
+            >
+              {uiText("注册账号")}
+            </Link>
+          </>
+        )
+      }
+    >
+      <form
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (linuxDoTwoFactorRequired) {
+            linuxDoTwoFactor.mutate(new FormData(e.currentTarget))
+            return
+          }
+          if (!challengeToken && turnstileRequired && !turnstileToken) {
+            toast({ title: "请先完成人机验证" })
+            return
+          }
+          login.mutate(new FormData(e.currentTarget))
+        }}
+      >
+        {!challengeToken && !linuxDoTwoFactorRequired ? (
+          <>
+            <div className="space-y-2">
+              <Label htmlFor="email" className="text-sm font-medium">
+                {uiText("邮箱")}
+              </Label>
+              <Input
+                id="email"
+                name="email"
+                type="email"
+                autoComplete="username"
+                required
+                className="h-11 text-base"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="password" className="text-sm font-medium">
+                {uiText("密码")}
+              </Label>
+              <PasswordInput
+                id="password"
+                name="password"
+                autoComplete="current-password"
+                required
+                className="h-11 text-base"
+              />
+            </div>
+          </>
+        ) : (
+          <div className="space-y-2">
+            <Label htmlFor="twoFactorCode" className="text-sm font-medium">
+              {uiText("双因素验证码")}
+            </Label>
+            <Input
+              id="twoFactorCode"
+              name="twoFactorCode"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              minLength={6}
+              maxLength={6}
+              required
+              className="h-11 text-center text-lg tracking-[0.35em]"
+            />
           </div>
         )}
-      </div>
-    </div>
+        {!challengeToken && !linuxDoTwoFactorRequired && turnstileRequired && (
+          <TurnstileBox
+            key={turnstileResetKey}
+            siteKey={publicSettings.data?.turnstileSiteKey || ""}
+            onToken={setTurnstileToken}
+          />
+        )}
+        <Button
+          className="mt-1 h-11 w-full text-base"
+          disabled={login.isPending || linuxDoTwoFactor.isPending}
+        >
+          {login.isPending || linuxDoTwoFactor.isPending
+            ? uiText("登录中...")
+            : challengeToken || linuxDoTwoFactorRequired
+              ? uiText("验证登录")
+              : uiText("登录")}
+          {!login.isPending && !linuxDoTwoFactor.isPending && <ArrowRight className="h-4 w-4" />}
+        </Button>
+        {challengeToken && (
+          <Button
+            type="button"
+            variant="ghost"
+            className="w-full"
+            onClick={() => setChallengeToken("")}
+          >
+            {uiText("返回登录")}
+          </Button>
+        )}
+      </form>
+      {!challengeToken && !linuxDoTwoFactorRequired && publicSettings.data?.linuxDoSSOEnabled && (
+        <>
+          <div className="my-4 flex items-center gap-3 text-xs text-muted-foreground">
+            <div className="h-px flex-1 bg-border/60" />
+            <span>{uiText("或")}</span>
+            <div className="h-px flex-1 bg-border/60" />
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            className="h-11 w-full text-base"
+            onClick={() => window.location.assign("/api/auth/linuxdo/start")}
+          >
+            <Link2 className="h-4 w-4" />
+            {uiText("使用 Linux.do 登录")}
+          </Button>
+        </>
+      )}
+    </AuthShell>
   )
 }

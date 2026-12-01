@@ -108,7 +108,7 @@ function DestinationField({
   icon: LucideIcon
 }) {
   return (
-    <div className={cn("min-w-0", wide && "sm:col-span-2")}>
+    <div className={cn("min-w-0", wide && "col-span-2")}>
       <dt className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
         {label}
@@ -415,22 +415,34 @@ export function BackupDestinationsSection() {
             >
               {selected ? (
                 <div className="space-y-6">
-                  <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+                  <div className="flex items-start justify-between gap-3">
                     <div className="flex min-w-0 items-center gap-3">
-                      <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-muted/50 text-foreground ring-1 ring-inset ring-border/50">
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-muted/50 text-foreground ring-1 ring-inset ring-border/50 sm:h-12 sm:w-12">
                         {selected.type === "s3" ? (
-                          <Cloud aria-hidden="true" className="h-6 w-6 stroke-[1.5]" />
+                          <Cloud
+                            aria-hidden="true"
+                            className="h-5 w-5 stroke-[1.5] sm:h-6 sm:w-6"
+                          />
                         ) : (
-                          <HardDrive aria-hidden="true" className="h-6 w-6 stroke-[1.5]" />
+                          <HardDrive
+                            aria-hidden="true"
+                            className="h-5 w-5 stroke-[1.5] sm:h-6 sm:w-6"
+                          />
                         )}
                       </span>
                       <div className="min-w-0 space-y-1.5">
-                        <h2 className="break-words text-xl font-semibold tracking-tight [overflow-wrap:anywhere]">
+                        <h2 className="break-words text-lg font-semibold tracking-tight [overflow-wrap:anywhere] sm:text-xl">
                           {selected.name}
                         </h2>
-                        <Badge variant="secondary" className="font-normal">
-                          {storageTypeName(selected.type)}
-                        </Badge>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <Badge variant="secondary" className="font-normal">
+                            {storageTypeName(selected.type)}
+                          </Badge>
+                          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                            <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            {uiText(selected.credentialsSet ? "凭据已加密保存" : "未配置")}
+                          </span>
+                        </div>
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
@@ -470,7 +482,7 @@ export function BackupDestinationsSection() {
                       </DropdownMenu>
                     </div>
                   </div>
-                  <div className="flex items-center justify-between gap-4 border-y border-border/60 py-4">
+                  <div className="flex items-center justify-between gap-4 border-y border-border/60 py-3.5">
                     <Label htmlFor="backup-destination-enabled" className="text-sm font-normal">
                       {uiText("启用地点")}
                     </Label>
@@ -481,7 +493,21 @@ export function BackupDestinationsSection() {
                       onCheckedChange={() => toggle(selected)}
                     />
                   </div>
-                  <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
+                  <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+                    <BackupRunNowButton
+                      key={`run-${me.data?.user.id || ""}-${selected.id}`}
+                      userId={me.data?.user.id || ""}
+                      destination={selected}
+                      revision={data.revision}
+                      editable={editable}
+                      onCreated={setInspectedJob}
+                    />
+                    <p className="flex min-w-0 items-start gap-1.5 pt-2 text-xs leading-5 text-muted-foreground">
+                      <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      {uiText("可新建不停服在线备份或上传已有归档；生产覆盖恢复尚未接入")}
+                    </p>
+                  </div>
+                  <dl className="grid grid-cols-2 gap-x-6 gap-y-4">
                     {selected.type === "s3" && selected.s3 ? (
                       <>
                         <DestinationField
@@ -526,8 +552,6 @@ export function BackupDestinationsSection() {
                         wide
                       />
                     )}
-                  </dl>
-                  <dl>
                     <DestinationField
                       icon={CircleCheck}
                       label={uiText("最近成功上传")}
@@ -536,12 +560,9 @@ export function BackupDestinationsSection() {
                           ? formatDateTime(selected.lastSuccessAt)
                           : uiText("暂无成功记录")
                       }
+                      wide
                     />
                   </dl>
-                  <div className="flex items-center gap-2 rounded-lg bg-muted/40 px-3 py-3 text-sm">
-                    <ShieldCheck className="h-4 w-4 shrink-0 text-muted-foreground" />
-                    {uiText(selected.credentialsSet ? "凭据已加密保存" : "未配置")}
-                  </div>
                   {selected.type === "drive" && (
                     <BackupDriveAuthorization
                       key={selected.id}
@@ -551,21 +572,6 @@ export function BackupDestinationsSection() {
                       editable={editable}
                     />
                   )}
-                  <div
-                    role="status"
-                    className="flex items-start gap-2.5 border-t border-border/60 pt-5 text-sm text-muted-foreground"
-                  >
-                    <Info className="mt-0.5 h-4 w-4 shrink-0" />
-                    {uiText("可新建不停服在线备份或上传已有归档；生产覆盖恢复尚未接入")}
-                  </div>
-                  <BackupRunNowButton
-                    key={`run-${me.data?.user.id || ""}-${selected.id}`}
-                    userId={me.data?.user.id || ""}
-                    destination={selected}
-                    revision={data.revision}
-                    editable={editable}
-                    onCreated={setInspectedJob}
-                  />
                   <BackupSchedulePanel
                     key={`schedule-${me.data?.user.id || ""}-${selected.id}`}
                     userId={me.data?.user.id || ""}

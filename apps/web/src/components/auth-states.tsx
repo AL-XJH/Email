@@ -72,12 +72,8 @@ export function AuthError({ message, onRetry }: { message: string; onRetry: () =
   useUiLanguage()
 
   return (
-    <div className="relative isolate flex min-h-screen items-center justify-center overflow-hidden bg-muted/20 px-4 py-10">
-      <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
-        <div className="auth-orb auth-orb-one" />
-        <div className="auth-orb auth-orb-two" />
-      </div>
-      <div className="auth-card relative z-10 w-full max-w-sm rounded-xl border border-border/80 bg-card p-6 text-center">
+    <div className="flex min-h-screen flex-col items-center justify-center bg-muted/20 px-4 py-10">
+      <div className="auth-card w-full max-w-sm rounded-lg border border-border/80 bg-card p-6 text-center">
         <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-lg border border-destructive/25 bg-destructive/10 text-destructive">
           <TriangleAlert className="h-6 w-6" />
         </div>

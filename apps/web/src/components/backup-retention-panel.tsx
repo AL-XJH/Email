@@ -64,7 +64,8 @@ export function BackupRetentionPanel({
 
   return (
     <section
-      className="min-w-0 rounded-lg border border-border/70 bg-muted/40 p-4"
+      className="min-w-0 border-t border-border/70 pt-4"
+      data-backup-subsection="retention"
       data-lanqin-i18n-ignore
     >
       <header className="flex flex-wrap items-center justify-between gap-3">

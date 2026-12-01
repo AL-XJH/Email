@@ -41,10 +41,24 @@ export function MailStatistics({
     { label: uiText("草稿箱"), value: number(countRole("drafts")), icon: Archive },
     {
       label: uiText("平均邮件大小"),
-      value: formatBytes(total > 0 ? stats.storageBytes / total : 0),
+      value: total > 0 ? formatBytes(stats.storageBytes / total) : "—",
       icon: Paperclip,
     },
   ]
+  // 空邮箱不画 0% 圆环和四条全 0 的图表：没有数据时只留一处说明，
+  // 避免同一句「暂无邮件数据」在两张卡里重复出现。
+  if (total === 0) {
+    return (
+      <Card className="overflow-hidden" data-stats-empty>
+        <CardContent className="flex min-h-44 flex-col items-center justify-center gap-3 py-10 text-center">
+          <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-border/70 bg-muted/40 text-muted-foreground">
+            <Inbox className="h-5 w-5" strokeWidth={1.5} aria-hidden />
+          </span>
+          <p className="text-sm text-muted-foreground">{uiText("暂无邮件数据")}</p>
+        </CardContent>
+      </Card>
+    )
+  }
   return (
     <div className="space-y-4" data-lanqin-i18n-ignore>
       <Card className="overflow-hidden">
@@ -213,9 +227,6 @@ export function MailStatistics({
                   </div>
                 </dl>
               </div>
-              {total === 0 && (
-                <div className="mt-3 text-sm text-muted-foreground">{uiText("暂无邮件数据")}</div>
-              )}
             </CardContent>
           </Card>
           <Card>
@@ -270,7 +281,7 @@ export function MailStatistics({
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3 text-sm">
                 <span className="text-muted-foreground">{uiText("附件")}</span>
                 <span className="tabular-nums">
-                  {uiText("{0} 个附件 · {1}", [
+                  {uiText("{0} 个 · {1}", [
                     number(stats.attachmentCount),
                     formatBytes(stats.attachmentBytes),
                   ])}

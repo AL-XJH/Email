@@ -5880,7 +5880,7 @@ function StatsSection({
         </div>
       ) : (
         <>
-          <StatsSummary stats={stats} />
+          {stats.totalMessages > 0 && <StatsSummary stats={stats} />}
           <MailStatistics stats={stats} folderLabel={folderLabel} />
         </>
       )}
@@ -5922,6 +5922,7 @@ function StatsSummary({ stats }: { stats?: MailStats }) {
     ? `${formatBytes(stats.storageBytes || 0)} / ${formatBytes(stats.quotaBytes)}`
     : formatBytes(stats?.storageBytes || 0)
   const quotaPct = Math.min(Math.max(stats?.quotaUsedPct || 0, 0), 100)
+  const quotaDanger = !!stats?.quotaBytes && quotaPct >= 90
   const cards: { id: string; label: string; value: string | number; dense?: boolean }[] = [
     { id: "total", label: "总邮件", value: stats?.totalMessages || 0 },
     { id: "unread", label: "未读", value: stats?.unreadMessages || 0 },
@@ -5953,7 +5954,14 @@ function StatsSummary({ stats }: { stats?: MailStats }) {
               key={c.id}
               className="min-w-0 lg:border-l lg:border-border/60 lg:pl-4 lg:first:border-l-0 lg:first:pl-0"
             >
-              <div className="text-xs text-muted-foreground">{uiText(c.label)}</div>
+              <div
+                className={cn(
+                  "text-xs",
+                  c.id === "quota" && quotaDanger ? "text-destructive" : "text-muted-foreground"
+                )}
+              >
+                {uiText(c.label)}
+              </div>
               <div
                 className={`mt-1 font-semibold tabular-nums tracking-tight ${
                   c.dense ? "text-base" : "text-lg"
