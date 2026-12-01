@@ -2304,6 +2304,13 @@
 - 验证：prettier + `pnpm run check` rc=0（shadcn/ESLint/prettier/tsc/vite build 2423 modules）；Go `gofmt` + `go test ./internal/app -run 'TestExternal|Test.*Account'` 通过；新增 `TestExternalIMAPAccountOrderPersists`（POST 后 GET 顺序为 B,A）通过。Playwright mock 8/8：勾选行品牌底、侧栏 255、外部邮箱在文件夹上、折叠-90°、写邮件按钮为冷黑且无 inset 高光、标签色标 rgb(142,53,74) 且 10px 方形/文字偏移 37px、Gmail 拖到 Outlook 后 POST `["acc2","acc1"]`、移动抽屉 overlay/blur 不移除。
 - 截图 `ui-feedback-1201.png`；2026-12-01 已构建/推送 `.218` 并部署生产：healthy、readyz 200、web 200，36 文件夹/226 邮件，`external_imap_account_order` 已建；回滚 `.env.bak-before-218`、`docker-compose.yml.bak-before-218`、`/data/lanqin.db.before-218`（600，49356800 B）。源码 commit `bab5db3`（排序/菜单）+ `4345fb6`（冷黑扁平按钮/方形色标）+ `df831c8`（记录）已 push GitHub `ui/dense`。
 
+## 2026-12-01 主按钮 hover / press 手感（本地 .219，未部署）
+
+- 用户原话要点：白色图标按钮 hover 有反应，黑色按钮反应太淡看不出来；黑色按钮没有白色按钮四周那种阴影；按下去没有动效、手感生硬。
+- 改动：主按钮从 `shadow-none` 改为外投影 `--button-ink-shadow`（浅色 `0 1px 2px hsl(222 32% 12% / 0.16)`，hover `0 3px 8px -2px …/0.26`；深色单独一套），hover 背景从 `222 25% 19%` 提到 `222 26% 24%`（深色 `220 12% 31%`）；按下 `active:translate-y-0.5 active:scale-[0.98] active:bg-[hsl(var(--button-ink-active))] active:shadow-none active:duration-75`。只做外投影，不引入内高光/渐变，保持扁平。
+- 验证：`pnpm run check` rc=0；Playwright 9/9，新增 `primary-hover-and-press-feedback`：hover 背景 `rgb(45,55,77)` 对比静止 `rgb(23,29,43)`，外投影由 `0 1px 2px` 变 `0 3px 8px`；按下 translate `0px 2px`、scale `0.98`、阴影收起；截图 `ui-button-hover-1201.png` / `ui-button-press-1201.png`。
+- 本地镜像 `.219` 构建；生产仍 `.218`，未推送 GHCR、未部署。commit 待补。
+
 ## 2026-12-01 UI 视觉迭代续：认证入口 / 统计空态 / 备份详情（仅 GitHub，未部署）
 
 - 参考取舍：借 Linear 认证页（uitaste.dev/library/linear-auth；标题 18px、品牌 logo + 单一任务、等比递减间距）——把登录标题从 30px 收到 20px、加 40px 品牌图标块、去掉背景漂移光斑；借 Vercel Geist「Draw each border once / 单色、发丝线、颜色只表达含义」（vercel.com/geist/colors）——认证卡片换成面板阴影 + 1px 边框，不再用 24px/70px 大投影；借 Stripe Empty state（docs.stripe.com/stripe-apps/patterns/empty-state）「没有数据时只给一个空态，不要满屏 0」——空邮箱隐藏 0% 环与全 0 指标，只留一处「暂无邮件数据」；借 OpenShip Backups 与 UX Patterns Guide 的渐进披露（openship.io/docs/dashboard/backups；uxpatternsguide.com 备份设置对比）——备份详情把「执行」前置、短字段两列、计划/保留改发丝分隔行，不再卡片套卡片。不借它们的多步向导、chip 筛选、命令面板。

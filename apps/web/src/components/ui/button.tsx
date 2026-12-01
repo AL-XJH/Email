@@ -5,12 +5,12 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "@/lib/utils"
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-[color,background-color,border-color,box-shadow] duration-200 ease-out-quart focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/35 focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0",
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-[color,background-color,border-color,box-shadow,transform] duration-200 ease-out-quart focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/35 focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0",
   {
     variants: {
       variant: {
         default:
-          "border border-transparent bg-[hsl(var(--button-ink))] text-[hsl(var(--button-ink-foreground))] shadow-none hover:bg-[hsl(var(--button-ink-hover))]",
+          "border border-transparent bg-[hsl(var(--button-ink))] text-[hsl(var(--button-ink-foreground))] shadow-[var(--button-ink-shadow)] hover:bg-[hsl(var(--button-ink-hover))] hover:shadow-[var(--button-ink-shadow-hover)] active:translate-y-0.5 active:scale-[0.98] active:bg-[hsl(var(--button-ink-active))] active:shadow-none active:duration-75",
         destructive:
           "border border-transparent bg-destructive text-destructive-foreground shadow-[var(--control-shadow)] hover:bg-destructive/92 hover:shadow-[var(--control-shadow-hover)]",
         outline:
