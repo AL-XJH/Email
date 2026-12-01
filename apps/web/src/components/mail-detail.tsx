@@ -288,12 +288,7 @@ export function CompactMessageDetail({
                     )}
                     {canOrganize && (
                       <DropdownMenuItem onSelect={() => onStar(selected)}>
-                        <Star
-                          className={cn(
-                            "h-4 w-4",
-                            selected.isStarred && "fill-yellow-400 text-yellow-500"
-                          )}
-                        />
+                        <Star className={cn("h-4 w-4", selected.isStarred && "mail-star-active")} />
                         {selected.isStarred ? uiText("取消星标") : uiText("添加星标")}
                       </DropdownMenuItem>
                     )}
@@ -400,12 +395,7 @@ export function CompactMessageDetail({
                 )}
                 {selected && canOrganize && (
                   <Button variant="outline" size="sm" onClick={() => onStar(selected)}>
-                    <Star
-                      className={cn(
-                        "h-4 w-4",
-                        selected.isStarred && "fill-yellow-400 text-yellow-500"
-                      )}
-                    />
+                    <Star className={cn("h-4 w-4", selected.isStarred && "mail-star-active")} />
                     {selected.isStarred ? uiText("取消星标") : uiText("添加星标")}
                   </Button>
                 )}
@@ -491,15 +481,10 @@ export function CompactMessageDetail({
                     variant="ghost"
                     size="icon"
                     aria-label={selected.isStarred ? uiText("取消星标") : uiText("添加星标")}
-                    className="text-muted-foreground hover:text-yellow-500"
+                    className="text-muted-foreground mail-star-hover"
                     onClick={() => onStar(selected)}
                   >
-                    <Star
-                      className={cn(
-                        "h-5 w-5",
-                        selected.isStarred && "fill-yellow-400 text-yellow-500"
-                      )}
-                    />
+                    <Star className={cn("h-5 w-5", selected.isStarred && "mail-star-active")} />
                   </Button>
                 )}
               </div>

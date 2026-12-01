@@ -47,6 +47,8 @@
     --destructive-foreground: 0 0% 98%;
     --destructive-hover: 350 42.5% 49.8%;
     --destructive-active: 345.4 47% 32.5%;
+    --star: 41.9 57.6% 46.3%;
+    --star-hover: 42 62% 54%;
     --border: 215 20% 89%;
     --input: 215 20% 86%;
     --ring: 221 83% 58%;
@@ -127,6 +129,8 @@
     --destructive-foreground: 0 0% 98%;
     --destructive-hover: 350 43% 55%;
     --destructive-active: 346 45% 40%;
+    --star: 42 62% 58%;
+    --star-hover: 42 68% 66%;
     --border: 224 16% 20%;
     --input: 224 16% 24%;
     --ring: 217 91% 65%;
@@ -249,6 +253,19 @@ html.theme-transition::before {
 }
 
 /* 邮件行：hover 只加底色与左侧细线，不占布局 */
+.mail-star-color {
+  color: hsl(var(--star));
+}
+
+.mail-star-hover:hover {
+  color: hsl(var(--star));
+}
+
+.mail-star-active {
+  color: hsl(var(--star));
+  fill: hsl(var(--star));
+}
+
 .mail-list-row::before {
   content: "";
   position: absolute;

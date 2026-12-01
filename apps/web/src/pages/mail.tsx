@@ -5874,9 +5874,7 @@ function MessageContextMenu({
           )}
           {item(
             message.isStarred ? uiText("取消星标") : uiText("添加星标"),
-            <Star
-              className={cn("h-4 w-4", message.isStarred && "fill-yellow-400 text-yellow-500")}
-            />,
+            <Star className={cn("h-4 w-4", message.isStarred && "mail-star-active")} />,
             "star"
           )}
           {canManageBlocked && (
@@ -6400,8 +6398,8 @@ function CompactMailView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
-      <div className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 sm:px-4">
-        <div className="flex min-w-0 flex-1 items-center gap-3">
+      <div className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-2 sm:px-4">
+        <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
           {canOrganize && (
             <Checkbox
               aria-label={uiText("选择当前页邮件")}

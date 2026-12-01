@@ -133,7 +133,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
       }}
       onContextMenu={onContextMenu}
       className={cn(
-        "cursor-pointer select-none border-b border-border/60 px-3 py-3 text-sm transition-colors mail-focus-row [-webkit-touch-callout:none] focus-visible:outline-none sm:grid sm:items-center sm:gap-2 sm:px-4 sm:py-2",
+        "cursor-pointer select-none border-b border-border/60 px-2 py-3 text-sm transition-colors mail-focus-row [-webkit-touch-callout:none] focus-visible:outline-none sm:grid sm:items-center sm:gap-2 sm:px-4 sm:py-2",
         canOrganize
           ? "sm:grid-cols-[32px_28px_minmax(140px,220px)_minmax(0,1fr)_104px_36px]"
           : "sm:grid-cols-[28px_minmax(140px,220px)_minmax(0,1fr)_104px]",
@@ -144,7 +144,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
             : "hover:bg-accent/40"
       )}
     >
-      <div className="flex gap-3 sm:contents">
+      <div className="flex gap-2 sm:contents">
         <div className="flex w-4 shrink-0 flex-col items-center gap-0.5 sm:contents">
           {canOrganize && (
             <Checkbox
@@ -152,16 +152,16 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
               checked={checked}
               onCheckedChange={(value) => onCheckedChange(value === true)}
               onClick={(event) => event.stopPropagation()}
-              className="shrink-0 sm:mt-0"
+              className="mt-1.5 shrink-0 sm:mt-0"
             />
           )}
           <span
-            className="flex h-1.5 w-4 shrink-0 items-center justify-center sm:h-4 sm:w-4"
+            className="relative flex h-1.5 w-4 shrink-0 items-center justify-center sm:h-4 sm:w-4"
             aria-label={message.isRead ? uiText("已读") : uiText("未读")}
           >
             <span
               className={cn(
-                "h-1.5 w-1.5 rounded-full transition-colors",
+                "absolute inset-0 m-auto h-1.5 w-1.5 rounded-full transition-colors",
                 message.isRead ? "bg-transparent" : "bg-brand"
               )}
             />
@@ -193,18 +193,13 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
                   variant="ghost"
                   size="icon"
                   aria-label={message.isStarred ? uiText("取消星标") : uiText("添加星标")}
-                  className="h-7 w-7 text-muted-foreground hover:text-yellow-500"
+                  className="h-7 w-7 text-muted-foreground mail-star-hover"
                   onClick={(event) => {
                     event.stopPropagation()
                     onStar()
                   }}
                 >
-                  <Star
-                    className={cn(
-                      "h-4 w-4",
-                      message.isStarred && "fill-yellow-400 text-yellow-500"
-                    )}
-                  />
+                  <Star className={cn("h-4 w-4", message.isStarred && "mail-star-active")} />
                 </Button>
               )}
             </div>
@@ -267,13 +262,13 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
           variant="ghost"
           size="icon"
           aria-label={message.isStarred ? uiText("取消星标") : uiText("添加星标")}
-          className="hidden h-7 w-7 text-muted-foreground hover:text-yellow-500 sm:inline-flex"
+          className="hidden h-7 w-7 text-muted-foreground mail-star-hover sm:inline-flex"
           onClick={(event) => {
             event.stopPropagation()
             onStar()
           }}
         >
-          <Star className={cn("h-4 w-4", message.isStarred && "fill-yellow-400 text-yellow-500")} />
+          <Star className={cn("h-4 w-4", message.isStarred && "mail-star-active")} />
         </Button>
       )}
     </div>
@@ -346,7 +341,7 @@ export const MessageRow = React.memo(function MessageRow({
     >
       <div className="relative z-10 flex items-start gap-3">
         {canOrganize && (
-          <div className="hidden w-5 flex-shrink-0 items-center pt-1 md:flex">
+          <div className="hidden w-5 flex-shrink-0 items-center pt-0.5 md:flex">
             <Checkbox
               aria-label={uiText("选择邮件")}
               checked={checked}
@@ -402,7 +397,7 @@ export const MessageRow = React.memo(function MessageRow({
                   size="icon"
                   aria-label={message.isStarred ? uiText("取消星标") : uiText("添加星标")}
                   className={cn(
-                    "h-5 w-5 shrink-0 text-muted-foreground hover:text-yellow-500",
+                    "h-5 w-5 shrink-0 text-muted-foreground mail-star-hover",
                     message.isStarred
                       ? "opacity-100"
                       : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
@@ -412,12 +407,7 @@ export const MessageRow = React.memo(function MessageRow({
                     onStar()
                   }}
                 >
-                  <Star
-                    className={cn(
-                      "h-3.5 w-3.5",
-                      message.isStarred && "fill-yellow-400 text-yellow-500"
-                    )}
-                  />
+                  <Star className={cn("h-3.5 w-3.5", message.isStarred && "mail-star-active")} />
                 </Button>
               )}
             </div>

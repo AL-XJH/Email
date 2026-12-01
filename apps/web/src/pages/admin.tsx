@@ -3904,7 +3904,7 @@ function AboutProjectCard() {
             asChild
           >
             <a href={projectRepositoryUrl} target="_blank" rel="noreferrer">
-              <Star className="h-5 w-5 text-yellow-500" />
+              <Star className="h-5 w-5 mail-star-color" />
               {uiText("给项目点 Star")}
             </a>
           </Button>
