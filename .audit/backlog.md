@@ -2382,3 +2382,10 @@
 - 实现：`.sidebar-glass` 改为单色 `rgba(249,250,251,0.38)` + `backdrop-filter: blur(24px) saturate(1.02)`；暗色 `rgba(24,28,34,0.46)`；无 background-image。
 - 验证：Bero Pixel 7 截图确认底层邮件列表形状透出、文字可读、计算圆角 4px/宽 320px；线上 CSS 为 `background-color:#f9fafb61`（0.38）；`pnpm run check` rc=0。
 - 上线：`.226` digest `sha256:1516d93724298336cb68965914922fdf0a088f9df798264ef848805a0a1a87b8`；容器 healthy、RESTARTS=0、readyz/web 200；回滚 `.env.bak-before-226`、`data/lanqin.db.before-226`。
+
+## 2026-12-01 撤回磨砂/渐变（.227 已上线）
+
+- 用户认为 `.226` 的磨砂透明效果难看，要求所有磨砂/渐变全部撤掉，保留原侧栏设计。
+- 回退：删除 `.sidebar-glass` CSS；移动端邮箱抽屉恢复原 `SheetContent` 类；`Sidebar` 恢复 `bg-sidebar`，不再 `bg-transparent`。保留 `.225` 的三项移动端交互修复。
+- 验证：镜像内 `grep sidebar-glass` 为 `GLASS_REMOVED`；`pnpm run check` rc=0（2426 modules）；线上 CSS/JS 无磨砂类。
+- 上线：`.227` digest `sha256:2b3f131f666399ccc22ac4f5a8509c91a87a8cf96eb12ab9ea05ddc82d42ad04`；容器 healthy、RESTARTS=0、readyz/web 200；回滚 `.env.bak-before-227`、`data/lanqin.db.before-227`。
