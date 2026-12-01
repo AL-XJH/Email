@@ -564,30 +564,13 @@ vue-devtools-anchor,
   }
 }
 
-/* 移动端邮箱抽屉的克制磨砂：只改表面材质，保持 4px 圆角与现有布局。 */
+/* 移动端邮箱抽屉的克制磨砂：单色半透明，不做颜色渐变，保持 4px 圆角与现有布局。 */
 .sidebar-glass {
-  background-color: transparent;
-  background-image:
-    radial-gradient(120% 90% at 0% 0%, rgba(190, 218, 240, 0.72), transparent 58%),
-    radial-gradient(110% 80% at 100% 100%, rgba(238, 202, 216, 0.64), transparent 62%),
-    linear-gradient(
-      160deg,
-      rgba(250, 252, 253, 0.88) 0%,
-      rgba(235, 244, 249, 0.8) 50%,
-      rgba(248, 238, 244, 0.8) 100%
-    );
-  -webkit-backdrop-filter: blur(20px) saturate(1.38);
-  backdrop-filter: blur(20px) saturate(1.38);
+  background-color: rgba(249, 250, 251, 0.38);
+  -webkit-backdrop-filter: blur(24px) saturate(1.02);
+  backdrop-filter: blur(24px) saturate(1.02);
 }
 
 .dark .sidebar-glass {
-  background-image:
-    radial-gradient(120% 90% at 0% 0%, rgba(54, 92, 126, 0.48), transparent 58%),
-    radial-gradient(110% 80% at 100% 100%, rgba(113, 57, 77, 0.38), transparent 62%),
-    linear-gradient(
-      160deg,
-      rgba(28, 32, 39, 0.9) 0%,
-      rgba(27, 38, 49, 0.8) 50%,
-      rgba(39, 30, 37, 0.8) 100%
-    );
+  background-color: rgba(24, 28, 34, 0.46);
 }
