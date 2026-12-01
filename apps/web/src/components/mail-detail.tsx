@@ -782,7 +782,8 @@ export function MessageMetaPanel({
   const canManageLabels = Boolean(availableLabels && onAddLabel && onRemoveLabel)
 
   return (
-    <div data-message-meta className="flex min-w-0 items-start justify-between gap-3 text-sm">
+    <div data-message-meta className="flex min-w-0 items-start gap-3 text-sm">
+      <SenderAvatar name={fromName} address={fromAddressRaw} size={40} />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline justify-between gap-3">
           <span
@@ -902,7 +903,6 @@ export function MessageMetaPanel({
           )}
         </div>
       </div>
-      <SenderAvatar name={fromName} address={fromAddressRaw} size={40} />
     </div>
   )
 }
