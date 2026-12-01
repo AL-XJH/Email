@@ -63,7 +63,12 @@ environment:
 部署新机器时把 `logos/` 放到 compose 同级目录即可，不需要打进镜像：
 
 ```bash
+# 目标机有 rsync 时
 rsync -a --delete logos/ user@host:/opt/lanqin-email/logos/
+
+# BWG 生产机没有 rsync（2026-12-01 实测），用 tar 流
+tar -C logos -cf - . | gzip -1 | \
+  sshpass -e ssh ... 'tar -xzf - -C /opt/lanqin-email/logos'
 ```
 
 ## 验证
