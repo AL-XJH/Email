@@ -1,5 +1,5 @@
 import * as React from "react"
-import { Check, Copy, MoreVertical, Paperclip, Star } from "lucide-react"
+import { Check, Copy, Paperclip, Star } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -20,7 +20,6 @@ type MessageRowProps = {
   onCheckedChange: (checked: boolean) => void
   onClick: () => void
   onContextMenu: (event: React.MouseEvent) => void
-  onMenu?: (event: React.MouseEvent) => void
   onStar: () => void
   canOrganize: boolean
   onLongPress?: (x: number, y: number) => void
@@ -94,7 +93,6 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
   onCheckedChange,
   onClick,
   onContextMenu,
-  onMenu,
   onStar,
   canOrganize,
   onLongPress,
@@ -106,7 +104,6 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
   onCheckedChange: (checked: boolean) => void
   onClick: () => void
   onContextMenu: (event: React.MouseEvent) => void
-  onMenu?: (event: React.MouseEvent) => void
   onStar: () => void
   canOrganize: boolean
   onLongPress?: (x: number, y: number) => void
@@ -148,26 +145,28 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
       )}
     >
       <div className="flex gap-3 sm:contents">
-        {canOrganize && (
-          <Checkbox
-            aria-label={uiText("选择邮件")}
-            checked={checked}
-            onCheckedChange={(value) => onCheckedChange(value === true)}
-            onClick={(event) => event.stopPropagation()}
-            className="mt-0.5 shrink-0 sm:mt-0"
-          />
-        )}
-        <span
-          className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center sm:mt-0"
-          aria-label={message.isRead ? uiText("已读") : uiText("未读")}
-        >
+        <div className="flex w-4 shrink-0 flex-col items-center gap-0.5 sm:contents">
+          {canOrganize && (
+            <Checkbox
+              aria-label={uiText("选择邮件")}
+              checked={checked}
+              onCheckedChange={(value) => onCheckedChange(value === true)}
+              onClick={(event) => event.stopPropagation()}
+              className="shrink-0 sm:mt-0"
+            />
+          )}
           <span
-            className={cn(
-              "h-1.5 w-1.5 rounded-full transition-colors",
-              message.isRead ? "bg-transparent" : "bg-brand"
-            )}
-          />
-        </span>
+            className="flex h-1.5 w-4 shrink-0 items-center justify-center sm:h-4 sm:w-4"
+            aria-label={message.isRead ? uiText("已读") : uiText("未读")}
+          >
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full transition-colors",
+                message.isRead ? "bg-transparent" : "bg-brand"
+              )}
+            />
+          </span>
+        </div>
         <div className="min-w-0 flex-1 sm:contents">
           <div className="flex min-w-0 items-center justify-between gap-2 sm:block">
             <div
@@ -206,22 +205,6 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
                       message.isStarred && "fill-yellow-400 text-yellow-500"
                     )}
                   />
-                </Button>
-              )}
-              {onMenu && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label={uiText("更多操作")}
-                  aria-haspopup="menu"
-                  className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    onMenu(event)
-                  }}
-                >
-                  <MoreVertical className="h-4 w-4" />
                 </Button>
               )}
             </div>
@@ -305,7 +288,6 @@ export const MessageRow = React.memo(function MessageRow({
   onCheckedChange,
   onClick,
   onContextMenu,
-  onMenu,
   onStar,
   canOrganize,
   onLongPress,
@@ -317,7 +299,6 @@ export const MessageRow = React.memo(function MessageRow({
   onCheckedChange: (checked: boolean) => void
   onClick: () => void
   onContextMenu: (event: React.MouseEvent) => void
-  onMenu?: (event: React.MouseEvent) => void
   onStar: () => void
   canOrganize: boolean
   onLongPress?: (x: number, y: number) => void
@@ -435,22 +416,6 @@ export const MessageRow = React.memo(function MessageRow({
                       message.isStarred && "fill-yellow-400 text-yellow-500"
                     )}
                   />
-                </Button>
-              )}
-              {onMenu && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label={uiText("更多操作")}
-                  aria-haspopup="menu"
-                  className="h-5 w-5 shrink-0 text-muted-foreground/60 hover:text-foreground"
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    onMenu(event)
-                  }}
-                >
-                  <MoreVertical className="h-3.5 w-3.5" />
                 </Button>
               )}
             </div>

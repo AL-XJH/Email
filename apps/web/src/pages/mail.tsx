@@ -2218,14 +2218,6 @@ export function MailPage() {
   function closeMessageContextMenu() {
     setMessageContextMenu(null)
   }
-  // 触屏/键盘入口：只开菜单，不改选中项。右键菜单顺手选中当封是为了给桌面
-  // 一点上下文；窄屏下选中会把列表换成详情页，菜单随之被滚动/resize 关掉。
-  function openMessageActionsMenu(event: React.MouseEvent, message: MailMessage) {
-    if (mailView === "external" && !externalMessagesStoredLocally) return
-    event.preventDefault()
-    event.stopPropagation()
-    setMessageContextMenu({ message, ...contextMenuAnchorPoint(event) })
-  }
   function openMessageMenuAt(x: number, y: number, message: MailMessage) {
     if (mailView === "external" && !externalMessagesStoredLocally) return
     setMessageContextMenu({ message, x, y })
@@ -2989,18 +2981,6 @@ export function MailPage() {
                     {uiText("外部邮箱")}
                   </SidebarGroupLabel>
                 </button>
-                {canAccessMail && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-5 w-5"
-                    aria-label={uiText("添加外部邮箱")}
-                    onClick={() => navigate("/profile?tab=mailboxes")}
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </Button>
-                )}
               </div>
             )}
             <SidebarGroupContent>
@@ -3132,18 +3112,6 @@ export function MailPage() {
                   {uiText("文件夹")}
                 </SidebarGroupLabel>
               </button>
-              {canOrganizeSelectedMailbox && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-5 w-5"
-                  onClick={() => setFolderDialogOpen(true)}
-                  disabled={!activeMailboxId}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                </Button>
-              )}
             </div>
           )}
           <SidebarGroupContent>
@@ -3179,22 +3147,6 @@ export function MailPage() {
                     {uiText("标签")}
                   </SidebarGroupLabel>
                 </button>
-                {canManageSelectedLabels && (
-                  <div className="flex items-center gap-0.5">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="h-5 w-5"
-                      aria-label={uiText("新建标签")}
-                      onClick={() => {
-                        setNewLabelEditing(true)
-                      }}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                )}
               </div>
             )}
             <SidebarGroupContent>
@@ -3508,7 +3460,6 @@ export function MailPage() {
       bulkPending={bulkPending}
       onBulkAction={runBulkAction}
       onContextMenu={openMessageContextMenu}
-      onActionsMenu={openMessageActionsMenu}
       onLongPressMenu={openMessageMenuAt}
       canSend={canSendSelectedMailbox}
       canOrganize={canOrganizeCurrentView}
@@ -3652,9 +3603,6 @@ export function MailPage() {
                 onClick={() => openMessage(m.id)}
                 onContextMenu={(event) => openMessageContextMenu(event, m)}
                 onLongPress={(x, y) => openMessageMenuAt(x, y, m)}
-                onMenu={
-                  canOrganizeCurrentView ? (event) => openMessageActionsMenu(event, m) : undefined
-                }
                 onStar={() => {
                   if (mailView !== "external" || externalMessagesStoredLocally)
                     star.mutate({ id: m.id, starred: !m.isStarred })
@@ -6332,7 +6280,6 @@ function CompactMailView({
   bulkPending,
   onBulkAction,
   onContextMenu,
-  onActionsMenu,
   onLongPressMenu,
   canSend,
   canOrganize,
@@ -6398,7 +6345,6 @@ function CompactMailView({
   bulkPending: boolean
   onBulkAction: (action: BulkAction) => void
   onContextMenu: (event: React.MouseEvent, message: MailMessage) => void
-  onActionsMenu: (event: React.MouseEvent, message: MailMessage) => void
   onLongPressMenu: (x: number, y: number, message: MailMessage) => void
   canSend: boolean
   canOrganize: boolean
@@ -6530,7 +6476,6 @@ function CompactMailView({
             onClick={() => onSelect(message.id)}
             onContextMenu={(event) => onContextMenu(event, message)}
             onLongPress={(x, y) => onLongPressMenu(x, y, message)}
-            onMenu={canOrganize ? (event) => onActionsMenu(event, message) : undefined}
             onStar={() => onStar(message)}
             canOrganize={canOrganize}
           />
