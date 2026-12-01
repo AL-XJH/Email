@@ -156,7 +156,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
             />
           )}
           <span
-            className="absolute left-1/2 top-full mt-1 flex h-4 w-4 -translate-x-1/2 items-center justify-center"
+            className="absolute left-1/2 top-full mt-3 flex h-4 w-4 -translate-x-1/2 items-center justify-center sm:mt-1"
             aria-label={message.isRead ? uiText("已读") : uiText("未读")}
           >
             <span
@@ -354,7 +354,7 @@ export const MessageRow = React.memo(function MessageRow({
             />
           )}
           <span
-            className="absolute left-1/2 top-full mt-1 flex h-4 w-4 -translate-x-1/2 items-center justify-center"
+            className="absolute left-1/2 top-full mt-[5px] flex h-4 w-4 -translate-x-1/2 items-center justify-center"
             aria-label={message.isRead ? uiText("已读") : uiText("未读")}
           >
             <span
