@@ -2389,3 +2389,10 @@
 - 回退：删除 `.sidebar-glass` CSS；移动端邮箱抽屉恢复原 `SheetContent` 类；`Sidebar` 恢复 `bg-sidebar`，不再 `bg-transparent`。保留 `.225` 的三项移动端交互修复。
 - 验证：镜像内 `grep sidebar-glass` 为 `GLASS_REMOVED`；`pnpm run check` rc=0（2426 modules）；线上 CSS/JS 无磨砂类。
 - 上线：`.227` digest `sha256:2b3f131f666399ccc22ac4f5a8509c91a87a8cf96eb12ab9ea05ddc82d42ad04`；容器 healthy、RESTARTS=0、readyz/web 200；回滚 `.env.bak-before-227`、`data/lanqin.db.before-227`。
+
+## 2026-12-01 收件箱未读点/侧栏加号/三点菜单（.228 已上线）
+
+- 用户要求未读蓝点移到勾选框下面并让发件人对齐；同时去掉外部邮箱/文件夹/标签三个加号，以及收件箱邮件行的三点菜单。
+- 实现：CompactMessageRow 左侧改为固定 w-4 竖向槽，勾选框在上、未读点在下；发件人统一起点。移除侧栏三处 Plus 按钮；移除 Compact/MessageRow 的 MoreVertical 按钮及对应 onMenu props，邮件右键/长按菜单保留。
+- 验证：Pixel 7 截图确认未读点在下、发件人左对齐、行内三点消失；`pnpm run check` rc=0（2426 modules）。
+- 上线：`.228` digest `sha256:e8d855d528eaa7f4ecfa792086cb86574983a7c864d23731d89b70eacbcb013a`；容器 healthy、RESTARTS=0、readyz/web 200；回滚 `.env.bak-before-228`、`data/lanqin.db.before-228`。
