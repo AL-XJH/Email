@@ -2411,3 +2411,10 @@
 - 修法：把未读点移到独立的左侧 6px rail（在复选框之后、正文列之前），发件人/主题/正文共用同一个起点；`CompactMessageRow` 原本已有同样 rail，保持不变。
 - 验证：详细模式 1024px 下三行起点均为 `x=322`，未读点可见且不压字；`pnpm run check` rc=0；`.231` 已上线 healthy、RESTARTS=0、readyz/web 200。
 - 回滚：`.env.bak-before-231`、`data/lanqin.db.before-231`（49,356,800 B）。
+
+## 2026-12-01 详情头像恢复左侧（.232 已上线）
+
+- 用户反馈 `.229` 把详情页头像移到右侧不习惯，要求回到发件人左边；保留 `.231` 的详细列表未读点 rail。
+- 修法：`MessageMetaPanel` 恢复头像在左、文字列在右；主题/正文位置不变，发件人文字随头像缩进。
+- 验证：Pixel 7 详情页头像可见在左，meta 根节点 x=16；`pnpm run check` rc=0；`.232` 上线 healthy、RESTARTS=0、readyz/web 200。
+- 回滚：`.env.bak-before-232`、`data/lanqin.db.before-232`（49,356,800 B）。
