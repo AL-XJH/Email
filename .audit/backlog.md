@@ -2344,3 +2344,10 @@
 - 侧栏：三处 active 统一 254×36、图标 x=12/文字 x=36；后台分组 `p-0 pr-px`，分组标题统一 12px/600；宽度存 `lanqin:sidebar-width`（231–367，默认 255），拖动 320px 后刷新/切页保持。
 - 样式：写信收件人/主题/发件人输入 `bg-muted/70 + border-border/50`；Dropdown/Select/Tooltip 去掉横向 `slide-in-from-*`，保留触发原点 zoom/fade；紧凑布局删除「全部/未读」按钮，筛选下拉继续承担。
 - 验证：`pnpm run check` rc=0（2426 modules）；`TMPDIR=/tmp go test ./...` 全绿；生产 `.222` healthy、readyz 200、web 200、未登录标签重命名路由 401、产物含 `lanqin:sidebar-width`；DB 48 文件夹/233 封/3 标签。回滚 `.env.bak-before-222`、`docker-compose.yml.bak-before-222`、`data/lanqin.db.before-222`（600，48MB）。
+
+## 2026-12-01 破坏性按钮去高光 + Nippon 蘇芳（仅 GitHub，未部署）
+
+- 用户截图反馈删除标签确认框的红色按钮仍有拟物高光，且要求换 NIPPON COLORS 的日系高级色。
+- 色值：浅色实心底 `蘇芳 #8E354A`（HSL `346 46% 38%`，白字对比 7.29:1），hover `苺 #B5495B`（`350 42% 50%`，4.94:1），active `#7A2C3F`；深色底 `346 42% 48%`、hover `350 43% 55%`、active `346 45% 40%`。
+- `buttonVariants.destructive` 去掉 `--control-shadow` / hover 投影，改 `shadow-none`；`ConfirmDialog` 警示瓦片从写死 `red-50/red-700` 改为 `border-destructive/20 bg-destructive/10 text-destructive`。全局 `text-destructive`/`bg-destructive` 同步换色，其他实心删除按钮一致。
+- 验证：Bero 本地 Playwright 打开删除标签确认框，计算样式 `background-color: rgb(141, 52, 73)`、`box-shadow` 五层全透明；截图 vision 复核无高光/渐变/内阴影；`pnpm run check` rc=0（2426 modules）。生产仍为 `.222`，未 push GHCR、未动 BWG。

@@ -43,8 +43,10 @@
     --muted-foreground: 215 15% 40%;
     --accent: 214 55% 95%;
     --accent-foreground: 222 30% 16%;
-    --destructive: 0 72% 52%;
+    --destructive: 346 46% 38%;
     --destructive-foreground: 0 0% 98%;
+    --destructive-hover: 350 42% 50%;
+    --destructive-active: 346 47% 32%;
     --border: 215 20% 89%;
     --input: 215 20% 86%;
     --ring: 221 83% 58%;
@@ -121,8 +123,10 @@
     --muted-foreground: 215 16% 70%;
     --accent: 224 22% 17%;
     --accent-foreground: 210 30% 96%;
-    --destructive: 0 62% 42%;
+    --destructive: 346 42% 48%;
     --destructive-foreground: 0 0% 98%;
+    --destructive-hover: 350 43% 55%;
+    --destructive-active: 346 45% 40%;
     --border: 224 16% 20%;
     --input: 224 16% 24%;
     --ring: 217 91% 65%;

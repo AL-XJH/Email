@@ -12,7 +12,7 @@ const buttonVariants = cva(
         default:
           "border border-transparent bg-[hsl(var(--button-ink))] text-[hsl(var(--button-ink-foreground))] shadow-[var(--button-ink-shadow)] hover:bg-[hsl(var(--button-ink-hover))] hover:shadow-[var(--button-ink-shadow-hover)] active:bg-[hsl(var(--button-ink-active))]",
         destructive:
-          "border border-transparent bg-destructive text-destructive-foreground shadow-[var(--control-shadow)] hover:bg-destructive/92 hover:shadow-[var(--control-shadow-hover)] active:bg-destructive",
+          "border border-transparent bg-destructive text-destructive-foreground shadow-none hover:bg-[hsl(var(--destructive-hover))] hover:shadow-none active:bg-[hsl(var(--destructive-active))]",
         outline:
           "border border-input bg-card text-foreground shadow-[var(--control-shadow)] hover:border-brand/30 hover:bg-accent/70 hover:text-accent-foreground hover:shadow-[var(--control-shadow-hover)] active:border-brand/40 active:bg-accent",
         secondary:
