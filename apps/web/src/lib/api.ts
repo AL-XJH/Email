@@ -799,6 +799,11 @@ export const api = {
   myOwnedMailboxes: () => request<ListResponse<Mailbox>>("/api/mail/mailboxes?owned=1"),
   externalMailAccounts: () =>
     request<ListResponse<ExternalImapAccount>>("/api/mail/external-accounts"),
+  setExternalAccountOrder: (accountIds: string[]) =>
+    request<{ ok: boolean; accountIds: string[] }>("/api/me/external-imap-account-order", {
+      method: "POST",
+      body: JSON.stringify({ accountIds }),
+    }),
   externalFolders: (id: string, all = false) =>
     request<ListResponse<ExternalImapFolder>>(
       `/api/mail/external-accounts/${id}/folders${all ? "?all=1" : ""}`

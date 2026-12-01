@@ -242,16 +242,16 @@ func (a *App) handleListExternalIMAPAccounts(w http.ResponseWriter, r *http.Requ
 	user := currentUser(r)
 	mailboxID := strings.TrimSpace(r.URL.Query().Get("mailboxId"))
 	args := []any{user.ID}
-	where := "user_id=?"
+	where := "a.user_id=?"
 	if mailboxID != "" {
 		if _, err := a.mailboxForUserByID(r.Context(), user.ID, mailboxID); err != nil {
 			respondError(w, http.StatusNotFound, "mailbox not found")
 			return
 		}
-		where += " AND mailbox_id=?"
+		where += " AND a.mailbox_id=?"
 		args = append(args, mailboxID)
 	}
-	rows, err := a.db.QueryContext(r.Context(), `SELECT id,user_id,mailbox_id,name,host,port,tls_mode,username,password_ciphertext,auth_mode,oauth_provider,oauth_email,oauth_access_token_ciphertext,oauth_refresh_token_ciphertext,oauth_expiry,storage_mode,sync_read_state,enabled,last_sync_at,last_status,last_error,created_at,updated_at FROM external_imap_accounts WHERE `+where+` ORDER BY created_at DESC`, args...)
+	rows, err := a.db.QueryContext(r.Context(), `SELECT a.id,a.user_id,a.mailbox_id,a.name,a.host,a.port,a.tls_mode,a.username,a.password_ciphertext,a.auth_mode,a.oauth_provider,a.oauth_email,a.oauth_access_token_ciphertext,a.oauth_refresh_token_ciphertext,a.oauth_expiry,a.storage_mode,a.sync_read_state,a.enabled,a.last_sync_at,a.last_status,a.last_error,a.created_at,a.updated_at FROM external_imap_accounts a LEFT JOIN external_imap_account_order o ON o.user_id=a.user_id AND o.account_id=a.id WHERE `+where+` ORDER BY COALESCE(o.position, 1000000000), a.created_at DESC`, args...)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load external accounts")
 		return
@@ -863,7 +863,7 @@ func (a *App) handleExternalIMAPOAuthCallback(w http.ResponseWriter, r *http.Req
 
 func (a *App) handleMailExternalAccounts(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
-	rows, err := a.db.QueryContext(r.Context(), `SELECT id,user_id,mailbox_id,name,host,port,tls_mode,username,password_ciphertext,auth_mode,oauth_provider,oauth_email,oauth_access_token_ciphertext,oauth_refresh_token_ciphertext,oauth_expiry,storage_mode,sync_read_state,enabled,last_sync_at,last_status,last_error,created_at,updated_at FROM external_imap_accounts WHERE user_id=? AND enabled=1 ORDER BY name`, user.ID)
+	rows, err := a.db.QueryContext(r.Context(), `SELECT a.id,a.user_id,a.mailbox_id,a.name,a.host,a.port,a.tls_mode,a.username,a.password_ciphertext,a.auth_mode,a.oauth_provider,a.oauth_email,a.oauth_access_token_ciphertext,a.oauth_refresh_token_ciphertext,a.oauth_expiry,a.storage_mode,a.sync_read_state,a.enabled,a.last_sync_at,a.last_status,a.last_error,a.created_at,a.updated_at FROM external_imap_accounts a LEFT JOIN external_imap_account_order o ON o.user_id=a.user_id AND o.account_id=a.id WHERE a.user_id=? AND a.enabled=1 ORDER BY COALESCE(o.position, 1000000000), a.name`, user.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load external accounts")
 		return
@@ -1859,6 +1859,16 @@ func (a *App) migrateExternalIMAP(ctx context.Context) error {
 	)`); err != nil {
 		return err
 	}
+	// 外部邮箱账户在侧栏中的顺序；按 user 维度保存，跨邮箱共享。
+	if _, err := a.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS external_imap_account_order (
+		user_id TEXT NOT NULL,
+		account_id TEXT NOT NULL,
+		position INTEGER NOT NULL DEFAULT 0,
+		created_at TEXT NOT NULL,
+		PRIMARY KEY(user_id, account_id)
+	)`); err != nil {
+		return err
+	}
 	// 单封邮件导入失败（取信超时、解析失败、临时写库失败）时记下 UID，
 	// 按退避重试。没有这张表时 last_uid 会直接越过失败的那封，邮件永久
 	// 留在远端、本地列表永远缺这一封。
@@ -2110,6 +2120,76 @@ func (a *App) reorderExternalIMAPLocalFolders(ctx context.Context, account exter
 		}
 		_, _ = a.db.ExecContext(ctx, `UPDATE folders SET sort_order=? WHERE id=?`, orders[index], folderID)
 	}
+}
+
+// handleSetExternalIMAPAccountOrder 保存侧栏外部邮箱账户顺序（按 user 维度）。
+func (a *App) handleSetExternalIMAPAccountOrder(w http.ResponseWriter, r *http.Request) {
+	user := currentUser(r)
+	var req struct {
+		AccountIDs []string `json:"accountIds"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		badRequest(w, err)
+		return
+	}
+	if len(req.AccountIDs) > 200 {
+		badRequest(w, errors.New("too many accounts"))
+		return
+	}
+	// 只接受当前用户自己的账户，防止写别人的 ID 或写入不存在账户。
+	rows, err := a.db.QueryContext(r.Context(), `SELECT id FROM external_imap_accounts WHERE user_id=?`, user.ID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load external accounts")
+		return
+	}
+	valid := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			respondError(w, http.StatusInternalServerError, "failed to load external accounts")
+			return
+		}
+		valid[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		respondError(w, http.StatusInternalServerError, "failed to load external accounts")
+		return
+	}
+	_ = rows.Close()
+	normalized := make([]string, 0, len(req.AccountIDs))
+	seen := map[string]bool{}
+	for _, id := range req.AccountIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] || !valid[id] {
+			continue
+		}
+		seen[id] = true
+		normalized = append(normalized, id)
+	}
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to save account order")
+		return
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(r.Context(), `DELETE FROM external_imap_account_order WHERE user_id=?`, user.ID); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to save account order")
+		return
+	}
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	for index, id := range normalized {
+		if _, err := tx.ExecContext(r.Context(), `INSERT INTO external_imap_account_order(user_id,account_id,position,created_at) VALUES(?,?,?,?)`, user.ID, id, index, now); err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to save account order")
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to save account order")
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"ok": true, "accountIds": normalized})
 }
 
 // handleSetExternalIMAPFolderOrder 保存用户拖出来的文件夹顺序。

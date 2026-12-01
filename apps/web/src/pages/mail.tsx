@@ -405,6 +405,11 @@ export function MailPage() {
   const [folderDropTarget, setFolderDropTarget] = React.useState<FolderDropTarget | null>(null)
   const [draggingLabelId, setDraggingLabelId] = React.useState("")
   const [labelDropTarget, setLabelDropTarget] = React.useState<LabelDropTarget | null>(null)
+  const [draggingExternalAccountId, setDraggingExternalAccountId] = React.useState("")
+  const [externalAccountDropTarget, setExternalAccountDropTarget] = React.useState<{
+    id: string
+    edge: "before" | "after"
+  } | null>(null)
   const sidebarPanelRef = React.useRef<PanelImperativeHandle>(null)
   // 侧栏像素宽度由 ResizablePanel 的 defaultSize（与相邻 85% 面板混用单位）在
   // 不同视口会按比例被缩放（1440 下 255px、1920 下 266px），三页侧栏就不再同宽。
@@ -1153,6 +1158,31 @@ export function MailPage() {
       })
     },
     onSettled: () => qc.invalidateQueries({ queryKey: ["folders", activeMailboxId] }),
+  })
+  const reorderExternalAccounts = useMutation({
+    mutationFn: (accountIds: string[]) => api.setExternalAccountOrder(accountIds),
+    onMutate: async (accountIds) => {
+      await qc.cancelQueries({ queryKey: ["mail-external-accounts"] })
+      const previous = qc.getQueryData<ListResponse<ExternalImapAccount>>([
+        "mail-external-accounts",
+      ])
+      qc.setQueryData<ListResponse<ExternalImapAccount>>(["mail-external-accounts"], (current) => {
+        if (!current?.items) return current
+        const byID = new Map(current.items.map((item) => [item.id, item]))
+        const ordered = accountIds.flatMap((id) => {
+          const item = byID.get(id)
+          return item ? [item] : []
+        })
+        const remaining = current.items.filter((item) => !accountIds.includes(item.id))
+        return { ...current, items: [...ordered, ...remaining] }
+      })
+      return { previous }
+    },
+    onError: (error, _ids, context) => {
+      if (context?.previous) qc.setQueryData(["mail-external-accounts"], context.previous)
+      toast({ title: "外部邮箱排序失败", description: errorMessage(error) })
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: ["mail-external-accounts"] }),
   })
   const deleteFolder = useMutation({
     mutationFn: (item: Extract<MailMenuItem, { type: "folder" }>) =>
@@ -2309,6 +2339,51 @@ export function MailPage() {
     setDraggingLabelId("")
     setLabelDropTarget(null)
   }
+  function reorderExternalAccount(
+    draggedId: string,
+    target: { id: string; edge: "before" | "after" }
+  ) {
+    if (reorderExternalAccounts.isPending || draggedId === target.id) return
+    const dragged = externalAccountItems.find((item) => item.id === draggedId)
+    if (!dragged) return
+    const withoutDragged = externalAccountItems.filter((item) => item.id !== draggedId)
+    const targetIndex = withoutDragged.findIndex((item) => item.id === target.id)
+    if (targetIndex < 0) return
+    const insertIndex = target.edge === "before" ? targetIndex : targetIndex + 1
+    const next = [...withoutDragged]
+    next.splice(insertIndex, 0, dragged)
+    reorderExternalAccounts.mutate(next.map((item) => item.id))
+  }
+  function handleExternalAccountDragStart(event: React.DragEvent, account: ExternalImapAccount) {
+    if (sidebarCollapsed || externalAccountItems.length < 2) return
+    event.dataTransfer.effectAllowed = "move"
+    event.dataTransfer.setData("text/plain", account.id)
+    setDraggingExternalAccountId(account.id)
+  }
+  function handleExternalAccountDragOver(event: React.DragEvent, account: ExternalImapAccount) {
+    if (!draggingExternalAccountId || account.id === draggingExternalAccountId) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = "move"
+    const rect = event.currentTarget.getBoundingClientRect()
+    setExternalAccountDropTarget({
+      id: account.id,
+      edge: event.clientY < rect.top + rect.height / 2 ? "before" : "after",
+    })
+  }
+  function handleExternalAccountDrop(event: React.DragEvent, account: ExternalImapAccount) {
+    if (!draggingExternalAccountId) return
+    event.preventDefault()
+    const draggedId = event.dataTransfer.getData("text/plain") || draggingExternalAccountId
+    const rect = event.currentTarget.getBoundingClientRect()
+    const edge = event.clientY < rect.top + rect.height / 2 ? "before" : "after"
+    setDraggingExternalAccountId("")
+    setExternalAccountDropTarget(null)
+    reorderExternalAccount(draggedId, { id: account.id, edge })
+  }
+  function clearExternalAccountDragState() {
+    setDraggingExternalAccountId("")
+    setExternalAccountDropTarget(null)
+  }
   function runMessageContextAction(
     action:
       | "open"
@@ -2670,7 +2745,24 @@ export function MailPage() {
                             mailView === "external" && selectedExternalAccountId === account.id
                           }
                           size={sidebarCollapsed ? "default" : "lg"}
-                          className={cn(sidebarCollapsed && "justify-center px-0")}
+                          draggable={!sidebarCollapsed && externalAccountItems.length > 1}
+                          onDragStart={(event) => handleExternalAccountDragStart(event, account)}
+                          onDragOver={(event) => handleExternalAccountDragOver(event, account)}
+                          onDrop={(event) => handleExternalAccountDrop(event, account)}
+                          onDragEnd={clearExternalAccountDragState}
+                          className={cn(
+                            sidebarCollapsed && "justify-center px-0",
+                            !sidebarCollapsed &&
+                              externalAccountItems.length > 1 &&
+                              "cursor-grab active:cursor-grabbing",
+                            draggingExternalAccountId === account.id && "opacity-50",
+                            externalAccountDropTarget?.id === account.id &&
+                              externalAccountDropTarget.edge === "before" &&
+                              "shadow-[inset_0_2px_0_hsl(var(--brand))]",
+                            externalAccountDropTarget?.id === account.id &&
+                              externalAccountDropTarget.edge === "after" &&
+                              "shadow-[inset_0_-2px_0_hsl(var(--brand))]"
+                          )}
                           title={`${externalAccountLabel(account)}${account.name && account.name !== externalAccountLabel(account) ? ` · ${account.name}` : ""}`}
                           onClick={() => toggleExternalAccount(account)}
                         >
@@ -5512,14 +5604,16 @@ function MessageContextMenu({
                     disabled={labelPending}
                     onClick={() => toggleLabel(label)}
                   >
-                    <Check className={cn("h-4 w-4", active ? "opacity-100" : "opacity-0")} />
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{ backgroundColor: colors.backgroundColor }}
-                    />
+                    <span className="flex h-4 w-4 shrink-0 items-center justify-center">
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: colors.backgroundColor }}
+                      />
+                    </span>
                     <span className="min-w-0 flex-1 truncate text-left">
                       {active ? uiText("移除 {0}", [label.name]) : label.name}
                     </span>
+                    {active ? <Check className="ml-auto h-4 w-4 shrink-0 text-brand" /> : null}
                   </Button>
                 )
               })}
