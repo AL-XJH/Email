@@ -70,7 +70,7 @@ export function MailStatistics({
           ))}
         </div>
       </Card>
-      <div className="grid gap-4 xl:grid-cols-3">
+      <div className="grid gap-4 xl:grid-cols-3" data-stats-split>
         <Card className="xl:col-span-2">
           <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0">
             <CardTitle>{uiText("文件夹分布")}</CardTitle>
@@ -105,148 +105,181 @@ export function MailStatistics({
               </Button>
             </div>
           </CardHeader>
-          <CardContent className="space-y-5">
+          <CardContent className="space-y-3.5">
             {folders.length === 0 ? (
               <div className="py-12 text-center text-sm text-muted-foreground">
                 {uiText("暂无邮件数据")}
               </div>
             ) : (
-              folders.map((folder, index) => (
-                <div key={`${folder.role}:${folder.folder}:${index}`} className="space-y-2">
-                  <div className="flex items-center justify-between gap-3 text-sm">
-                    <span className="min-w-0 truncate font-medium">
-                      {folderLabel(folder.folder)}
-                    </span>
-                    <span className="shrink-0 font-medium tabular-nums">
-                      {metric === "count"
-                        ? uiText("{0} 封", [number(folder.count)])
-                        : formatBytes(folder.bytes)}
-                    </span>
-                  </div>
-                  <div className="h-2 overflow-hidden rounded-full bg-foreground/15" aria-hidden>
+              folders.map((folder, index) => {
+                const primary =
+                  metric === "count"
+                    ? uiText("{0} 封", [number(folder.count)])
+                    : formatBytes(folder.bytes)
+                const secondary =
+                  metric === "count"
+                    ? formatBytes(folder.bytes)
+                    : uiText("{0} 封", [number(folder.count)])
+                return (
+                  <div
+                    key={`${folder.role}:${folder.folder}:${index}`}
+                    className="space-y-2"
+                    data-folder-row
+                  >
+                    <div className="flex items-baseline justify-between gap-3 text-sm">
+                      <div className="flex min-w-0 items-baseline gap-2">
+                        <span className="truncate font-medium">{folderLabel(folder.folder)}</span>
+                        {folder.unread > 0 && (
+                          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                            {uiText("未读 {0}", [number(folder.unread)])}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-baseline gap-2 tabular-nums">
+                        <span className="font-medium">{primary}</span>
+                        <span className="text-xs text-muted-foreground">{secondary}</span>
+                      </div>
+                    </div>
                     <div
-                      className="h-full rounded-full bg-brand transition-[width] duration-500 ease-out-quart motion-reduce:transition-none"
-                      style={{ width: `${(folder[metric] / max) * 100}%` }}
-                    />
+                      className="h-2 overflow-hidden rounded-full bg-foreground/20 dark:bg-foreground/30"
+                      aria-hidden
+                    >
+                      <div
+                        className="h-full rounded-full bg-brand transition-[width] duration-500 ease-out-quart motion-reduce:transition-none"
+                        style={{ width: `${(folder[metric] / max) * 100}%` }}
+                      />
+                    </div>
                   </div>
-                  <div className="flex justify-between gap-3 text-xs tabular-nums text-muted-foreground">
-                    <span>{uiText("未读 {0}", [number(folder.unread)])}</span>
-                    <span>
-                      {metric === "count"
-                        ? formatBytes(folder.bytes)
-                        : uiText("{0} 封", [number(folder.count)])}
+                )
+              })
+            )}
+          </CardContent>
+        </Card>
+        <div className="flex flex-col justify-between gap-4">
+          <Card data-read-state-card>
+            <CardHeader className="pb-3">
+              <CardTitle>{uiText("阅读状态")}</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="flex items-center gap-4">
+                <div className="relative h-32 w-32 shrink-0">
+                  <svg viewBox="0 0 120 120" className="h-full w-full -rotate-90" aria-hidden>
+                    <circle
+                      cx="60"
+                      cy="60"
+                      r="50"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="10"
+                      data-ring-track
+                      className="text-foreground/25 dark:text-foreground/35"
+                    />
+                    <circle
+                      cx="60"
+                      cy="60"
+                      r="50"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="10"
+                      pathLength="100"
+                      strokeDasharray={`${readRatio * 100} 100`}
+                      className="text-brand transition-[stroke-dasharray] duration-500 ease-out-quart motion-reduce:transition-none"
+                    />
+                  </svg>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center">
+                    <span className="text-xl font-semibold tabular-nums">{percent(readRatio)}</span>
+                    <span className="mt-0.5 text-[11px] text-muted-foreground">
+                      {uiText("已读比例")}
                     </span>
                   </div>
                 </div>
-              ))
-            )}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle>{uiText("阅读状态")}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="relative mx-auto mb-6 h-44 w-44">
-              <svg viewBox="0 0 120 120" className="h-full w-full -rotate-90" aria-hidden>
-                <circle
-                  cx="60"
-                  cy="60"
-                  r="50"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="10"
-                  data-ring-track
-                  className="text-foreground/20"
-                />
-                <circle
-                  cx="60"
-                  cy="60"
-                  r="50"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="10"
-                  pathLength="100"
-                  strokeDasharray={`${readRatio * 100} 100`}
-                  className="text-brand transition-[stroke-dasharray] duration-500 ease-out-quart motion-reduce:transition-none"
-                />
-              </svg>
-              <div className="absolute inset-0 flex flex-col items-center justify-center">
-                <span className="text-3xl font-semibold tabular-nums">{percent(readRatio)}</span>
-                <span className="mt-1 text-sm text-muted-foreground">{uiText("已读比例")}</span>
+                <dl className="min-w-0 flex-1 space-y-2 text-sm">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <dt className="flex items-center gap-2 text-muted-foreground">
+                      <span className="h-1.5 w-1.5 rounded-full bg-brand" aria-hidden />
+                      {uiText("已读")}
+                    </dt>
+                    <dd className="font-medium tabular-nums">{number(read)}</dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <dt className="flex items-center gap-2 text-muted-foreground">
+                      <span
+                        className="h-1.5 w-1.5 rounded-full bg-foreground/25 dark:bg-foreground/35"
+                        aria-hidden
+                      />
+                      {uiText("未读")}
+                    </dt>
+                    <dd className="font-medium tabular-nums">{number(stats.unreadMessages)}</dd>
+                  </div>
+                </dl>
               </div>
-            </div>
-            <div className="flex items-center justify-between border-t border-border/70 py-3 text-sm">
-              <span>{uiText("已读")}</span>
-              <span className="font-medium tabular-nums">{number(read)}</span>
-            </div>
-            <div className="flex items-center justify-between border-t border-border/70 py-3 text-sm">
-              <span>{uiText("未读")}</span>
-              <Badge variant="secondary">{number(stats.unreadMessages)}</Badge>
-            </div>
-            {total === 0 && (
-              <div className="mt-2 text-sm text-muted-foreground">{uiText("暂无邮件数据")}</div>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-      <Card>
-        <CardHeader className="flex-row items-center justify-between space-y-0">
-          <CardTitle>{uiText("存储用量")}</CardTitle>
-          <HardDrive className="h-5 w-5 text-muted-foreground" aria-hidden />
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex flex-wrap items-end justify-between gap-2">
-            <div className="text-2xl font-semibold tabular-nums">
-              {formatBytes(stats.storageBytes)}
-              {stats.quotaBytes > 0 && (
-                <span className="ml-2 text-sm font-normal text-muted-foreground">
-                  / {formatBytes(stats.quotaBytes)}
-                </span>
+              {total === 0 && (
+                <div className="mt-3 text-sm text-muted-foreground">{uiText("暂无邮件数据")}</div>
               )}
-            </div>
-            <Badge variant={quotaRatio >= 0.9 ? "destructive" : "secondary"}>
-              {stats.quotaBytes > 0 ? percent(quotaRatio) : uiText("未设置容量上限")}
-            </Badge>
-          </div>
-          {stats.quotaBytes > 0 && (
-            <>
-              <div className="h-1.5 overflow-hidden rounded-full bg-foreground/15" aria-hidden>
-                <div
-                  className={cn(
-                    "h-full rounded-full transition-[width] duration-500 ease-out-quart motion-reduce:transition-none",
-                    quotaRatio >= 0.9 ? "bg-destructive" : "bg-brand"
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
+              <CardTitle>{uiText("存储用量")}</CardTitle>
+              <HardDrive className="h-4 w-4 text-muted-foreground" aria-hidden />
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div className="text-xl font-semibold tabular-nums">
+                  {formatBytes(stats.storageBytes)}
+                  {stats.quotaBytes > 0 && (
+                    <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                      / {formatBytes(stats.quotaBytes)}
+                    </span>
                   )}
-                  style={{ width: `${Math.min(100, Math.max(0, quotaRatio * 100))}%` }}
-                />
+                </div>
+                <Badge variant={quotaRatio >= 0.9 ? "destructive" : "secondary"}>
+                  {stats.quotaBytes > 0 ? percent(quotaRatio) : uiText("未设置容量上限")}
+                </Badge>
               </div>
-              <div className="flex flex-wrap justify-between gap-2 text-sm tabular-nums text-muted-foreground">
-                <span>
-                  {uiText("剩余容量：{0}", [
-                    formatBytes(Math.max(0, stats.quotaBytes - stats.storageBytes)),
+              {stats.quotaBytes > 0 && (
+                <>
+                  <div
+                    className="h-1.5 overflow-hidden rounded-full bg-foreground/20 dark:bg-foreground/30"
+                    aria-hidden
+                  >
+                    <div
+                      className={cn(
+                        "h-full rounded-full transition-[width] duration-500 ease-out-quart motion-reduce:transition-none",
+                        quotaRatio >= 0.9 ? "bg-destructive" : "bg-brand"
+                      )}
+                      style={{ width: `${Math.min(100, Math.max(0, quotaRatio * 100))}%` }}
+                    />
+                  </div>
+                  <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
+                    <span>
+                      {uiText("剩余容量：{0}", [
+                        formatBytes(Math.max(0, stats.quotaBytes - stats.storageBytes)),
+                      ])}
+                    </span>
+                    <span className={cn(quotaRatio >= 0.9 && "text-destructive")}>
+                      {quotaRatio >= 1
+                        ? uiText("存储容量已用尽")
+                        : quotaRatio >= 0.9
+                          ? uiText("存储容量即将用尽")
+                          : uiText("存储容量使用正常")}
+                    </span>
+                  </div>
+                </>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3 text-sm">
+                <span className="text-muted-foreground">{uiText("附件")}</span>
+                <span className="tabular-nums">
+                  {uiText("{0} 个附件 · {1}", [
+                    number(stats.attachmentCount),
+                    formatBytes(stats.attachmentBytes),
                   ])}
                 </span>
-                <span className={cn(quotaRatio >= 0.9 && "text-destructive")}>
-                  {quotaRatio >= 1
-                    ? uiText("存储容量已用尽")
-                    : quotaRatio >= 0.9
-                      ? uiText("存储容量即将用尽")
-                      : uiText("存储容量使用正常")}
-                </span>
               </div>
-            </>
-          )}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-4 text-sm">
-            <span className="text-muted-foreground">{uiText("附件")}</span>
-            <span className="tabular-nums">
-              {uiText("{0} 个附件 · {1}", [
-                number(stats.attachmentCount),
-                formatBytes(stats.attachmentBytes),
-              ])}
-            </span>
-          </div>
-        </CardContent>
-      </Card>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
     </div>
   )
 }

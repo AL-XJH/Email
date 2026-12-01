@@ -121,7 +121,11 @@ async function open(browser, path, width, height, theme = "light") {
     if (p === "/api/events") return route.fulfill({ status: 204, body: "" })
     if (p === "/api/me") return json(route, { user, preferences: {}, avatarUrl: "" })
     if (p === "/api/public/settings")
-      return json(route, { siteTitle: "自建邮箱", externalImapEnabled: true, turnstileEnabled: false })
+      return json(route, {
+        siteTitle: "自建邮箱",
+        externalImapEnabled: true,
+        turnstileEnabled: false,
+      })
     if (p === "/api/admin/overview") return json(route, overview)
     if (p === "/api/admin/domains") return json(route, { items: domains })
     if (p === "/api/admin/settings") return json(route, settings)
@@ -159,14 +163,18 @@ async function main() {
     await check("概览 1440：指标带只有一张卡、8 个指标格", async () => {
       const cardCount = await kpiCard.count()
       const count = await cells.count()
-      return cardCount === 1 && count === 8 ? `${cardCount} card / ${count} cells` : `${cardCount}/${count}`
+      return cardCount === 1 && count === 8
+        ? `${cardCount} card / ${count} cells`
+        : `${cardCount}/${count}`
     })
     await check("概览 1440：4 列 × 2 行，行内顶部对齐", async () => {
       const boxes = []
       for (let i = 0; i < 8; i++) boxes.push(await box(cells.nth(i)))
       const row1 = boxes.slice(0, 4)
       const row2 = boxes.slice(4)
-      const sameRow = row1.every((b) => Math.abs(b.y - row1[0].y) <= 1) && row2.every((b) => Math.abs(b.y - row2[0].y) <= 1)
+      const sameRow =
+        row1.every((b) => Math.abs(b.y - row1[0].y) <= 1) &&
+        row2.every((b) => Math.abs(b.y - row2[0].y) <= 1)
       const newRow = row2[0].y > row1[0].y + 10
       const equalWidth = boxes.every((b) => Math.abs(b.width - boxes[0].width) <= 1)
       if (!sameRow || !newRow || !equalWidth) return `${sameRow}/${newRow}/${equalWidth}`
@@ -177,7 +185,9 @@ async function main() {
       return b.height <= 180 ? Math.round(b.height) : `height=${b.height}`
     })
     await check("概览 1440：系统状态与首次配置两卡并排、顶部对齐", async () => {
-      const titles = page.locator("main [data-slot=card-title], main .font-semibold").filter({ hasText: /^(系统状态|首次配置)$/ })
+      const titles = page
+        .locator("main [data-slot=card-title], main .font-semibold")
+        .filter({ hasText: /^(系统状态|首次配置)$/ })
       if ((await titles.count()) !== 2) return `titles=${await titles.count()}`
       const a = await box(titles.nth(0))
       const b = await box(titles.nth(1))
@@ -191,10 +201,14 @@ async function main() {
       const hasRuntime = text.includes("运行提示")
       const hasUrl = text.includes("https://mail.example.test")
       const statusTitles = (text.match(/系统状态/g) || []).length
-      return hasDns && hasRuntime && hasUrl && statusTitles === 1 ? "ok" : `${hasDns}/${hasRuntime}/${hasUrl}/${statusTitles}`
+      return hasDns && hasRuntime && hasUrl && statusTitles === 1
+        ? "ok"
+        : `${hasDns}/${hasRuntime}/${hasUrl}/${statusTitles}`
     })
     await check("概览 1440：无横向溢出", async () => {
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      )
       return overflow <= 0 ? "0" : `overflow=${overflow}`
     })
     await ctx.close()
@@ -212,19 +226,26 @@ async function main() {
       const twoCols = Math.abs(boxes[0].y - boxes[1].y) <= 1 && boxes[2].y > boxes[0].y + 10
       const fourRows = boxes[6].y > boxes[4].y + 10
       const widthOk = Math.abs(boxes[0].width - boxes[1].width) <= 1
-      return twoCols && fourRows && widthOk ? `cell=${Math.round(boxes[0].width)}` : `${twoCols}/${fourRows}/${widthOk}`
+      return twoCols && fourRows && widthOk
+        ? `cell=${Math.round(boxes[0].width)}`
+        : `${twoCols}/${fourRows}/${widthOk}`
     })
     await check("概览 390：指标带高度 ≤ 340（原 4 卡 + 系统状态约 700）", async () => {
       const b = await box(page.locator("main [data-overview-kpi]"))
       return b.height <= 340 ? Math.round(b.height) : `height=${b.height}`
     })
     await check("概览 390：系统状态卡在首屏内开始（y ≤ 440）", async () => {
-      const card = page.locator("main [data-slot=card-title], main .font-semibold").filter({ hasText: /^系统状态$/ }).first()
+      const card = page
+        .locator("main [data-slot=card-title], main .font-semibold")
+        .filter({ hasText: /^系统状态$/ })
+        .first()
       const b = await box(card)
       return b.y <= 440 ? Math.round(b.y) : `y=${b.y}`
     })
     await check("概览 390：无横向溢出", async () => {
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      )
       return overflow <= 0 ? "0" : `overflow=${overflow}`
     })
     await ctx.close()
@@ -245,7 +266,9 @@ async function main() {
         const card = el?.closest(".rounded-xl")
         return card ? getComputedStyle(card).borderTopWidth : "none"
       })
-      return sameRow && parentBorder === "1px" ? `cell=${Math.round(boxes[0].width)}` : `${sameRow}/${parentBorder}`
+      return sameRow && parentBorder === "1px"
+        ? `cell=${Math.round(boxes[0].width)}`
+        : `${sameRow}/${parentBorder}`
     })
     await check("数据统计 1440：栅格带高度 ≤ 90", async () => {
       const b = await box(page.locator("main [data-stats-metric]").first())
@@ -253,11 +276,17 @@ async function main() {
     })
     await check("数据统计 1440：图标与标签、数值层级（14px 图标 / 20px 数值）", async () => {
       const cell = page.locator("main [data-stats-metric]").first()
-      const icon = await cell.locator("svg").first().evaluate((el) => {
-        const r = el.getBoundingClientRect()
-        return `${Math.round(r.width)}x${Math.round(r.height)}`
-      })
-      const value = await cell.locator("div").last().evaluate((el) => getComputedStyle(el).fontSize)
+      const icon = await cell
+        .locator("svg")
+        .first()
+        .evaluate((el) => {
+          const r = el.getBoundingClientRect()
+          return `${Math.round(r.width)}x${Math.round(r.height)}`
+        })
+      const value = await cell
+        .locator("div")
+        .last()
+        .evaluate((el) => getComputedStyle(el).fontSize)
       return icon === "14x14" && value === "20px" ? `${icon}/${value}` : `${icon}/${value}`
     })
     await ctx.close()
@@ -276,16 +305,26 @@ async function main() {
       return row1Same && row2Below && twoCols ? "2x2" : `${row1Same}/${row2Below}/${twoCols}`
     })
     await check("数据统计 390：栅格带高度 ≤ 160（原 4 卡约 380）", async () => {
-      const b = await box(page.locator("main [data-stats-metric]").first().locator("xpath=ancestor::div[contains(@class,'rounded-xl')]"))
+      const b = await box(
+        page
+          .locator("main [data-stats-metric]")
+          .first()
+          .locator("xpath=ancestor::div[contains(@class,'rounded-xl')]")
+      )
       return b.height <= 160 ? Math.round(b.height) : `height=${b.height}`
     })
     await check("数据统计 390：标签不换行、无横向溢出", async () => {
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      )
       const labels = page.locator("main [data-stats-metric] span")
       const heights = []
-      for (let i = 0; i < (await labels.count()); i++) heights.push((await box(labels.nth(i))).height)
+      for (let i = 0; i < (await labels.count()); i++)
+        heights.push((await box(labels.nth(i))).height)
       const singleLine = heights.every((h) => h <= 20)
-      return overflow <= 0 && singleLine ? `0/${heights.join(",")}` : `${overflow}/${heights.join(",")}`
+      return overflow <= 0 && singleLine
+        ? `0/${heights.join(",")}`
+        : `${overflow}/${heights.join(",")}`
     })
     await ctx.close()
   }
@@ -293,7 +332,7 @@ async function main() {
   // ---- 深色图表轨道对比度 ----
   {
     const { ctx, page } = await open(browser, "/profile?tab=stats", 1440, 1000, "dark")
-    await check("数据统计深色：文件夹条轨道为 foreground/15 透明层", async () => {
+    await check("数据统计深色：文件夹条轨道为可见透明层", async () => {
       const value = await page.evaluate(() => {
         const card = [...document.querySelectorAll(".rounded-xl")].find((el) =>
           el.textContent.includes("文件夹分布")
@@ -301,16 +340,18 @@ async function main() {
         const track = card?.querySelector("[aria-hidden].h-2")
         return track ? getComputedStyle(track).backgroundColor : ""
       })
-      return value.includes("/ 0.15") ? value : `track=${value}`
+      const alpha = Number((value.match(/\/\s*([\d.]+)\)/) || [])[1])
+      return alpha >= 0.25 && alpha < 0.8 ? value : `track=${value}`
     })
-    await check("数据统计深色：圆环底轨为 foreground/20", async () => {
+    await check("数据统计深色：圆环底轨为可见透明层", async () => {
       const value = await page.evaluate(() => {
         const circle = document.querySelector("[data-ring-track]")
         return circle ? getComputedStyle(circle).color : ""
       })
-      return value.includes("/ 0.2") ? value : `ring=${value}`
+      const alpha = Number((value.match(/\/\s*([\d.]+)\)/) || [])[1])
+      return alpha >= 0.3 && alpha < 0.8 ? value : `ring=${value}`
     })
-    await check("数据统计深色：容量条轨道为 foreground/15 透明层", async () => {
+    await check("数据统计深色：容量条轨道为可见透明层", async () => {
       const value = await page.evaluate(() => {
         const usage = [...document.querySelectorAll(".rounded-xl")].find((el) =>
           el.textContent.includes("使用情况")
@@ -318,7 +359,8 @@ async function main() {
         const track = usage?.querySelector("[role=progressbar]")
         return track ? getComputedStyle(track).backgroundColor : ""
       })
-      return value.includes("/ 0.15") ? value : `track=${value}`
+      const alpha = Number((value.match(/\/\s*([\d.]+)\)/) || [])[1])
+      return alpha >= 0.25 && alpha < 0.8 ? value : `track=${value}`
     })
     await check("数据统计深色：轨道不是旧 bg-muted（浅色下不可见）", async () => {
       const value = await page.evaluate(() => {
@@ -328,8 +370,9 @@ async function main() {
         const track = card?.querySelector("[aria-hidden].h-2")
         return track ? getComputedStyle(track).backgroundColor : ""
       })
-      // foreground/15 is oklab(... / 0.15); muted is an opaque oklab/hsl color without alpha
-      return /\/\s*0\.15\)/.test(value) && !value.includes("rgb(") ? "ok" : `track=${value}`
+      // 可见轨道必须是带 alpha 的 foreground 叠层，而不是不透明的 muted 色。
+      const alpha = Number((value.match(/\/\s*([\d.]+)\)/) || [])[1])
+      return alpha >= 0.25 && !value.includes("rgb(") ? "ok" : `track=${value}`
     })
     await ctx.close()
   }
@@ -337,7 +380,9 @@ async function main() {
   await browser.close()
   const passed = results.filter((r) => r.pass).length
   for (const r of results) {
-    console.log(`${r.pass ? "PASS" : "FAIL"} ${r.name}${r.value !== undefined ? ` :: ${r.value}` : ""}${r.error ? ` :: ${r.error}` : ""}`)
+    console.log(
+      `${r.pass ? "PASS" : "FAIL"} ${r.name}${r.value !== undefined ? ` :: ${r.value}` : ""}${r.error ? ` :: ${r.error}` : ""}`
+    )
   }
   console.log(`\n${passed}/${results.length}`)
   process.exit(passed === results.length ? 0 : 1)

@@ -733,24 +733,26 @@ function UsersSection({
                     {filteredUsers.map((user) => (
                       <TableRow key={user.id}>
                         <TableCell>
-                          <Button
-                            variant="link"
-                            className="h-auto max-w-64 justify-start p-0 text-left"
-                            onClick={(event) => {
-                              detailTrigger.current = event.currentTarget
-                              setDetailUserId(user.id)
-                            }}
-                            aria-label={uiText("查看用户详情：{0}", [
-                              user.displayName || user.email,
-                            ])}
-                          >
-                            <span className="truncate">{user.displayName || user.email}</span>
-                          </Button>
-                          {user.displayName && (
-                            <div className="truncate text-xs text-muted-foreground">
-                              {user.email}
-                            </div>
-                          )}
+                          <div className="min-h-9">
+                            <Button
+                              variant="link"
+                              className="h-auto max-w-64 justify-start p-0 text-left"
+                              onClick={(event) => {
+                                detailTrigger.current = event.currentTarget
+                                setDetailUserId(user.id)
+                              }}
+                              aria-label={uiText("查看用户详情：{0}", [
+                                user.displayName || user.email,
+                              ])}
+                            >
+                              <span className="truncate">{user.displayName || user.email}</span>
+                            </Button>
+                            {user.displayName && (
+                              <div className="truncate text-xs text-muted-foreground">
+                                {user.email}
+                              </div>
+                            )}
+                          </div>
                         </TableCell>
                         <TableCell>
                           <RoleBadge user={user} />
@@ -1557,7 +1559,9 @@ function MailboxesSection({
                 <TableHead>{uiText("名称")}</TableHead>
                 <TableHead>{uiText("配额")}</TableHead>
                 <TableHead>{uiText("状态")}</TableHead>
-                <TableHead className="w-16"></TableHead>
+                <TableHead className="w-16 text-right">
+                  <span className="sr-only">{uiText("操作")}</span>
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -1729,7 +1733,9 @@ function AliasesSection({ aliases, domains }: { aliases: Alias[]; domains: Domai
                 <TableHead>{uiText("目标")}</TableHead>
                 <TableHead>{uiText("域名")}</TableHead>
                 <TableHead>{uiText("状态")}</TableHead>
-                <TableHead className="w-16"></TableHead>
+                <TableHead className="w-16 text-right">
+                  <span className="sr-only">{uiText("操作")}</span>
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -4376,21 +4382,27 @@ function UserMailboxCell({ user }: { user: AdminUser }) {
   const mailboxes = user.mailboxes || []
   if (mailboxes.length === 0)
     return <span className="text-muted-foreground">{uiText("未绑定")}</span>
+  if (mailboxes.length === 1 && mailboxes[0].toLowerCase() === user.email.toLowerCase()) {
+    return (
+      <span className="text-sm text-muted-foreground" data-user-mailboxes>
+        {uiText("同登录邮箱")}
+      </span>
+    )
+  }
   return (
-    <div className="space-y-1">
-      <div className="text-xs text-muted-foreground">
-        {uiText("邮箱数量 {0}", [user.mailboxCount])}
-      </div>
-      <div className="flex max-w-md flex-wrap gap-1">
-        {mailboxes.slice(0, 2).map((mailbox) => (
-          <Badge key={mailbox} variant="outline" className="break-all font-normal">
-            {mailbox}
-          </Badge>
-        ))}
-        {mailboxes.length > 2 && (
-          <Badge variant="secondary">+{uiText("{0}", [mailboxes.length - 2])}</Badge>
-        )}
-      </div>
+    <div
+      className="flex max-w-md min-w-0 items-center gap-1.5"
+      title={mailboxes.join("、")}
+      data-user-mailboxes
+    >
+      <Badge variant="outline" className="max-w-44 truncate font-normal">
+        {mailboxes[0]}
+      </Badge>
+      {mailboxes.length > 1 && (
+        <Badge variant="secondary" className="shrink-0">
+          +{mailboxes.length - 1}
+        </Badge>
+      )}
     </div>
   )
 }
@@ -4625,11 +4637,21 @@ function RoleBadge({ user }: { user: AdminUser }) {
   useUiLanguage()
 
   return (
-    <div className="flex flex-wrap gap-1">
-      <Badge variant={user.role === "admin" ? "default" : "secondary"}>
+    <div className="flex flex-wrap items-center gap-1">
+      <Badge
+        variant={user.role === "admin" ? "default" : "secondary"}
+        className="whitespace-nowrap"
+      >
         {user.role === "admin" ? uiText("超级管理员") : uiText("普通用户")}
       </Badge>
-      {user.protected && <Badge variant="outline">{uiText("默认账号")}</Badge>}
+      {user.protected && (
+        <span
+          className="whitespace-nowrap text-xs text-muted-foreground"
+          title={uiText("默认账号")}
+        >
+          · {uiText("默认")}
+        </span>
+      )}
     </div>
   )
 }
@@ -4691,11 +4713,12 @@ function UserActions({
   }
   if (!canUpdate && !canResetPassword && !onDelete) return null
   return (
-    <div className="flex shrink-0 items-center justify-end gap-1">
+    <div className="flex shrink-0 items-center justify-end gap-1" data-row-actions="user">
       {canChangeStatus && (
         <Button
           variant="outline"
           size="sm"
+          className="w-[4.75rem] px-0"
           disabled={user.protected || update.isPending}
           title={user.protected ? uiText("默认管理员不可停用") : undefined}
           aria-label={uiText(user.disabled ? "启用用户：{0}" : "停用用户：{0}", [user.email])}
@@ -4709,6 +4732,7 @@ function UserActions({
           <Button
             variant="ghost"
             size="icon"
+            className="h-8 w-8 text-muted-foreground hover:text-foreground"
             disabled={update.isPending}
             aria-label={uiText("用户操作：{0}", [user.email])}
           >
@@ -4937,24 +4961,34 @@ function MailboxActions({
   if (!canUpdate && !onDelete) return null
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="icon">
-            <MoreHorizontal className="h-4 w-4" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          {canUpdate && (
-            <DropdownMenuItem onSelect={() => setOpen(true)}>{uiText("编辑邮箱")}</DropdownMenuItem>
-          )}
-          {canUpdate && onDelete && <DropdownMenuSeparator />}
-          {onDelete && (
-            <DropdownMenuItem className="text-destructive" onSelect={onDelete}>
-              {uiText("删除邮箱")}
-            </DropdownMenuItem>
-          )}
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <div className="flex justify-end" data-row-actions="mailbox">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8 text-muted-foreground hover:text-foreground"
+              aria-label={uiText("邮箱操作：{0}", [mailbox.address])}
+              title={uiText("邮箱操作")}
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {canUpdate && (
+              <DropdownMenuItem onSelect={() => setOpen(true)}>
+                {uiText("编辑邮箱")}
+              </DropdownMenuItem>
+            )}
+            {canUpdate && onDelete && <DropdownMenuSeparator />}
+            {onDelete && (
+              <DropdownMenuItem className="text-destructive" onSelect={onDelete}>
+                {uiText("删除邮箱")}
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
       {canUpdate && (
         <EditMailboxDialog mailbox={mailbox} users={users} open={open} onOpenChange={setOpen} />
       )}
@@ -4975,26 +5009,34 @@ function AliasActions({
 
   if (!onToggle && !onDelete) return null
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon">
-          <MoreHorizontal className="h-4 w-4" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        {onToggle && (
-          <DropdownMenuItem onSelect={onToggle}>
-            {alias.enabled ? uiText("停用") : uiText("启用")}
-          </DropdownMenuItem>
-        )}
-        {onToggle && onDelete && <DropdownMenuSeparator />}
-        {onDelete && (
-          <DropdownMenuItem className="text-destructive" onSelect={onDelete}>
-            {uiText("删除别名")}
-          </DropdownMenuItem>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <div className="flex justify-end" data-row-actions="alias">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 text-muted-foreground hover:text-foreground"
+            aria-label={uiText("别名操作：{0}", [alias.source])}
+            title={uiText("别名操作")}
+          >
+            <MoreHorizontal className="h-4 w-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {onToggle && (
+            <DropdownMenuItem onSelect={onToggle}>
+              {alias.enabled ? uiText("停用") : uiText("启用")}
+            </DropdownMenuItem>
+          )}
+          {onToggle && onDelete && <DropdownMenuSeparator />}
+          {onDelete && (
+            <DropdownMenuItem className="text-destructive" onSelect={onDelete}>
+              {uiText("删除别名")}
+            </DropdownMenuItem>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   )
 }
 

@@ -5968,7 +5968,7 @@ function StatsSummary({ stats }: { stats?: MailStats }) {
                   aria-valuemin={0}
                   aria-valuemax={100}
                   aria-valuenow={Math.round(quotaPct)}
-                  className="mt-2 h-1 overflow-hidden rounded-full bg-foreground/15"
+                  className="mt-2 h-1 overflow-hidden rounded-full bg-foreground/20 dark:bg-foreground/30"
                 >
                   <div
                     className={`h-full rounded-full transition-[width] duration-500 ease-out-quart ${
