@@ -1,5 +1,5 @@
 import * as React from "react"
-import { Check, Copy, Mail, MailCheck, MoreVertical, Paperclip, Star } from "lucide-react"
+import { Check, Copy, MoreVertical, Paperclip, Star } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -101,11 +101,17 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
             className="mt-0.5 shrink-0 sm:mt-0"
           />
         )}
-        {message.isRead ? (
-          <MailCheck className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground/60 sm:mt-0" />
-        ) : (
-          <Mail className="mt-0.5 h-4 w-4 shrink-0 fill-brand/10 text-brand sm:mt-0" />
-        )}
+        <span
+          className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center sm:mt-0"
+          aria-label={message.isRead ? uiText("已读") : uiText("未读")}
+        >
+          <span
+            className={cn(
+              "h-1.5 w-1.5 rounded-full transition-colors",
+              message.isRead ? "bg-transparent" : "bg-brand"
+            )}
+          />
+        </span>
         <div className="min-w-0 flex-1 sm:contents">
           <div className="flex min-w-0 items-center justify-between gap-2 sm:block">
             <div
@@ -312,6 +318,13 @@ export const MessageRow = React.memo(function MessageRow({
         <div className="min-w-0 flex-1">
           <div className="mb-0.5 flex items-center justify-between gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 shrink-0 rounded-full transition-colors",
+                  message.isRead ? "bg-transparent" : "bg-brand"
+                )}
+                aria-label={message.isRead ? uiText("已读") : uiText("未读")}
+              />
               <span
                 className={cn(
                   "max-w-[140px] truncate text-sm md:max-w-[180px]",
