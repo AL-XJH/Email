@@ -2209,6 +2209,9 @@ export function MailPage() {
     if (mailView === "external" && !externalMessagesStoredLocally) return
     event.preventDefault()
     event.stopPropagation()
+    // 手机上长按也会触发原生 contextmenu；移动端只走自定义长按菜单，
+    // 不要在打开菜单时顺手把邮件选中（否则列表会跳进详情页）。
+    if (isMobile) return
     if (message.folder !== "Drafts") setSelectedId(message.id)
     setMessageContextMenu({ message, ...contextMenuAnchorPoint(event) })
   }
@@ -2230,6 +2233,9 @@ export function MailPage() {
   function openSidebarContextMenu(event: React.MouseEvent, item: MailMenuItem) {
     event.preventDefault()
     event.stopPropagation()
+    // Android Chrome 长按会先发 contextmenu；移动端统一交给 touch 手势，
+    // 松手未拖动时才由 endTouchGesture 打开菜单，拖动时不被菜单打断。
+    if (isMobile) return
     setSidebarContextMenu({ item, ...contextMenuAnchorPoint(event) })
   }
   function closeSidebarContextMenu() {
@@ -2239,6 +2245,7 @@ export function MailPage() {
     if (!canManageSelectedLabels) return
     event.preventDefault()
     event.stopPropagation()
+    if (isMobile) return
     setLabelContextMenu({ label, ...contextMenuAnchorPoint(event) })
   }
   function closeLabelContextMenu() {
@@ -2247,6 +2254,7 @@ export function MailPage() {
   function openExternalAccountContextMenu(event: React.MouseEvent, account: ExternalImapAccount) {
     event.preventDefault()
     event.stopPropagation()
+    if (isMobile) return
     setExternalAccountContextMenu({ account, ...contextMenuAnchorPoint(event) })
   }
   function closeExternalAccountContextMenu() {
@@ -2287,6 +2295,11 @@ export function MailPage() {
       return
     }
     setExpandedExternalAccountIds([account.id])
+    if (isMobile) {
+      // 手机先展开账号，让用户自己选文件夹；不要一按就跳进收件箱。
+      if (selectedExternalAccountId !== account.id) setSelectedExternalAccountId(account.id)
+      return
+    }
     if (selectedExternalAccountId !== account.id || mailView !== "external") {
       openExternalFolder(account, "INBOX")
     }
