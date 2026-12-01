@@ -846,7 +846,7 @@ export function MessageMetaPanel({
                     className="label-badge group/badge gap-1.5 rounded-lg font-normal"
                   >
                     <span
-                      className="h-2 w-2 shrink-0 rounded-full"
+                      className="h-2.5 w-2.5 shrink-0 rounded-[2px]"
                       style={{ backgroundColor: colors.backgroundColor }}
                     />
                     <span>{label.name}</span>
@@ -893,7 +893,7 @@ export function MessageMetaPanel({
                           }}
                         >
                           <span
-                            className="mr-2 h-2 w-2 rounded-full"
+                            className="mr-2 h-2.5 w-2.5 rounded-[2px]"
                             style={{ backgroundColor: colors.backgroundColor }}
                           />
                           <span>{label.name}</span>

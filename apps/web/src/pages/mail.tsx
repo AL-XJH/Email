@@ -2965,7 +2965,7 @@ export function MailPage() {
                         >
                           <span className="flex w-4 shrink-0 items-center justify-center">
                             <span
-                              className="h-3 w-3 rounded-full"
+                              className="h-2.5 w-2.5 rounded-[2px]"
                               style={{ backgroundColor: colors.backgroundColor }}
                             />
                           </span>
@@ -3173,7 +3173,7 @@ export function MailPage() {
         mailView === "label" && selectedLabel ? (
           <Badge variant="outline" className="gap-1.5 rounded-lg font-normal">
             <span
-              className="h-2 w-2 shrink-0 rounded-full"
+              className="h-2.5 w-2.5 shrink-0 rounded-[2px]"
               style={{ backgroundColor: labelDotColor(selectedLabel) }}
             />
             {selectedLabel.name}
@@ -3767,7 +3767,7 @@ export function MailPage() {
                   {mailView === "label" && selectedLabel ? (
                     <Badge variant="outline" className="gap-1.5 rounded-lg font-normal">
                       <span
-                        className="h-2 w-2 shrink-0 rounded-full"
+                        className="h-2.5 w-2.5 shrink-0 rounded-[2px]"
                         style={{
                           backgroundColor: labelDotColor(selectedLabel),
                         }}
@@ -5606,7 +5606,7 @@ function MessageContextMenu({
                   >
                     <span className="flex h-4 w-4 shrink-0 items-center justify-center">
                       <span
-                        className="h-2 w-2 rounded-full"
+                        className="h-2.5 w-2.5 rounded-[2px]"
                         style={{ backgroundColor: colors.backgroundColor }}
                       />
                     </span>

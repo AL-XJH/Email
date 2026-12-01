@@ -53,6 +53,9 @@
     --brand-soft: 221 90% 96%;
     --brand-strong: 221 72% 42%;
     --radius: 4px;
+    --button-ink: 222 30% 13%;
+    --button-ink-hover: 222 25% 19%;
+    --button-ink-foreground: 210 40% 98%;
     --sidebar-background: 210 25% 97%;
     --sidebar-foreground: 222 22% 30%;
     --sidebar-primary: 222 36% 15%;
@@ -124,6 +127,9 @@
     --brand-foreground: 224 30% 10%;
     --brand-soft: 221 40% 18%;
     --brand-strong: 217 91% 72%;
+    --button-ink: 220 14% 20%;
+    --button-ink-hover: 220 12% 26%;
+    --button-ink-foreground: 210 25% 96%;
     --sidebar-background: 224 24% 9.5%;
     --sidebar-foreground: 210 20% 88%;
     --sidebar-primary: 0 0% 98%;

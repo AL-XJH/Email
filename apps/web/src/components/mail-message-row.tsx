@@ -477,7 +477,7 @@ function MailLabelBadge({ label }: { label: MailLabel }) {
   return (
     <Badge variant="outline" className="shrink-0 gap-1.5 rounded-lg font-normal">
       <span
-        className="h-2 w-2 shrink-0 rounded-full"
+        className="h-2.5 w-2.5 shrink-0 rounded-[2px]"
         style={{ backgroundColor: labelDotColor(label) }}
       />
       {label.name}
