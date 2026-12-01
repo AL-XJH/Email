@@ -2910,13 +2910,7 @@ export function MailPage() {
   )
 
   const sidebarContent = (
-    <Sidebar
-      collapsible="none"
-      className={cn(
-        "h-full w-full border-r border-border/70",
-        isMobile ? "bg-transparent" : "bg-sidebar"
-      )}
-    >
+    <Sidebar collapsible="none" className="h-full w-full border-r border-border/70 bg-sidebar">
       <SidebarHeader
         className={cn("border-b border-border/70 py-3", sidebarCollapsed ? "px-2" : "px-3")}
       >
@@ -3943,7 +3937,7 @@ export function MailPage() {
                   </SheetTrigger>
                   <SheetContent
                     side="left"
-                    className="sidebar-glass w-[86vw] max-w-80 bg-transparent p-0 [&>button]:hidden"
+                    className="w-[86vw] max-w-80 p-0 [&>button]:hidden"
                     aria-describedby={undefined}
                   >
                     <SheetTitle className="sr-only">{uiText("邮箱导航")}</SheetTitle>

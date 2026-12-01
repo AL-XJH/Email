@@ -563,14 +563,3 @@ vue-devtools-anchor,
     animation: none;
   }
 }
-
-/* 移动端邮箱抽屉的克制磨砂：单色半透明，不做颜色渐变，保持 4px 圆角与现有布局。 */
-.sidebar-glass {
-  background-color: rgba(249, 250, 251, 0.38);
-  -webkit-backdrop-filter: blur(24px) saturate(1.02);
-  backdrop-filter: blur(24px) saturate(1.02);
-}
-
-.dark .sidebar-glass {
-  background-color: rgba(24, 28, 34, 0.46);
-}
