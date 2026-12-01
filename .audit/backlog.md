@@ -2396,3 +2396,11 @@
 - 实现：CompactMessageRow 左侧改为固定 w-4 竖向槽，勾选框在上、未读点在下；发件人统一起点。移除侧栏三处 Plus 按钮；移除 Compact/MessageRow 的 MoreVertical 按钮及对应 onMenu props，邮件右键/长按菜单保留。
 - 验证：Pixel 7 截图确认未读点在下、发件人左对齐、行内三点消失；`pnpm run check` rc=0（2426 modules）。
 - 上线：`.228` digest `sha256:e8d855d528eaa7f4ecfa792086cb86574983a7c864d23731d89b70eacbcb013a`；容器 healthy、RESTARTS=0、readyz/web 200；回滚 `.env.bak-before-228`、`data/lanqin.db.before-228`。
+
+## 2026-12-01 详情发件人对齐 + 营销邮件手机排版（.229/.230 已上线）
+
+- 用户指出详情页发信人（姓名/地址）被头像缩进，和主题、正文左缘不一致；Cloudflare 这类通知邮件正文在手机上仍有排版问题。
+- 发件人块：`MessageMetaPanel` 改为文字列在前、头像放右侧，姓名/地址/收件人与 `h1`、iframe 正文统一从内容边（Pixel 7 下 x=16）起排。
+- HTML 正文：营销邮件常用 `table width=650` 和 `td padding 40px`，仅加 `max-width` 仍会被 min-content 撑开；注入 `table { width:100%!important }`、`td/th { white-space:normal!important }`，并在窄屏把横向 padding >24px 的元素压平。实测 Cloudflare 通知 iframe `scrollWidth=380`、正文段落 x=0（+ iframe 16 = 16），无横向溢出。
+- 验证：Pixel 7 + 真实 Cloudflare HTML 样本；`pnpm run check` rc=0；`.230` 镜像自检后上线，容器 healthy、RESTARTS=0、WEB=200；`data-lq-mobile-flush` 在生产 bundle 命中 2 处。
+- 回滚：`.229` 仅发件人块、`.230` 含正文兼容；BWG `.env.bak-before-229`/`.env.bak-before-230`、`data/lanqin.db.before-230`（49,356,800 B）。
