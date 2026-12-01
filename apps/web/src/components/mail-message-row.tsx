@@ -135,7 +135,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
       className={cn(
         "cursor-pointer select-none border-b border-border/60 px-2 py-3 text-sm transition-colors mail-focus-row [-webkit-touch-callout:none] focus-visible:outline-none sm:grid sm:items-center sm:gap-2 sm:px-4 sm:py-2",
         canOrganize
-          ? "sm:grid-cols-[32px_28px_minmax(140px,220px)_minmax(0,1fr)_104px_36px]"
+          ? "sm:grid-cols-[32px_minmax(140px,220px)_minmax(0,1fr)_104px_36px]"
           : "sm:grid-cols-[28px_minmax(140px,220px)_minmax(0,1fr)_104px]",
         active
           ? "bg-accent"
@@ -145,7 +145,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
       )}
     >
       <div className="flex gap-2 sm:contents">
-        <div className="flex w-4 shrink-0 flex-col items-center gap-0.5 sm:contents">
+        <div className="relative flex min-h-4 w-4 shrink-0 flex-col items-center self-start sm:self-center sm:w-full">
           {canOrganize && (
             <Checkbox
               aria-label={uiText("选择邮件")}
@@ -156,12 +156,12 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
             />
           )}
           <span
-            className="relative flex h-1.5 w-4 shrink-0 items-center justify-center sm:h-4 sm:w-4"
+            className="absolute left-1/2 top-full mt-1 flex h-4 w-4 -translate-x-1/2 items-center justify-center"
             aria-label={message.isRead ? uiText("已读") : uiText("未读")}
           >
             <span
               className={cn(
-                "absolute inset-0 m-auto h-1.5 w-1.5 rounded-full transition-colors",
+                "h-1.5 w-1.5 rounded-full transition-colors",
                 message.isRead ? "bg-transparent" : "bg-brand"
               )}
             />
@@ -340,28 +340,30 @@ export const MessageRow = React.memo(function MessageRow({
       )}
     >
       <div className="relative z-10 flex items-start gap-3">
-        {canOrganize && (
-          <div className="hidden w-5 flex-shrink-0 items-center pt-0.5 md:flex">
+        <div className="relative flex min-h-4 w-5 shrink-0 flex-col items-center pt-0.5">
+          {canOrganize && (
             <Checkbox
               aria-label={uiText("选择邮件")}
               checked={checked}
               onCheckedChange={(value) => onCheckedChange(value === true)}
               onClick={(event) => event.stopPropagation()}
               className={cn(
-                "h-4 w-4 transition-opacity duration-150 focus-visible:opacity-100",
+                "hidden h-4 w-4 transition-opacity duration-150 focus-visible:opacity-100 md:block",
                 checked ? "opacity-100" : "opacity-0 group-hover:opacity-100"
               )}
             />
-          </div>
-        )}
-        <div className="mt-1 flex w-1.5 shrink-0 justify-center">
+          )}
           <span
-            className={cn(
-              "h-1.5 w-1.5 rounded-full transition-colors",
-              message.isRead ? "bg-transparent" : "bg-brand"
-            )}
+            className="absolute left-1/2 top-full mt-1 flex h-4 w-4 -translate-x-1/2 items-center justify-center"
             aria-label={message.isRead ? uiText("已读") : uiText("未读")}
-          />
+          >
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full transition-colors",
+                message.isRead ? "bg-transparent" : "bg-brand"
+              )}
+            />
+          </span>
         </div>
         <div className="min-w-0 flex-1">
           <div className="mb-0.5 flex items-center justify-between gap-2">

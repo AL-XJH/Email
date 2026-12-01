@@ -47,8 +47,8 @@
     --destructive-foreground: 0 0% 98%;
     --destructive-hover: 350 42.5% 49.8%;
     --destructive-active: 345.4 47% 32.5%;
-    --star: 41.9 57.6% 46.3%;
-    --star-hover: 42 62% 54%;
+    --star: 49.5 91.4% 63.3%;
+    --star-hover: 49.5 95% 70%;
     --border: 215 20% 89%;
     --input: 215 20% 86%;
     --ring: 221 83% 58%;
@@ -129,8 +129,8 @@
     --destructive-foreground: 0 0% 98%;
     --destructive-hover: 350 43% 55%;
     --destructive-active: 346 45% 40%;
-    --star: 42 62% 58%;
-    --star-hover: 42 68% 66%;
+    --star: 49.5 91.4% 63.3%;
+    --star-hover: 49.5 95% 70%;
     --border: 224 16% 20%;
     --input: 224 16% 24%;
     --ring: 217 91% 65%;
