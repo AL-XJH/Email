@@ -2360,3 +2360,10 @@
 - 修法：长按激活后在行元素挂原生 `touchmove`（`passive:false`）拦截滚动；激活前阈值 12px、邮件行 14px；touchend 时总位移 ≤14px 且无落点仍打开菜单；移动端关闭 `draggable`；行加 `select-none` + `-webkit-touch-callout:none`。
 - 验证：iPhone 13 模拟（`hasTouch`）长按标签带 7px 抖动仍出「打开标签/重命名标签/删除标签」；拖拽标签「客户 2026」到「账单」前，顺序从 `账单,待办,客户` 变为 `客户,账单,待办`；邮件行带 4px 抖动出「打开邮件/标为未读」等菜单；控制台无 passive 警告；Android Pixel 7 触摸模拟同样能出长按菜单。`pnpm run check` rc=0（2426 modules）。
 - 上线：`.224` 已推 GHCR，digest `sha256:7640338926d53a11efde72fb2ec1a53444c9cd4716c37c8581cd4da6369e0b8b`；BWG `LANQIN_IMAGE` 已切、容器 healthy、RESTARTS=0、readyz/web 200；线上 bundle 含 `data-touch-label` 与 `passive:!1`；DB 48 文件夹/233 封/3 标签。回滚：`.env.bak-before-224`、`docker-compose.yml.bak-before-224`、`data/lanqin.db.before-224`。
+
+## 2026-12-01 移动端抽屉克制磨砂 + 颜色渐变（仅 GitHub，未部署）
+
+- 用户选定 A（克制磨砂）并要求加颜色渐变；明确只换表面材质/颜色，不改圆角、宽度、间距和组件结构。
+- 实现：仅给邮箱移动端 `SheetContent` 加 `.sidebar-glass`，内部 `Sidebar` 在移动端改 `bg-transparent`；保留 320px 宽、4px 圆角、原布局。表面为冷蓝→中性→浅玫瑰的低饱和渐变，`backdrop-filter: blur(20px) saturate(1.38)`；`.dark` 给暗色渐变。
+- 验证：Pixel 7 模拟计算样式 `border-radius:4px`、宽 320px、背景为三层渐变；截图 vision 确认布局未变、文字可读；`pnpm run check` rc=0（2426 modules）。
+- 生产仍为 `.224`；未 push GHCR、未改 BWG。
