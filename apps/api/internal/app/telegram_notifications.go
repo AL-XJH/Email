@@ -27,7 +27,6 @@ import (
 const (
 	defaultTelegramAPIBaseURL        = "https://api.telegram.org"
 	telegramNotificationMaxAttempts  = 10
-	telegramNotificationTextMaxRunes = 200
 	telegramNotificationTestCooldown = 10 * time.Second
 	// 推送总长度（消息头 + 正文）最多 200 字；超出部分截断并提示打开邮件。
 	telegramNotificationTextBudget = 200
@@ -382,8 +381,11 @@ func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID
 	code := extractVerificationCode(subject, bodyText)
 	// 直接推整封正文：纯文本优先，纯 HTML 邮件先转成可读文本。
 	body := emailPlainBody(bodyText, bodyHTML, snippet)
-	parts := telegramMessageParts(mailboxAddress, strings.TrimSpace(fromName+" "+fromAddress), subject, code,
-		body, telegramNotificationTextBudget)
+	fromLabel := telegramDisplayName(fromName)
+	if strings.TrimSpace(fromName) == "" {
+		fromLabel = telegramDisplayName(fromAddress)
+	}
+	parts := telegramMessageParts(fromLabel, subject, body, telegramNotificationTextBudget)
 	payload := telegramNotificationPayload{
 		Text:    parts[0],
 		Parts:   parts,
@@ -392,7 +394,7 @@ func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID
 		Subject: subject,
 		Body:    body,
 		Mailbox: mailboxAddress,
-		From:    strings.TrimSpace(fromName + " " + fromAddress),
+		From:    fromLabel,
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	eventKey := "telegram:" + ruleID + ":" + messageID
@@ -400,16 +402,6 @@ func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID
 		VALUES(?,?,?,?,?,?,?,?,?,?)`, `(event_key)`)
 	_, err = a.db.ExecContext(ctx, query, newID("tgn"), eventKey, userID, mailboxID, messageID, ruleID, jsonEncode(payload), now, now, now)
 	return err
-}
-
-func telegramNotificationText(mailbox, from, subject, snippet, code string) string {
-	text := strings.Join(telegramHeaderLines(mailbox, from, subject, code), "\n")
-	text += "\n摘要: " + telegramCleanLine(snippet, "(无摘要)")
-	runes := []rune(text)
-	if len(runes) > telegramNotificationTextMaxRunes {
-		text = string(runes[:telegramNotificationTextMaxRunes-3]) + "..."
-	}
-	return text
 }
 
 // telegramCleanLine 把多行/多空格压成一行，空值用 fallback。
@@ -421,28 +413,43 @@ func telegramCleanLine(value, fallback string) string {
 	return value
 }
 
-// telegramHeaderLines 消息头的纯文本行：第一行是主题，验证码必须占第二行
-// （Telegram 推送预览只露前两行）。
-func telegramHeaderLines(mailbox, from, subject, code string) []string {
-	lines := []string{telegramCleanLine(subject, "(无主题)")}
-	if code = strings.TrimSpace(code); code != "" {
-		lines = append(lines, "验证码: "+code)
+// telegramDisplayName 只留发件人展示名：去掉 <email> 和裸邮箱，避免推送里出现
+// 一长串地址；没有显示名时退回 @ 前的本地部分。
+func telegramDisplayName(from string) string {
+	value := strings.TrimSpace(from)
+	if i := strings.Index(value, "<"); i >= 0 {
+		value = strings.TrimSpace(value[:i])
 	}
-	lines = append(lines,
-		"收件人: "+telegramCleanLine(mailbox, "未知"),
-		"发件人: "+telegramCleanLine(from, "未知"),
-	)
-	return lines
+	value = strings.Trim(value, `"'`)
+	// 兼容旧的 "Name email@example.com" 形式：邮箱前有名字时只留名字。
+	fields := strings.Fields(value)
+	for i, field := range fields {
+		if strings.Contains(field, "@") {
+			if i > 0 {
+				value = strings.Join(fields[:i], " ")
+			}
+			break
+		}
+	}
+	if at := strings.Index(value, "@"); at > 0 {
+		value = strings.TrimSpace(value[:at])
+	}
+	return telegramCleanLine(value, "未知发件人")
 }
 
-// telegramHeaderHTML 消息头的 HTML 版本：主题单独加粗当第一行，其余按纯文本转义。
-func telegramHeaderHTML(mailbox, from, subject, code string) string {
-	lines := telegramHeaderLines(mailbox, from, subject, code)
-	first := "<b>" + telegramEscapeText(lines[0]) + "</b>"
-	if len(lines) == 1 {
-		return first
+// telegramHeaderLines 消息头顺序与网页一致：发件人、主题。收件人与发件人
+// 邮箱不再进入推送正文，验证码只留给按钮复制。
+func telegramHeaderLines(from, subject string) []string {
+	return []string{
+		telegramDisplayName(from),
+		telegramCleanLine(subject, "(无主题)"),
 	}
-	return first + "\n" + telegramEscapeText(strings.Join(lines[1:], "\n"))
+}
+
+// telegramHeaderHTML 消息头的 HTML 版本：发件人、主题各占一行并加粗。
+func telegramHeaderHTML(from, subject string) string {
+	lines := telegramHeaderLines(from, subject)
+	return "<b>" + telegramEscapeText(lines[0]) + "</b>\n<b>" + telegramEscapeText(lines[1]) + "</b>"
 }
 
 // telegramVisibleRuneLen 数 Telegram 解析后真正显示出来的字符：
@@ -453,13 +460,13 @@ func telegramVisibleRuneLen(value string) int {
 	return len([]rune(html.UnescapeString(plain)))
 }
 
-// telegramMessageParts 把邮件拼成一条推送：消息头 + 正文，总长度不超过
+// telegramMessageParts 把邮件拼成一条推送：发件人、主题、正文，总长度不超过
 // telegramNotificationTextBudget（默认 200 字）。超出时截断并提示打开邮件。
-func telegramMessageParts(mailbox, from, subject, code, body string, budget int) []string {
+func telegramMessageParts(from, subject, body string, budget int) []string {
 	if budget <= 0 {
 		budget = telegramNotificationTextBudget
 	}
-	header := telegramHeaderHTML(mailbox, from, subject, code)
+	header := telegramHeaderHTML(from, subject)
 	body, links := protectLongLinks(normalizePlainBody(body))
 	body = strings.TrimSpace(body)
 	if body == "" {
@@ -708,7 +715,7 @@ func (a *App) deliverTelegramMessage(ctx context.Context, settings telegramSetti
 			"parse_mode":               "HTML",
 			"disable_web_page_preview": true,
 		}
-		// 按钮只挂在第一条：那条是消息头（主题/收件人/发件人/验证码）。
+		// 按钮只挂在第一条：那条是消息头（发件人/主题）。
 		if i == 0 {
 			if markup := telegramReplyMarkup(payload, true); markup != nil {
 				body["reply_markup"] = markup

@@ -80,12 +80,11 @@ func TestTranslateTelegramPayloadTranslatesEnglish(t *testing.T) {
 	if len(got.Parts) == 0 || !strings.Contains(got.Parts[0], "机器翻译") {
 		t.Fatalf("正文没翻译: %#v", got.Parts)
 	}
-	if !strings.HasPrefix(got.Parts[0], "<b>") {
-		t.Fatalf("消息头第一行仍然要是加粗主题: %q", got.Parts[0])
+	if !strings.HasPrefix(got.Parts[0], "<b>Stripe</b>\n<b>这是机器翻译的中文内容。</b>") {
+		t.Fatalf("消息头应为发件人、翻译后的主题: %q", got.Parts[0])
 	}
-	// 收件人/发件人这些结构化字段不能被翻掉。
-	if !strings.Contains(got.Parts[0], "user@example.test") {
-		t.Fatalf("收件人被翻没了: %q", got.Parts[0])
+	if strings.Contains(got.Parts[0], "user@example.test") {
+		t.Fatalf("收件人不应出现在推送里: %q", got.Parts[0])
 	}
 }
 
@@ -159,7 +158,7 @@ func TestTelegramWorkerSendsTranslatedText(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload := telegramNotificationPayload{
-		Text:    "<b>Your invoice for November is available</b>\n收件人: user@example.test",
+		Text:    "<b>Your invoice for November is available</b>",
 		Subject: "Your invoice for November is available",
 		Body:    "Your monthly invoice is now available. We charged your card ending in 4242 for $20.00 on November 1. Thanks for your business.",
 		Mailbox: "user@example.test",
@@ -182,11 +181,11 @@ func TestTelegramWorkerSendsTranslatedText(t *testing.T) {
 	if strings.Contains(first, "Your monthly invoice is now available") {
 		t.Fatalf("原文没被替换掉: %q", first)
 	}
-	if !strings.HasPrefix(first, "<b>这是译文正文。</b>") {
-		t.Fatalf("第一行应该是加粗的译文主题: %q", first)
+	if !strings.HasPrefix(first, "<b>Stripe Billing</b>\n<b>这是译文正文。</b>") {
+		t.Fatalf("第一行应为发件人、第二行译文主题: %q", first)
 	}
-	if !strings.Contains(first, "user@example.test") {
-		t.Fatalf("收件人丢了: %q", first)
+	if strings.Contains(first, "user@example.test") {
+		t.Fatalf("收件人不应出现在推送里: %q", first)
 	}
 	var delivered string
 	if err := a.db.QueryRow(`SELECT COALESCE(delivered_at,'') FROM telegram_notification_outbox WHERE id=?`, "tgn_translate").Scan(&delivered); err != nil {

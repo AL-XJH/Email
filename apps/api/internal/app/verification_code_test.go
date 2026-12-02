@@ -47,6 +47,13 @@ func TestExtractVerificationCode(t *testing.T) {
 			want:    "264248",
 		},
 		{
+			name:    "Meta 登录码不能在窗口边界截断",
+			subject: "",
+			text: "XJH，你好： 你可以输入以下验证码来登录你的 Meta 账户。 " +
+				"登录码 362185 如果未尝试登录，你可以忽略这条消息。",
+			want: "362185",
+		},
+		{
 			name:    "订单号不当验证码",
 			subject: "【京东】您的订单已签收",
 			text:    "订单 2837461928 已由本人签收，感谢您在京东购物。",

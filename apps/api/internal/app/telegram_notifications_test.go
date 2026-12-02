@@ -198,8 +198,11 @@ func TestTelegramRuleOutboxIsIdempotentAndRetriesRateLimit(t *testing.T) {
 		t.Fatalf("deliveredAt=%q err=%v", deliveredAt, err)
 	}
 	text, _ := deliveredBody["text"].(string)
-	// parse_mode=HTML：正文和消息头都必须转义，否则 & / < 会把消息搞坏
-	if !strings.Contains(text, mailbox.Address) || !strings.Contains(text, "Sender &amp; Team") || !strings.Contains(text, "Build &lt;passed&gt;") || !strings.Contains(text, "Sensitive preview text") {
+	// parse_mode=HTML：正文和消息头都必须转义；收件人不再进入推送。
+	if strings.Contains(text, mailbox.Address) {
+		t.Fatalf("收件人不应出现在推送里: %q", text)
+	}
+	if !strings.Contains(text, "Sender &amp; Team") || !strings.Contains(text, "Build &lt;passed&gt;") || !strings.Contains(text, "Sensitive preview text") {
 		t.Fatalf("Telegram text=%q", text)
 	}
 	if mode, _ := deliveredBody["parse_mode"].(string); mode != "HTML" {
@@ -416,25 +419,28 @@ func TestTelegramRequestTimeoutAndNotificationTextLimit(t *testing.T) {
 		t.Fatalf("timeout error=%v", err)
 	}
 
-	text := telegramNotificationText("admin@example.test", "Sender <sender@example.test>", "Subject <&>", strings.Repeat("摘要 <&> ", 1000), "")
-	if len([]rune(text)) > telegramNotificationTextMaxRunes || !strings.HasSuffix(text, "...") {
-		t.Fatalf("notification text length=%d suffix=%q", len([]rune(text)), text[len(text)-3:])
+	parts := telegramMessageParts("Sender", "Subject <&>", strings.Repeat("摘要 <&> ", 1000), 0)
+	text := parts[0]
+	if telegramVisibleRuneLen(text) > telegramNotificationTextBudget+20 || !strings.HasSuffix(text, telegramTruncatedHint) {
+		t.Fatalf("notification text length=%d suffix=%q", telegramVisibleRuneLen(text), text[len(text)-3:])
 	}
-	if !strings.Contains(text, "Subject <&>") || !strings.Contains(text, "摘要 <&>") {
+	if !strings.Contains(text, "Subject &lt;&amp;&gt;") || !strings.Contains(text, "摘要 &lt;&amp;&gt;") {
 		t.Fatalf("notification text escaped or lost plain text content: %q", text[:200])
 	}
 }
 
-func TestTelegramNotificationTextIncludesVerificationCode(t *testing.T) {
-	text := telegramNotificationText("admin@example.test", "ChatGPT <noreply@example.test>", "您的临时 ChatGPT 验证码", "输入此临时验证码以继续：857149", "857149")
+func TestTelegramHeaderSenderSubjectAndNoAddresses(t *testing.T) {
+	parts := telegramMessageParts("ChatGPT", "您的临时 ChatGPT 验证码",
+		"输入此临时验证码以继续：857149", 0)
+	text := parts[0]
 	lines := strings.Split(text, "\n")
-	if len(lines) < 3 || lines[0] != "您的临时 ChatGPT 验证码" || lines[1] != "验证码: 857149" {
-		t.Fatalf("验证码应出现在消息第二行，实际: %q", text)
+	if len(lines) < 3 || lines[0] != "<b>ChatGPT</b>" || lines[1] != "<b>您的临时 ChatGPT 验证码</b>" {
+		t.Fatalf("消息顺序应为发件人、主题，实际: %q", text)
 	}
-
-	withoutCode := telegramNotificationText("admin@example.test", "sender@example.test", "hi", "hello", "")
-	if strings.Contains(withoutCode, "验证码") {
-		t.Fatalf("没有验证码时不该出现验证码行: %q", withoutCode)
+	for _, unwanted := range []string{"验证码:", "收件人:", "发件人:", "noreply@example.test"} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("推送不应包含 %q: %q", unwanted, text)
+		}
 	}
 }
 
@@ -524,8 +530,11 @@ func TestTelegramNotificationCarriesVerificationCodeButton(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	text, _ := delivered["text"].(string)
-	if !strings.Contains(text, "验证码: 857149") {
-		t.Fatalf("Telegram 文本里没有验证码行: %q", text)
+	if !strings.HasPrefix(text, "<b>ChatGPT</b>\n<b>您的临时 ChatGPT 验证码</b>\n\n") {
+		t.Fatalf("推送顺序应为发件人、主题: %q", text)
+	}
+	if strings.Contains(text, "验证码:") || strings.Contains(text, "收件人:") || strings.Contains(text, "noreply@example.test") {
+		t.Fatalf("推送不应再带验证码行/收件人/发件人邮箱: %q", text)
 	}
 	markup, ok := delivered["reply_markup"].(map[string]any)
 	if !ok {

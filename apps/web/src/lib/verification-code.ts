@@ -7,7 +7,7 @@
 // 改成「关键词后面一小段窗口内」取值：真验证码永远紧跟在关键词后面
 // （验证码：857149 / code is 638204 / passcode 5521），而营销文里的数字离关键词很远。
 const VERIFICATION_KEYWORD =
-  /(验证码|校验码|动态码|安全码|确认码|一次性(?:代码|密码|验证码|口令)|临时(?:代码|密码|验证码|口令)|登录(?:代码|密码)|认证代码|verification\s*code|verify\s*code|single[\s-]?use\s*code|security\s*code|login\s*code|sign[\s-]?in\s*code|authentication\s*code|passcode|one[\s-]?time\s*(?:code|password)|\botp\b|\bcode\b)/gi
+  /(验证码|校验码|动态码|安全码|确认码|一次性(?:代码|密码|验证码|口令)|临时(?:代码|密码|验证码|口令)|登录(?:代码|密码|码)|认证代码|verification\s*code|verify\s*code|single[\s-]?use\s*code|security\s*code|login\s*code|sign[\s-]?in\s*code|authentication\s*code|passcode|one[\s-]?time\s*(?:code|password)|\botp\b|\bcode\b)/gi
 
 // 有些服务把说明写成一句话，验证码放在句末：
 // "Please enter the code to verify your account. 264248"
@@ -26,15 +26,17 @@ function gluedToUrl(window: string, index: number): boolean {
   return index > 0 && GLUE_CHARS.includes(window[index - 1])
 }
 
-function codeInWindow(window: string): string {
+function codeInWindow(rest: string): string {
   const numeric = /\b(\d{4,8})\b/g
   let match: RegExpExecArray | null
-  while ((match = numeric.exec(window))) {
-    if (!gluedToUrl(window, match.index)) return match[1]
+  while ((match = numeric.exec(rest))) {
+    if (Array.from(rest.slice(0, match.index)).length > VERIFICATION_WINDOW) break
+    if (!gluedToUrl(rest, match.index)) return match[1]
   }
   const mixed = /\b(?=[A-Za-z]*\d)([0-9A-Za-z]{5,8})\b/g
-  while ((match = mixed.exec(window))) {
-    if (!gluedToUrl(window, match.index)) return match[1]
+  while ((match = mixed.exec(rest))) {
+    if (Array.from(rest.slice(0, match.index)).length > VERIFICATION_WINDOW) break
+    if (!gluedToUrl(rest, match.index)) return match[1]
   }
   return ""
 }
@@ -52,8 +54,7 @@ export function extractVerificationCode(subject: string, text: string): string {
     let keyword: RegExpExecArray | null
     while ((keyword = VERIFICATION_KEYWORD.exec(line))) {
       const start = keyword.index + keyword[0].length
-      const window = line.slice(start, start + VERIFICATION_WINDOW)
-      const code = codeInWindow(window)
+      const code = codeInWindow(line.slice(start))
       if (code) return code
     }
   }

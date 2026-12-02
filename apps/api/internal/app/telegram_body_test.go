@@ -49,18 +49,21 @@ func TestEmailPlainBodyPrefersTextPart(t *testing.T) {
 }
 
 func TestTelegramMessagePartsShortBodySingleMessage(t *testing.T) {
-	parts := telegramMessageParts("admin@example.test", "ChatGPT <noreply@example.test>", "您的临时验证码", "857149",
+	parts := telegramMessageParts("ChatGPT", "您的临时验证码",
 		"输入此临时验证码以继续：857149", 0)
 	if len(parts) != 1 {
 		t.Fatalf("短邮件不该分段，实际 %d 段", len(parts))
 	}
 	lines := strings.Split(parts[0], "\n")
-	// 第一行是加粗的主题，验证码仍旧占第二行（推送预览只露前两行）。
-	if lines[0] != "<b>您的临时验证码</b>" {
-		t.Fatalf("第一行应该是加粗主题，实际 %q", lines[0])
+	// 消息顺序与网页一致：发件人、主题；验证码只留按钮。
+	if lines[0] != "<b>ChatGPT</b>" {
+		t.Fatalf("第一行应该是发件人，实际 %q", lines[0])
 	}
-	if lines[1] != "验证码: 857149" {
-		t.Fatalf("验证码必须在第二行，实际:\n%s", parts[0])
+	if lines[1] != "<b>您的临时验证码</b>" {
+		t.Fatalf("第二行应该是加粗主题，实际:\n%s", parts[0])
+	}
+	if strings.Contains(parts[0], "验证码:") {
+		t.Fatalf("推送正文不该再重复验证码行:\n%s", parts[0])
 	}
 	if !strings.Contains(parts[0], "输入此临时验证码以继续：857149") {
 		t.Fatalf("正文没进推送:\n%s", parts[0])
@@ -70,9 +73,29 @@ func TestTelegramMessagePartsShortBodySingleMessage(t *testing.T) {
 	}
 }
 
+func TestTelegramMessagePartsMatchesWebOrder(t *testing.T) {
+	body := "XJH，你好：\n你可以输入以下验证码来登录你的 Meta 账户。\n登录码\n362185"
+	parts := telegramMessageParts("Meta", "用验证码 362185 登录", body, 0)
+	if len(parts) != 1 {
+		t.Fatalf("短邮件不该分段，实际 %d 段", len(parts))
+	}
+	wantPrefix := "<b>Meta</b>\n<b>用验证码 362185 登录</b>\n\n"
+	if !strings.HasPrefix(parts[0], wantPrefix) {
+		t.Fatalf("推送顺序应为发件人、主题、正文，实际:\n%s", parts[0])
+	}
+	if !strings.Contains(parts[0], body) {
+		t.Fatalf("正文不完整:\n%s", parts[0])
+	}
+	for _, unwanted := range []string{"收件人:", "发件人:", "notification@email.meta.com"} {
+		if strings.Contains(parts[0], unwanted) {
+			t.Fatalf("推送不应包含 %q:\n%s", unwanted, parts[0])
+		}
+	}
+}
+
 func TestTelegramMessagePartsKeepsFullBodyBelowTelegramLimit(t *testing.T) {
 	body := strings.Repeat("这是一段正常的邮件正文。", 8) // 约 96 字，仍在 200 字预算内
-	parts := telegramMessageParts("admin@example.test", "sender@example.test", "完整正文", "", body, 0)
+	parts := telegramMessageParts("Sender", "完整正文", body, 0)
 	if len(parts) != 1 {
 		t.Fatalf("正常邮件应该一条发完，实际 %d 条", len(parts))
 	}
@@ -89,7 +112,7 @@ func TestTelegramMessagePartsRespectsBudget(t *testing.T) {
 	for i := 0; i < 400; i++ {
 		body.WriteString("这是一段用于测试的正文内容，长度大约二十个字。\n")
 	}
-	parts := telegramMessageParts("admin@example.test", "sender@example.test", "长邮件", "", body.String(), 0)
+	parts := telegramMessageParts("Sender", "长邮件", body.String(), 0)
 	if len(parts) != 1 {
 		t.Fatalf("200 字截断后应该只有一条，实际 %d 条", len(parts))
 	}
@@ -99,14 +122,14 @@ func TestTelegramMessagePartsRespectsBudget(t *testing.T) {
 	if !strings.Contains(parts[0], "已截断，完整内容请点「打开邮件」") {
 		t.Fatalf("超长邮件应提示去网页看全文:\n%.160q", parts[0])
 	}
-	if !strings.HasPrefix(parts[0], "<b>长邮件</b>\n") {
-		t.Fatalf("消息头第一行应该是加粗主题:\n%.120q", parts[0])
+	if !strings.HasPrefix(parts[0], "<b>Sender</b>\n<b>长邮件</b>\n") {
+		t.Fatalf("消息头第一行应该是发件人、第二行主题:\n%.120q", parts[0])
 	}
 }
 
 func TestTelegramMessagePartsTruncatesAbsurdBody(t *testing.T) {
 	body := strings.Repeat("A", 48000)
-	parts := telegramMessageParts("m@example.test", "s@example.test", "超长", "", body, 0)
+	parts := telegramMessageParts("S", "超长", body, 0)
 	if len(parts) != 1 {
 		t.Fatalf("200 字截断后应该只有一条，实际 %d 条", len(parts))
 	}
@@ -121,7 +144,7 @@ func TestTelegramMessagePartsTruncatesAbsurdBody(t *testing.T) {
 func TestTelegramMessagePartsMakesLongLinksClickable(t *testing.T) {
 	long := "https://hs-41051298.t.hubspotemail.net/e2t/c/" + strings.Repeat("a", 200)
 	short := "https://cerebras.ai/blog"
-	parts := telegramMessageParts("m@example.test", "s@example.test", "链接测试", "",
+	parts := telegramMessageParts("S", "链接测试",
 		"看这里 "+long+" 还有 "+short+" 和 <"+long+">", 0)
 	if len(parts) != 1 {
 		t.Fatalf("这么短的正文应该一条发完，实际 %d 条", len(parts))
@@ -145,14 +168,17 @@ func TestTelegramMessagePartsMakesLongLinksClickable(t *testing.T) {
 
 func TestTelegramMessagePartsEscapesTextButNotHref(t *testing.T) {
 	long := "https://example.com/track/" + strings.Repeat("b", 80) + "?a=1&b=2"
-	parts := telegramMessageParts("m@example.test", "S & T <ops@example.test>", "A & B <C>", "",
+	parts := telegramMessageParts("S & T", "A & B <C>",
 		"A & B < C "+long, 0)
 	got := parts[0]
 	if !strings.Contains(got, "A &amp; B &lt; C") {
 		t.Fatalf("正文里的 & 和 < 应被转义:\n%s", got)
 	}
-	if !strings.Contains(got, "S &amp; T &lt;ops@example.test&gt;") {
-		t.Fatalf("消息头里的 & 和 < 也应被转义:\n%s", got)
+	if !strings.Contains(got, "S &amp; T") {
+		t.Fatalf("消息头里的 & 应被转义:\n%s", got)
+	}
+	if strings.Contains(got, "ops@example.test") {
+		t.Fatalf("消息头不该出现发件人邮箱:\n%s", got)
 	}
 	if !strings.Contains(got, "?a=1&amp;b=2") {
 		t.Fatalf("href 里的 & 要转成 &amp;，否则 Telegram 解析失败:\n%s", got)
@@ -167,7 +193,7 @@ func TestTelegramMessagePartsCollapsesLinkOnlyNewsletter(t *testing.T) {
 		body.WriteString("Read more: https://hs-41051298.t.hubspotemail.net/e2t/c/" + strings.Repeat("x", 460) + "\n\n")
 		body.WriteString("Cerebras and Oracle: the world's fastest AI is coming to Oracle Cloud Infrastructure.\n\n")
 	}
-	parts := telegramMessageParts("user@example.test", "Cerebras <info@cerebras.net>", "The Latest from Cerebras", "", body.String(), 20000)
+	parts := telegramMessageParts("Cerebras", "The Latest from Cerebras", body.String(), 20000)
 	if len(parts) != 1 {
 		t.Fatalf("压掉追踪链接后应该只剩一条，实际 %d 条（共 %d 字符）", len(parts), len([]rune(strings.Join(parts, ""))))
 	}

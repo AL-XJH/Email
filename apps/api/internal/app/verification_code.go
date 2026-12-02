@@ -16,7 +16,7 @@ import (
 // （验证码：857149 / code is 638204 / passcode 5521），营销文里的数字离关键词很远。
 // 和前端 apps/web/src/lib/verification-code.ts 保持一致。
 var (
-	verificationKeywordPattern = regexp.MustCompile(`(?i)(验证码|校验码|动态码|安全码|确认码|一次性(?:代码|密码|验证码|口令)|临时(?:代码|密码|验证码|口令)|登录(?:代码|密码)|认证代码|verification\s*code|verify\s*code|single[\s-]?use\s*code|security\s*code|login\s*code|sign[\s-]?in\s*code|authentication\s*code|passcode|one[\s-]?time\s*(?:code|password)|\botp\b|\bcode\b)`)
+	verificationKeywordPattern = regexp.MustCompile(`(?i)(验证码|校验码|动态码|安全码|确认码|一次性(?:代码|密码|验证码|口令)|临时(?:代码|密码|验证码|口令)|登录(?:代码|密码|码)|认证代码|verification\s*code|verify\s*code|single[\s-]?use\s*code|security\s*code|login\s*code|sign[\s-]?in\s*code|authentication\s*code|passcode|one[\s-]?time\s*(?:code|password)|\botp\b|\bcode\b)`)
 	// 有些服务把说明写成一句话，验证码放在句末：
 	// "Please enter the code to verify your account. 264248"
 	// 通用窗口只有 24 字，够不到句末数字；只在明确的
@@ -44,15 +44,21 @@ func gluedToURL(window string, index int) bool {
 	return strings.ContainsRune(verificationGlueChars, rune(window[index-1]))
 }
 
-func codeInWindow(window string) string {
-	if loc := verificationNumericPattern.FindStringSubmatchIndex(window); loc != nil {
-		if !gluedToURL(window, loc[2]) {
-			return window[loc[2]:loc[3]]
+func codeInWindow(rest string) string {
+	for _, loc := range verificationNumericPattern.FindAllStringSubmatchIndex(rest, -1) {
+		if utf8.RuneCountInString(rest[:loc[2]]) > verificationWindow {
+			break
+		}
+		if !gluedToURL(rest, loc[2]) {
+			return rest[loc[2]:loc[3]]
 		}
 	}
-	if loc := verificationMixedPattern.FindStringSubmatchIndex(window); loc != nil {
-		code := window[loc[2]:loc[3]]
-		if strings.ContainsAny(code, "0123456789") && !gluedToURL(window, loc[2]) {
+	for _, loc := range verificationMixedPattern.FindAllStringSubmatchIndex(rest, -1) {
+		if utf8.RuneCountInString(rest[:loc[2]]) > verificationWindow {
+			break
+		}
+		code := rest[loc[2]:loc[3]]
+		if strings.ContainsAny(code, "0123456789") && !gluedToURL(rest, loc[2]) {
 			return code
 		}
 	}
@@ -78,9 +84,6 @@ func extractVerificationCode(subject, text string) string {
 		}
 		for _, loc := range verificationKeywordPattern.FindAllStringIndex(line, -1) {
 			rest := line[loc[1]:]
-			if utf8.RuneCountInString(rest) > verificationWindow {
-				rest = string([]rune(rest)[:verificationWindow])
-			}
 			if code := codeInWindow(rest); code != "" {
 				return code
 			}

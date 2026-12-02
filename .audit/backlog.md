@@ -2454,3 +2454,9 @@
 - 用户反馈 `/profile?tab=mailboxes` 还有「历史」功能且页面排版乱。移除外部账号「历史」入口、选中账号状态、同步历史查询和单文件夹同步面板；`api.externalImapSyncRuns` / `syncExternalImapFolder` 客户端方法一并删除。
 - 邮箱账号改为单列行，当前邮箱不再重复显示「设为当前」；外部账号主操作只留「测试 / 同步 / 编辑」，文件夹显示、重新授权、启停、删除收进「更多操作」；OAuth 添加方式独立成行，账号列表加「已接入账号 · N」分组标题。
 - 回归：`profile-external-edit-regression.cjs` 4/4；`profile-mailboxes-layout-regression.cjs` 9/9（桌面/手机无历史入口、无 `/runs` 请求、无横向溢出）；`pnpm run check` rc=0。未部署。
+
+## 2026-12-02 验证码截断与 TG 推送版式（未部署）
+
+- 根因：`extractVerificationCode` 先把关键词后的文本按 24 字截断再取数字，Meta 邮件「验证码来登录…登录码 362185」被截成 `36218`；`登录码` 又不在关键词里。改为保留完整文本、只丢弃起始位置超过窗口的匹配，并补 `登录码`；前后端同步修改。
+- TG 推送改为发件人、标题、正文：发件人只留名称，去掉收件人和发件人邮箱，验证码不再单独占行（仍保留「复制验证码」按钮）；发件人与标题加粗，正文前留空行。
+- 验证：`go test ./...` 全绿；`TestExtractVerificationCode` 新增 Meta 用例返回 `362185`；前端 `node --experimental-strip-types` 实测 6 位；`pnpm run check` rc=0。未部署。
