@@ -397,7 +397,7 @@ export function MailPage() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = React.useState(false)
   const [labelsCollapsed, setLabelsCollapsed] = React.useState(false)
   const [labelContextMenu, setLabelContextMenu] = React.useState<{
-    label: MailLabel
+    label: MailLabel | null
     x: number
     y: number
   } | null>(null)
@@ -427,7 +427,7 @@ export function MailPage() {
     y: number
   } | null>(null)
   const touchGestureRef = React.useRef<{
-    kind: "folder" | "label" | "external"
+    kind: "folder" | "label" | "label-group" | "external"
     id: string
     startX: number
     startY: number
@@ -2233,7 +2233,7 @@ export function MailPage() {
   function closeSidebarContextMenu() {
     setSidebarContextMenu(null)
   }
-  function openLabelContextMenu(event: React.MouseEvent, label: MailLabel) {
+  function openLabelContextMenu(event: React.MouseEvent, label: MailLabel | null) {
     if (!canManageSelectedLabels) return
     event.preventDefault()
     event.stopPropagation()
@@ -2242,6 +2242,18 @@ export function MailPage() {
   }
   function closeLabelContextMenu() {
     setLabelContextMenu(null)
+  }
+  function handleLabelContextMenuKeyDown(event: React.KeyboardEvent, label: MailLabel | null) {
+    if (!canManageSelectedLabels) return
+    if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return
+    event.preventDefault()
+    event.stopPropagation()
+    const rect = event.currentTarget.getBoundingClientRect()
+    openLabelContextMenuAt(
+      label,
+      Math.round(rect.left + rect.width / 2),
+      Math.round(rect.bottom + 2)
+    )
   }
   function openExternalAccountContextMenu(event: React.MouseEvent, account: ExternalImapAccount) {
     event.preventDefault()
@@ -2466,7 +2478,7 @@ export function MailPage() {
   function openSidebarContextMenuAt(item: MailMenuItem, x: number, y: number) {
     setSidebarContextMenu({ item, x, y })
   }
-  function openLabelContextMenuAt(label: MailLabel, x: number, y: number) {
+  function openLabelContextMenuAt(label: MailLabel | null, x: number, y: number) {
     if (!canManageSelectedLabels) return
     setLabelContextMenu({ label, x, y })
   }
@@ -2496,10 +2508,11 @@ export function MailPage() {
   }
   function beginTouchGesture(
     event: React.TouchEvent,
-    kind: "folder" | "label" | "external",
+    kind: "folder" | "label" | "label-group" | "external",
     id: string
   ) {
     if (event.touches.length !== 1) return
+    if ((kind === "label" || kind === "label-group") && !canManageSelectedLabels) return
     clearTouchGesture()
     const touch = event.touches[0]
     const gesture = {
@@ -2540,6 +2553,11 @@ export function MailPage() {
     const touch = event.touches[0]
     const distance = Math.hypot(touch.clientX - gesture.startX, touch.clientY - gesture.startY)
     gesture.distance = distance
+    // 分组标题只支持长按菜单，不参与排序；滑动时仍允许正常滚动。
+    if (gesture.kind === "label-group") {
+      if (distance > 12) clearTouchGesture()
+      return
+    }
     if (!gesture.active) {
       // 真手指长按时会有几像素漂移；阈值太小会把长按误判成滚动。
       if (distance > 12) clearTouchGesture()
@@ -2592,7 +2610,9 @@ export function MailPage() {
     }
     event.preventDefault()
     suppressTouchClickUntilRef.current = Date.now() + 500
-    if (gesture.moved && gesture.drop) {
+    if (gesture.kind === "label-group") {
+      openLabelContextMenuAt(null, gesture.startX, gesture.startY)
+    } else if (gesture.moved && gesture.drop) {
       if (gesture.kind === "folder") {
         reorderCustomFolder(gesture.id, { key: gesture.drop.id, edge: gesture.drop.edge })
       } else if (gesture.kind === "label") {
@@ -3135,7 +3155,16 @@ export function MailPage() {
                   type="button"
                   className="flex items-center gap-1 text-xs font-semibold uppercase text-muted-foreground transition-colors hover:text-foreground"
                   aria-expanded={!labelsCollapsed}
-                  onClick={() => setLabelsCollapsed((value) => !value)}
+                  aria-haspopup={canManageSelectedLabels ? "menu" : undefined}
+                  onClick={() => {
+                    if (tapAllowed()) setLabelsCollapsed((value) => !value)
+                  }}
+                  onContextMenu={(event) => openLabelContextMenu(event, null)}
+                  onKeyDown={(event) => handleLabelContextMenuKeyDown(event, null)}
+                  onTouchStart={(event) => beginTouchGesture(event, "label-group", "")}
+                  onTouchMove={moveTouchGesture}
+                  onTouchEnd={endTouchGesture}
+                  onTouchCancel={clearTouchGesture}
                 >
                   <ChevronDown
                     className={cn(
@@ -3169,6 +3198,7 @@ export function MailPage() {
                         onDrop={(event) => handleLabelDrop(event, label)}
                         onDragEnd={clearLabelDragState}
                         onContextMenu={(event) => openLabelContextMenu(event, label)}
+                        onKeyDown={(event) => handleLabelContextMenuKeyDown(event, label)}
                         onTouchStart={(event) => beginTouchGesture(event, "label", label.id)}
                         onTouchMove={moveTouchGesture}
                         onTouchEnd={endTouchGesture}
@@ -3269,6 +3299,32 @@ export function MailPage() {
           </Button>
         </div>
       )}
+      <LabelContextMenu
+        state={canManageSelectedLabels ? labelContextMenu : null}
+        onClose={closeLabelContextMenu}
+        onCreate={() => {
+          closeLabelContextMenu()
+          if (!canManageSelectedLabels) return
+          if (sidebarCollapsed) {
+            sidebarPanelRef.current?.expand()
+            setSidebarCollapsed(false)
+          }
+          setLabelsCollapsed(false)
+          setNewLabelEditing(true)
+        }}
+        onOpen={(label) => {
+          closeLabelContextMenu()
+          openLabel(label.id)
+        }}
+        onRename={(label) => {
+          closeLabelContextMenu()
+          setLabelRename({ label, name: label.name })
+        }}
+        onDelete={(label) => {
+          closeLabelContextMenu()
+          confirmDeleteLabel(label)
+        }}
+      />
     </Sidebar>
   )
   function toggleSidebar() {
@@ -4065,22 +4121,6 @@ export function MailPage() {
         onDelete={(item) => {
           closeSidebarContextMenu()
           confirmDeleteFolder(item)
-        }}
-      />
-      <LabelContextMenu
-        state={labelContextMenu}
-        onClose={closeLabelContextMenu}
-        onOpen={(label) => {
-          closeLabelContextMenu()
-          openLabel(label.id)
-        }}
-        onRename={(label) => {
-          closeLabelContextMenu()
-          setLabelRename({ label, name: label.name })
-        }}
-        onDelete={(label) => {
-          closeLabelContextMenu()
-          confirmDeleteLabel(label)
         }}
       />
       <ExternalAccountContextMenu
@@ -5483,12 +5523,14 @@ function sidebarMenuEntries(
 function LabelContextMenu({
   state,
   onClose,
+  onCreate,
   onOpen,
   onRename,
   onDelete,
 }: {
-  state: { label: MailLabel; x: number; y: number } | null
+  state: { label: MailLabel | null; x: number; y: number } | null
   onClose: () => void
+  onCreate: () => void
   onOpen: (label: MailLabel) => void
   onRename: (label: MailLabel) => void
   onDelete: (label: MailLabel) => void
@@ -5532,40 +5574,60 @@ function LabelContextMenu({
       role="menu"
       aria-label={uiText("标签操作")}
     >
+      {state.label && (
+        <Button
+          type="button"
+          variant="ghost"
+          role="menuitem"
+          tabIndex={-1}
+          className={itemClass}
+          onClick={() => state.label && onOpen(state.label)}
+        >
+          <Tag className="h-4 w-4" />
+          <span>{uiText("打开标签")}</span>
+        </Button>
+      )}
       <Button
         type="button"
         variant="ghost"
         role="menuitem"
         tabIndex={-1}
         className={itemClass}
-        onClick={() => onOpen(state.label)}
+        onClick={onCreate}
       >
-        <Tag className="h-4 w-4" />
-        <span>{uiText("打开标签")}</span>
+        <Plus className="h-4 w-4" />
+        <span>{uiText("新建标签")}</span>
       </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        role="menuitem"
-        tabIndex={-1}
-        className={itemClass}
-        onClick={() => onRename(state.label)}
-      >
-        <PencilLine className="h-4 w-4" />
-        <span>{uiText("重命名标签")}</span>
-      </Button>
-      <div role="separator" className="my-1 h-px bg-border/60" />
-      <Button
-        type="button"
-        variant="ghost"
-        role="menuitem"
-        tabIndex={-1}
-        className={cn(itemClass, "text-destructive hover:bg-destructive/10 hover:text-destructive")}
-        onClick={() => onDelete(state.label)}
-      >
-        <Trash2 className="h-4 w-4" />
-        <span>{uiText("删除标签")}</span>
-      </Button>
+      {state.label && (
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            role="menuitem"
+            tabIndex={-1}
+            className={itemClass}
+            onClick={() => state.label && onRename(state.label)}
+          >
+            <PencilLine className="h-4 w-4" />
+            <span>{uiText("重命名标签")}</span>
+          </Button>
+          <div role="separator" className="my-1 h-px bg-border/60" />
+          <Button
+            type="button"
+            variant="ghost"
+            role="menuitem"
+            tabIndex={-1}
+            className={cn(
+              itemClass,
+              "text-destructive hover:bg-destructive/10 hover:text-destructive"
+            )}
+            onClick={() => state.label && onDelete(state.label)}
+          >
+            <Trash2 className="h-4 w-4" />
+            <span>{uiText("删除标签")}</span>
+          </Button>
+        </>
+      )}
     </div>
   )
 }
