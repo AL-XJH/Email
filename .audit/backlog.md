@@ -2442,3 +2442,9 @@
 - 修法：Compact 手机点下移 8px（`mt-3`，桌面 `sm:mt-1` 保持）；详细列表点下移 1px（`mt-[5px]`）；横向仍在 16px 勾选框列内居中。
 - 实测：手机 subject cy=54、dot cy=54，dot cx=16；1024 详细 subject cy=37、dot cy=37，dot cx=282；`pnpm run check` rc=0。
 - 上线：`.235` digest `sha256:ad54e8667ef8f56d072718aede5d81fdb259372e2a1b9db71a7994d1a3c10b3f`，healthy、RESTARTS=0、readyz/web 200；回滚 `.env.bak-before-235`、`data/lanqin.db.before-235`。
+
+## 2026-12-02 LQ-001/LQ-002 授权修复（未部署）
+
+- LQ-001：标签组标题与标签项的右键/长按菜单增加「新建标签」；选择后复用既有 `NewLabelButton` 编辑器，不恢复侧栏加号。桌面/移动、空标签、重复名、失败回滚、键盘与权限共 33 项回归全过。
+- LQ-002：阅读器不再把所有表格强制 100%；`normalizeMailFrameLayout` 记录原始定宽，内联宽度改 `min(原宽,100%)`，全局只保留 `max-width` 与 `min-width:0`。79 项回归全过；同一脚本指向冻结旧快照为 25/79（54 项失败），证明修复前表格被拉伸。
+- 验证：`pnpm run check` rc=0（2426 modules）；未改 LQ-003 的 td padding；未 push GHCR、未部署 BWG。
