@@ -204,9 +204,6 @@ func inlineImageDetectedType(header []byte) string {
 // declared text/html never qualifies), but the response uses the type proven by
 // the bytes — senders that mislabel a real JPEG as image/png keep displaying.
 func inlineImageFileType(f *os.File, declared string) (string, bool) {
-	if _, ok := inlineImageContentType(declared); !ok {
-		return "", false
-	}
 	header := make([]byte, inlineImageHeaderBytes)
 	n, err := f.Read(header)
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -216,7 +213,20 @@ func inlineImageFileType(f *os.File, declared string) (string, bool) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return "", false
 	}
-	detected := inlineImageDetectedType(header[:n])
+	return inlineImageDataType(header[:n], declared)
+}
+
+// inlineImageDataType 是内存版的同一判定：远端 IMAP 直连模式直接拿到部件字节，
+// 没有可回卷的文件句柄。
+func inlineImageDataType(data []byte, declared string) (string, bool) {
+	if _, ok := inlineImageContentType(declared); !ok {
+		return "", false
+	}
+	header := data
+	if len(header) > inlineImageHeaderBytes {
+		header = header[:inlineImageHeaderBytes]
+	}
+	detected := inlineImageDetectedType(header)
 	if detected == "" {
 		return "", false
 	}

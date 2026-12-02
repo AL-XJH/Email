@@ -136,6 +136,24 @@ func (a *App) externalIMAPMappingUIDCurrent(ctx context.Context, mapping externa
 	return current == 0 || mapping.UIDValidity == current
 }
 
+// externalIMAPIsAllMailRemote 判断某个远端文件夹名是不是该账号的「所有邮件」。
+// 只比中文名 `[Gmail]/所有邮件` 会漏掉英文界面的 `[Gmail]/All Mail`（以及其它
+// 本地化名），导致主映射/彻底删除选中 INBOX、把 All Mail 副本留在服务器。
+// 优先按文件夹快照里的 role=\All 判定，名称判定只作兜底。
+func (a *App) externalIMAPIsAllMailRemote(ctx context.Context, accountID, remoteFolder string) bool {
+	if strings.TrimSpace(remoteFolder) == "" {
+		return false
+	}
+	if folders, _, ok := a.loadExternalIMAPFolderSnapshot(ctx, accountID); ok {
+		for _, folder := range folders {
+			if strings.EqualFold(folder.Name, remoteFolder) {
+				return externalIMAPFolderIsAllMail(folder)
+			}
+		}
+	}
+	return externalIMAPFolderIsAllMail(externalIMAPRemoteFolder{Name: remoteFolder})
+}
+
 // externalIMAPPrimaryMapping 选一封邮件的主映射。Gmail 一封邮件会同时挂在
 // INBOX 和「所有邮件」下，移动要挑跟当前本地文件夹对应的那条，否则从「所有
 // 邮件」里 MOVE 等于把整封信从所有位置删掉。只返回仍属于当前 UID 空间的映射：
@@ -162,7 +180,7 @@ func (a *App) externalIMAPPrimaryMapping(ctx context.Context, msg *MailMessage, 
 		}
 	}
 	for i := range mappings {
-		if strings.EqualFold(mappings[i].RemoteFolder, "[Gmail]/所有邮件") {
+		if a.externalIMAPIsAllMailRemote(ctx, mappings[i].AccountID, mappings[i].RemoteFolder) {
 			continue
 		}
 		if a.externalIMAPMappingUIDCurrent(ctx, mappings[i]) {
@@ -361,7 +379,7 @@ func (a *App) externalIMAPDeleteMapping(ctx context.Context, msg *MailMessage) (
 	}
 	if trashRemote, ok := a.externalIMAPRemoteFolderForLocal(ctx, chosen.AccountID, "", "Trash"); !ok || !strings.EqualFold(chosen.RemoteFolder, trashRemote) {
 		for _, item := range usable {
-			if strings.EqualFold(item.RemoteFolder, "[Gmail]/所有邮件") {
+			if a.externalIMAPIsAllMailRemote(ctx, item.AccountID, item.RemoteFolder) {
 				chosen = item
 				break
 			}

@@ -1,4 +1,5 @@
 import DOMPurify from "dompurify"
+import { paddingNeedsMobileFlush } from "@/lib/mobile-padding"
 import { translateUiText, type Language } from "@/lib/language"
 
 export type ComposerValue = { text: string; html: string }
@@ -213,22 +214,10 @@ function normalizeMailFrameLayout(html: string) {
     }
   }
   for (const el of Array.from(doc.querySelectorAll<HTMLElement>("[style]"))) {
-    const style = el.getAttribute("style") || ""
-    let flush = false
-    for (const match of style.matchAll(/(?:^|;)\s*padding(?:-(left|right))?\s*:\s*([^;]+)/gi)) {
-      const side = (match[1] || "").toLowerCase()
-      const values = match[2]
-        .trim()
-        .split(/\s+/)
-        .map((value) => Number.parseFloat(value))
-      if (values.some((value) => Number.isFinite(value) && value > 24)) {
-        if (!side || side === "left" || side === "right") {
-          flush = true
-          break
-        }
-      }
+    // 只按左右分量判断：`padding: 32px 16px` 的横向 16px 不该被清零。
+    if (paddingNeedsMobileFlush(el.getAttribute("style") || "")) {
+      el.setAttribute("data-lq-mobile-flush", "true")
     }
-    if (flush) el.setAttribute("data-lq-mobile-flush", "true")
   }
   return wholeDocument ? doc.documentElement.outerHTML : doc.body.innerHTML
 }

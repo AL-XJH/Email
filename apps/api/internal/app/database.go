@@ -14,7 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
-	_ "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite"
+	sqlite3lib "modernc.org/sqlite/lib"
 )
 
 const (
@@ -149,6 +150,18 @@ func isUniqueViolation(err error) bool {
 	if err == nil {
 		return false
 	}
+	// SQLite 分支必须看扩展错误码：只按 message 里有没有 "constraint failed"
+	// 判断，会把 CHECK / NOT NULL / FOREIGN KEY 失败也说成「已存在」，调用方
+	// 于是返回「地址已被占用」或把通知静默丢掉。
+	var sqliteErr *sqlite3.Error
+	if errors.As(err, &sqliteErr) {
+		switch sqliteErr.Code() {
+		case sqlite3lib.SQLITE_CONSTRAINT_UNIQUE, sqlite3lib.SQLITE_CONSTRAINT_PRIMARYKEY:
+			return true
+		default:
+			return false
+		}
+	}
 	var mysqlErr *mysql.MySQLError
 	if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
 		return true
@@ -157,9 +170,9 @@ func isUniqueViolation(err error) bool {
 	if errors.As(err, &postgresErr) && postgresErr.Code == "23505" {
 		return true
 	}
+	// 其它驱动/包装层只认明确的唯一冲突文案。
 	message := strings.ToLower(err.Error())
 	return strings.Contains(message, "unique constraint") ||
-		strings.Contains(message, "constraint failed") ||
 		strings.Contains(message, "duplicate entry")
 }
 

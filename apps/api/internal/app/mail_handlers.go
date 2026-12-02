@@ -622,11 +622,16 @@ func (a *App) handleMailThreads(w http.ResponseWriter, r *http.Request) {
 	// 线程锚点必须也在「这个共享用户能看到的范围」里找：否则最新一封在 Sent
 	// 里（未共享）就会把整个线程从共享视图里抹掉；空 thread_id 也不能互相归并。
 	anchorShareClause, anchorShareArgs := a.mailShareVisibilitySQL(access, "m2")
+	// 会话计数必须和列表/详情同口径：只按整个邮箱数会把没共享的 Sent / 私人
+	// 文件夹里的邮件也算进「会话 N 封」，和打开后实际返回的封数对不上。
+	countExpr, countArgs := a.localThreadCountExpr(access, "m")
 	threadArgs := []any{mb.ID}
 	threadArgs = append(threadArgs, shareArgs...)
 	threadArgs = append(threadArgs, anchorShareArgs...)
 	threadArgs = append(threadArgs, limit)
-	rows, err := a.db.QueryContext(r.Context(), `SELECT m.id,m.mailbox_id,m.folder_id,COALESCE(f.name,''),m.message_uid,m.imap_uid,m.imap_modseq,m.message_id,COALESCE(m.thread_id,''),m.subject,m.from_addr,COALESCE(m.from_name,''),m.to_addrs,m.cc_addrs,m.bcc_addrs,m.sent_at,m.received_at,m.snippet,m.is_read,m.is_starred,m.has_attachments,m.size_bytes,substr(COALESCE(m.body_text,''),1,8000),(SELECT COUNT(*) FROM messages mt WHERE mt.mailbox_id=m.mailbox_id AND mt.thread_id=m.thread_id AND NOT EXISTS (SELECT 1 FROM external_imap_messages emt WHERE emt.local_message_id=mt.id)) FROM messages m LEFT JOIN folders f ON f.id=m.folder_id WHERE m.mailbox_id=? AND m.thread_id<>'' AND NOT EXISTS (SELECT 1 FROM external_imap_messages em WHERE em.local_message_id=m.id)`+shareClause+` AND m.id=(SELECT m2.id FROM messages m2 WHERE m2.mailbox_id=m.mailbox_id AND m2.thread_id=m.thread_id AND m2.thread_id<>'' AND NOT EXISTS (SELECT 1 FROM external_imap_messages em2 WHERE em2.local_message_id=m2.id)`+anchorShareClause+` ORDER BY m2.received_at DESC,m2.id DESC LIMIT 1) ORDER BY m.received_at DESC,m.id DESC LIMIT ?`, threadArgs...)
+	// 计数表达式在 SELECT 里，占位符参数必须排在 WHERE 参数之前。
+	queryArgs := append(append([]any{}, countArgs...), threadArgs...)
+	rows, err := a.db.QueryContext(r.Context(), `SELECT m.id,m.mailbox_id,m.folder_id,COALESCE(f.name,''),m.message_uid,m.imap_uid,m.imap_modseq,m.message_id,COALESCE(m.thread_id,''),m.subject,m.from_addr,COALESCE(m.from_name,''),m.to_addrs,m.cc_addrs,m.bcc_addrs,m.sent_at,m.received_at,m.snippet,m.is_read,m.is_starred,m.has_attachments,m.size_bytes,substr(COALESCE(m.body_text,''),1,8000),`+countExpr+` FROM messages m LEFT JOIN folders f ON f.id=m.folder_id WHERE m.mailbox_id=? AND m.thread_id<>'' AND NOT EXISTS (SELECT 1 FROM external_imap_messages em WHERE em.local_message_id=m.id)`+shareClause+` AND m.id=(SELECT m2.id FROM messages m2 WHERE m2.mailbox_id=m.mailbox_id AND m2.thread_id=m.thread_id AND m2.thread_id<>'' AND NOT EXISTS (SELECT 1 FROM external_imap_messages em2 WHERE em2.local_message_id=m2.id)`+anchorShareClause+` ORDER BY m2.received_at DESC,m2.id DESC LIMIT 1) ORDER BY m.received_at DESC,m.id DESC LIMIT ?`, queryArgs...)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load threads")
 		return

@@ -1,5 +1,6 @@
 import * as React from "react"
 import { buildMailFrameSrcDoc } from "@/components/mail-content"
+import { rebuildSrcsetWithoutRemote } from "@/lib/srcset"
 import { translateUiText, uiText, useLanguage } from "@/lib/language"
 import { useMe } from "@/hooks/use-me"
 
@@ -21,9 +22,9 @@ function stripRemoteContent(html: string): { html: string; count: number } {
     return trimmed !== "" && !/^data:/i.test(trimmed) && !/^cid:/i.test(trimmed)
   }
   // srcset 里任意一个候选是远程地址，浏览器就可能去拉它；只检查整串会漏掉
-  // "data:...,https://tracker/x 2x" 这种混合写法。
-  const srcsetIsRemote = (value: string) =>
-    value.split(",").some((candidate) => isRemote((candidate.trim().split(/\s+/)[0] || "").trim()))
+  // "data:...,https://tracker/x 2x" 这种混合写法。分词与重建放在 lib 里，
+  // data URI 内部的逗号不是分隔符。
+  const safeSrcset = (value: string) => rebuildSrcsetWithoutRemote(value, isRemote)
   // 图片不是只会出现在 img src 里：SVG image href、video poster、
   // picture>source srcset、input[type=image] 都能发起请求。少一种，
   // 发件人只要换标签就能在「默认不加载远程内容」时把阅读回执送出去。
@@ -51,7 +52,15 @@ function stripRemoteContent(html: string): { html: string; count: number } {
     doc.querySelectorAll(selector).forEach((element) => {
       const value = element.getAttribute(attribute) || ""
       if (!value) return
-      if (attribute === "srcset" ? srcsetIsRemote(value) : isRemote(value)) {
+      if (attribute === "srcset") {
+        const rebuilt = safeSrcset(value)
+        if (rebuilt === null) return
+        if (rebuilt) element.setAttribute(attribute, rebuilt)
+        else element.removeAttribute(attribute)
+        count++
+        return
+      }
+      if (isRemote(value)) {
         element.removeAttribute(attribute)
         count++
       }

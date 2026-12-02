@@ -244,7 +244,10 @@ func (s *submissionSession) Rcpt(to string, _ *smtpserver.RcptOptions) error {
 	// The same cap the compose paths apply, refused at RCPT so the client never gets
 	// to stream a message that would only be rejected afterwards.
 	if len(s.recipients) >= maxRecipientsPerMessage {
-		return smtpError(452, smtpserver.EnhancedCode{4, 5, 3}, fmt.Sprintf("too many recipients: max %d", maxRecipientsPerMessage))
+		// 这是确定性的策略上限，必须回 5xx：回 4xx 会让客户端把它当成临时错误
+		// 反复重试，前 100 个收件人也一直收不到信，最后只剩一封延迟退信。
+		// go-smtp 自己的 MaxRecipients 上限（452）在 200，永远轮不到它。
+		return smtpError(552, smtpserver.EnhancedCode{5, 5, 3}, fmt.Sprintf("too many recipients: max %d", maxRecipientsPerMessage))
 	}
 	if strings.TrimSpace(s.app.config().SMTPHost) == "" {
 		ctx, cancel := submissionContext()

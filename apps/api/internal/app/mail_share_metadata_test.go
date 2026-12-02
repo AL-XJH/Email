@@ -156,4 +156,26 @@ func TestSharedListThreadCountHonorsShareScope(t *testing.T) {
 	if len(thread.Items) != sharedList.Items[0].ThreadCount {
 		t.Fatalf("thread returned %d items but list threadCount=%d", len(thread.Items), sharedList.Items[0].ThreadCount)
 	}
+
+	// /api/mail/threads 的「会话 N 封」以前按整个邮箱数，共享接收方会看到
+	// 3 封、点进去只有 1 封，还泄露了未共享 Sent 里存在同会话邮件。
+	var ownerThreads struct {
+		Items []MailMessage `json:"items"`
+	}
+	if code := owner.do("GET", "/api/mail/threads?mailboxId="+ownerMailbox.ID, nil, &ownerThreads); code != http.StatusOK || len(ownerThreads.Items) != 1 {
+		t.Fatalf("owner threads code=%d items=%d", code, len(ownerThreads.Items))
+	}
+	if ownerThreads.Items[0].ThreadCount != 3 {
+		t.Fatalf("owner /mail/threads threadCount=%d, want 3", ownerThreads.Items[0].ThreadCount)
+	}
+
+	var sharedThreads struct {
+		Items []MailMessage `json:"items"`
+	}
+	if code := target.do("GET", "/api/mail/threads?mailboxId="+ownerMailbox.ID, nil, &sharedThreads); code != http.StatusOK || len(sharedThreads.Items) != 1 {
+		t.Fatalf("shared threads code=%d items=%d", code, len(sharedThreads.Items))
+	}
+	if sharedThreads.Items[0].ThreadCount != 1 {
+		t.Fatalf("shared /mail/threads threadCount=%d, want 1 (unshared Sent must not be counted)", sharedThreads.Items[0].ThreadCount)
+	}
 }

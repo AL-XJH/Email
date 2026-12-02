@@ -1308,6 +1308,20 @@ func (a *App) handleExternalIMAPAttachment(w http.ResponseWriter, r *http.Reques
 			respondError(w, http.StatusNotFound, "attachment not found")
 			return
 		}
+		if inline {
+			// 远端直连以前忽略 ?inline=1，cid 内嵌图即使有映射也会被判成下载。
+			// 与本地路径同一口径：声明类型在白名单、且字节魔数匹配才内联。
+			mediaType, ok := inlineImageDataType(data, att.ContentType)
+			if !ok {
+				respondError(w, http.StatusNotFound, "attachment not found")
+				return
+			}
+			writeInlineImageHeaders(w, mediaType, att.Filename)
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(data)
+			return
+		}
 		writeAttachmentHeaders(w, att.ContentType, att.Filename, int64(len(data)))
 		_, _ = w.Write(data)
 		return
@@ -3097,6 +3111,37 @@ var externalIMAPSystemFolderNames = map[string]string{
 	"local failures":         "本地故障",
 }
 
+// sanitizeRemoteFolderLocalName 把远端文件夹名压成安全的本地目录名：逐段去掉
+// 空段、`.`、`..` 与控制字符。远端名直接参与 Maildir 路径拼接，带 `../` 的名字
+// 会把邮件写到 Maildir 根之外（之后无法从网页管理，也不会被 cleanup 清理）。
+func sanitizeRemoteFolderLocalName(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	segments := strings.Split(name, "/")
+	out := make([]string, 0, len(segments))
+	for _, segment := range segments {
+		segment = strings.TrimSpace(segment)
+		segment = strings.Map(func(r rune) rune {
+			if r < 0x20 || r == 0x7f {
+				return -1
+			}
+			return r
+		}, segment)
+		if segment == "" || segment == "." || segment == ".." {
+			continue
+		}
+		// 反斜杠在 Linux 上不是分隔符，但保留下来只会让人看不出层级。
+		segment = strings.ReplaceAll(segment, "\\", "_")
+		out = append(out, segment)
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return strings.Join(out, "/")
+}
+
 // externalIMAPLocalFolderName 起一个能认出来的本地文件夹名。
 // 以前是「External <账号键> <远端名哈希>」，界面上完全看不出对应哪个文件夹。
 // 现在带上账号名与远端名；两个账号撞名时补 4 位账号键，保证 UNIQUE(mailbox,name)。
@@ -3111,7 +3156,11 @@ func (a *App) externalIMAPLocalFolderName(ctx context.Context, account externalI
 			label = label[:8]
 		}
 	}
-	base := fmt.Sprintf("外部 · %s · %s", label, externalIMAPFolderDisplayName(remoteFolder))
+	display := sanitizeRemoteFolderLocalName(externalIMAPFolderDisplayName(remoteFolder))
+	if display == "" {
+		display = "未命名文件夹"
+	}
+	base := fmt.Sprintf("外部 · %s · %s", label, display)
 	var owner string
 	err := a.db.QueryRowContext(ctx, `SELECT COALESCE(fs.account_id,'') FROM folders f
 		LEFT JOIN external_imap_folder_states fs ON fs.local_folder_id=f.id
@@ -3123,7 +3172,7 @@ func (a *App) externalIMAPLocalFolderName(ctx context.Context, account externalI
 	if len(key) > 4 {
 		key = key[:4]
 	}
-	return fmt.Sprintf("外部 · %s（%s） · %s", label, key, externalIMAPFolderDisplayName(remoteFolder))
+	return fmt.Sprintf("外部 · %s（%s） · %s", label, key, display)
 }
 
 func (a *App) moveExternalIMAPMessagesToFolder(ctx context.Context, accountID, mailboxID, remoteFolder, targetFolderID string) error {
@@ -3517,21 +3566,29 @@ func externalIMAPAttachmentPartsFromBodyStructure(body imap.BodyStructure) []ext
 		if disp := single.Disposition(); disp != nil {
 			disposition = strings.ToLower(strings.TrimSpace(disp.Value))
 		}
-		if filename == "" && disposition != "attachment" {
-			return true
-		}
-		if filename == "" {
-			filename = "attachment"
-		}
+		contentID := normalizeContentID(single.ID)
 		contentType := single.MediaType()
 		if contentType == "/" || contentType == "" {
 			contentType = "application/octet-stream"
+		}
+		// 正文部件不是附件：没有文件名、不是显式附件、也没有 Content-ID 的
+		// text/* 或空部件直接跳过。以前只认 filename/disposition=attachment，
+		// 带 Content-ID 的无名内嵌图被整条丢掉，阅读器永远建不出 cid 映射。
+		if filename == "" && disposition != "attachment" && contentID == "" &&
+			(strings.HasPrefix(strings.ToLower(contentType), "text/") || single.Size == 0) {
+			return true
+		}
+		if filename == "" {
+			// 与本地 Maildir 解析保持同一兜底：无名内嵌资源按附件列表展示，
+			// 正文里的 cid: 引用靠 ContentID 映射到 ?inline=1。
+			filename = "attachment.bin"
 		}
 		items = append(items, externalIMAPAttachmentPart{
 			Attachment: Attachment{
 				ID:          encodeExternalIMAPPartID(path),
 				Filename:    filename,
 				ContentType: contentType,
+				ContentID:   contentID,
 				SizeBytes:   int64(single.Size),
 				CreatedAt:   now,
 			},

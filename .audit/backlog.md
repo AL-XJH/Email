@@ -2472,3 +2472,19 @@
 - 文件夹/标签右键顺序统一为「打开 / 刷新 / 重命名 / 新建 / 删除」；标签组标题只保留「新建」，系统文件夹不能重命名/删除。邮件右键菜单明确不出现「新建文件夹」。
 - 文件夹重命名新增 `POST /api/mail/folders/{id}`：同时更新 folders.name/role、Maildir 的 `.名字` 目录和 messages.raw_path；目标重名 409，系统文件夹 400。
 - 回归：`sidebar-context-menu-order-regression.cjs` 5/5；`mail-label-create-menu-regression.cjs` 33/33；新增 `TestRenameMailFolderMovesMaildirAndRawPath`；`pnpm run check` rc=0。未部署。
+
+## 2026-12-02 审查报告第二轮修复（LQ-003/014/015/018/026/029/036/064/065/081/082/086，未部署）
+
+- LQ-003 手机留白压平只看横向分量：`mail-content.ts` 的判定抽成 `lib/mobile-padding.ts`，按 1/2/3/4 值 shorthand 取 left/right（`padding: 32px 16px` 不再清零左右）。7 项单测 `scripts/mobile-padding.test.mjs`。
+- LQ-014 AVIF 附件可预览：前端 `imageMime` 白名单补 `avif`，与后端 inline 白名单一致。
+- LQ-015 srcset 按规范分词：新增 `lib/srcset.ts`，data URI 内部逗号不再当分隔符；混合候选只删远程那条，纯 data: 的 srcset 原样保留。6 项单测 `scripts/srcset.test.mjs`。
+- LQ-018 只填 Cc/Bcc 可即时发送：To 去掉 HTML `required`，改为提交前业务校验「至少一个收件人」，与后端/定时发送口径一致。
+- LQ-026 远端文件夹名路径穿越：`sanitizeRemoteFolderLocalName` 逐段丢弃 `..`/`.`/空段与控制字符；`ensureMaildirFolderDirs` 增加 `pathIsUnderRoot` 兜底，根外目录直接报错不再创建。
+- LQ-029 SMTP 收件人上限回 552 5.5.3（原 452 4.5.3 让客户端无限重试）。
+- LQ-036 `isUniqueViolation` 改看 SQLite 扩展错误码（2067/1555），CHECK/NOT NULL/FK 不再被当成「已存在」。
+- LQ-064 远端直连内嵌图：BODYSTRUCTURE 写入 `ContentID`、带 Content-ID 的无名 inline 部件不再丢弃；远端附件接口按 `?inline=1` 做白名单+魔数校验。
+- LQ-065 英文 Gmail All Mail：新增 `externalIMAPIsAllMailRemote`（快照 role=All 优先、名称兜底），主映射与彻底删除两处硬编码中文名替换。
+- LQ-081 注册页默认选中第一个域名，避免隐藏必填下拉静默拦住提交；无选中且存在域名时抛可见错误。
+- LQ-082 注册失败重置 Turnstile（清 token + 递增 reset key 重挂载 widget），与登录页一致。
+- LQ-086 `/api/mail/threads` 的会话计数改用 `localThreadCountExpr`（带共享范围），参数顺序为 COUNT 在前、WHERE 在后；`TestSharedListThreadCountHonorsShareScope` 补 threads 断言（owner 3 / 共享方 1）。
+- 验证：`go vet` + 全量 `go test -parallel 2 ./...`；`pnpm run check` rc=0；新增 Go 用例 `review_fixes_test.go`（552、唯一冲突分类、文件夹名净化、Maildir 越界、远端 Content-ID）。未部署、未推 GHCR。

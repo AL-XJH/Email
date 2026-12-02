@@ -601,6 +601,18 @@ func pathIsUnderRoot(root, path string) (bool, error) {
 }
 
 func (a *App) ensureMaildirFolderDirs(base, folderBase string) error {
+	// 文件夹名来自远端 IMAP（或用户输入），一旦带上 `..` 就可能在 Maildir 根外
+	// 建目录并落文件：这些邮件之后既不能从网页移动/删除，也不会被 cleanup 清理。
+	cleanBase, cleanFolder := filepath.Clean(base), filepath.Clean(folderBase)
+	if cleanFolder != cleanBase {
+		ok, err := pathIsUnderRoot(cleanBase, cleanFolder)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("maildir folder escapes mailbox root: %q", folderBase)
+		}
+	}
 	for _, sub := range []string{"tmp", "new", "cur"} {
 		if err := os.MkdirAll(filepath.Join(folderBase, sub), 0o755); err != nil {
 			return err

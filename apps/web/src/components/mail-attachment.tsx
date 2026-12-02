@@ -50,7 +50,8 @@ export function MailAttachment({
   const [error, setError] = React.useState("")
   const mime = contentType.split(";")[0].trim().toLowerCase()
   const isPdf = mime === "application/pdf" || /\.pdf$/i.test(filename)
-  const imageMime = /^image\/(png|jpeg|gif|webp|bmp)$/.test(mime) ? mime : ""
+  // 后端 inlineImageContentType 白名单和 cid 内嵌图都含 avif，预览白名单要一致。
+  const imageMime = /^image\/(png|jpeg|gif|webp|bmp|avif)$/.test(mime) ? mime : ""
   const previewable = isPdf || !!imageMime
   const tooLarge = sizeBytes > MAX_PREVIEW_BYTES
 

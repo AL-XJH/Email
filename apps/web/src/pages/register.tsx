@@ -41,12 +41,22 @@ export function RegisterPage() {
     retry: false,
   })
   const [turnstileToken, setTurnstileToken] = React.useState("")
+  // Turnstile token 是一次性的：注册被 4xx 拒绝后旧 token 已被后端消费，必须
+  // 换一个 widget，否则用户改完前缀再点只会看到「人机验证失败」，刷新才好。
+  const [turnstileResetKey, setTurnstileResetKey] = React.useState(0)
   const [domainId, setDomainId] = React.useState("")
   const domains: PublicDomain[] = linuxDoRegistration
     ? pendingLinuxDo.data?.domains || []
     : publicSettings.data?.mailboxDomains || []
   const selectedDomain = domains.find((d) => d.id === domainId)
+  const firstDomainId = domains[0]?.id || ""
+  // 有可用域名时默认选中第一个：否则 Radix 渲染的隐藏必填下拉会让表单提交
+  // 被浏览器静默拦下，用户点「注册」没有任何反应。
+  React.useEffect(() => {
+    if (!domainId && firstDomainId) setDomainId(firstDomainId)
+  }, [domainId, firstDomainId])
 
+  const turnstileRequired = !!publicSettings.data?.turnstileEnabled
   const register = useMutation({
     mutationFn: (form: FormData) => {
       const password = String(form.get("password") || "")
@@ -81,6 +91,7 @@ export function RegisterPage() {
       }
 
       // Fallback: no domains available, use email directly
+      if (domains.length > 0) throw new Error("请选择邮箱域名")
       return api.register({
         email: String(form.get("email") || ""),
         displayName: String(form.get("displayName") || ""),
@@ -95,9 +106,15 @@ export function RegisterPage() {
       toast({ title: linuxDoRegistration ? "Linux.do 账号注册成功" : "注册成功" })
       navigate("/profile", { replace: true })
     },
-    onError: (e) => toast({ title: "注册失败", description: errorMessage(e) }),
+    onError: (e) => {
+      // token 已被后端消费；换 widget + 清 token，改完前缀才能重试。
+      if (turnstileRequired) {
+        setTurnstileToken("")
+        setTurnstileResetKey((key) => key + 1)
+      }
+      toast({ title: "注册失败", description: errorMessage(e) })
+    },
   })
-  const turnstileRequired = !!publicSettings.data?.turnstileEnabled
   if (!me.isError && me.data?.user && me.isFetchedAfterMount) return <Navigate to="/" replace />
   const registrationClosed =
     publicSettings.isSuccess &&
@@ -280,6 +297,7 @@ export function RegisterPage() {
           </div>
           {turnstileRequired && (
             <TurnstileBox
+              key={turnstileResetKey}
               siteKey={publicSettings.data?.turnstileSiteKey || ""}
               onToken={setTurnstileToken}
             />

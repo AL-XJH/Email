@@ -858,9 +858,21 @@ export function ComposeDialog({
     return true
   }
 
+  function hasAnyRecipient() {
+    return (
+      splitEmails(toValue).length + splitEmails(ccValue).length + splitEmails(bccValue).length > 0
+    )
+  }
+
   async function prepareSend() {
     if (!canSend) return
     if (!mailbox) return
+    // To 不再是 HTML required：只填抄送/密送也是合法邮件（后端与定时发送都支持）。
+    // 改为业务校验，至少有一个收件人。
+    if (!hasAnyRecipient()) {
+      toast({ title: "请至少填写一个收件人" })
+      return
+    }
     // 普通/定时共用同步锁，覆盖编码、确认和请求；失败或取消确认才释放。
     if (preparingRef.current || sendStartedRef.current) return
     if (!attachmentsWithinLimit()) return
@@ -921,6 +933,10 @@ export function ComposeDialog({
     if (!canSchedule) return
     if (!mailbox) {
       toast({ title: "请选择发件邮箱" })
+      return
+    }
+    if (!hasAnyRecipient()) {
+      toast({ title: "请至少填写一个收件人" })
       return
     }
     if (preparingRef.current || sendStartedRef.current) return
@@ -1099,7 +1115,6 @@ export function ComposeDialog({
                   userEditedRef.current = true
                   setToValue(event.target.value)
                 }}
-                required
                 className="h-9 min-w-0 flex-none rounded-md border border-border/50 bg-muted/70 px-2 shadow-none focus-visible:ring-1 focus-visible:ring-brand/20 sm:flex-1"
               />
             </ComposeField>
