@@ -25,7 +25,11 @@ export function MailStatistics({
   )
   const number = (value: number) => numberFormat.format(value)
   const percent = (value: number) => percentFormat.format(value)
-  const folders = [...stats.byFolder].sort((a, b) => b[metric] - a[metric])
+  const folders = [...stats.byFolder]
+    // 空文件夹不占「分布」的版面：生产上本地文件夹可能有一串 0 封 0 B
+    // 的默认目录，会把左栏拉得很长，右侧两张卡之间留下大块空白。
+    .filter((folder) => folder.count > 0 || folder.bytes > 0)
+    .sort((a, b) => b[metric] - a[metric])
   const total = stats.totalMessages
   const read = Math.max(0, total - stats.unreadMessages)
   const readRatio = total > 0 ? read / total : 0
@@ -169,7 +173,7 @@ export function MailStatistics({
             )}
           </CardContent>
         </Card>
-        <div className="flex flex-col justify-between gap-4">
+        <div className="flex flex-col gap-4">
           <Card data-read-state-card>
             <CardHeader className="pb-3">
               <CardTitle>{uiText("阅读状态")}</CardTitle>

@@ -5756,13 +5756,16 @@ function StatsSection({
   }
   return (
     <div className="space-y-4" data-lanqin-i18n-ignore>
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex items-center gap-2">
         <Select
           value={mailbox?.id || ""}
           onValueChange={onMailboxChange}
           disabled={mailboxes.length === 0}
         >
-          <SelectTrigger className="w-full sm:w-72" aria-label={uiText("选择邮箱")}>
+          <SelectTrigger
+            className="min-w-0 flex-1 sm:w-72 sm:flex-none"
+            aria-label={uiText("选择邮箱")}
+          >
             <SelectValue placeholder={uiText("未选择邮箱")} />
           </SelectTrigger>
           <SelectContent data-lanqin-i18n-ignore>
@@ -5773,7 +5776,12 @@ function StatsSection({
             ))}
           </SelectContent>
         </Select>
-        <Button variant="outline" onClick={() => void refresh()} disabled={refreshing || !mailbox}>
+        <Button
+          variant="outline"
+          className="ml-auto shrink-0"
+          onClick={() => void refresh()}
+          disabled={refreshing || !mailbox}
+        >
           <RefreshCcw className={cn("h-4 w-4", refreshing && "animate-spin")} />
           {refreshing ? uiText("刷新中...") : uiText("刷新")}
         </Button>
