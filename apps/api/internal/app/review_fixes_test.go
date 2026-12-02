@@ -424,3 +424,33 @@ func TestDraftConflictRollbackKeepsWinnerAttachments(t *testing.T) {
 		t.Fatalf("stale attachment file still present: %v", err)
 	}
 }
+
+// 「分别发送 + 定时」每行都带一份完整附件 payload；单批没有上限时 N 个收件人
+// 就是 N 份附件常驻，草稿每次自动保存还要整批读进内存。超过上限要明确拒绝。
+func TestScheduledBatchRowCapRejectsOversizedBatch(t *testing.T) {
+	a, admin, _ := newAdminPaginationTest(t)
+	user, mb := defaultAdminUserAndMailbox(t, a)
+	now := a.now().UTC()
+	stamp := now.Format(time.RFC3339Nano)
+	for i := 0; i < maxScheduledBatchRows; i++ {
+		if _, err := a.db.Exec(`INSERT INTO scheduled_sends(id,user_id,mailbox_id,draft_id,batch_id,payload_json,send_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+			newID("sched"), user.ID, mb.ID, nil, "batch_cap_test", `{"to":["queued@example.test"]}`, now.Add(time.Hour).Format(time.RFC3339Nano), "pending", stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := map[string]any{
+		"mailboxId": mb.ID, "to": []string{"next@example.test"}, "subject": "batch cap",
+		"text": "hello", "sendAt": now.Add(2 * time.Hour).Format(time.RFC3339Nano),
+		"batchId": "batch_cap_test",
+	}
+	if code := admin.do("POST", "/api/mail/schedule-send", body, nil); code != http.StatusBadRequest {
+		t.Fatalf("oversized scheduled batch code=%d, want 400", code)
+	}
+	// 同一批次未达上限时仍可继续添加。
+	if _, err := a.db.Exec(`DELETE FROM scheduled_sends WHERE batch_id='batch_cap_test' AND id=(SELECT id FROM scheduled_sends WHERE batch_id='batch_cap_test' LIMIT 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if code := admin.do("POST", "/api/mail/schedule-send", body, nil); code != http.StatusCreated {
+		t.Fatalf("batch below cap code=%d, want 201", code)
+	}
+}

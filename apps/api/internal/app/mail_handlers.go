@@ -1392,6 +1392,10 @@ var errNoRecipients = errors.New("at least one recipient is required")
 // a Maildir write.
 const maxRecipientsPerMessage = 100
 
+// maxScheduledBatchRows 是「分别发送 + 定时」单批的收件人上限。每行都带一份
+// 完整附件 payload，批次越大存储与内存放大越明显。
+const maxScheduledBatchRows = 50
+
 var errTooManyRecipients = errors.New("too many recipients")
 var errInvalidMIME = errors.New("invalid mime message")
 var errAttachmentTooLarge = errors.New("attachment size exceeds permission limit")
@@ -2602,52 +2606,70 @@ func (a *App) refreshPendingScheduledSendContent(ctx context.Context, userID, dr
 	if strings.TrimSpace(draftID) == "" {
 		return nil
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT id,payload_json FROM scheduled_sends
+	// 两段式：先只取 id（很小），再逐条读 payload、改、写回。旧实现一次把整批
+	// payload_json 全读进内存；「分别发送 + 定时」每行都带一份完整附件 base64，
+	// 收件人一多，一次自动保存就能把几十 MB 常驻下来（单容器可能 OOM）。
+	// 也不能一边开 rows 游标一边 UPDATE：SQLite 只有一个连接，会死锁。
+	rows, err := a.db.QueryContext(ctx, `SELECT id FROM scheduled_sends
 		WHERE user_id=? AND status='pending' AND (draft_id=? OR (batch_id<>'' AND batch_id IN (SELECT batch_id FROM scheduled_sends WHERE draft_id=? AND batch_id<>'')))`, userID, draftID, draftID)
 	if err != nil {
 		return err
 	}
-	type pendingPayload struct{ id, raw string }
-	pending := []pendingPayload{}
+	ids := []string{}
 	for rows.Next() {
-		var item pendingPayload
-		if err := rows.Scan(&item.id, &item.raw); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			rows.Close()
 			return err
 		}
-		pending = append(pending, item)
+		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
 		return err
 	}
 	rows.Close()
-	if len(pending) == 0 {
+	if len(ids) == 0 {
 		return nil
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
-	for _, item := range pending {
-		var payload scheduledSendPayload
-		if err := json.Unmarshal([]byte(item.raw), &payload); err != nil {
-			return fmt.Errorf("scheduled payload %s: %w", item.id, err)
+	for _, id := range ids {
+		var raw string
+		if err := a.db.QueryRowContext(ctx, `SELECT payload_json FROM scheduled_sends WHERE id=? AND status='pending'`, id).Scan(&raw); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				// 排队期间被取消/发出：跳过，不要用旧内容把它写回 pending。
+				continue
+			}
+			return err
 		}
-		payload.Subject = subject
-		payload.Text = compose.Text
-		payload.HTML = compose.HTML
-		payload.InReplyTo = compose.InReplyTo
-		payload.References = compose.References
+		var payload scheduledSendPayload
+		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+			return fmt.Errorf("scheduled payload %s: %w", id, err)
+		}
+		nextSubject, nextText, nextHTML := subject, compose.Text, compose.HTML
+		nextInReplyTo, nextReferences := compose.InReplyTo, compose.References
+		nextTo, nextCC, nextBCC := payload.To, payload.CC, payload.BCC
 		if payload.BatchID == "" {
 			// 单条排期跟随草稿收件人；分别发送的批次每条有自己的收件人，
 			// 不能把当前草稿的全部 To 写进每一条，否则会重复投递。
-			payload.To = compose.To
-			payload.CC = compose.CC
-			payload.BCC = compose.BCC
+			nextTo, nextCC, nextBCC = compose.To, compose.CC, compose.BCC
 		}
-		if attachments != nil {
-			payload.Attachments = *attachments
-		}
-		if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET payload_json=?,updated_at=? WHERE id=? AND status='pending'`, jsonEncode(payload), now, item.id); err != nil {
-			return err
+		unchanged := payload.Subject == nextSubject && payload.Text == nextText &&
+			payload.HTML == nextHTML && payload.InReplyTo == nextInReplyTo &&
+			payload.References == nextReferences &&
+			strings.Join(payload.To, ",") == strings.Join(nextTo, ",") &&
+			strings.Join(payload.CC, ",") == strings.Join(nextCC, ",") &&
+			strings.Join(payload.BCC, ",") == strings.Join(nextBCC, ",")
+		if attachments != nil || !unchanged {
+			payload.Subject, payload.Text, payload.HTML = nextSubject, nextText, nextHTML
+			payload.InReplyTo, payload.References = nextInReplyTo, nextReferences
+			payload.To, payload.CC, payload.BCC = nextTo, nextCC, nextBCC
+			if attachments != nil {
+				payload.Attachments = *attachments
+			}
+			if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET payload_json=?,updated_at=? WHERE id=? AND status='pending'`, jsonEncode(payload), now, id); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -2753,6 +2775,20 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 		msg, err := a.loadMessageForRequest(r, draftID, false)
 		if err != nil || !strings.EqualFold(msg.Folder, "Drafts") || msg.MailboxID != mb.ID {
 			respondError(w, http.StatusNotFound, "draft not found")
+			return
+		}
+	}
+	// 「分别发送 + 定时」是一行一个收件人，每行都存一份完整 payload（含附件
+	// base64）。没有批次上限时，N 个收件人就是 N 份附件常驻库里，草稿每次自动
+	// 保存还要把整批读进内存重写。给单批一个明确上限，超了让用户改用普通群发。
+	if batchID != "" {
+		var batchRows int
+		if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM scheduled_sends WHERE user_id=? AND batch_id=? AND status IN ('pending','sending')`, currentUser(r).ID, batchID).Scan(&batchRows); err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to schedule send")
+			return
+		}
+		if batchRows >= maxScheduledBatchRows {
+			badRequest(w, fmt.Errorf("分别定时发送单批最多 %d 个收件人，请改用普通群发", maxScheduledBatchRows))
 			return
 		}
 	}

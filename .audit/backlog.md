@@ -2510,3 +2510,9 @@
 - LQ-017 详情拉取失败不再静默降级：`withFullBody` 失败返回 null，回复/全部回复/转发改为提示「原文加载失败」并停止打开编辑器；`attachmentFilesFromMessage` 对 `hasAttachments=true` 但明细为空的行标为缺失。
 - LQ-058 投递期间续租：`startSendLeaseRenewal` 每分钟把 `lease_until` 往后推（租约 15 分钟），被接管/终态即停；避免慢链路大附件被 `recoverStaleSendQueueItems` 重新入队、收件人收到两封。用例 `TestSendQueueLeaseRenewalKeepsActiveDelivery`。
 - 验证：`go vet ./...` + 全量 `go test -parallel 2 ./...` 12 包；`pnpm run check` rc=0。未部署、未推 GHCR。
+
+## 2026-12-02 审查报告第六轮修复（LQ-028，未部署）
+
+- 分别定时发送单批上限 50：`maxScheduledBatchRows`，超过返回 400 提示改用普通群发。每行都带一份完整附件 payload，之前没有批次上限。用例 `TestScheduledBatchRowCapRejectsOversizedBatch`（50 行拒绝 / 49 行通过）。
+- `refreshPendingScheduledSendContent` 改两段式：先取 id，再逐条读 payload→改→写回，峰值内存从「整批 payload」降到单条；正文/收件人未变化且附件未改时跳过 UPDATE。避免草稿自动保存时几十 MB 常驻 + 全批重写 WAL。
+- 验证：`go vet ./...` + 全量 `go test -parallel 2 ./...` 12 包。未部署、未推 GHCR。
