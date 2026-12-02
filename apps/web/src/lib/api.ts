@@ -838,6 +838,13 @@ export const api = {
       body: JSON.stringify({ name: payload.name }),
     })
   },
+  renameFolder: (id: string, name: string, mailboxId?: string) => {
+    const query = mailboxId ? `?mailboxId=${encodeURIComponent(mailboxId)}` : ""
+    return request<MailFolder>(`/api/mail/folders/${id}${query}`, {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    })
+  },
   reorderFolders: (payload: {
     mailboxId?: string
     folderIds: string[]

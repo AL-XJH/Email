@@ -2466,3 +2466,9 @@
 - 用户反馈 `/profile?tab=stats` 中间有空白。根因是本地默认文件夹里有一串 0 封 0 B 的行，把「文件夹分布」左卡拉到 492px，右列两张卡用 `justify-between` 把「存储用量」推到最底部，中间留下约 89px 空洞。
 - 改法：分布列表过滤 `count=0 && bytes=0` 的空文件夹；右侧 rail 去掉 `justify-between`，保留普通 `gap-4`；外层 grid 保持默认 stretch，左卡与右列底边对齐。手机端邮箱选择与刷新按钮同一行。
 - 验证：新增 `stats-empty-folders-layout-regression.cjs` 6/6（1440 行数=6、右列卡间 gap=16、左右底边差=0、390 工具条同一行、无横溢）；`metric-surfaces-density-regression.cjs` 20/20；`verify-stats-visual.cjs` 8/8；`pnpm run check` rc=0。已部署 .237。
+
+## 2026-12-02 侧栏右键菜单统一（未部署）
+
+- 文件夹/标签右键顺序统一为「打开 / 刷新 / 重命名 / 新建 / 删除」；标签组标题只保留「新建」，系统文件夹不能重命名/删除。邮件右键菜单明确不出现「新建文件夹」。
+- 文件夹重命名新增 `POST /api/mail/folders/{id}`：同时更新 folders.name/role、Maildir 的 `.名字` 目录和 messages.raw_path；目标重名 409，系统文件夹 400。
+- 回归：`sidebar-context-menu-order-regression.cjs` 5/5；`mail-label-create-menu-regression.cjs` 33/33；新增 `TestRenameMailFolderMovesMaildirAndRawPath`；`pnpm run check` rc=0。未部署。

@@ -172,7 +172,7 @@ async function fixture(
   }
   async function create(target = header) {
     await open(target)
-    await menu.getByRole("menuitem", { name: "新建标签", exact: true }).click()
+    await menu.getByRole("menuitem", { name: "新建", exact: true }).click()
     await input.waitFor({ state: "visible" })
   }
   async function closed() {
@@ -193,7 +193,7 @@ async function discovery(browser) {
         await check(`${prefix}: item menu offers create`, async () => {
           await f.open(f.item)
           assert.equal(
-            await f.menu.getByRole("menuitem", { name: "新建标签", exact: true }).count(),
+            await f.menu.getByRole("menuitem", { name: "新建", exact: true }).count(),
             1
           )
         })
@@ -204,7 +204,7 @@ async function discovery(browser) {
         const before = await f.header.getAttribute("aria-expanded")
         await f.open()
         assert.equal(
-          await f.menu.getByRole("menuitem", { name: "新建标签", exact: true }).count(),
+          await f.menu.getByRole("menuitem", { name: "新建", exact: true }).count(),
           1
         )
         assert.equal(await f.header.getAttribute("aria-expanded"), before)
@@ -220,10 +220,11 @@ async function desktop(browser) {
     !(await check("desktop: label item retains existing actions and adds create", async () => {
       await f.open(f.item)
       assert.deepEqual(await f.menu.getByRole("menuitem").allTextContents(), [
-        "打开标签",
-        "新建标签",
-        "重命名标签",
-        "删除标签",
+        "打开",
+        "刷新",
+        "重命名",
+        "新建",
+        "删除",
       ])
       assert.equal(
         await f.page.locator('[data-touch-label="label-work"] [data-active="true"]').count(),
@@ -233,7 +234,7 @@ async function desktop(browser) {
   )
     return
   await check("desktop: item create opens and focuses existing inline editor", async () => {
-    await f.menu.getByRole("menuitem", { name: "新建标签", exact: true }).click()
+    await f.menu.getByRole("menuitem", { name: "新建", exact: true }).click()
     await f.input.waitFor({ state: "visible" })
     assert.equal(await f.input.evaluate((el) => document.activeElement === el), true)
     await f.closed()
@@ -251,10 +252,10 @@ async function desktop(browser) {
     assert.equal(await f.header.getAttribute("aria-expanded"), "false")
     await f.open()
     assert.equal(await f.header.getAttribute("aria-expanded"), "false")
-    assert.deepEqual(await f.menu.getByRole("menuitem").allTextContents(), ["新建标签"])
+    assert.deepEqual(await f.menu.getByRole("menuitem").allTextContents(), ["新建"])
   })
   await check("desktop: choosing create expands group and focuses editor", async () => {
-    await f.menu.getByRole("menuitem", { name: "新建标签", exact: true }).click()
+    await f.menu.getByRole("menuitem", { name: "新建", exact: true }).click()
     await f.input.waitFor({ state: "visible" })
     assert.equal(await f.header.getAttribute("aria-expanded"), "true")
     assert.equal(await f.input.evaluate((el) => document.activeElement === el), true)
@@ -326,10 +327,10 @@ async function desktop(browser) {
     await target.focus()
     await target.press("ContextMenu")
     await f.menu.waitFor({ state: "visible" })
-    await f.page.keyboard.press("ArrowDown")
+    for (let i = 0; i < 3; i++) await f.page.keyboard.press("ArrowDown")
     assert.equal(
       await f.menu
-        .getByRole("menuitem", { name: "新建标签", exact: true })
+        .getByRole("menuitem", { name: "新建", exact: true })
         .evaluate((el) => document.activeElement === el),
       true
     )
@@ -366,13 +367,13 @@ async function emptyAndMobile(browser) {
     if (
       !(await check(`${prefix}: group menu offers create`, async () => {
         await f.open()
-        assert.deepEqual(await f.menu.getByRole("menuitem").allTextContents(), ["新建标签"])
+        assert.deepEqual(await f.menu.getByRole("menuitem").allTextContents(), ["新建"])
         assert.equal(await f.header.getAttribute("aria-expanded"), "true")
       }))
     )
       continue
     await check(`${prefix}: first label can be created via existing editor`, async () => {
-      await f.menu.getByRole("menuitem", { name: "新建标签", exact: true }).click()
+      await f.menu.getByRole("menuitem", { name: "新建", exact: true }).click()
       await f.input.waitFor({ state: "visible" })
       await f.input.fill("首个标签")
       await f.input.press("Enter")
@@ -399,13 +400,13 @@ async function emptyAndMobile(browser) {
   if (
     !(await check("mobile: label long-press exposes create without selecting label", async () => {
       await f.open(f.item)
-      assert.equal(await f.menu.getByRole("menuitem", { name: "新建标签", exact: true }).count(), 1)
+      assert.equal(await f.menu.getByRole("menuitem", { name: "新建", exact: true }).count(), 1)
       assert.equal(await f.item.locator('[data-active="true"]').count(), 0)
     }))
   )
     return
   await check("mobile: item-menu create posts correct name and mailbox", async () => {
-    await f.menu.getByRole("menuitem", { name: "新建标签", exact: true }).click()
+    await f.menu.getByRole("menuitem", { name: "新建", exact: true }).click()
     await f.input.fill("移动新标签")
     await f.input.press("Enter")
     await f.page.locator('[data-touch-label="label-created-1"]').waitFor()
@@ -421,7 +422,7 @@ async function emptyAndMobile(browser) {
       await f.header.click()
       await f.open()
       assert.equal(await f.header.getAttribute("aria-expanded"), "false")
-      await f.menu.getByRole("menuitem", { name: "新建标签", exact: true }).click()
+      await f.menu.getByRole("menuitem", { name: "新建", exact: true }).click()
       await f.input.waitFor()
       assert.equal(await f.header.getAttribute("aria-expanded"), "true")
       await f.header.focus()

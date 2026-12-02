@@ -318,6 +318,143 @@ func (a *App) handleCreateMailFolder(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusCreated, folder)
 }
 
+func (a *App) handleRenameMailFolder(w http.ResponseWriter, r *http.Request) {
+	mb, err := a.mailboxForCurrentUser(r)
+	if err != nil {
+		respondError(w, http.StatusNotFound, "mailbox not found")
+		return
+	}
+	folderID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if folderID == "" {
+		badRequest(w, errors.New("folder id is required"))
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		badRequest(w, err)
+		return
+	}
+	name, err := normalizeCustomFolderName(req.Name)
+	if err != nil {
+		badRequest(w, err)
+		return
+	}
+	var oldName, oldRole string
+	if err := a.db.QueryRowContext(r.Context(), `SELECT name,role FROM folders WHERE id=? AND mailbox_id=?`, folderID, mb.ID).Scan(&oldName, &oldRole); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			respondError(w, http.StatusNotFound, "folder not found")
+			return
+		}
+		respondError(w, http.StatusInternalServerError, "failed to load folder")
+		return
+	}
+	if isSystemFolderName(oldName) || isSystemFolderName(oldRole) {
+		badRequest(w, errors.New("system folders cannot be renamed"))
+		return
+	}
+	var externalFolder int
+	if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM external_imap_folder_states WHERE local_folder_id=?`, folderID).Scan(&externalFolder); err != nil || externalFolder > 0 {
+		respondError(w, http.StatusNotFound, "folder not found")
+		return
+	}
+	if !strings.EqualFold(oldName, name) {
+		var existing string
+		switch err := a.db.QueryRowContext(r.Context(), `SELECT id FROM folders WHERE mailbox_id=? AND lower(name)=lower(?) AND id<>?`, mb.ID, name, folderID).Scan(&existing); {
+		case err == nil:
+			respondError(w, http.StatusConflict, "同名文件夹已存在")
+			return
+		case !errors.Is(err, sql.ErrNoRows):
+			respondError(w, http.StatusInternalServerError, "failed to check folder")
+			return
+		}
+	}
+
+	// 自定义文件夹在 Maildir 里是「.名字」目录。只改数据库会让 IMAP 客户端
+	// 继续看到旧目录，下一次扫描又会把旧邮件认领回来；先原子改名目录，再在
+	// 同一个事务里改 folders 与 messages.raw_path。事务失败就把目录改回去。
+	oldDir, newDir := "", ""
+	movedDir := false
+	if root := strings.TrimSpace(a.config().MaildirRoot); root != "" {
+		maildirMB, err := a.maildirMailboxByID(r.Context(), mb.ID)
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to load mailbox")
+			return
+		}
+		base := filepath.Join(root, maildirMB.Domain, maildirMB.LocalPart, "Maildir")
+		oldDir = maildirFolderPath(base, oldName)
+		newDir = maildirFolderPath(base, name)
+		if oldDir != newDir {
+			_, oldStat := os.Stat(oldDir)
+			oldExists := oldStat == nil
+			if oldStat != nil && !os.IsNotExist(oldStat) {
+				respondError(w, http.StatusInternalServerError, "failed to check folder directory")
+				return
+			}
+			if _, newStat := os.Stat(newDir); newStat == nil {
+				respondError(w, http.StatusConflict, "目标文件夹目录已存在")
+				return
+			} else if !os.IsNotExist(newStat) {
+				respondError(w, http.StatusInternalServerError, "failed to check folder directory")
+				return
+			}
+			if oldExists {
+				if err := os.Rename(oldDir, newDir); err != nil {
+					respondError(w, http.StatusInternalServerError, "failed to rename folder directory")
+					return
+				}
+				movedDir = true
+			}
+		}
+	}
+
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		if movedDir {
+			_ = os.Rename(newDir, oldDir)
+		}
+		respondError(w, http.StatusInternalServerError, "failed to rename folder")
+		return
+	}
+	rollback := func() {
+		_ = tx.Rollback()
+		if movedDir {
+			_ = os.Rename(newDir, oldDir)
+		}
+	}
+	if _, err := tx.ExecContext(r.Context(), `UPDATE folders SET name=?,role=? WHERE id=? AND mailbox_id=?`, name, strings.ToLower(name), folderID, mb.ID); err != nil {
+		rollback()
+		respondError(w, http.StatusInternalServerError, "failed to rename folder")
+		return
+	}
+	if movedDir {
+		if _, err := tx.ExecContext(r.Context(), `UPDATE messages SET raw_path=replace(raw_path,?,?) WHERE mailbox_id=? AND folder_id=?`, oldDir, newDir, mb.ID, folderID); err != nil {
+			rollback()
+			respondError(w, http.StatusInternalServerError, "failed to update folder paths")
+			return
+		}
+	}
+	if _, err := a.bumpFolderModSeqWithDB(r.Context(), tx, folderID); err != nil {
+		rollback()
+		respondError(w, http.StatusInternalServerError, "failed to update folder metadata")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		if movedDir {
+			_ = os.Rename(newDir, oldDir)
+		}
+		respondError(w, http.StatusInternalServerError, "failed to rename folder")
+		return
+	}
+	folder, err := a.folderByID(r.Context(), folderID, mb.ID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load folder")
+		return
+	}
+	respondJSON(w, http.StatusOK, folder)
+}
+
 func (a *App) handleDeleteMailFolder(w http.ResponseWriter, r *http.Request) {
 	mb, err := a.mailboxForCurrentUser(r)
 	if err != nil {

@@ -412,6 +412,10 @@ export function MailPage() {
   const [sidebarContextMenu, setSidebarContextMenu] =
     React.useState<SidebarContextMenuState | null>(null)
   const [folderDialogOpen, setFolderDialogOpen] = React.useState(false)
+  const [folderRename, setFolderRename] = React.useState<{
+    item: Extract<MailMenuItem, { type: "folder" }>
+    name: string
+  } | null>(null)
   const [draggingFolderId, setDraggingFolderId] = React.useState("")
   const [folderDropTarget, setFolderDropTarget] = React.useState<FolderDropTarget | null>(null)
   const [draggingLabelId, setDraggingLabelId] = React.useState("")
@@ -1199,6 +1203,26 @@ export function MailPage() {
     onError: (error) =>
       toast({
         title: "创建文件夹失败",
+        description: errorMessage(error),
+      }),
+  })
+  const renameFolder = useMutation({
+    mutationFn: (input: { item: Extract<MailMenuItem, { type: "folder" }>; name: string }) =>
+      api.renameFolder(input.item.folderId, input.name, activeMailboxId),
+    onSuccess: async (renamed, input) => {
+      setFolderRename(null)
+      await qc.invalidateQueries({ queryKey: ["folders"] })
+      await qc.invalidateQueries({ queryKey: ["mail-stats"] })
+      if (mailView === "folder" && folder === input.item.folderName) {
+        setFolder(renamed.name)
+      } else {
+        await qc.invalidateQueries({ queryKey: ["messages"] })
+      }
+      toast({ title: "文件夹已重命名" })
+    },
+    onError: (error) =>
+      toast({
+        title: "重命名文件夹失败",
         description: errorMessage(error),
       }),
   })
@@ -3316,6 +3340,10 @@ export function MailPage() {
           closeLabelContextMenu()
           openLabel(label.id)
         }}
+        onRefresh={() => {
+          closeLabelContextMenu()
+          void refreshMail()
+        }}
         onRename={(label) => {
           closeLabelContextMenu()
           setLabelRename({ label, name: label.name })
@@ -4104,7 +4132,7 @@ export function MailPage() {
       <SidebarContextMenu
         state={sidebarContextMenu}
         canOrganize={canOrganizeSelectedMailbox}
-        pending={reorderFolders.isPending}
+        pending={reorderFolders.isPending || renameFolder.isPending}
         onClose={closeSidebarContextMenu}
         onOpen={(item) => {
           closeSidebarContextMenu()
@@ -4113,6 +4141,10 @@ export function MailPage() {
         onRefresh={() => {
           closeSidebarContextMenu()
           void refreshMail()
+        }}
+        onRename={(item) => {
+          closeSidebarContextMenu()
+          if (item.type === "folder") setFolderRename({ item, name: item.folderName })
         }}
         onCreateFolder={() => {
           closeSidebarContextMenu()
@@ -4166,6 +4198,19 @@ export function MailPage() {
         pending={createFolder.isPending}
         onOpenChange={setFolderDialogOpen}
         onCreate={(name) => createFolder.mutate(name)}
+      />
+      <RenameFolderDialog
+        state={folderRename}
+        pending={renameFolder.isPending}
+        onOpenChange={(open) => {
+          if (!open) setFolderRename(null)
+        }}
+        onNameChange={(name) =>
+          setFolderRename((current) => (current ? { ...current, name } : current))
+        }
+        onSave={(name) => {
+          if (folderRename) renameFolder.mutate({ item: folderRename.item, name })
+        }}
       />
       <ConfirmDialog
         open={!!pendingConfirm}
@@ -5373,6 +5418,7 @@ function SidebarContextMenu({
   onClose,
   onOpen,
   onRefresh,
+  onRename,
   onCreateFolder,
   onDelete,
 }: {
@@ -5382,6 +5428,7 @@ function SidebarContextMenu({
   onClose: () => void
   onOpen: (item: MailMenuItem) => void
   onRefresh: () => void
+  onRename: (item: MailMenuItem) => void
   onCreateFolder: () => void
   onDelete: (item: MailMenuItem) => void
 }) {
@@ -5429,6 +5476,7 @@ function SidebarContextMenu({
     pending,
     onOpen: () => onOpen(item),
     onRefresh,
+    onRename: () => onRename(item),
     onCreateFolder,
     onDelete: () => onDelete(item),
   })
@@ -5486,6 +5534,7 @@ function sidebarMenuEntries(
     pending: boolean
     onOpen: () => void
     onRefresh: () => void
+    onRename: () => void
     onCreateFolder: () => void
     onDelete: () => void
   }
@@ -5499,10 +5548,19 @@ function sidebarMenuEntries(
       onSelect: actions.onRefresh,
     },
   ]
+  if (actions.canOrganize && item.type === "folder" && item.custom) {
+    entries.push({
+      key: "rename",
+      label: "重命名",
+      icon: <PencilLine className="h-4 w-4" />,
+      onSelect: actions.onRename,
+      disabled: actions.pending,
+    })
+  }
   if (actions.canOrganize) {
     entries.push({
       key: "new-folder",
-      label: "新建文件夹",
+      label: "新建",
       icon: <Plus className="h-4 w-4" />,
       onSelect: actions.onCreateFolder,
     })
@@ -5510,7 +5568,7 @@ function sidebarMenuEntries(
   if (actions.canOrganize && item.type === "folder" && item.custom) {
     entries.push({
       key: "delete",
-      label: "删除文件夹",
+      label: "删除",
       icon: <Trash2 className="h-4 w-4" />,
       onSelect: actions.onDelete,
       destructive: true,
@@ -5525,6 +5583,7 @@ function LabelContextMenu({
   onClose,
   onCreate,
   onOpen,
+  onRefresh,
   onRename,
   onDelete,
 }: {
@@ -5532,6 +5591,7 @@ function LabelContextMenu({
   onClose: () => void
   onCreate: () => void
   onOpen: (label: MailLabel) => void
+  onRefresh: () => void
   onRename: (label: MailLabel) => void
   onDelete: (label: MailLabel) => void
 }) {
@@ -5584,7 +5644,33 @@ function LabelContextMenu({
           onClick={() => state.label && onOpen(state.label)}
         >
           <Tag className="h-4 w-4" />
-          <span>{uiText("打开标签")}</span>
+          <span>{uiText("打开")}</span>
+        </Button>
+      )}
+      {state.label && (
+        <Button
+          type="button"
+          variant="ghost"
+          role="menuitem"
+          tabIndex={-1}
+          className={itemClass}
+          onClick={onRefresh}
+        >
+          <RefreshCcw className="h-4 w-4" />
+          <span>{uiText("刷新")}</span>
+        </Button>
+      )}
+      {state.label && (
+        <Button
+          type="button"
+          variant="ghost"
+          role="menuitem"
+          tabIndex={-1}
+          className={itemClass}
+          onClick={() => state.label && onRename(state.label)}
+        >
+          <PencilLine className="h-4 w-4" />
+          <span>{uiText("重命名")}</span>
         </Button>
       )}
       <Button
@@ -5596,21 +5682,10 @@ function LabelContextMenu({
         onClick={onCreate}
       >
         <Plus className="h-4 w-4" />
-        <span>{uiText("新建标签")}</span>
+        <span>{uiText("新建")}</span>
       </Button>
       {state.label && (
         <>
-          <Button
-            type="button"
-            variant="ghost"
-            role="menuitem"
-            tabIndex={-1}
-            className={itemClass}
-            onClick={() => state.label && onRename(state.label)}
-          >
-            <PencilLine className="h-4 w-4" />
-            <span>{uiText("重命名标签")}</span>
-          </Button>
           <div role="separator" className="my-1 h-px bg-border/60" />
           <Button
             type="button"
@@ -5624,7 +5699,7 @@ function LabelContextMenu({
             onClick={() => state.label && onDelete(state.label)}
           >
             <Trash2 className="h-4 w-4" />
-            <span>{uiText("删除标签")}</span>
+            <span>{uiText("删除")}</span>
           </Button>
         </>
       )}
@@ -5665,6 +5740,54 @@ function RenameLabelDialog({
             onChange={(event) => onNameChange(event.target.value)}
             disabled={pending}
             placeholder={uiText("标签名称")}
+          />
+          <DialogFooter className="mt-4">
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              {uiText("取消")}
+            </Button>
+            <Button type="submit" disabled={pending || !state?.name.trim()}>
+              {uiText("保存")}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function RenameFolderDialog({
+  state,
+  pending,
+  onOpenChange,
+  onNameChange,
+  onSave,
+}: {
+  state: { name: string } | null
+  pending: boolean
+  onOpenChange: (open: boolean) => void
+  onNameChange: (name: string) => void
+  onSave: (name: string) => void
+}) {
+  useUiLanguage()
+  return (
+    <Dialog open={!!state} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>{uiText("重命名文件夹")}</DialogTitle>
+        </DialogHeader>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            const name = state?.name.trim() || ""
+            if (name) onSave(name)
+          }}
+        >
+          <Input
+            autoFocus
+            value={state?.name || ""}
+            onChange={(event) => onNameChange(event.target.value)}
+            disabled={pending}
+            placeholder={uiText("文件夹名称")}
           />
           <DialogFooter className="mt-4">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>

@@ -127,12 +127,12 @@ async function mobileCase(browser) {
     // 只有自定义文件夹需要这个入口：系统文件夹（收件箱）没有。
     assert.equal(await action.count(), 1, "只有自定义文件夹有操作按钮")
     await action.click()
-    await page.getByRole("menuitem", { name: "删除文件夹" }).waitFor({ timeout: 5000 })
+    await page.getByRole("menuitem", { name: "删除", exact: true }).waitFor({ timeout: 5000 })
     await page.getByRole("menuitem", { name: "移到最上" }).waitFor({ timeout: 5000 })
     // 打开菜单不能顺带把文件夹点开（标题仍是收件箱）。
     const headerText = await page.locator("header").first().innerText()
     assert.ok(headerText.includes("收件箱"), "点操作按钮不应切换文件夹")
-    await page.getByRole("menuitem", { name: "删除文件夹" }).click()
+    await page.getByRole("menuitem", { name: "删除", exact: true }).click()
     await page.getByText(/删除文件夹“Receipts”？/).waitFor({ timeout: 5000 })
     // 确认框必须留在无障碍树里：移动端侧栏是 dialog，若确认框被 aria-hidden
     // 只能靠 getByText 找到，读屏用户和 getByRole 都点不到。
@@ -162,9 +162,9 @@ async function desktopCase(browser) {
       .first()
     await folderRow.waitFor({ timeout: 10000 })
     await folderRow.click({ button: "right" })
-    await page.getByRole("menuitem", { name: "删除文件夹" }).waitFor({ timeout: 5000 })
+    await page.getByRole("menuitem", { name: "删除", exact: true }).waitFor({ timeout: 5000 })
     await page.getByRole("menuitem", { name: "移到最上" }).waitFor({ timeout: 5000 })
-    await page.getByRole("menuitem", { name: "删除文件夹" }).click()
+    await page.getByRole("menuitem", { name: "删除", exact: true }).click()
     await page.getByText(/删除文件夹“Receipts”？/).waitFor({ timeout: 5000 })
     return { name: "desktop-sidebar-right-click-menu", pass: true }
   } catch (e) {
