@@ -147,7 +147,12 @@ func TestMailboxQuotaReleasesDeletedMailboxes(t *testing.T) {
 				deleter = &testClient{t: t, server: admin.server, bearer: createTestAPIToken(t, admin, "quota-delete")}
 			}
 			var ok map[string]any
-			if code := deleter.do("DELETE", path+first.ID, nil, &ok); code != http.StatusOK {
+			var deleteBody any
+			if path == "/api/admin/mailboxes/" {
+				// 管理员删除邮箱要当前密码二次认证；API token 路径不受影响。
+				deleteBody = map[string]string{"currentPassword": "ChangeMe123!"}
+			}
+			if code := deleter.do("DELETE", path+first.ID, deleteBody, &ok); code != http.StatusOK {
 				t.Fatalf("delete mailbox code=%d", code)
 			}
 

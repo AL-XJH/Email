@@ -468,8 +468,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ currentPassword }),
     }),
-  deleteUser: (id: string) =>
-    request<{ ok: boolean }>(`/api/admin/users/${id}`, { method: "DELETE" }),
+  // 删除用户/邮箱是不可逆操作，后端要求当前密码二次认证（空体 => 401）。
+  deleteUser: (id: string, password?: string) =>
+    request<{ ok: boolean }>(`/api/admin/users/${id}`, {
+      method: "DELETE",
+      body: JSON.stringify({ currentPassword: password || "" }),
+    }),
   domainCollection: (id: string) =>
     request<{ enabled: boolean; targetMailboxId: string }>(`/api/admin/domains/${id}/collection`),
   domainCollectionTargets: () =>
@@ -506,8 +510,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  deleteMailbox: (id: string) =>
-    request<{ ok: boolean }>(`/api/admin/mailboxes/${id}`, { method: "DELETE" }),
+  deleteMailbox: (id: string, password?: string) =>
+    request<{ ok: boolean }>(`/api/admin/mailboxes/${id}`, {
+      method: "DELETE",
+      body: JSON.stringify({ currentPassword: password || "" }),
+    }),
   aliases: () => request<ListResponse<Alias>>("/api/admin/aliases"),
   createAlias: (payload: {
     domainId: string

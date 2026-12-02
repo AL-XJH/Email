@@ -414,6 +414,18 @@ func (a *App) handleResetUserPassword(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// adminDeleteReauth 读 DELETE 请求体里的 currentPassword 并要求再认证。
+// 删除用户/邮箱是不可逆操作，与创建用户、重置密码同等级：仅凭一个未锁屏的
+// 管理员会话就能清空账号和全部邮件，不能只靠 CSRF 兜底。
+func (a *App) adminDeleteReauth(w http.ResponseWriter, r *http.Request) bool {
+	var req struct {
+		CurrentPassword string `json:"currentPassword"`
+	}
+	// 空 body（老客户端/脚本）按未提供处理：requireAdminReauth 会返回 401。
+	_ = decodeJSON(r, &req)
+	return a.requireAdminReauth(w, r, req.CurrentPassword)
+}
+
 func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if err := a.collectionTargetInUse(r.Context(), "user", id); err != nil {
@@ -437,6 +449,9 @@ func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := a.ensureAdminRemains(r.Context(), id, "user", true); err != nil {
 		badRequest(w, err)
+		return
+	}
+	if !a.adminDeleteReauth(w, r) {
 		return
 	}
 	// 删用户不能只靠外键级联：messages/attachments 行会消失，但磁盘上的
@@ -1016,6 +1031,9 @@ func (a *App) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
 			badRequest(w, errors.New("cannot delete your last mailbox"))
 			return
 		}
+	}
+	if !a.adminDeleteReauth(w, r) {
+		return
 	}
 	if err := a.deleteMailboxWithFiles(r.Context(), id); err != nil {
 		if errors.Is(err, errNotFound) {

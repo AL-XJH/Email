@@ -2516,3 +2516,10 @@
 - 分别定时发送单批上限 50：`maxScheduledBatchRows`，超过返回 400 提示改用普通群发。每行都带一份完整附件 payload，之前没有批次上限。用例 `TestScheduledBatchRowCapRejectsOversizedBatch`（50 行拒绝 / 49 行通过）。
 - `refreshPendingScheduledSendContent` 改两段式：先取 id，再逐条读 payload→改→写回，峰值内存从「整批 payload」降到单条；正文/收件人未变化且附件未改时跳过 UPDATE。避免草稿自动保存时几十 MB 常驻 + 全批重写 WAL。
 - 验证：`go vet ./...` + 全量 `go test -parallel 2 ./...` 12 包。未部署、未推 GHCR。
+
+## 2026-12-02 审查报告第七轮修复（LQ-080，未部署）
+
+- 删除用户 / 删除邮箱要求操作者当前密码：后端 `adminDeleteReauth` 读 DELETE body 的 `currentPassword` 走 `requireAdminReauth`（空体/错密码 401），与创建用户、重置密码同门槛；API token 的 v1 路由不受影响。
+- 前端 `ConfirmDialog` 复用 `requirePassword`：用户/邮箱删除确认框要求输入当前密码；`api.deleteUser/deleteMailbox` 带 body。
+- 兼容性：管理员 DELETE 现在需要请求体；既有脚本式调用会被 401 拒绝（报告已提示该取舍）。
+- 验证：`go vet` + 全量 `go test -parallel 2 ./...` 12 包；`pnpm run check` rc=0；用例 `TestAdminDeleteUserRequiresCurrentPassword`（无密码/错密码 401 且用户仍在，正确密码 200）。未部署。

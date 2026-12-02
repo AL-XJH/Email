@@ -281,7 +281,7 @@ func TestMailboxDailyRateSurvivesDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ok map[string]any
-	if code := admin.do("DELETE", "/api/admin/mailboxes/"+mailboxID, nil, &ok); code != http.StatusOK {
+	if code := admin.do("DELETE", "/api/admin/mailboxes/"+mailboxID, map[string]string{"currentPassword": "ChangeMe123!"}, &ok); code != http.StatusOK {
 		t.Fatalf("delete mailbox code=%d", code)
 	}
 

@@ -454,3 +454,30 @@ func TestScheduledBatchRowCapRejectsOversizedBatch(t *testing.T) {
 		t.Fatalf("batch below cap code=%d, want 201", code)
 	}
 }
+
+// 删除用户是不可逆操作：只凭一个未锁屏的管理员会话就能清空账号，必须要求
+// 操作者当前密码，与创建用户/重置密码同一门槛。
+func TestAdminDeleteUserRequiresCurrentPassword(t *testing.T) {
+	a, admin, _ := newAdminPaginationTest(t)
+	var target AdminUser
+	if code := admin.do("POST", "/api/admin/users", map[string]any{
+		"email": "reauth-target@example.net", "displayName": "Reauth Target", "role": "user",
+		"password": "Password123!", "currentPassword": "ChangeMe123!",
+	}, &target); code != http.StatusCreated {
+		t.Fatalf("create target=%d", code)
+	}
+	var body map[string]any
+	if code := admin.do("DELETE", "/api/admin/users/"+target.ID, nil, &body); code != http.StatusUnauthorized {
+		t.Fatalf("delete without password=%d, want 401", code)
+	}
+	if code := admin.do("DELETE", "/api/admin/users/"+target.ID, map[string]string{"currentPassword": "wrong-password"}, &body); code != http.StatusUnauthorized {
+		t.Fatalf("delete with wrong password=%d, want 401", code)
+	}
+	var exists int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM users WHERE id=?`, target.ID).Scan(&exists); err != nil || exists != 1 {
+		t.Fatalf("user survived rejected deletes: exists=%d err=%v", exists, err)
+	}
+	if code := admin.do("DELETE", "/api/admin/users/"+target.ID, map[string]string{"currentPassword": "ChangeMe123!"}, &body); code != http.StatusOK {
+		t.Fatalf("delete with password=%d, want 200", code)
+	}
+}

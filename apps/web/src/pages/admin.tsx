@@ -110,7 +110,8 @@ type PendingConfirm = {
   title: UiText
   description?: UiText
   confirmText: string
-  onConfirm: () => void
+  requirePassword?: boolean
+  onConfirm: (password?: string) => void
 }
 const projectRepositoryUrl = "https://github.com/LanQin996/LanQin-Email"
 const projectTelegramUrl = "https://t.me/+EhII7MSyi3QwNDQ5"
@@ -550,7 +551,8 @@ function UsersSection({
     return matchesKeyword && matchesRole && matchesStatus && matchesSecurity
   })
   const remove = useMutation({
-    mutationFn: api.deleteUser,
+    mutationFn: (input: { id: string; password?: string }) =>
+      api.deleteUser(input.id, input.password),
     onSuccess: () => {
       setPendingConfirm(null)
       invalidateAdmin(qc)
@@ -687,7 +689,8 @@ function UsersSection({
                                   title: "删除用户？",
                                   description: uiMessage("将删除 {0} 及其关联数据。", [user.email]),
                                   confirmText: "删除用户",
-                                  onConfirm: () => remove.mutate(user.id),
+                                  requirePassword: true,
+                                  onConfirm: (password) => remove.mutate({ id: user.id, password }),
                                 })
                             : undefined
                         }
@@ -787,7 +790,9 @@ function UsersSection({
                                         user.email,
                                       ]),
                                       confirmText: "删除用户",
-                                      onConfirm: () => remove.mutate(user.id),
+                                      requirePassword: true,
+                                      onConfirm: (password) =>
+                                        remove.mutate({ id: user.id, password }),
                                     })
                                 : undefined
                             }
@@ -814,7 +819,8 @@ function UsersSection({
           onOpenChange={(open) => {
             if (!open) setPendingConfirm(null)
           }}
-          onConfirm={() => pendingConfirm?.onConfirm()}
+          onConfirm={(password) => pendingConfirm?.onConfirm(password)}
+          requirePassword={pendingConfirm?.requirePassword ?? false}
         />
       </Card>
       {detailUser && !loading && !failed && (
@@ -971,7 +977,8 @@ function PermissionGroupsSection({
         onOpenChange={(open) => {
           if (!open) setPendingConfirm(null)
         }}
-        onConfirm={() => pendingConfirm?.onConfirm()}
+        onConfirm={(password) => pendingConfirm?.onConfirm(password)}
+        requirePassword={pendingConfirm?.requirePassword ?? false}
       />
     </Card>
   )
@@ -1445,7 +1452,8 @@ function DomainsSection({ domains }: { domains: Domain[] }) {
         onOpenChange={(open) => {
           if (!open) setPendingConfirm(null)
         }}
-        onConfirm={() => pendingConfirm?.onConfirm()}
+        onConfirm={(password) => pendingConfirm?.onConfirm(password)}
+        requirePassword={pendingConfirm?.requirePassword ?? false}
       />
     </Card>
   )
@@ -1491,7 +1499,8 @@ function MailboxesSection({
   const canUpdate = hasPermission(user, "admin.mailboxes.update")
   const canDelete = hasPermission(user, "admin.mailboxes.delete")
   const remove = useMutation({
-    mutationFn: api.deleteMailbox,
+    mutationFn: (input: { id: string; password?: string }) =>
+      api.deleteMailbox(input.id, input.password),
     onSuccess: () => {
       setPendingConfirm(null)
       invalidateAdmin(qc)
@@ -1529,7 +1538,8 @@ function MailboxesSection({
                             title: "删除邮箱？",
                             description: uiMessage("将删除 {0} 和其中邮件。", [mailbox.address]),
                             confirmText: "删除邮箱",
-                            onConfirm: () => remove.mutate(mailbox.id),
+                            requirePassword: true,
+                            onConfirm: (password) => remove.mutate({ id: mailbox.id, password }),
                           })
                       : undefined
                   }
@@ -1596,7 +1606,9 @@ function MailboxesSection({
                                   mailbox.address,
                                 ]),
                                 confirmText: "删除邮箱",
-                                onConfirm: () => remove.mutate(mailbox.id),
+                                requirePassword: true,
+                                onConfirm: (password) =>
+                                  remove.mutate({ id: mailbox.id, password }),
                               })
                           : undefined
                       }
@@ -1619,7 +1631,8 @@ function MailboxesSection({
         onOpenChange={(open) => {
           if (!open) setPendingConfirm(null)
         }}
-        onConfirm={() => pendingConfirm?.onConfirm()}
+        onConfirm={(password) => pendingConfirm?.onConfirm(password)}
+        requirePassword={pendingConfirm?.requirePassword ?? false}
       />
     </Card>
   )
@@ -1800,7 +1813,8 @@ function AliasesSection({ aliases, domains }: { aliases: Alias[]; domains: Domai
         onOpenChange={(open) => {
           if (!open) setPendingConfirm(null)
         }}
-        onConfirm={() => pendingConfirm?.onConfirm()}
+        onConfirm={(password) => pendingConfirm?.onConfirm(password)}
+        requirePassword={pendingConfirm?.requirePassword ?? false}
       />
     </Card>
   )
