@@ -439,11 +439,25 @@ func telegramDisplayName(from string) string {
 
 // telegramHeaderLines 消息头顺序与网页一致：发件人、主题。收件人与发件人
 // 邮箱不再进入推送正文，验证码只留给按钮复制。
+// 主题/发件人必须参与 200 字预算：超长主题曾让整条推送突破 budget，
+// 极端情况下超过 Telegram 4096 上限被判永久失败、通知直接丢掉。
 func telegramHeaderLines(from, subject string) []string {
 	return []string{
-		telegramDisplayName(from),
-		telegramCleanLine(subject, "(无主题)"),
+		telegramTruncateRunes(telegramDisplayName(from), 60),
+		telegramTruncateRunes(telegramCleanLine(subject, "(无主题)"), 80),
 	}
+}
+
+// telegramTruncateRunes 按可见字符数截断，超出时补省略号。
+func telegramTruncateRunes(value string, max int) string {
+	if max <= 0 {
+		return value
+	}
+	runes := []rune(value)
+	if len(runes) <= max {
+		return value
+	}
+	return strings.TrimSpace(string(runes[:max])) + "…"
 }
 
 // telegramHeaderHTML 消息头的 HTML 版本：发件人、主题各占一行并加粗。
@@ -622,6 +636,25 @@ func (a *App) processDueTelegramNotifications(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		// enqueue 时校验过权限，但那只是快照：管理员停用账号、收回邮件权限或
+		// 把邮箱换给别人后，已经排队的正文不能被继续外发。读不到用户/邮箱就
+		// 按无权限处理（fail-closed），删掉这条排队项，绝不发送。
+		user, userErr := a.userByID(ctx, value.userID)
+		if userErr != nil || user.Disabled ||
+			!userHasPermission(user, PermissionMailRules) ||
+			!userHasPermission(user, PermissionMailAccess) ||
+			!userHasPermission(user, PermissionMailRead) {
+			_, _ = a.db.ExecContext(ctx, `DELETE FROM telegram_notification_outbox WHERE id=? AND lease_token=?`, value.id, value.leaseToken)
+			continue
+		}
+		var mailboxOwned int
+		if err := a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mailboxes WHERE id=? AND user_id=?`, value.mailboxID, value.userID).Scan(&mailboxOwned); err != nil {
+			return err
+		}
+		if mailboxOwned == 0 {
+			_, _ = a.db.ExecContext(ctx, `DELETE FROM telegram_notification_outbox WHERE id=? AND lease_token=?`, value.id, value.leaseToken)
+			continue
+		}
 		// 外文邮件先翻成中文再发；翻不动就原样发。
 		payload = a.translateTelegramPayload(ctx, payload)
 		if err := a.deliverTelegramMessage(ctx, settings, payload); err != nil {
@@ -642,8 +675,8 @@ func (a *App) processDueTelegramNotifications(ctx context.Context) error {
 }
 
 type telegramNotificationOutboxItem struct {
-	id, userID, payload, leaseToken string
-	attempt                         int
+	id, userID, mailboxID, messageID, payload, leaseToken string
+	attempt                                               int
 }
 
 func (a *App) claimTelegramNotification(ctx context.Context, id string) (telegramNotificationOutboxItem, error) {
@@ -658,7 +691,7 @@ func (a *App) claimTelegramNotification(ctx context.Context, id string) (telegra
 		return telegramNotificationOutboxItem{}, sql.ErrNoRows
 	}
 	var item telegramNotificationOutboxItem
-	err = a.db.QueryRowContext(ctx, `SELECT id,user_id,payload_json,attempt_count,lease_token FROM telegram_notification_outbox WHERE id=? AND lease_token=?`, id, token).Scan(&item.id, &item.userID, &item.payload, &item.attempt, &item.leaseToken)
+	err = a.db.QueryRowContext(ctx, `SELECT id,user_id,mailbox_id,message_id,payload_json,attempt_count,lease_token FROM telegram_notification_outbox WHERE id=? AND lease_token=?`, id, token).Scan(&item.id, &item.userID, &item.mailboxID, &item.messageID, &item.payload, &item.attempt, &item.leaseToken)
 	return item, err
 }
 

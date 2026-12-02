@@ -428,6 +428,18 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	}
 	next.SessionTTLHours = req.SessionTTLHours
 	next.AllowInsecureHTTP = req.AllowInsecureHTTP
+	// 传输安全与出站身份同样是实例级边界：allowInsecureHttp 会让会话 cookie
+	// 失去 Secure、把 http 源放进 CORS/CSRF 白名单；publicBaseUrl/publicHostname
+	// 决定登录跳转、出站 EHLO/Message-ID 与 DNS 记录页。委派管理员不能改。
+	if next.AllowInsecureHTTP != a.config().AllowInsecureHTTP ||
+		next.PublicBaseURL != strings.TrimSpace(a.config().PublicBaseURL) ||
+		next.PublicHostname != strings.TrimSpace(a.config().PublicHostname) {
+		actor := currentUser(r)
+		if actor == nil || actor.Role != "admin" {
+			respondError(w, http.StatusForbidden, "只有超级管理员可以修改传输安全与站点域名设置")
+			return
+		}
+	}
 	next.OpenRegistration = req.OpenRegistration
 	next.InviteRegistrationEnabled = req.InviteRegistrationEnabled
 	next.TwoFactorEnabled = req.TwoFactorEnabled

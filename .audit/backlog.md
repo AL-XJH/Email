@@ -2488,3 +2488,11 @@
 - LQ-082 注册失败重置 Turnstile（清 token + 递增 reset key 重挂载 widget），与登录页一致。
 - LQ-086 `/api/mail/threads` 的会话计数改用 `localThreadCountExpr`（带共享范围），参数顺序为 COUNT 在前、WHERE 在后；`TestSharedListThreadCountHonorsShareScope` 补 threads 断言（owner 3 / 共享方 1）。
 - 验证：`go vet` + 全量 `go test -parallel 2 ./...`；`pnpm run check` rc=0；新增 Go 用例 `review_fixes_test.go`（552、唯一冲突分类、文件夹名净化、Maildir 越界、远端 Content-ID）。未部署、未推 GHCR。
+
+## 2026-12-02 审查报告第三轮修复（LQ-031/047/048/049，未部署）
+
+- LQ-047 Telegram 队列在投递前复核账号与权限：worker claim 后重新读用户，停用/收回 `mail.rules.manage`/`mail.access`/`mail.messages.read` 或邮箱已不在该用户名下时删除排队项、不发送（fail-closed）。用例 `TestTelegramQueuedNotificationNotSentAfterUserDisabled`（停用后 0 次投递 + 队列清空；重新启用正对照 1 次）。
+- LQ-048 消息头参与 200 字预算：发件人截 60 字、主题截 80 字，超长主题不再让整条推送突破预算/Telegram 4096。用例 `TestTelegramHeaderFitsBudget`。
+- LQ-049 webhook 永久 4xx 不再写 `delivered_at`：改为把 `attempt_count` 顶到上限，队列投影成 failed，管理员可在修好端点后手动重试（原实现显示「已投递」且无重试按钮）。用例 `TestStatusWebhookPermanentFailureIsFailedNotDelivered`。
+- LQ-031 `allowInsecureHttp` / `publicBaseUrl` / `publicHostname` 纳入超管判定，与 SMTP 中继、注册开关同口径。用例 `TestTransportSecuritySettingsRequireSuperAdmin`（委派管理员 403、无关字段 200、超管 200）。
+- 验证：`go vet ./...` + 全量 `go test -parallel 2 ./...`。未部署、未推 GHCR。

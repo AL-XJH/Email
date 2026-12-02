@@ -1,11 +1,19 @@
 package app
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	imap "github.com/emersion/go-imap/v2"
 	smtpserver "github.com/emersion/go-smtp"
@@ -137,5 +145,154 @@ func TestRemoteAttachmentPartsKeepContentID(t *testing.T) {
 	}}
 	if got := externalIMAPAttachmentPartsFromBodyStructure(plain); len(got) != 0 {
 		t.Fatalf("body parts listed as attachments: %+v", got)
+	}
+}
+
+// 停用/收权只影响「之后入队」是不够的：已经排队的正文在 worker 发送前必须
+// 重新校验账号状态与权限，否则管理员刚停用账号，Telegram 里仍会收到旧邮件。
+func TestTelegramQueuedNotificationNotSentAfterUserDisabled(t *testing.T) {
+	a := newTelegramTestApp(t)
+	var mu sync.Mutex
+	sent := 0
+	telegram := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/getMe") {
+			_, _ = io.WriteString(w, `{"ok":true,"result":{"username":"lanqin_test_bot"}}`)
+			return
+		}
+		mu.Lock()
+		sent++
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"ok":true,"result":{}}`)
+	}))
+	defer telegram.Close()
+	a.telegramAPIBaseURL = telegram.URL
+	_, client := loginTelegramTestAdmin(t, a)
+	if code := client.do("POST", "/api/me/telegram", map[string]any{"botToken": testTelegramBotToken, "chatId": "123456789", "enabled": true}, nil); code != http.StatusOK {
+		t.Fatalf("save Telegram code=%d", code)
+	}
+	user, mailbox := defaultAdminUserAndMailbox(t, a)
+	ctx := context.Background()
+	inboxID, err := a.ensureFolder(ctx, mailbox.ID, "Inbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	insert := func(subject string) string {
+		t.Helper()
+		id, err := a.insertMessage(ctx, storedMessage{
+			MailboxID: mailbox.ID, FolderID: inboxID, MessageUID: newID("uid"),
+			MessageID: "<" + subject + "@example.test>", Subject: subject,
+			From: "sender@example.test", To: []string{mailbox.Address},
+			SentAt: a.now(), ReceivedAt: a.now(), Snippet: subject, BodyText: subject,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	first := insert("queued-before-disable")
+	if err := a.applyRuleActions(ctx, mailbox.ID, first, newID("rule"), []MailRuleAction{{Type: "telegram"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	var queued int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM telegram_notification_outbox WHERE user_id=?`, user.ID).Scan(&queued); err != nil || queued != 1 {
+		t.Fatalf("queued=%d err=%v, want 1", queued, err)
+	}
+	if _, err := a.db.Exec(`UPDATE users SET disabled=1 WHERE id=?`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.processDueTelegramNotifications(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	afterDisable := sent
+	mu.Unlock()
+	if afterDisable != 0 {
+		t.Fatalf("disabled user still received %d queued notification(s)", afterDisable)
+	}
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM telegram_notification_outbox WHERE user_id=?`, user.ID).Scan(&queued); err != nil || queued != 0 {
+		t.Fatalf("queued after disable=%d err=%v, want 0 (cancelled)", queued, err)
+	}
+
+	// 正对照：重新启用后新入队的通知照常投递，证明拦截只针对失效状态。
+	if _, err := a.db.Exec(`UPDATE users SET disabled=0 WHERE id=?`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	second := insert("after-reenable")
+	if err := a.applyRuleActions(ctx, mailbox.ID, second, newID("rule"), []MailRuleAction{{Type: "telegram"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.processDueTelegramNotifications(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	afterReenable := sent
+	mu.Unlock()
+	if afterReenable != 1 {
+		t.Fatalf("enabled user deliveries=%d, want 1", afterReenable)
+	}
+}
+
+// 200 字预算是「消息头 + 正文」的总量：超长主题必须一起截断，否则整条推送
+// 可能超过 Telegram 4096 上限被判永久失败，通知直接丢掉。
+func TestTelegramHeaderFitsBudget(t *testing.T) {
+	long := strings.Repeat("S", 5000)
+	parts := telegramMessageParts("PayPal <service@paypal.example>", long, "验证码 123456", 200)
+	if len(parts) != 1 {
+		t.Fatalf("parts=%d, want 1", len(parts))
+	}
+	if got := telegramVisibleRuneLen(parts[0]); got > 200 {
+		t.Fatalf("visible length=%d, want <= 200", got)
+	}
+	normal := telegramMessageParts("PayPal <service@paypal.example>", "账单通知", "本月账单已出", 200)
+	if !strings.Contains(normal[0], "账单通知") || !strings.Contains(normal[0], "PayPal") {
+		t.Fatalf("normal header lost: %q", normal[0])
+	}
+}
+
+// 状态 webhook 的永久 4xx 曾经被写成 delivered_at：管理端显示「已投递」，
+// 又因为没有 delivered_at IS NULL 的行而失去重试入口。
+func TestStatusWebhookPermanentFailureIsFailedNotDelivered(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, "bad request")
+	}))
+	defer receiver.Close()
+	a.updateConfig(func(cfg *Config) {
+		cfg.StatusWebhookURL = receiver.URL
+		cfg.StatusWebhookSecret = "permanent-failure-test-secret"
+		cfg.StatusWebhookAllowPrivateHosts = true
+	})
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	if _, err := a.db.Exec(`INSERT INTO status_webhook_outbox(id,event_key,event_type,mailbox_id,payload_json,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`,
+		"whk_perm", "evt-perm", "send.failed", "", `{"synthetic":true}`, now, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.processDueStatusWebhooks(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var delivered sql.NullString
+	var attempts int
+	var lastError string
+	if err := a.db.QueryRow(`SELECT delivered_at,attempt_count,last_error FROM status_webhook_outbox WHERE id=?`, "whk_perm").Scan(&delivered, &attempts, &lastError); err != nil {
+		t.Fatal(err)
+	}
+	if delivered.Valid {
+		t.Fatalf("permanent 4xx wrote delivered_at=%q", delivered.String)
+	}
+	if attempts != statusWebhookMaxAttempts {
+		t.Fatalf("attempts=%d, want %d (stop auto-retry)", attempts, statusWebhookMaxAttempts)
+	}
+	if !strings.Contains(lastError, "HTTP 400") {
+		t.Fatalf("last_error=%q, want HTTP status", lastError)
+	}
+	var status string
+	if err := a.db.QueryRow(`SELECT CASE WHEN delivered_at IS NOT NULL THEN 'delivered' WHEN attempt_count>=10 THEN 'failed' ELSE 'pending' END FROM status_webhook_outbox WHERE id=?`, "whk_perm").Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" {
+		t.Fatalf("queue_status=%q, want failed", status)
 	}
 }

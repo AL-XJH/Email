@@ -102,7 +102,10 @@ func (a *App) processDueStatusWebhooks(ctx context.Context) error {
 		if err := a.deliverStatusWebhook(ctx, value.id, []byte(value.payload)); err != nil {
 			now := a.now().UTC()
 			if errors.Is(err, errStatusWebhookPermanent) {
-				a.persistStatusWebhookOutbox(ctx, `UPDATE status_webhook_outbox SET last_error=?,updated_at=?,delivered_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND delivered_at IS NULL AND lease_token=?`, truncateWebhookError(err.Error()), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), value.id, value.leaseToken)
+				// 永久 4xx 是终态失败，不是「已投递」：写 delivered_at 会让管理端
+				// 显示成功、并失去显式重试入口。把 attempt 顶到上限即结束自动重试，
+				// 队列据此投影成 failed，管理员可在修好端点后手动重试。
+				a.persistStatusWebhookOutbox(ctx, `UPDATE status_webhook_outbox SET last_error=?,attempt_count=?,updated_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND delivered_at IS NULL AND lease_token=?`, truncateWebhookError(err.Error()), statusWebhookMaxAttempts, now.Format(time.RFC3339Nano), value.id, value.leaseToken)
 				continue
 			}
 			next := now.Add(sendRetryDelay(value.attempt))
