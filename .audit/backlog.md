@@ -2523,3 +2523,10 @@
 - 前端 `ConfirmDialog` 复用 `requirePassword`：用户/邮箱删除确认框要求输入当前密码；`api.deleteUser/deleteMailbox` 带 body。
 - 兼容性：管理员 DELETE 现在需要请求体；既有脚本式调用会被 401 拒绝（报告已提示该取舍）。
 - 验证：`go vet` + 全量 `go test -parallel 2 ./...` 12 包；`pnpm run check` rc=0；用例 `TestAdminDeleteUserRequiresCurrentPassword`（无密码/错密码 401 且用户仍在，正确密码 200）。未部署。
+
+## 2026-12-02 审查报告第八轮修复（LQ-022，未部署）
+
+- 外部导入件彻底删除的 twin 范围：`applyMessageDelete` 在删主行之前先取 `externalIMAPAccountIDsForMessage` 快照并传给 `applyMessageDeleteTwins`；映射读失败则跳过 twin 清理（fail-closed）。批量路径用删除前的 `externalAccounts` 快照。
+- 影响：删 A 账号的副本不再把同 Message-ID 的 B 账号副本远端 MOVE/EXPUNGE，也不再把本地 Sent 副本移进回收站。
+- 用例 `TestDeleteTwinsScopeUsesSnapshotBeforeMappingRemoval`（模拟映射摘除后 twin 未被删）。
+- 验证：`go vet` + 全量 `go test -parallel 2 ./...` 12 包。未部署、未推 GHCR。

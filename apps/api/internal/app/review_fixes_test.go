@@ -481,3 +481,70 @@ func TestAdminDeleteUserRequiresCurrentPassword(t *testing.T) {
 		t.Fatalf("delete with password=%d, want 200", code)
 	}
 }
+
+// 同一封信同时投到两个外部账号时，删 A 的副本不能把 B 的远端信一起 EXPUNGE。
+// 旧实现删完主行才去查映射（已被摘掉 → 空集），twin 判定把 B 的副本当成
+// 「本地邮件」处理。修复点是删除前的账号快照。
+func TestDeleteTwinsScopeUsesSnapshotBeforeMappingRemoval(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	user, mb := defaultAdminUserAndMailbox(t, a)
+	ctx := context.Background()
+	inboxID, err := a.ensureFolder(ctx, mb.ID, "Inbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	archiveID, err := a.ensureFolder(ctx, mb.ID, "Archive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := a.now().UTC().Format(time.RFC3339Nano)
+	for _, id := range []string{"ximap_a", "ximap_b"} {
+		if _, err := a.db.Exec(`INSERT INTO external_imap_accounts(id,user_id,mailbox_id,name,host,port,tls_mode,username,password_ciphertext,created_at,updated_at)
+			VALUES(?,?,?,?, 'imap.example.test',993,'tls','someone@example.test','cipher',?,?)`, id, user.ID, mb.ID, id, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const messageID = "<twin-scope@example.test>"
+	insert := func(folderID, uid string) string {
+		t.Helper()
+		id, err := a.insertMessage(ctx, storedMessage{
+			MailboxID: mb.ID, FolderID: folderID, MessageUID: uid, MessageID: messageID,
+			Subject: "twin", From: "sender@example.test", To: []string{mb.Address},
+			SentAt: a.now(), ReceivedAt: a.now(), Snippet: "twin", BodyText: "twin", IsRead: true,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	msgA := insert(inboxID, newID("uid"))
+	msgB := insert(archiveID, newID("uid"))
+	if _, err := a.db.Exec(`INSERT INTO external_imap_messages(account_id,remote_folder,uid_validity,uid,message_id,local_message_id,is_read,created_at,updated_at)
+		VALUES('ximap_a','INBOX',1,1,?,?,0,?,?)`, messageID, msgA, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO external_imap_messages(account_id,remote_folder,uid_validity,uid,message_id,local_message_id,is_read,created_at,updated_at)
+		VALUES('ximap_b','INBOX',1,2,?,?,0,?,?)`, messageID, msgB, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := a.externalIMAPAccountIDsForMessage(ctx, msgA)
+	if err != nil || !snapshot["ximap_a"] || snapshot["ximap_b"] {
+		t.Fatalf("snapshot=%v err=%v", snapshot, err)
+	}
+	// 模拟主删除已经摘掉 msgA 的映射与本地行。
+	if _, err := a.db.Exec(`DELETE FROM external_imap_messages WHERE local_message_id=?`, msgA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`DELETE FROM messages WHERE id=?`, msgA); err != nil {
+		t.Fatal(err)
+	}
+	a.applyMessageDeleteTwins(ctx, &MailMessage{ID: msgA, MailboxID: mb.ID, FolderID: inboxID, Folder: "Inbox", MessageID: messageID}, snapshot)
+	var alive int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE id=?`, msgB).Scan(&alive); err != nil {
+		t.Fatal(err)
+	}
+	if alive != 1 {
+		t.Fatal("same Message-ID copy from another external account was deleted")
+	}
+}

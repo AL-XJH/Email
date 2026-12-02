@@ -131,11 +131,25 @@ func (a *App) applyMessageDelete(ctx context.Context, msg *MailMessage) error {
 	// 一行）。删除时只处理一行会让另一份继续留在收件箱里，看起来像没删掉。
 	// 这里把同 mailbox、同 Message-ID 的其它副本一起处理。
 	external := a.messageHasExternalMapping(ctx, msg.ID)
+	// twin 判定必须用「删除前」的账号快照：applyMessageDeleteOne 会摘掉这条
+	// 邮件的 external_imap_messages 映射，删完再查就是空集，messageCopyBelongsToSameSource
+	// 会把同 Message-ID 的其它账号副本当成「本地邮件」，连带远端 MOVE/EXPUNGE
+	// （不可逆）。
+	var ownAccounts map[string]bool
+	if external {
+		snapshot, err := a.externalIMAPAccountIDsForMessage(ctx, msg.ID)
+		if err != nil {
+			// 查不到归属就不做 twin 清理：宁可有残留副本，也不能误删别的账号。
+			a.log.Warn("failed to snapshot external accounts before delete", "message", msg.ID, "error", err)
+			return a.applyMessageDeleteOne(ctx, msg)
+		}
+		ownAccounts = snapshot
+	}
 	if err := a.applyMessageDeleteOne(ctx, msg); err != nil {
 		return err
 	}
 	if external {
-		a.applyMessageDeleteTwins(ctx, msg)
+		a.applyMessageDeleteTwins(ctx, msg, ownAccounts)
 	}
 	return nil
 }
@@ -144,15 +158,13 @@ func (a *App) applyMessageDelete(ctx context.Context, msg *MailMessage) error {
 // 单封删除和批量删除（远端已在批处理里删掉、本地只删一行）都要调用，
 // 否则批量删了回收站里的那份，收件箱里的旧副本还留着，看起来像没删掉。
 // 副本处理失败只记日志，不影响主删除结果。
-func (a *App) applyMessageDeleteTwins(ctx context.Context, msg *MailMessage) {
+func (a *App) applyMessageDeleteTwins(ctx context.Context, msg *MailMessage, ownAccounts map[string]bool) {
 	if strings.TrimSpace(msg.MessageID) == "" {
 		return
 	}
-	ownAccounts := map[string]bool{}
-	if mappings, err := a.externalIMAPMappingsForMessage(ctx, msg.ID); err == nil {
-		for _, mapping := range mappings {
-			ownAccounts[mapping.AccountID] = true
-		}
+	if ownAccounts == nil {
+		// 调用方没能拿到删除前的归属快照：不做 twin 清理（fail-closed）。
+		return
 	}
 	twins, err := a.otherMessageCopies(ctx, msg.MailboxID, msg.MessageID, msg.ID)
 	if err != nil {
@@ -231,14 +243,34 @@ func userAuthoredFolderName(name string) bool {
 
 // applyMessageDeleteLocalWithTwins 是批量删除里「远端已批量删掉、只剩本地」
 // 的收尾：本地删一行后还要处理同 Message-ID 的老副本，保持与单封一致。
-func (a *App) applyMessageDeleteLocalWithTwins(ctx context.Context, msg *MailMessage, external bool) error {
+func (a *App) applyMessageDeleteLocalWithTwins(ctx context.Context, msg *MailMessage, external bool, ownAccounts map[string]bool) error {
 	if err := a.applyMessageDeleteLocal(ctx, msg); err != nil {
 		return err
 	}
 	if external {
-		a.applyMessageDeleteTwins(ctx, msg)
+		a.applyMessageDeleteTwins(ctx, msg, ownAccounts)
 	}
 	return nil
+}
+
+// externalIMAPAccountIDsForMessage 返回一条消息在删除前映射到的外部账号集合。
+func (a *App) externalIMAPAccountIDsForMessage(ctx context.Context, messageID string) (map[string]bool, error) {
+	rows, err := a.db.QueryContext(ctx, `SELECT DISTINCT account_id FROM external_imap_messages WHERE local_message_id=?`, messageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id != "" {
+			out[id] = true
+		}
+	}
+	return out, rows.Err()
 }
 
 func (a *App) messageHasExternalMapping(ctx context.Context, messageID string) bool {
@@ -570,7 +602,11 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 			itemErr = a.applyMessageStar(r.Context(), msg, false)
 		case "delete":
 			if batchDeleted[msg.ID] {
-				itemErr = a.applyMessageDeleteLocalWithTwins(r.Context(), msg, externalAccounts[msg.ID] != "")
+				own := map[string]bool{}
+				if acct := externalAccounts[msg.ID]; acct != "" {
+					own[acct] = true
+				}
+				itemErr = a.applyMessageDeleteLocalWithTwins(r.Context(), msg, externalAccounts[msg.ID] != "", own)
 			} else if target, moved := batchMoved[msg.ID]; moved {
 				// 远端已在批量步骤移进镜像回收站，这里只做本地收尾。
 				if target.hasMirror {
@@ -579,7 +615,7 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 					itemErr = a.applyMessageDeleteLocal(r.Context(), msg)
 				}
 				if itemErr == nil && externalAccounts[msg.ID] != "" {
-					a.applyMessageDeleteTwins(r.Context(), msg)
+					a.applyMessageDeleteTwins(r.Context(), msg, map[string]bool{externalAccounts[msg.ID]: true})
 				}
 			} else {
 				itemErr = a.applyMessageDelete(r.Context(), msg)

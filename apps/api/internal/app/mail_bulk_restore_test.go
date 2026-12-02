@@ -197,7 +197,7 @@ func TestBulkPermanentDeleteHandlesTwinCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := &MailMessage{ID: trashCopy, MailboxID: mailbox.ID, FolderID: trashID, Folder: "Trash", MessageID: messageID}
-	if err := a.applyMessageDeleteLocalWithTwins(ctx, msg, true); err != nil {
+	if err := a.applyMessageDeleteLocalWithTwins(ctx, msg, true, map[string]bool{"ximap_test": true}); err != nil {
 		t.Fatalf("permanent delete: %v", err)
 	}
 	var deleted int
