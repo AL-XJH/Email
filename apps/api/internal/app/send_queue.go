@@ -280,6 +280,53 @@ func (a *App) recoverStaleSendQueueItems(ctx context.Context) error {
 	return nil
 }
 
+// renewSendQueueLease 把仍属于本次投递的行租约往后推。租约已被别的 worker 接管
+// （lease_token 变了）或行已进入终态时返回 false，调用方据此停止续租。
+func (a *App) renewSendQueueLease(item sendQueueItem) (bool, error) {
+	now := a.now().UTC()
+	res, err := a.db.ExecContext(context.Background(), `UPDATE send_queue SET lease_until=?,updated_at=? WHERE id=? AND status=? AND lease_token=?`,
+		now.Add(sendQueueLeaseDuration).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), item.ID, sendQueueStatusSending, item.LeaseToken)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+	return true, nil
+}
+
+// startSendLeaseRenewal 在投递期间定期续租，返回停止函数。
+func (a *App) startSendLeaseRenewal(item sendQueueItem) func() {
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(sendQueueLeaseRenewalInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				ok, err := a.renewSendQueueLease(item)
+				if err != nil {
+					a.log.Warn("failed to renew send queue lease", "id", item.ID, "error", err)
+					continue
+				}
+				if !ok {
+					// 已被接管/已终态：继续续租只会拖住别人的恢复逻辑。
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		select {
+		case <-done:
+		default:
+			close(done)
+		}
+	}
+}
+
 func (a *App) processSendQueueItem(ctx context.Context, id string) {
 	item, err := a.claimSendQueueItem(ctx, id)
 	if err != nil {
@@ -288,6 +335,8 @@ func (a *App) processSendQueueItem(ctx context.Context, id string) {
 		}
 		return
 	}
+	stopRenewal := a.startSendLeaseRenewal(item)
+	defer stopRenewal()
 	result, err := a.sendSMTP(item.MailFrom, item.Recipients, item.MIMEBytes)
 	// 即使整封最终失败（比如所有收件人都是 5xx），5xx 的地址也要留回执；
 	// 只记 queue.last_error 的话状态接口仍然看不到哪个地址被永久拒绝。

@@ -2019,9 +2019,11 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 本次请求写下的附件路径（成功与失败都收集），冲突回滚只删这些。
+	var written []string
 	if req.Attachments != nil {
 		// 新附件先写；失败就只清掉本次新写的，旧附件与正文都保持原样。
-		written := make([]string, 0, len(*req.Attachments))
+		written = make([]string, 0, len(*req.Attachments))
 		for _, att := range *req.Attachments {
 			// storeAttachmentWithDB 失败时也会返回已经落盘的路径：DB 行插入失败的
 			// 文件没有任何行引用，deleteAttachmentsExcept 看不到它，必须自己收集。
@@ -2030,8 +2032,7 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 				written = append(written, path)
 			}
 			if err != nil {
-				a.deleteAttachmentsExcept(r.Context(), draftID, replacedAttachments)
-				a.removeUnreferencedAttachmentPaths(r.Context(), draftID, written)
+				a.deleteWrittenDraftAttachments(r.Context(), draftID, written)
 				respondError(w, http.StatusInternalServerError, "failed to store draft attachment")
 				return
 			}
@@ -2043,7 +2044,7 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	modSeq, err := a.bumpFolderModSeq(r.Context(), existing.FolderID)
 	if err != nil {
 		if req.Attachments != nil {
-			a.deleteAttachmentsExcept(r.Context(), draftID, replacedAttachments)
+			a.deleteWrittenDraftAttachments(r.Context(), draftID, written)
 		}
 		respondError(w, http.StatusInternalServerError, "failed to update draft")
 		return
@@ -2059,7 +2060,7 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	res, err := a.db.ExecContext(r.Context(), updateSQL, updateArgs...)
 	if err != nil {
 		if req.Attachments != nil {
-			a.deleteAttachmentsExcept(r.Context(), draftID, replacedAttachments)
+			a.deleteWrittenDraftAttachments(r.Context(), draftID, written)
 		}
 		respondError(w, http.StatusInternalServerError, "failed to update draft")
 		return
@@ -2074,10 +2075,10 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if affected == 0 {
-			// 另一个标签页/客户端已经保存过。本次写下的附件行与文件要清掉，
-			// 旧附件保持原样；正文与主题一个字都不要覆盖。
+			// 另一个标签页/客户端已经保存过。只清掉本次写下的附件行与文件：
+			// 胜者刚写的附件不在我们的旧快照里，按补集删会把它们一起删掉。
 			if req.Attachments != nil {
-				a.deleteAttachmentsExcept(r.Context(), draftID, replacedAttachments)
+				a.deleteWrittenDraftAttachments(r.Context(), draftID, written)
 			}
 			respondError(w, http.StatusConflict, "草稿已在其他窗口修改，请刷新后重新保存")
 			return
@@ -4369,6 +4370,26 @@ func (a *App) removeUnreferencedAttachmentPaths(ctx context.Context, messageID s
 
 // deleteAttachmentsExcept 删除某邮件下不在 keep 里的附件（行 + 文件）。
 // 用于「新附件写到一半失败」时只回滚本次写入，旧附件原样保留。
+// deleteWrittenDraftAttachments 只回滚本次请求写下的附件行与文件。
+// 不能用「旧快照的补集」做回滚集合：CAS 冲突时另一个标签页刚写入的附件不在旧
+// 快照里，会被失败方当成「本次残留」删掉，胜者的草稿于是 has_attachments=1 但
+// 附件列表为空。
+func (a *App) deleteWrittenDraftAttachments(ctx context.Context, messageID string, written []string) {
+	if len(written) == 0 {
+		return
+	}
+	for _, path := range written {
+		var id string
+		if err := a.db.QueryRowContext(ctx, `SELECT id FROM attachments WHERE message_id=? AND storage_path=? LIMIT 1`, messageID, path).Scan(&id); err == nil && id != "" {
+			if _, delErr := a.db.ExecContext(ctx, `DELETE FROM attachments WHERE id=? AND message_id=?`, id, messageID); delErr != nil {
+				a.log.Warn("failed to remove written draft attachment row", "attachment", id, "error", delErr)
+			}
+		}
+	}
+	// 行已删除的路径不再被引用；行删除失败的那种会被这里跳过并保留文件。
+	a.removeUnreferencedAttachmentPaths(ctx, messageID, written)
+}
+
 func (a *App) deleteAttachmentsExcept(ctx context.Context, messageID string, keep []attachmentFileRef) {
 	keepIDs := make(map[string]bool, len(keep))
 	for _, ref := range keep {

@@ -10,6 +10,10 @@ import (
 const (
 	outboxLeaseDuration    = time.Minute
 	sendQueueLeaseDuration = 15 * time.Minute
+	// 投递期间按这个间隔续租。租约 15 分钟短于大附件在慢链路上的实际投递时间，
+	// 不续租时 recoverStaleSendQueueItems 会把仍在发信的行重置成 queued 并二次
+	// 投递，收件人收到两封一模一样的邮件。
+	sendQueueLeaseRenewalInterval = time.Minute
 )
 
 func (a *App) migrateQueueLeases(ctx context.Context) error {

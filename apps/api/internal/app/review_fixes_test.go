@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -306,5 +307,120 @@ func TestHiddenFolderReadFailureReturnsError(t *testing.T) {
 	}
 	if _, err := a.externalIMAPHiddenFolderSet(context.Background(), "ximap_missing"); err == nil {
 		t.Fatal("hidden folder read failure was reported as an empty set (fail-open)")
+	}
+}
+
+// 投递超过 15 分钟时必须续租：否则 recoverStaleSendQueueItems 把仍在发信的行
+// 重置成 queued，同一封邮件被二次投递，收件人收到两封一样的信。
+func TestSendQueueLeaseRenewalKeepsActiveDelivery(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	a.updateConfig(func(cfg *Config) { cfg.SMTPHost = "smtp.example.test" })
+	user, mb := defaultAdminUserAndMailbox(t, a)
+	now := a.now().UTC()
+	queueID, err := a.enqueueSend(context.Background(), sendQueueInput{
+		UserID: user.ID, MailboxID: mb.ID, Source: sendSourceWebmail,
+		MailFrom: mb.Address, HeaderFrom: mb.Address,
+		Recipients: []string{"person@example.com"},
+		MIMEBytes:  []byte("From: admin@lanqin.local\r\nTo: person@example.com\r\nSubject: slow\r\n\r\nbody"),
+		Now:        now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := a.claimSendQueueItem(context.Background(), queueID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.LeaseToken == "" {
+		t.Fatal("claim did not set a lease token")
+	}
+	// 14 分钟后续租一次（真实场景里续租由 goroutine 每分钟做）。
+	a.setNow(func() time.Time { return now.Add(14 * time.Minute) })
+	renewed, err := a.renewSendQueueLease(item)
+	if err != nil || !renewed {
+		t.Fatalf("renew=%v err=%v, want renewed", renewed, err)
+	}
+	if err := a.recoverStaleSendQueueItems(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := a.db.QueryRow(`SELECT status FROM send_queue WHERE id=?`, queueID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != sendQueueStatusSending {
+		t.Fatalf("status=%q after renewal, want still sending (must not be re-queued)", status)
+	}
+
+	// 租约被别的 worker 接管后，原投递方不能再续租。
+	if _, err := a.db.Exec(`UPDATE send_queue SET lease_token='lease_taken_over' WHERE id=?`, queueID); err != nil {
+		t.Fatal(err)
+	}
+	renewed, err = a.renewSendQueueLease(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renewed {
+		t.Fatal("renewal succeeded after the lease was taken over")
+	}
+}
+
+// 两个标签页同时替换草稿附件时，CAS 冲突失败方只能删自己本次写下的附件。
+// 旧实现按「旧快照的补集」回滚，会把胜者刚写入的附件一起删掉（草稿仍标记有
+// 附件，附件列表却是空的）。
+func TestDraftConflictRollbackKeepsWinnerAttachments(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	_, mb := defaultAdminUserAndMailbox(t, a)
+	ctx := context.Background()
+	draftsID, err := a.ensureFolder(ctx, mb.ID, "Drafts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := a.now()
+	draftID, err := a.insertMessage(ctx, storedMessage{
+		MailboxID: mb.ID, FolderID: draftsID, MessageUID: newID("uid"),
+		MessageID: "<draft-conflict@example.test>", Subject: "draft",
+		From: mb.Address, To: []string{"person@example.test"},
+		SentAt: now, ReceivedAt: now, Snippet: "hi", BodyText: "hi", BodyHTML: "<p>hi</p>", IsRead: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := func(name, body string) string {
+		t.Helper()
+		path, err := a.storeAttachmentWithDB(ctx, a.db, draftID, AttachmentInput{
+			Filename: name, ContentType: "text/plain",
+			ContentBase64: base64.StdEncoding.EncodeToString([]byte(body)),
+		})
+		if err != nil || path == "" {
+			t.Fatalf("store %s: path=%q err=%v", name, path, err)
+		}
+		return path
+	}
+	ourPath := store("stale.txt", "stale")
+	winnerPath := store("winner.txt", "winner")
+
+	a.deleteWrittenDraftAttachments(ctx, draftID, []string{ourPath})
+
+	var winnerRows int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM attachments WHERE message_id=? AND storage_path=?`, draftID, winnerPath).Scan(&winnerRows); err != nil {
+		t.Fatal(err)
+	}
+	if winnerRows != 1 {
+		t.Fatalf("winner attachment rows=%d, want 1 (conflict rollback must not touch it)", winnerRows)
+	}
+	if _, err := os.Stat(winnerPath); err != nil {
+		t.Fatalf("winner attachment file was removed: %v", err)
+	}
+	var staleRows int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM attachments WHERE message_id=? AND storage_path=?`, draftID, ourPath).Scan(&staleRows); err != nil {
+		t.Fatal(err)
+	}
+	if staleRows != 0 {
+		t.Fatalf("stale attachment rows=%d, want 0", staleRows)
+	}
+	if _, err := os.Stat(ourPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale attachment file still present: %v", err)
 	}
 }

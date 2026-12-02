@@ -2503,3 +2503,10 @@
 - LQ-063 保存失败回滚开关：抽出 `applySettingsState`，`onError` 时用当前服务端快照把 15 个 Switch 状态复位（不 invalidate，避免重挂表单丢掉其它标签的未保存编辑）。
 - LQ-020 隐藏文件夹读取 fail-closed：`externalIMAPHiddenFolderSet` 改为返回 `(map, error)`，同步路径读失败直接中止本轮；列表接口降级为空集并留日志。用例 `TestHiddenFolderReadFailureReturnsError`。
 - 验证：`go vet` + 全量 `go test -parallel 2 ./...` 12 包；`pnpm run check` rc=0。未部署、未推 GHCR。
+
+## 2026-12-02 审查报告第五轮修复（LQ-016/017/058，未部署）
+
+- LQ-016 草稿附件冲突回滚只删本次写下的附件：新增 `deleteWrittenDraftAttachments`（按本次 `written` 路径删行+文件），5 处失败分支不再用「旧快照补集」`deleteAttachmentsExcept`，CAS 冲突失败方不会删掉胜者刚保存的附件。用例 `TestDraftConflictRollbackKeepsWinnerAttachments`。
+- LQ-017 详情拉取失败不再静默降级：`withFullBody` 失败返回 null，回复/全部回复/转发改为提示「原文加载失败」并停止打开编辑器；`attachmentFilesFromMessage` 对 `hasAttachments=true` 但明细为空的行标为缺失。
+- LQ-058 投递期间续租：`startSendLeaseRenewal` 每分钟把 `lease_until` 往后推（租约 15 分钟），被接管/终态即停；避免慢链路大附件被 `recoverStaleSendQueueItems` 重新入队、收件人收到两封。用例 `TestSendQueueLeaseRenewalKeepsActiveDelivery`。
+- 验证：`go vet ./...` + 全量 `go test -parallel 2 ./...` 12 包；`pnpm run check` rc=0。未部署、未推 GHCR。

@@ -2040,14 +2040,16 @@ export function MailPage() {
   }
   // 列表行对象只有 snippet，没有正文；从右键菜单「回复/转发」时必须先把整封取回来，
   // 否则引用的原文只剩摘要那一百来字（用户实测：转发后正文只剩半句话）。
-  async function withFullBody(message: MailMessage): Promise<MailMessage> {
+  async function withFullBody(message: MailMessage): Promise<MailMessage | null> {
     if (message.bodyText || message.bodyHtml) return message
     try {
       return message.externalAccountId
         ? await api.externalMessage(message.externalAccountId, message.id)
         : await api.message(message.id, { markRead: false })
     } catch {
-      return message
+      // 不能退化成列表行：它只有 snippet，引用出去就是半句话、附件也没有。
+      // 返回 null 让调用方明确告诉用户「原文没取到」并停止打开编辑器。
+      return null
     }
   }
   // 外部账号的消息在「已发送」里 From 就是账号自己；只拿 mailboxAddress 判断
@@ -2069,6 +2071,10 @@ export function MailPage() {
     const intent = ++composeOpenIntentRef.current
     const full = await withFullBody(message)
     if (intent !== composeOpenIntentRef.current) return
+    if (!full) {
+      toast({ title: "原文加载失败", description: "引用所需的正文没有取到，已取消打开回复。" })
+      return
+    }
     const self = selfAddressesFor(full)
     // Reply-To 头部可能是 `"Support" <support@example.com>`；直接把整串塞进
     // To 会被后端按地址校验丢弃，回复就发不出去。这里只取尖括号里的地址。
@@ -2094,6 +2100,10 @@ export function MailPage() {
     const intent = ++composeOpenIntentRef.current
     const full = await withFullBody(message)
     if (intent !== composeOpenIntentRef.current) return
+    if (!full) {
+      toast({ title: "原文加载失败", description: "引用所需的正文没有取到，已取消打开回复。" })
+      return
+    }
     const self = selfAddressesFor(full)
     const primary = extractAddress(full.replyTo || full.from) || (full.replyTo || full.from).trim()
     const to = Array.from(
@@ -2132,6 +2142,14 @@ export function MailPage() {
     const intent = ++composeOpenIntentRef.current
     try {
       const full = await withFullBody(message)
+      if (!full) {
+        if (intent !== composeOpenIntentRef.current) return
+        toast({
+          title: "原文加载失败",
+          description: "引用所需的正文和附件没有取到，已取消打开转发。",
+        })
+        return
+      }
       // 转发必须带上原附件；只复制正文会让「转发发票」变成一封没有发票的信。
       // 个别附件下载失败时仍然打开编辑器并提示缺了哪些，而不是整封转发失败。
       const { files, missing } = await attachmentFilesFromMessage(full)
@@ -6903,7 +6921,12 @@ async function attachmentFilesFromMessage(message: MailMessage) {
   // 「下载原件」。它不是附件，转发时带上等于把整封原信再塞一遍（远端大信还会
   // 因 GetPart 上限 413 让转发直接失败）。
   const attachments = (message.attachments || []).filter((attachment) => attachment.id !== "raw")
-  if (!attachments.length) return { files: [] as File[], missing: [] as string[] }
+  if (!attachments.length) {
+    // has_attachments=1 但明细为空（共享未授权、详情刚同步）时不能当成「没有附件」：
+    // 转发出去会静默少附件，收件人以为原信本来就没带。
+    const missing = message.hasAttachments ? ["（附件明细未加载）"] : []
+    return { files: [] as File[], missing }
+  }
   const settled = await Promise.allSettled(
     attachments.map(async (attachment) => {
       const response = await fetch(attachmentHref(message, attachment.id), {
