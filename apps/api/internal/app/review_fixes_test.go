@@ -296,3 +296,15 @@ func TestStatusWebhookPermanentFailureIsFailedNotDelivered(t *testing.T) {
 		t.Fatalf("queue_status=%q, want failed", status)
 	}
 }
+
+// 隐藏文件夹列表读失败不能当成「没有隐藏项」：那会把用户明确隐藏的文件夹重新
+// 导入本地镜像并占用配额。函数必须把错误交给调用方（同步路径 fail-closed）。
+func TestHiddenFolderReadFailureReturnsError(t *testing.T) {
+	a := newTestApp(t)
+	if _, err := a.db.Exec(`ALTER TABLE external_imap_hidden_folders RENAME TO external_imap_hidden_folders_broken`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.externalIMAPHiddenFolderSet(context.Background(), "ximap_missing"); err == nil {
+		t.Fatal("hidden folder read failure was reported as an empty set (fail-open)")
+	}
+}

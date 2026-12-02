@@ -957,7 +957,12 @@ func (a *App) handleExternalIMAPFolders(w http.ResponseWriter, r *http.Request) 
 	}
 	// 默认只回可见文件夹；设置页要用 ?all=1 拿全集，才能把隐藏的再打开。
 	showAll := strings.TrimSpace(r.URL.Query().Get("all")) == "1" || strings.EqualFold(r.URL.Query().Get("all"), "true")
-	hidden := a.externalIMAPHiddenFolderSet(r.Context(), account.ID)
+	hidden, hiddenErr := a.externalIMAPHiddenFolderSet(r.Context(), account.ID)
+	if hiddenErr != nil {
+		// 列表只是展示：读不到就按「没有隐藏项」渲染，但要留下日志。
+		a.log.Warn("external imap hidden folders read failed", "account", account.ID, "error", hiddenErr)
+		hidden = map[string]bool{}
+	}
 	// 每个文件夹一条 COUNT 在这里会变成 N 次全表聚合；一次 GROUP BY 拿全，
 	// 文件夹多的时候（Gmail 十几个）差别很明显。
 	folderCounts := map[string][2]int{}
@@ -1930,22 +1935,26 @@ func (a *App) hiddenExternalLocalFolderIDs(ctx context.Context, mailboxID string
 	return out
 }
 
-func (a *App) externalIMAPHiddenFolderSet(ctx context.Context, accountID string) map[string]bool {
+func (a *App) externalIMAPHiddenFolderSet(ctx context.Context, accountID string) (map[string]bool, error) {
 	out := map[string]bool{}
 	rows, err := a.db.QueryContext(ctx, `SELECT remote_folder FROM external_imap_hidden_folders WHERE account_id=?`, accountID)
 	if err != nil {
-		// 读不到隐藏列表就别当成「没有隐藏项」：那会把用户藏起来的文件夹重新同步进来。
-		a.log.Warn("external imap hidden folders read failed", "account", accountID, "error", err)
-		return out
+		// 读不到隐藏列表必须让调用方知道：当成「没有隐藏项」会把用户藏起来的
+		// 文件夹重新同步进来并占用配额。
+		return out, fmt.Errorf("read hidden folders: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var name string
-		if err := rows.Scan(&name); err == nil {
-			out[name] = true
+		if err := rows.Scan(&name); err != nil {
+			return out, fmt.Errorf("scan hidden folder: %w", err)
 		}
+		out[name] = true
 	}
-	return out
+	if err := rows.Err(); err != nil {
+		return out, fmt.Errorf("read hidden folders: %w", err)
+	}
+	return out, nil
 }
 
 func (a *App) replaceExternalIMAPHiddenFolders(ctx context.Context, accountID string, folders []string) error {
@@ -2294,7 +2303,12 @@ func (a *App) syncExternalIMAPAccount(ctx context.Context, accountID string) (Ex
 	// 主动收手，别让 worker 的一个账号卡住整条定时链路。
 	deadlineHit := false
 	var firstFolderErr error
-	hidden := a.externalIMAPHiddenFolderSet(ctx, account.ID)
+	hidden, hiddenErr := a.externalIMAPHiddenFolderSet(ctx, account.ID)
+	if hiddenErr != nil {
+		// 同步必须 fail-closed：读不到隐藏列表就中止本轮，绝不能把用户隐藏的
+		// 文件夹当成可见文件夹导入。
+		return ExternalIMAPSyncRun{}, fmt.Errorf("external imap %s: %w", account.ID, hiddenErr)
+	}
 	for _, folder := range folders {
 		if hidden[folder.Name] {
 			// 用户把这个文件夹隐藏了：不导入、不建本地文件夹，省流量也省通知。

@@ -2623,89 +2623,98 @@ function SystemSettingsSection({
     },
     onError: (error) => toast({ title: "移除图标失败", description: errorMessage(error) }),
   })
+  const applySettingsState = React.useCallback((value?: SystemSettings) => {
+    if (!value) return
+    setSmtpRequireTls(value.smtpRequireTls)
+    setAllowInsecureHttp(value.allowInsecureHttp)
+    setOpenRegistration(value.openRegistration)
+    setInviteRegistrationEnabled(value.inviteRegistrationEnabled)
+    setTwoFactorEnabled(value.twoFactorEnabled)
+    setTurnstileEnabled(value.turnstileEnabled)
+    setLinuxDoSSOEnabled(value.linuxDoSSOEnabled)
+    setLinuxDoRegistrationEnabled(value.linuxDoRegistrationEnabled)
+    setLinuxDoRegistrationGroupIds(value.linuxDoRegistrationGroupIds || [])
+    setCatchAllEnabled(value.catchAllEnabled)
+    setMailAutoRefresh(value.mailAutoRefresh)
+    setUserMailboxApplyEnabled(value.userMailboxApplyEnabled)
+    setUserMailboxDomainIds(value.userMailboxDomainIds || [])
+    setExternalImapEnabled(value.externalImapEnabled)
+    setExternalImapAllowPrivateHosts(value.externalImapAllowPrivateHosts)
+  }, [])
   React.useEffect(() => {
-    if (!settings) return
-    setSmtpRequireTls(settings.smtpRequireTls)
-    setAllowInsecureHttp(settings.allowInsecureHttp)
-    setOpenRegistration(settings.openRegistration)
-    setInviteRegistrationEnabled(settings.inviteRegistrationEnabled)
-    setTwoFactorEnabled(settings.twoFactorEnabled)
-    setTurnstileEnabled(settings.turnstileEnabled)
-    setLinuxDoSSOEnabled(settings.linuxDoSSOEnabled)
-    setLinuxDoRegistrationEnabled(settings.linuxDoRegistrationEnabled)
-    setLinuxDoRegistrationGroupIds(settings.linuxDoRegistrationGroupIds || [])
-    setCatchAllEnabled(settings.catchAllEnabled)
-    setMailAutoRefresh(settings.mailAutoRefresh)
-    setUserMailboxApplyEnabled(settings.userMailboxApplyEnabled)
-    setUserMailboxDomainIds(settings.userMailboxDomainIds || [])
-    setExternalImapEnabled(settings.externalImapEnabled)
-    setExternalImapAllowPrivateHosts(settings.externalImapAllowPrivateHosts)
-  }, [settings])
+    applySettingsState(settings)
+  }, [applySettingsState, settings])
   const save = useMutation({
-    mutationFn: (form: FormData) =>
-      api.updateSystemSettings({
-        publicHostname: fieldValue(form, "publicHostname", settings?.publicHostname || ""),
-        publicBaseUrl: fieldValue(form, "publicBaseUrl", settings?.publicBaseUrl || ""),
-        siteTitle: fieldValue(form, "siteTitle", settings?.siteTitle || "LanQin Email"),
-        smtpHost: fieldValue(form, "smtpHost", settings?.smtpHost || ""),
-        smtpPort: fieldValue(form, "smtpPort", settings?.smtpPort || "25"),
-        smtpUsername: fieldValue(form, "smtpUsername", settings?.smtpUsername || ""),
+    // 整份 payload 会带上未挂载标签页的字段（用 settings 回退）。保存前重新读
+    // 一次服务端快照，用最新值回填这些字段；否则页面打开时的旧配置会把另一个
+    // 管理员刚保存的 SMTP/注册开关静默改回去，而响应仍是「系统设置已保存」。
+    mutationFn: async (form: FormData) => {
+      let base = settings
+      try {
+        base = await qc.fetchQuery({
+          queryKey: ["admin", "settings"],
+          queryFn: api.systemSettings,
+          staleTime: 0,
+        })
+      } catch {
+        // 读不到就沿用当前快照；保存请求自己会报错，不要在这里吞掉编辑内容。
+      }
+      return api.updateSystemSettings({
+        publicHostname: fieldValue(form, "publicHostname", base?.publicHostname || ""),
+        publicBaseUrl: fieldValue(form, "publicBaseUrl", base?.publicBaseUrl || ""),
+        siteTitle: fieldValue(form, "siteTitle", base?.siteTitle || "LanQin Email"),
+        smtpHost: fieldValue(form, "smtpHost", base?.smtpHost || ""),
+        smtpPort: fieldValue(form, "smtpPort", base?.smtpPort || "25"),
+        smtpUsername: fieldValue(form, "smtpUsername", base?.smtpUsername || ""),
         smtpPassword: fieldValue(form, "smtpPassword", ""),
         smtpRequireTls,
-        maildirRoot: fieldValue(form, "maildirRoot", settings?.maildirRoot || ""),
-        maildirScanSeconds: fieldNumber(
-          form,
-          "maildirScanSeconds",
-          settings?.maildirScanSeconds || 5
-        ),
-        sessionTtlHours: fieldNumber(form, "sessionTtlHours", settings?.sessionTtlHours || 168),
+        maildirRoot: fieldValue(form, "maildirRoot", base?.maildirRoot || ""),
+        maildirScanSeconds: fieldNumber(form, "maildirScanSeconds", base?.maildirScanSeconds || 5),
+        sessionTtlHours: fieldNumber(form, "sessionTtlHours", base?.sessionTtlHours || 168),
         allowInsecureHttp,
         openRegistration,
         inviteRegistrationEnabled,
         twoFactorEnabled,
         turnstileEnabled,
-        turnstileSiteKey: fieldValue(form, "turnstileSiteKey", settings?.turnstileSiteKey || ""),
+        turnstileSiteKey: fieldValue(form, "turnstileSiteKey", base?.turnstileSiteKey || ""),
         turnstileSecretKey: fieldValue(form, "turnstileSecretKey", ""),
         linuxDoSSOEnabled,
         linuxDoRegistrationEnabled,
         linuxDoRegistrationGroupIds,
-        linuxDoClientId: fieldValue(form, "linuxDoClientId", settings?.linuxDoClientId || ""),
+        linuxDoClientId: fieldValue(form, "linuxDoClientId", base?.linuxDoClientId || ""),
         linuxDoClientSecret: fieldValue(form, "linuxDoClientSecret", ""),
         catchAllEnabled,
         mailAutoRefresh,
-        mailRefreshSeconds: fieldNumber(
-          form,
-          "mailRefreshSeconds",
-          settings?.mailRefreshSeconds || 30
-        ),
+        mailRefreshSeconds: fieldNumber(form, "mailRefreshSeconds", base?.mailRefreshSeconds || 30),
         userMailboxApplyEnabled,
         userMailboxDomainIds,
         reservedMailboxPrefixes: fieldValue(
           form,
           "reservedMailboxPrefixes",
-          settings?.reservedMailboxPrefixes || ""
+          base?.reservedMailboxPrefixes || ""
         ),
         externalImapEnabled,
         externalImapSecretKey: fieldValue(form, "externalImapSecretKey", ""),
         externalImapSyncSeconds: fieldNumber(
           form,
           "externalImapSyncSeconds",
-          settings?.externalImapSyncSeconds || 300
+          base?.externalImapSyncSeconds || 300
         ),
         externalImapAllowPrivateHosts,
         externalImapGmailClientId: fieldValue(
           form,
           "externalImapGmailClientId",
-          settings?.externalImapGmailClientId || ""
+          base?.externalImapGmailClientId || ""
         ),
         externalImapGmailClientSecret: fieldValue(form, "externalImapGmailClientSecret", ""),
         externalImapOutlookClientId: fieldValue(
           form,
           "externalImapOutlookClientId",
-          settings?.externalImapOutlookClientId || ""
+          base?.externalImapOutlookClientId || ""
         ),
         externalImapOutlookClientSecret: fieldValue(form, "externalImapOutlookClientSecret", ""),
-      }),
+      })
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["admin", "settings"] })
       qc.invalidateQueries({ queryKey: ["admin", "maildir-sync", "health"] })
@@ -2713,7 +2722,12 @@ function SystemSettingsSection({
       qc.invalidateQueries({ queryKey: ["public-settings"] })
       toast({ title: "系统设置已保存" })
     },
-    onError: (e) => toast({ title: "保存失败", description: errorMessage(e) }),
+    onError: (e) => {
+      // 保存失败时开关停留在未持久化的位置会被当成「已生效」。回滚到当前
+      // 服务端快照（不用 invalidate：那会重挂表单、丢掉其它标签的未保存编辑）。
+      applySettingsState(settings)
+      toast({ title: "保存失败", description: errorMessage(e) })
+    },
   })
   const formKey = settings
     ? [

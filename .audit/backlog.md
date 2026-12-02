@@ -2496,3 +2496,10 @@
 - LQ-049 webhook 永久 4xx 不再写 `delivered_at`：改为把 `attempt_count` 顶到上限，队列投影成 failed，管理员可在修好端点后手动重试（原实现显示「已投递」且无重试按钮）。用例 `TestStatusWebhookPermanentFailureIsFailedNotDelivered`。
 - LQ-031 `allowInsecureHttp` / `publicBaseUrl` / `publicHostname` 纳入超管判定，与 SMTP 中继、注册开关同口径。用例 `TestTransportSecuritySettingsRequireSuperAdmin`（委派管理员 403、无关字段 200、超管 200）。
 - 验证：`go vet ./...` + 全量 `go test -parallel 2 ./...`。未部署、未推 GHCR。
+
+## 2026-12-02 审查报告第四轮修复（LQ-020/060/063，未部署）
+
+- LQ-060 设置保存不再用旧快照覆盖并发修改：`save.mutationFn` 先 `fetchQuery` 重新读一次设置，未挂载标签页的字段改用这次快照回填（当前标签页仍以表单值为准）。
+- LQ-063 保存失败回滚开关：抽出 `applySettingsState`，`onError` 时用当前服务端快照把 15 个 Switch 状态复位（不 invalidate，避免重挂表单丢掉其它标签的未保存编辑）。
+- LQ-020 隐藏文件夹读取 fail-closed：`externalIMAPHiddenFolderSet` 改为返回 `(map, error)`，同步路径读失败直接中止本轮；列表接口降级为空集并留日志。用例 `TestHiddenFolderReadFailureReturnsError`。
+- 验证：`go vet` + 全量 `go test -parallel 2 ./...` 12 包；`pnpm run check` rc=0。未部署、未推 GHCR。

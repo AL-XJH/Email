@@ -204,13 +204,13 @@ func TestHidingInboxFolderIsRejected(t *testing.T) {
 			t.Fatalf("hiding %q must be rejected with 400, got %d", name, code)
 		}
 	}
-	if hidden := a.externalIMAPHiddenFolderSet(ctx, accountID); len(hidden) != 0 {
+	if hidden, err := a.externalIMAPHiddenFolderSet(ctx, accountID); err != nil || len(hidden) != 0 {
 		t.Fatalf("rejected request must not persist anything, hidden=%v", hidden)
 	}
 	if code := admin.do("POST", "/api/me/external-imap-accounts/"+accountID+"/hidden-folders", map[string]any{"folders": []string{"Notes"}}, nil); code != http.StatusOK {
 		t.Fatalf("hiding a normal folder code=%d", code)
 	}
-	if hidden := a.externalIMAPHiddenFolderSet(ctx, accountID); !hidden["Notes"] {
+	if hidden, err := a.externalIMAPHiddenFolderSet(ctx, accountID); err != nil || !hidden["Notes"] {
 		t.Fatalf("Notes must stay hideable, hidden=%v", hidden)
 	}
 }
@@ -423,7 +423,10 @@ func TestExternalIMAPHiddenFolders(t *testing.T) {
 	if err := a.replaceExternalIMAPHiddenFolders(ctx, accountID, []string{"Notes", " Notes ", "", "Notes"}); err != nil {
 		t.Fatalf("save hidden folders: %v", err)
 	}
-	hidden := a.externalIMAPHiddenFolderSet(ctx, accountID)
+	hidden, hiddenErr := a.externalIMAPHiddenFolderSet(ctx, accountID)
+	if hiddenErr != nil {
+		t.Fatalf("read hidden folders: %v", hiddenErr)
+	}
 	if len(hidden) != 1 || !hidden["Notes"] {
 		t.Fatalf("hidden set = %v, want only Notes", hidden)
 	}
