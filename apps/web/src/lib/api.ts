@@ -402,17 +402,9 @@ export const api = {
       method: "POST",
       timeoutMs: MAIL_DELIVERY_TIMEOUT_MS,
     }),
-  externalImapSyncRuns: (id: string) =>
-    request<ListResponse<ExternalImapSyncRun>>(`/api/me/external-imap-accounts/${id}/runs`),
   syncExternalImapAccount: (id: string) =>
     request<ExternalImapSyncRun>(`/api/me/external-imap-accounts/${id}/sync`, {
       method: "POST",
-      timeoutMs: MAIL_DELIVERY_TIMEOUT_MS,
-    }),
-  syncExternalImapFolder: (id: string, folder: string) =>
-    request<ExternalImapSyncRun>(`/api/me/external-imap-accounts/${id}/sync-folder`, {
-      method: "POST",
-      body: JSON.stringify({ folder }),
       timeoutMs: MAIL_DELIVERY_TIMEOUT_MS,
     }),
   adminOverview: () => request<AdminOverview>("/api/admin/overview"),

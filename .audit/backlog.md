@@ -2448,3 +2448,9 @@
 - LQ-001：标签组标题与标签项的右键/长按菜单增加「新建标签」；选择后复用既有 `NewLabelButton` 编辑器，不恢复侧栏加号。桌面/移动、空标签、重复名、失败回滚、键盘与权限共 33 项回归全过。
 - LQ-002：阅读器不再把所有表格强制 100%；`normalizeMailFrameLayout` 记录原始定宽，内联宽度改 `min(原宽,100%)`，全局只保留 `max-width` 与 `min-width:0`。79 项回归全过；同一脚本指向冻结旧快照为 25/79（54 项失败），证明修复前表格被拉伸。
 - 验证：`pnpm run check` rc=0（2426 modules）；未改 LQ-003 的 td padding；未 push GHCR、未部署 BWG。
+
+## 2026-12-02 邮箱管理页去历史入口与重排（未部署）
+
+- 用户反馈 `/profile?tab=mailboxes` 还有「历史」功能且页面排版乱。移除外部账号「历史」入口、选中账号状态、同步历史查询和单文件夹同步面板；`api.externalImapSyncRuns` / `syncExternalImapFolder` 客户端方法一并删除。
+- 邮箱账号改为单列行，当前邮箱不再重复显示「设为当前」；外部账号主操作只留「测试 / 同步 / 编辑」，文件夹显示、重新授权、启停、删除收进「更多操作」；OAuth 添加方式独立成行，账号列表加「已接入账号 · N」分组标题。
+- 回归：`profile-external-edit-regression.cjs` 4/4；`profile-mailboxes-layout-regression.cjs` 9/9（桌面/手机无历史入口、无 `/runs` 请求、无横向溢出）；`pnpm run check` rc=0。未部署。

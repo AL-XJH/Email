@@ -33,6 +33,7 @@ import {
   Mail,
   MailCheck,
   MailX,
+  MoreHorizontal,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -61,7 +62,6 @@ import {
   ExternalImapFolder,
   ExternalImapOAuthProvider,
   ExternalImapStorageMode,
-  ExternalImapSyncRun,
   ExternalImapTlsMode,
   ForwardAddress,
   MailboxShare,
@@ -109,6 +109,13 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { UserAvatar } from "@/components/user-avatar"
 import { StatusBadge } from "@/components/status-badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Switch } from "@/components/ui/switch"
 import {
@@ -248,7 +255,6 @@ export function ProfilePage() {
   const [allowedMailboxId, setAllowedMailboxId] = React.useState("all")
   const [ruleDialogOpen, setRuleDialogOpen] = React.useState(false)
   const [mobileSidebarOpen, setMobileSidebarOpen] = React.useState(false)
-  const [externalRunAccountId, setExternalRunAccountId] = React.useState("")
   const isMobile = useIsMobile()
   // 与邮箱页同一口径：优先恢复浏览器缓存的像素宽度，没有缓存时用 255px。
   React.useEffect(() => {
@@ -356,33 +362,6 @@ export function ProfilePage() {
     queryKey: ["external-imap-accounts"],
     queryFn: () => api.externalImapAccounts(),
     enabled: canAccessMail && externalImapEnabled,
-  })
-  React.useEffect(() => {
-    if (!externalRunAccountId) return
-    if (externalImapAccounts.data?.items.some((item) => item.id === externalRunAccountId)) return
-    setExternalRunAccountId("")
-  }, [externalImapAccounts.data?.items, externalRunAccountId])
-  const selectedExternalRunAccount = externalImapAccounts.data?.items.find(
-    (item) => item.id === externalRunAccountId
-  )
-  const externalRunFolders = useQuery({
-    queryKey: ["external-imap-run-folders", externalRunAccountId],
-    queryFn: () => api.externalFolders(externalRunAccountId),
-    enabled:
-      !!externalRunAccountId &&
-      !!selectedExternalRunAccount &&
-      canAccessMail &&
-      externalImapEnabled,
-    staleTime: 60_000,
-  })
-  const externalSyncRuns = useQuery({
-    queryKey: ["external-imap-sync-runs", externalRunAccountId],
-    queryFn: () => api.externalImapSyncRuns(externalRunAccountId),
-    enabled:
-      !!externalRunAccountId &&
-      !!selectedExternalRunAccount &&
-      canAccessMail &&
-      externalImapEnabled,
   })
   const ruleLabels = useQuery({
     queryKey: ["labels", "rules", activeMailboxId],
@@ -774,28 +753,9 @@ export function ProfilePage() {
     mutationFn: api.syncExternalImapAccount,
     onSuccess: (run) => {
       qc.invalidateQueries({ queryKey: ["external-imap-accounts"] })
-      qc.invalidateQueries({ queryKey: ["external-imap-sync-runs"] })
       qc.invalidateQueries({ queryKey: ["folders"] })
       qc.invalidateQueries({ queryKey: ["messages"] })
       toast({ title: uiMessage("同步完成：导入 {0}，跳过 {1}", [run.imported, run.skipped]) })
-    },
-    onError: (error) => toast({ title: "同步失败", description: errorMessage(error) }),
-  })
-  const syncExternalImapFolder = useMutation({
-    mutationFn: ({ id, folder }: { id: string; folder: string }) =>
-      api.syncExternalImapFolder(id, folder),
-    onSuccess: (run) => {
-      qc.invalidateQueries({ queryKey: ["external-imap-accounts"] })
-      qc.invalidateQueries({ queryKey: ["external-imap-sync-runs"] })
-      qc.invalidateQueries({ queryKey: ["folders"] })
-      qc.invalidateQueries({ queryKey: ["messages"] })
-      toast({
-        title: uiMessage("{0} 同步完成：导入 {1}，跳过 {2}", [
-          run.folder || "文件夹",
-          run.imported,
-          run.skipped,
-        ]),
-      })
     },
     onError: (error) => toast({ title: "同步失败", description: errorMessage(error) }),
   })
@@ -1082,17 +1042,9 @@ export function ProfilePage() {
             deleteExternalImap.isPending ||
             testExternalImap.isPending ||
             syncExternalImap.isPending ||
-            syncExternalImapFolder.isPending ||
             startExternalOAuth.isPending
           }
           externalSyncingId={syncExternalImap.isPending ? syncExternalImap.variables || "" : ""}
-          externalFolderSyncingId={
-            syncExternalImapFolder.isPending ? syncExternalImapFolder.variables?.id || "" : ""
-          }
-          selectedExternalRunAccountId={externalRunAccountId}
-          externalRunFolders={externalRunFolders.data?.items || []}
-          externalSyncRuns={externalSyncRuns.data?.items || []}
-          onSelectExternalRunAccount={setExternalRunAccountId}
           onSelect={setMailboxId}
           onCopy={copy}
           onOpen={(id) => {
@@ -1133,7 +1085,6 @@ export function ProfilePage() {
           onDeleteExternal={(id) => deleteExternalImap.mutate(id)}
           onTestExternal={(id) => testExternalImap.mutate(id)}
           onSyncExternal={(id) => syncExternalImap.mutate(id)}
-          onSyncExternalFolder={(id, folder) => syncExternalImapFolder.mutate({ id, folder })}
         />
       )
     if (tab === "sharing") return <MailboxSharingSection mailboxes={mailboxes.data?.items || []} />
@@ -1867,11 +1818,6 @@ function MailboxManagement({
   externalAccounts,
   externalPending,
   externalSyncingId,
-  externalFolderSyncingId,
-  selectedExternalRunAccountId,
-  externalRunFolders,
-  externalSyncRuns,
-  onSelectExternalRunAccount,
   onSelect,
   onCopy,
   onOpen,
@@ -1883,7 +1829,6 @@ function MailboxManagement({
   onDeleteExternal,
   onTestExternal,
   onSyncExternal,
-  onSyncExternalFolder,
 }: {
   mailboxes: Mailbox[]
   applyOptions?: MailboxApplyOptions
@@ -1896,11 +1841,6 @@ function MailboxManagement({
   externalAccounts: ExternalImapAccount[]
   externalPending: boolean
   externalSyncingId: string
-  externalFolderSyncingId: string
-  selectedExternalRunAccountId: string
-  externalRunFolders: ExternalImapFolder[]
-  externalSyncRuns: ExternalImapSyncRun[]
-  onSelectExternalRunAccount: (id: string) => void
   onSelect: (id: string) => void
   onCopy: (text: string) => void
   onOpen: (id: string) => void
@@ -1915,7 +1855,6 @@ function MailboxManagement({
   onDeleteExternal: (id: string) => void
   onTestExternal: (id: string) => void
   onSyncExternal: (id: string) => void
-  onSyncExternalFolder: (id: string, folder: string) => void
 }) {
   useUiLanguage()
 
@@ -1927,78 +1866,86 @@ function MailboxManagement({
   const canApply = !!applyOptions?.enabled && (applyOptions.domains || []).length > 0
   const selectedMailbox = mailboxes.find((item) => item.id === selectedMailboxId)
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-end gap-3">
-        {mailboxQuota && (
-          <Badge variant="secondary" className="font-normal">
-            {uiText("邮箱额度{0}{1}", [
-              " ",
-              mailboxQuota.limit > 0
-                ? `${mailboxQuota.used} / ${mailboxQuota.limit}`
-                : uiText("{0} / 不限", [mailboxQuota.used]),
-            ])}
-          </Badge>
-        )}
-        {canApply && (
-          <ApplyMailboxDialog options={applyOptions} pending={applyPending} onApply={onApply} />
-        )}
-      </div>
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {mailboxes.map((m) => (
-          <Card key={m.id} className={cn(selectedMailboxId === m.id && "border-brand/60")}>
-            <CardHeader>
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <CardTitle className="truncate text-base">{m.address}</CardTitle>
-                </div>
-                {selectedMailboxId === m.id && <Badge>{uiText("当前")}</Badge>}
-              </div>
-            </CardHeader>
-            <CardContent className="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" onClick={() => onSelect(m.id)}>
-                {uiText("设为当前")}
-              </Button>
-              <Button variant="outline" size="sm" onClick={() => onCopy(m.address)}>
-                <Copy className="h-4 w-4" />
-                {uiText("复制")}
-              </Button>
-              <Button size="sm" onClick={() => onOpen(m.id)}>
-                {uiText("进入邮箱")}
-              </Button>
-            </CardContent>
-          </Card>
-        ))}
-        {mailboxes.length === 0 && (
-          <EmptyState text={canApply ? "暂无邮箱账号，点击申请邮箱创建" : "暂无邮箱账号"} />
-        )}
-      </div>
+    <div className="space-y-8">
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold">{uiText("邮箱账号")}</h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {uiText("管理可用于收发信的邮箱地址与当前发件身份。")}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {mailboxQuota && (
+              <Badge variant="secondary" className="font-normal">
+                {uiText("邮箱额度{0}{1}", [
+                  " ",
+                  mailboxQuota.limit > 0
+                    ? `${mailboxQuota.used} / ${mailboxQuota.limit}`
+                    : uiText("{0} / 不限", [mailboxQuota.used]),
+                ])}
+              </Badge>
+            )}
+            {canApply && (
+              <ApplyMailboxDialog options={applyOptions} pending={applyPending} onApply={onApply} />
+            )}
+          </div>
+        </div>
+        <div className="grid gap-2">
+          {mailboxes.map((m) => {
+            const current = selectedMailboxId === m.id
+            return (
+              <Card
+                key={m.id}
+                data-mailbox-id={m.id}
+                className={cn("overflow-hidden", current && "border-brand/60")}
+              >
+                <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-medium">{m.address}</div>
+                      {m.displayName && (
+                        <div className="mt-1 truncate text-xs text-muted-foreground">
+                          {m.displayName}
+                        </div>
+                      )}
+                    </div>
+                    {current && <Badge className="shrink-0">{uiText("当前")}</Badge>}
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
+                    {!current && (
+                      <Button variant="outline" size="sm" onClick={() => onSelect(m.id)}>
+                        {uiText("设为当前")}
+                      </Button>
+                    )}
+                    <Button variant="outline" size="sm" onClick={() => onCopy(m.address)}>
+                      <Copy className="h-4 w-4" />
+                      {uiText("复制")}
+                    </Button>
+                    <Button size="sm" onClick={() => onOpen(m.id)}>
+                      {uiText("进入邮箱")}
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            )
+          })}
+          {mailboxes.length === 0 && (
+            <EmptyState text={canApply ? "暂无邮箱账号，点击申请邮箱创建" : "暂无邮箱账号"} />
+          )}
+        </div>
+      </section>
       {externalImapEnabled && (
-        <Card>
-          <CardHeader>
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <CardTitle>{uiText("外部 IMAP 接入")}</CardTitle>
+        <Card className="overflow-hidden">
+          <CardHeader className="gap-3 border-b border-border/70 pb-4">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+              <div className="min-w-0">
+                <CardTitle className="text-base">{uiText("外部 IMAP 接入")}</CardTitle>
                 <div className="mt-1 text-sm text-muted-foreground">
                   {uiText("接入其他邮箱，可选择同步到本地，或每次打开时直接从远端读取。")}
                 </div>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <ExternalImapOAuthDialog
-                  provider="gmail"
-                  selectedMailbox={selectedMailbox}
-                  configured={externalGmailOAuthConfigured}
-                  disabled={!selectedMailbox}
-                  pending={externalPending}
-                  onStart={onStartExternalOAuth}
-                />
-                <ExternalImapOAuthDialog
-                  provider="outlook"
-                  selectedMailbox={selectedMailbox}
-                  configured={externalOutlookOAuthConfigured}
-                  disabled={!selectedMailbox}
-                  pending={externalPending}
-                  onStart={onStartExternalOAuth}
-                />
+              <div className="shrink-0">
                 <ExternalImapDialog
                   mailboxId={selectedMailboxId}
                   disabled={!selectedMailbox}
@@ -2007,165 +1954,189 @@ function MailboxManagement({
                 />
               </div>
             </div>
+            <div className="flex flex-col gap-2 text-xs text-muted-foreground sm:flex-row sm:items-center">
+              <span className="shrink-0">{uiText("或使用 OAuth")}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <ExternalImapOAuthDialog
+                  provider="gmail"
+                  selectedMailbox={selectedMailbox}
+                  configured={externalGmailOAuthConfigured}
+                  disabled={!selectedMailbox}
+                  pending={externalPending}
+                  onStart={onStartExternalOAuth}
+                  compact
+                />
+                <ExternalImapOAuthDialog
+                  provider="outlook"
+                  selectedMailbox={selectedMailbox}
+                  configured={externalOutlookOAuthConfigured}
+                  disabled={!selectedMailbox}
+                  pending={externalPending}
+                  onStart={onStartExternalOAuth}
+                  compact
+                />
+              </div>
+            </div>
           </CardHeader>
-          <CardContent className="space-y-3">
-            {externalAccounts.length === 0 && <EmptyState text={uiText("暂无外部 IMAP 账号")} />}
-            {externalAccounts.map((account) => {
-              const selectedForRuns = selectedExternalRunAccountId === account.id
-              return (
-                <div
-                  key={account.id}
-                  data-external-account-id={account.id}
-                  className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-3"
-                >
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <div className="min-w-0 truncate font-medium">{account.name}</div>
-                      <StatusBadge tone={account.enabled ? "success" : "muted"}>
-                        {account.enabled ? uiText("已启用") : uiText("已停用")}
-                      </StatusBadge>
-                      <Badge variant="outline">
-                        {account.storageMode === "local" ? uiText("本地存储") : uiText("远端直连")}
-                      </Badge>
-                    </div>
-                    <div
-                      data-external-account-actions
-                      className="flex flex-wrap gap-2 sm:max-w-[70%] sm:justify-end"
-                    >
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={externalPending}
-                        onClick={() => onTestExternal(account.id)}
-                      >
-                        <Link2 className="h-4 w-4" />
-                        {uiText("测试")}
-                      </Button>
-                      {account.storageMode === "local" && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={externalPending}
-                          onClick={() => onSyncExternal(account.id)}
-                        >
-                          <RefreshCcw
-                            className={cn(
-                              "h-4 w-4",
-                              externalSyncingId === account.id && "animate-spin"
-                            )}
-                          />
-                          {externalSyncingId === account.id ? uiText("同步中...") : uiText("同步")}
-                        </Button>
-                      )}
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={externalPending}
-                        onClick={() => setFolderVisibilityTarget(account)}
-                      >
-                        <Eye className="h-4 w-4" />
-                        {uiText("文件夹显示")}
-                      </Button>
-                      {account.storageMode === "local" && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() =>
-                            onSelectExternalRunAccount(selectedForRuns ? "" : account.id)
-                          }
-                        >
-                          {uiText("历史")}
-                        </Button>
-                      )}
-                      {account.authMode === "oauth2" && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={externalPending}
-                          onClick={() => onReauthorizeExternal(account)}
-                        >
-                          <KeyRound className="h-4 w-4" />
-                          {uiText("重新授权")}
-                        </Button>
-                      )}
-                      <ExternalImapDialog
-                        account={account}
-                        // 编辑必须提交账号自己的归属邮箱：列表不按当前选中邮箱
-                        // 过滤，把 selectedMailboxId 写回去会把账号改绑到另一个
-                        // 邮箱并删掉已同步的邮件。
-                        mailboxId={account.mailboxId || selectedMailboxId}
-                        pending={externalPending}
-                        onSubmit={(payload) => onUpdateExternal(account.id, payload)}
-                      />
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={externalPending}
-                        onClick={() =>
-                          onUpdateExternal(account.id, {
-                            ...externalPayloadFromAccount(account),
-                            enabled: !account.enabled,
-                          })
-                        }
-                      >
-                        {account.enabled ? uiText("停用") : uiText("启用")}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="destructive"
-                        size="sm"
-                        disabled={externalPending}
-                        onClick={() => setDeleteExternalTarget(account)}
-                      >
-                        {uiText("删除")}
-                      </Button>
-                    </div>
-                  </div>
-                  <div className="min-w-0 space-y-1 text-xs text-muted-foreground">
-                    <div className="truncate">
-                      {account.username} · {account.host}:{uiText("{0}", [account.port])} ·{" "}
-                      {account.tlsMode.toUpperCase()}
-                      {account.authMode === "oauth2"
-                        ? ` · ${externalOAuthProviderLabel(account.oauthProvider)}`
-                        : ""}
-                    </div>
-                    {mailboxes.length > 1 && (
-                      <div className="truncate">
-                        {uiText("归属邮箱：{0}", [
-                          mailboxes.find((item) => item.id === account.mailboxId)?.address ||
-                            account.mailboxId,
-                        ])}
-                      </div>
-                    )}
-                    <div className="break-words">
-                      {uiText("状态：{0}{1}{2}", [
-                        uiText(externalStatusLabel(account.lastStatus)),
-                        account.lastSyncAt
-                          ? uiText(" · 最近同步 {0}", [formatDateTime(account.lastSyncAt)])
-                          : "",
-                        account.lastError ? ` · ${uiText(errorMessage(account.lastError))}` : "",
-                      ])}
-                    </div>
-                  </div>
-                  {selectedForRuns && (
-                    <ExternalImapSyncPanel
-                      account={account}
-                      folders={externalRunFolders}
-                      runs={externalSyncRuns}
-                      pending={externalPending}
-                      syncing={externalFolderSyncingId === account.id}
-                      onSyncFolder={onSyncExternalFolder}
-                    />
-                  )}
+          <CardContent className="p-0">
+            {externalAccounts.length === 0 && (
+              <div className="p-6">
+                <EmptyState text={uiText("暂无外部 IMAP 账号")} />
+              </div>
+            )}
+            {externalAccounts.length > 0 && (
+              <>
+                <div className="border-b border-border/70 px-4 py-2 text-xs font-medium text-muted-foreground sm:px-5">
+                  {uiText("已接入账号")} · {externalAccounts.length}
                 </div>
-              )
-            })}
+                <div className="divide-y divide-border/70">
+                  {externalAccounts.map((account) => {
+                    const local = account.storageMode === "local"
+                    return (
+                      <div
+                        key={account.id}
+                        data-external-account-id={account.id}
+                        className="p-4 sm:p-5"
+                      >
+                        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <div className="min-w-0 truncate text-sm font-medium">
+                                {account.name}
+                              </div>
+                              <StatusBadge tone={account.enabled ? "success" : "muted"}>
+                                {account.enabled ? uiText("已启用") : uiText("已停用")}
+                              </StatusBadge>
+                              <Badge variant="secondary">
+                                {local ? uiText("本地存储") : uiText("远端直连")}
+                              </Badge>
+                            </div>
+                            <div className="truncate text-sm text-muted-foreground">
+                              {account.username}
+                            </div>
+                            <div className="truncate text-xs text-muted-foreground">
+                              {account.host}:{uiText("{0}", [account.port])} ·{" "}
+                              {account.tlsMode.toUpperCase()}
+                              {account.authMode === "oauth2"
+                                ? ` · ${externalOAuthProviderLabel(account.oauthProvider)}`
+                                : ""}
+                            </div>
+                            {mailboxes.length > 1 && (
+                              <div className="truncate text-xs text-muted-foreground">
+                                {uiText("归属邮箱：{0}", [
+                                  mailboxes.find((item) => item.id === account.mailboxId)
+                                    ?.address || account.mailboxId,
+                                ])}
+                              </div>
+                            )}
+                            <div className="break-words text-xs text-muted-foreground">
+                              {uiText("状态：{0}{1}{2}", [
+                                uiText(externalStatusLabel(account.lastStatus)),
+                                account.lastSyncAt
+                                  ? uiText(" · 最近同步 {0}", [formatDateTime(account.lastSyncAt)])
+                                  : "",
+                                account.lastError
+                                  ? ` · ${uiText(errorMessage(account.lastError))}`
+                                  : "",
+                              ])}
+                            </div>
+                          </div>
+                          <div
+                            data-external-account-actions
+                            className="flex shrink-0 flex-wrap items-center gap-2"
+                          >
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={externalPending}
+                              onClick={() => onTestExternal(account.id)}
+                            >
+                              <Link2 className="h-4 w-4" />
+                              {uiText("测试")}
+                            </Button>
+                            {local && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={externalPending}
+                                onClick={() => onSyncExternal(account.id)}
+                              >
+                                <RefreshCcw
+                                  className={cn(
+                                    "h-4 w-4",
+                                    externalSyncingId === account.id && "animate-spin"
+                                  )}
+                                />
+                                {externalSyncingId === account.id
+                                  ? uiText("同步中...")
+                                  : uiText("同步")}
+                              </Button>
+                            )}
+                            <ExternalImapDialog
+                              account={account}
+                              // 编辑必须提交账号自己的归属邮箱：列表不按当前选中邮箱
+                              // 过滤，把 selectedMailboxId 写回去会把账号改绑到另一个
+                              // 邮箱并删掉已同步的邮件。
+                              mailboxId={account.mailboxId || selectedMailboxId}
+                              pending={externalPending}
+                              onSubmit={(payload) => onUpdateExternal(account.id, payload)}
+                            />
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  aria-label={uiText("更多操作")}
+                                  disabled={externalPending}
+                                >
+                                  <MoreHorizontal className="h-4 w-4" />
+                                </Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end">
+                                <DropdownMenuItem
+                                  onSelect={() => setFolderVisibilityTarget(account)}
+                                >
+                                  <Eye className="h-4 w-4" />
+                                  {uiText("文件夹显示")}
+                                </DropdownMenuItem>
+                                {account.authMode === "oauth2" && (
+                                  <DropdownMenuItem onSelect={() => onReauthorizeExternal(account)}>
+                                    <KeyRound className="h-4 w-4" />
+                                    {uiText("重新授权")}
+                                  </DropdownMenuItem>
+                                )}
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                  onSelect={() =>
+                                    onUpdateExternal(account.id, {
+                                      ...externalPayloadFromAccount(account),
+                                      enabled: !account.enabled,
+                                    })
+                                  }
+                                >
+                                  {account.enabled ? uiText("停用") : uiText("启用")}
+                                </DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                  className="text-destructive focus:text-destructive"
+                                  onSelect={() => setDeleteExternalTarget(account)}
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                  {uiText("删除")}
+                                </DropdownMenuItem>
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </>
+            )}
           </CardContent>
         </Card>
       )}
@@ -2282,6 +2253,7 @@ function ExternalImapOAuthDialog({
   configured,
   disabled,
   pending,
+  compact,
   onStart,
 }: {
   provider: ExternalImapOAuthProvider
@@ -2289,6 +2261,7 @@ function ExternalImapOAuthDialog({
   configured: boolean
   disabled?: boolean
   pending: boolean
+  compact?: boolean
   onStart: (
     provider: ExternalImapOAuthProvider,
     payload: { mailboxId: string; email: string; storageMode: ExternalImapStorageMode }
@@ -2315,7 +2288,8 @@ function ExternalImapOAuthDialog({
     <Dialog open={open} onOpenChange={setOpen}>
       <Button
         type="button"
-        variant="outline"
+        variant={compact ? "ghost" : "outline"}
+        size={compact ? "sm" : "default"}
         disabled={disabled || pending || !configured}
         title={
           configured
@@ -2780,99 +2754,6 @@ function ExternalFolderVisibilityDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  )
-}
-
-function ExternalImapSyncPanel({
-  account,
-  folders,
-  runs,
-  pending,
-  syncing,
-  onSyncFolder,
-}: {
-  account: ExternalImapAccount
-  folders: ExternalImapFolder[]
-  runs: ExternalImapSyncRun[]
-  pending: boolean
-  syncing: boolean
-  onSyncFolder: (id: string, folder: string) => void
-}) {
-  useUiLanguage()
-
-  const [folder, setFolder] = React.useState("")
-  React.useEffect(() => {
-    if (folder && folders.some((item) => item.name === folder)) return
-    setFolder(folders[0]?.name || "INBOX")
-  }, [folder, folders])
-  return (
-    <div className="rounded-lg bg-muted/40 p-3">
-      <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
-        <Field label={uiText("单文件夹同步")}>
-          <Select value={folder} onValueChange={setFolder}>
-            <SelectTrigger>
-              <SelectValue placeholder={uiText("选择远端文件夹")} />
-            </SelectTrigger>
-            <SelectContent>
-              {folders.map((item) => (
-                <SelectItem key={item.name} value={item.name}>
-                  {item.displayName || folderLabel(item.name)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
-        <Button
-          type="button"
-          variant="outline"
-          disabled={pending || !folder}
-          onClick={() => onSyncFolder(account.id, folder)}
-        >
-          <RefreshCcw className={cn("h-4 w-4", syncing && "animate-spin")} />
-          {syncing ? uiText("同步中...") : uiText("同步文件夹")}
-        </Button>
-      </div>
-      <div className="mt-3 space-y-2">
-        <div className="text-xs font-medium text-muted-foreground">{uiText("最近同步记录")}</div>
-        {runs.length === 0 && (
-          <div className="rounded-lg bg-muted/30 p-3 text-sm text-muted-foreground">
-            {uiText("暂无同步记录")}
-          </div>
-        )}
-        {runs.slice(0, 6).map((run) => (
-          <div
-            key={run.id}
-            className="grid gap-2 rounded-lg bg-muted/40 p-3 text-sm md:grid-cols-[minmax(0,1fr)_auto] md:items-center"
-          >
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <StatusBadge
-                  tone={
-                    run.status === "ok" ? "success" : run.status === "failed" ? "danger" : "warning"
-                  }
-                >
-                  {uiText(externalStatusLabel(run.status))}
-                </StatusBadge>
-                <span className="truncate">
-                  {run.folder ? folderLabel(run.folder) : uiText("全部文件夹")}
-                </span>
-              </div>
-              {run.error && (
-                <div className="mt-1 truncate text-xs text-destructive">
-                  {uiText(errorMessage(run.error))}
-                </div>
-              )}
-            </div>
-            <div className="text-xs text-muted-foreground md:text-right">
-              <div>
-                {uiText("导入 {0} · 跳过 {1} · 失败 {2}", [run.imported, run.skipped, run.failed])}
-              </div>
-              <div>{formatDateTime(run.startedAt)}</div>
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
   )
 }
 

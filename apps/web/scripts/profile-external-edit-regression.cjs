@@ -45,12 +45,17 @@ async function main() {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } })
   const errors = []
   let posted = null
+  let runsRequested = false
   await ctx.route("**/api/**", async (route) => {
     const req = route.request()
     const p = new URL(req.url()).pathname
     const json = (status, body) =>
       route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) })
     if (p === "/api/events") return route.abort()
+    if (p.endsWith("/runs")) {
+      runsRequested = true
+      return json(200, { items: [] })
+    }
     if (p === "/api/me") {
       return json(200, {
         user: {
@@ -131,6 +136,10 @@ async function main() {
     await record("oauth-account-card-visible", async () => {
       await card.getByText("Gmail", { exact: true }).waitFor({ timeout: 20000 })
     })
+    await record("history-entry-and-runs-request-removed", async () => {
+      assert.equal(await card.getByRole("button", { name: "历史" }).count(), 0)
+      assert.equal(runsRequested, false, "页面不应再请求同步历史")
+    })
     await record("edit-oauth-name-saves-connection-fields", async () => {
       await card.getByRole("button", { name: "编辑" }).click()
       const dialog = page.getByRole("dialog")
@@ -153,7 +162,8 @@ async function main() {
     })
     await record("folder-settings-save-disabled-when-folders-missing", async () => {
       // 文件夹列表拉不到（mock 返回空）时保存会把已有的隐藏设置/排序清空。
-      await card.getByRole("button", { name: "文件夹显示" }).click()
+      await card.getByRole("button", { name: "更多操作" }).click()
+      await page.getByRole("menuitem", { name: "文件夹显示" }).click()
       const dialog = page.getByRole("dialog")
       await dialog.waitFor({ timeout: 10000 })
       const save = dialog.getByRole("button", { name: "保存" })
