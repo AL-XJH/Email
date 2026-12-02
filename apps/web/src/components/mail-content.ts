@@ -188,12 +188,30 @@ export function escapeHtml(value: string) {
     .replace(/'/g, "&#39;")
 }
 
-// 营销邮件经常用 40px 左右的 td padding 来做桌面留白；在手机 iframe 里
-// 这会凭空吃掉 80px，正文比主题/发件人缩进一大截。只给横向 padding
-// 超过 24px 的元素打标记，窄屏时压平；桌面宽度下保持原样。
-function markMobileFlushPadding(html: string) {
+// 阅读时按容器约束定宽表格，但不把按钮、签名等小表格拉满。
+// 同时为手机上的大横向留白打标记；桌面留白保持原样。
+function normalizeMailFrameLayout(html: string) {
   const wholeDocument = /<html[\s>]|<body[\s>]/i.test(html)
   const doc = new DOMParser().parseFromString(html, "text/html")
+  for (const table of Array.from(doc.querySelectorAll<HTMLTableElement>("table"))) {
+    const inlineWidth = table.style.width.trim()
+    const attributeWidth = (table.getAttribute("width") || "").trim()
+    // CSS 内联宽度优先于 HTML width 属性；百分比和 auto 不转成定宽。
+    const width = inlineWidth || attributeWidth
+    const length = /^\d+(?:\.\d+)?$/.test(width) ? `${width}px` : width
+    if (/^\d+(?:\.\d+)?(?:px|pt|pc|in|cm|mm|em|rem)$/i.test(length)) {
+      table.setAttribute("data-lq-fixed-width", "true")
+      table.style.setProperty("--lq-table-width", length)
+      if (inlineWidth) {
+        // 内联声明仍保持原优先级；HTML width 属性的默认值由低权重规则处理。
+        table.style.setProperty(
+          "width",
+          `min(${length}, 100%)`,
+          table.style.getPropertyPriority("width")
+        )
+      }
+    }
+  }
   for (const el of Array.from(doc.querySelectorAll<HTMLElement>("[style]"))) {
     const style = el.getAttribute("style") || ""
     let flush = false
@@ -244,7 +262,7 @@ export function buildMailFrameSrcDoc(
     ),
     cidImages
   )
-  const normalized = markMobileFlushPadding(sanitized)
+  const normalized = normalizeMailFrameLayout(sanitized)
   if (/<html[\s>]/i.test(normalized) || /<body[\s>]/i.test(normalized)) {
     const hasHead = /<head[\s>]/i.test(normalized)
     const withBase = hasHead
@@ -386,10 +404,10 @@ function mailFrameBaseStyle() {
   }
   *, *::before, *::after { box-sizing: border-box; }
   img { max-width: 100%; height: auto; }
-  /* 营销邮件常见 650px 定宽 table；手机 iframe 只有约 380px。只加
-     max-width 仍会被 table 的 min-content 撑到 650px，必须把表格宽度
-     也压回容器，并允许 nowrap 单元格换行。 */
-  table { width: 100% !important; max-width: 100% !important; }
+  /* 保留按钮、签名和正文表格的声明宽度，只限制超过阅读区的部分。 */
+  table { max-width: 100% !important; }
+  :where(table[data-lq-fixed-width]) { width: min(var(--lq-table-width), 100%); }
+  table[data-lq-fixed-width] { min-width: 0 !important; }
   td, th { max-width: 100% !important; }
   tr, td, th { white-space: normal !important; }
   pre { white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
