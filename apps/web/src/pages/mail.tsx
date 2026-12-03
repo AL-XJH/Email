@@ -1358,8 +1358,19 @@ export function MailPage() {
         return { count: total, remaining }
       }
       const unread = items.filter((message) => !message.isRead)
-      await runWithConcurrency(unread, 4, (message) => api.markRead(message.id, true))
-      return { count: unread.length, remaining: 0 }
+      // 非文件夹视图没有整箱接口，只能逐封标。以前任何一封失败都会让整个
+      // mutation reject：前面已经标成功的部分不刷新、不提示，用户再点一次
+      // 又会把剩下的重打一遍。这里逐封吞错并计数，最后按「成功 N / 失败 M」
+      // 汇报，部分成功也刷新列表。
+      let failed = 0
+      await runWithConcurrency(unread, 4, async (message) => {
+        try {
+          await api.markRead(message.id, true)
+        } catch {
+          failed++
+        }
+      })
+      return { count: unread.length - failed, remaining: failed }
     },
     onSuccess: async ({ count, remaining }) => {
       await qc.invalidateQueries({ queryKey: ["messages"] })

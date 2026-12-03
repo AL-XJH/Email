@@ -2548,3 +2548,8 @@
 - LQ-025 单部件 base64 失败不再让整封邮件永不入库：附件跳过、正文保留可读部分。用例 `TestMailParseSurvivesBrokenPartEncoding`。
 - 过程中发现并修正：`mime.ParseMediaType` 的第一个返回值才是 disposition，不能取 `params["disposition"]`（首版改动导致 .txt 附件被当正文，全量测试抓到 4 个失败后修复）。
 - 验证：`go vet` + 全量 `go test -parallel 2 ./...` 12 包全绿。未部署、未推 GHCR。
+
+## 2026-12-03 审查报告第十一轮修复（LQ-009，未部署）
+
+- 非文件夹视图「全部已读」逐封标记改为「逐封吞错 + 计数」：任何一封失败不再让整个操作 reject，已成功的部分照常刷新，toast 报「已标记 N，M 封失败」。
+- 验证：`pnpm run check` rc=0（tsc/eslint/prettier/vite）。未部署。
