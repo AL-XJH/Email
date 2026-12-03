@@ -2559,3 +2559,8 @@
 - 删除 `backupEncryptionView.EnvironmentKeyConfigured`：`saveBackupEncryption` 只支持 password 模式，key 模式没有保存/消费入口，这个字段永远是 false；同时移除前端 `api-types.ts` 字段、测试 fixture、`docs/API.md` 契约描述。保留 `backupEncryptionRecord.Mode=="key"` 的旧记录兼容读取。
 - 用例 `TestBackupEncryptionUnavailableWithoutServerKey`：没有服务端密钥时接口 503，避免再出现「看起来支持、实际没实现」的字段。
 - 验证：`go vet` + `go test -run Backup ./internal/app` 61s 全绿；`pnpm run check` rc=0；`backup-ui.test.mjs` 通过。未部署。
+
+## 2026-12-03 审查报告第十三轮修复（LQ-010，未部署）
+
+- 页脚与空态跟随「本页可见条数」：`MailPagination` 的 `itemCount` 改传 `visibleMessages.length`（桌面与紧凑列表都改），0 可见时显示 `0 / 总数` 而不是 `21–20 / N`；本页邮件全被客户端过滤（打开即标已读）时，空态改为「本页没有符合筛选的邮件，可翻到下一页」。
+- 验证：`pnpm run check` rc=0。未部署（未做浏览器截图，逻辑直接由派生数据决定）。

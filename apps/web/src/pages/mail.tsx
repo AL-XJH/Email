@@ -3515,7 +3515,7 @@ export function MailPage() {
         ) : undefined
       }
       messages={visibleMessages}
-      pageItemCount={allMessages.length}
+      pageItemCount={visibleMessages.length}
       total={messageTotalCount}
       selectedIds={compactSelectedIds}
       allSelected={compactAllSelected}
@@ -3788,7 +3788,13 @@ export function MailPage() {
               !(mailView === "external" ? externalMessages.isError : messages.isError) &&
               visibleMessages.length === 0 && (
                 <MailEmptyState
-                  text={uiText(emptyMessage)}
+                  text={
+                    // 服务端 filter 之外还有一层客户端过滤（打开即标已读）：本页
+                    // 全被过滤掉时列表空白，但页脚仍按整页算「1–20 / N」。
+                    allMessages.length > 0
+                      ? uiText("本页没有符合筛选的邮件，可翻到下一页")
+                      : uiText(emptyMessage)
+                  }
                   icon={emptyMailIcon(
                     mailView,
                     mailView === "external" ? externalFolder : folder,
@@ -3800,7 +3806,7 @@ export function MailPage() {
           <MailPagination
             pageIndex={messagePageIndex}
             pageSize={messagePageSize}
-            itemCount={allMessages.length}
+            itemCount={visibleMessages.length}
             totalCount={messageTotalCount}
             hasPreviousPage={hasPreviousMessagePage}
             hasNextPage={hasNextMessagePage}
@@ -6411,12 +6417,14 @@ function MailPagination({
   const rangeStart = itemCount > 0 ? safePageIndex * pageSize + 1 : 0
   const rangeEnd =
     itemCount > 0 ? Math.min(totalCount ?? Number.MAX_SAFE_INTEGER, rangeStart + itemCount - 1) : 0
+  // itemCount 是「本页可见条数」：筛选把整页过滤掉时不能显示「21–20 / N」，
+  // 只报总数。
+  const rangeLabel =
+    itemCount > 0 ? `${rangeStart}–${rangeEnd} / ${totalCount ?? ""}` : `0 / ${totalCount ?? 0}`
   return (
     <div className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-t border-border/70 bg-background px-3 py-2 text-xs text-muted-foreground sm:px-4">
       <div className="min-w-0 truncate whitespace-nowrap tabular-nums">
-        {typeof totalCount === "number"
-          ? `${rangeStart}–${rangeEnd} / ${totalCount}`
-          : uiText("第 {0} 页", [pageNumber])}
+        {typeof totalCount === "number" ? rangeLabel : uiText("第 {0} 页", [pageNumber])}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         <span className="hidden whitespace-nowrap min-[420px]:inline">{uiText("每页")}</span>
