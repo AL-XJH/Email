@@ -2529,6 +2529,9 @@ func (a *App) importExternalIMAPMessage(ctx context.Context, account externalIMA
 		stored.Subject = item.Subject
 	}
 	stored.IsRead = item.IsRead
+	// 远端 \Flagged 必须一起带进来：不复制星标时，手机上已加星的邮件在网页
+	// 显示未加星，maildir 文件名也不带 S 旗标，下一轮扫描还会按文件把库里改回去。
+	stored.IsStarred = item.IsStarred
 	msgID, err := a.insertExternalIMAPMessageOnce(ctx, account, folder.Name, item, stored, attachments, rescanDedupe, externalIMAPFolderIsAllMail(folder))
 	if err != nil {
 		return false, false, err

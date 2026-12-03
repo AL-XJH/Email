@@ -2539,3 +2539,12 @@
 - LQ-055 删除未维护的 `Dockerfile.optimized`、`make docker-build-optimized` 与 `.dockerignore` 条目。
 - LQ-056 `compose-config` job 渲染全部受支持组合（base/build/backup、stack/build/backup、dev）；`docs/backup-admin.md` 改成实际覆盖范围，删除已不存在的 MySQL/PostgreSQL 组合描述。
 - 验证：本地逐条 `docker compose ... config --quiet` 全过；ci.yml 用 PyYAML 解析通过；无 Go/前端代码改动。未部署。
+
+## 2026-12-03 审查报告第十轮修复（LQ-006/023/024/025，未部署）
+
+- LQ-006 导入时复制远端 `\Flagged`：`importExternalIMAPMessage` 设置 `stored.IsStarred`，列表显示与 maildir S 旗标一致，下一轮扫描不会把星标改回去。用例 `TestExternalImportCopiesRemoteStarFlag`。
+- LQ-023 入库地址只规范域、不删 local part：新增 `normalizeAddressHeader`，From 与 To/Cc 解析不再套用本系统邮箱名的 `normalizeEmail`（`o'brien` 不再变 `obrien`）。用例 `TestMailParsePreservesExternalLocalPart`。
+- LQ-024 正文部件带 `name=`/`inline; filename=` 不再当附件：只有 `Content-Disposition: attachment` 的文本才算附件，正文不再整段丢失。用例 `TestMailParseTreatsNamedHTMLAsBody`。
+- LQ-025 单部件 base64 失败不再让整封邮件永不入库：附件跳过、正文保留可读部分。用例 `TestMailParseSurvivesBrokenPartEncoding`。
+- 过程中发现并修正：`mime.ParseMediaType` 的第一个返回值才是 disposition，不能取 `params["disposition"]`（首版改动导致 .txt 附件被当正文，全量测试抓到 4 个失败后修复）。
+- 验证：`go vet` + 全量 `go test -parallel 2 ./...` 12 包全绿。未部署、未推 GHCR。

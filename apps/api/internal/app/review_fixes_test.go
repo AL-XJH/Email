@@ -548,3 +548,142 @@ func TestDeleteTwinsScopeUsesSnapshotBeforeMappingRemoval(t *testing.T) {
 		t.Fatal("same Message-ID copy from another external account was deleted")
 	}
 }
+
+// 入库时不能用「本系统邮箱名」的清洗规则处理外部地址：normalizeEmail 会删掉
+// RFC 5322 合法的 local part 字符（o'brien → obrien），回复就发给另一个人。
+func TestMailParsePreservesExternalLocalPart(t *testing.T) {
+	a := newTestApp(t)
+	raw := strings.Join([]string{
+		"From: O'Brien <o'brien@Example.COM>",
+		`To: "john doe"@Example.COM`,
+		"Subject: local part",
+		"Message-ID: <localpart@example.test>",
+		"MIME-Version: 1.0",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"body",
+	}, "\r\n")
+	msg, _, err := a.parseMaildirMessage([]byte(raw), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.From != "o'brien@example.com" {
+		t.Fatalf("From=%q, want o'brien@example.com", msg.From)
+	}
+	// net/mail 解引号后 local part 里的空格保留；旧逻辑会把它删成 johndoe。
+	if len(msg.To) != 1 || msg.To[0] != "john doe@example.com" {
+		t.Fatalf("To=%v, want local part characters preserved", msg.To)
+	}
+}
+
+// 营销邮件常给 text/html 部件带 name= 或 inline; filename=：不能因此当附件，
+// 否则正文为空、附件列表里多一个 .html。
+func TestMailParseTreatsNamedHTMLAsBody(t *testing.T) {
+	a := newTestApp(t)
+	raw := strings.Join([]string{
+		"From: sender@example.test",
+		"To: admin@lanqin.local",
+		"Subject: named body",
+		"Message-ID: <named-body@example.test>",
+		"MIME-Version: 1.0",
+		`Content-Type: multipart/alternative; boundary="b1"`,
+		"",
+		"--b1",
+		`Content-Type: text/html; name="promo.html"`,
+		"Content-Disposition: inline",
+		"",
+		"<p>hello promo</p>",
+		"--b1--",
+		"",
+	}, "\r\n")
+	msg, attachments, err := a.parseMaildirMessage([]byte(raw), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(msg.BodyHTML, "hello promo") {
+		t.Fatalf("HTML body lost: %q", msg.BodyHTML)
+	}
+	if len(attachments) != 0 {
+		t.Fatalf("named html body listed as attachment: %+v", attachments)
+	}
+}
+
+// 单个部件 base64 坏掉不能让整封邮件永不入库；正文可读部分保留，坏附件跳过。
+func TestMailParseSurvivesBrokenPartEncoding(t *testing.T) {
+	a := newTestApp(t)
+	raw := strings.Join([]string{
+		"From: sender@example.test",
+		"To: admin@lanqin.local",
+		"Subject: broken part",
+		"Message-ID: <broken-part@example.test>",
+		"MIME-Version: 1.0",
+		`Content-Type: multipart/mixed; boundary="b1"`,
+		"",
+		"--b1",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"readable body",
+		"--b1",
+		"Content-Type: application/octet-stream",
+		`Content-Disposition: attachment; filename="bad.bin"`,
+		"Content-Transfer-Encoding: base64",
+		"",
+		"!!!!not-base64!!!!",
+		"--b1--",
+		"",
+	}, "\r\n")
+	msg, attachments, err := a.parseMaildirMessage([]byte(raw), "")
+	if err != nil {
+		t.Fatalf("broken part failed the whole message: %v", err)
+	}
+	if !strings.Contains(msg.BodyText, "readable body") {
+		t.Fatalf("readable body lost: %q", msg.BodyText)
+	}
+	if len(attachments) != 0 {
+		t.Fatalf("corrupt attachment stored: %+v", attachments)
+	}
+}
+
+// 远端 \Flagged 必须跟着导入：否则手机上已加星的邮件在网页显示未加星，maildir
+// 文件名也不带 S 旗标，下一轮扫描还会按文件把库里的星标改回去。
+func TestExternalImportCopiesRemoteStarFlag(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	user, mb := defaultAdminUserAndMailbox(t, a)
+	ctx := context.Background()
+	stamp := a.now().UTC().Format(time.RFC3339Nano)
+	if _, err := a.db.Exec(`INSERT INTO external_imap_accounts(id,user_id,mailbox_id,name,host,port,tls_mode,username,password_ciphertext,created_at,updated_at)
+		VALUES('ximap_star',?,?,'gmail','imap.gmail.com',993,'tls','someone@gmail.com','cipher',?,?)`, user.ID, mb.ID, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	account, err := a.externalIMAPAccountByID(ctx, "ximap_star")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inboxID, err := a.ensureFolder(ctx, mb.ID, "Inbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := strings.Join([]string{
+		"From: sender@example.test",
+		"To: someone@gmail.com",
+		"Subject: starred import",
+		"Message-ID: <starred-import@example.test>",
+		"MIME-Version: 1.0",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"body",
+	}, "\r\n")
+	item := externalIMAPRemoteMessage{UID: 7, UIDValidity: 1, IsRead: true, IsStarred: true, ReceivedAt: a.now()}
+	imported, skipped, err := a.importExternalIMAPMessage(ctx, account, externalIMAPRemoteFolder{Name: "INBOX"}, inboxID, false, item, []byte(raw))
+	if err != nil || skipped || !imported {
+		t.Fatalf("imported=%v skipped=%v err=%v", imported, skipped, err)
+	}
+	var starred int
+	if err := a.db.QueryRow(`SELECT is_starred FROM messages WHERE message_id=?`, "<starred-import@example.test>").Scan(&starred); err != nil {
+		t.Fatal(err)
+	}
+	if starred != 1 {
+		t.Fatal("remote \\Flagged was not copied into is_starred")
+	}
+}

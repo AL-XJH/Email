@@ -1523,37 +1523,55 @@ func parseMailPart(header textproto.MIMEHeader, body io.Reader, parsed *parsedMa
 		}
 		return nil
 	}
-	decoded, err := io.ReadAll(transferReader(header.Get("Content-Transfer-Encoding"), body))
-	if err != nil {
-		return err
-	}
+	decoded, decodeErr := io.ReadAll(transferReader(header.Get("Content-Transfer-Encoding"), body))
 	contentID := normalizeContentID(header.Get("Content-ID"))
 	filename := partFilename(header)
-	if filename != "" || (!strings.HasPrefix(strings.ToLower(mediaType), "text/") && len(decoded) > 0) {
-		if filename == "" {
-			filename = "attachment.bin"
+	disposition := ""
+	if dispValue, _, dispErr := mime.ParseMediaType(header.Get("Content-Disposition")); dispErr == nil {
+		// ParseMediaType 的第一个返回值就是 disposition 本身（attachment/inline），
+		// 不是 params 里的键。
+		disposition = strings.ToLower(strings.TrimSpace(dispValue))
+	}
+	mediaTypeLower := strings.ToLower(mediaType)
+	// 正文判定不能只看 filename/name=：营销邮件常给 text/html 部件带 name= 或
+	// `inline; filename=`，旧逻辑把它当附件，正文随即变成空白。只有显式
+	// `Content-Disposition: attachment` 的文本才算附件。
+	isBody := (mediaTypeLower == "text/html" || mediaTypeLower == "text/plain") && disposition != "attachment"
+	if isBody {
+		if decodeErr != nil && len(decoded) == 0 {
+			return nil
 		}
-		parsed.Attachments = append(parsed.Attachments, AttachmentInput{
-			Filename:       filename,
-			ContentType:    mediaType,
-			ContentID:      contentID,
-			decodedContent: decoded,
-			contentDecoded: true,
-		})
+		switch mediaTypeLower {
+		case "text/html":
+			if parsed.HTML == "" {
+				parsed.HTML = decodeMIMEBody(decoded, params["charset"])
+			}
+		case "text/plain":
+			if parsed.Text == "" {
+				parsed.Text = decodeMIMEBody(decoded, params["charset"])
+			}
+		}
 		return nil
 	}
-	switch strings.ToLower(mediaType) {
-	case "text/html":
-		if parsed.HTML == "" {
-			parsed.HTML = decodeMIMEBody(decoded, params["charset"])
-		}
-	case "text/plain":
-		if parsed.Text == "" {
-			parsed.Text = decodeMIMEBody(decoded, params["charset"])
-		}
-	default:
-		// Ignore unsupported inline parts for now.
+	if filename == "" && (strings.HasPrefix(mediaTypeLower, "text/") || len(decoded) == 0) {
+		// 没有文件名、不是附件的文本/空部件：不是正文也不是可下载内容。
+		return nil
 	}
+	if decodeErr != nil {
+		// 单个部件 base64 坏掉不该让整封邮件永不入库（用户会完全看不到这封信）。
+		// 附件跳过，正文已在上面按可读部分保留。
+		return nil
+	}
+	if filename == "" {
+		filename = "attachment.bin"
+	}
+	parsed.Attachments = append(parsed.Attachments, AttachmentInput{
+		Filename:       filename,
+		ContentType:    mediaType,
+		ContentID:      contentID,
+		decodedContent: decoded,
+		contentDecoded: true,
+	})
 	return nil
 }
 
@@ -1651,6 +1669,18 @@ func normalizeContentID(value string) string {
 	return value
 }
 
+// normalizeAddressHeader 只规范域的大小写，local part 原样保留。入库时套用
+// normalizeEmail 会把 RFC 5322 合法的字符删掉（o'brien → obrien、引号地址
+// 丢引号），显示和回复都会指向错误的人；那些规则只适合本系统自己的邮箱名。
+func normalizeAddressHeader(value string) string {
+	value = strings.TrimSpace(value)
+	at := strings.LastIndex(value, "@")
+	if at <= 0 {
+		return value
+	}
+	return value[:at] + "@" + normalizeDomain(value[at+1:])
+}
+
 func firstAddressParts(value string) (string, string) {
 	items, err := netmail.ParseAddressList(value)
 	if err != nil || len(items) == 0 {
@@ -1663,7 +1693,7 @@ func firstAddressParts(value string) (string, string) {
 			// Still unparseable: return the decoded value and try to extract
 			// a display name from the decoded string.
 			email, name := splitNameAndEmail(decoded)
-			return normalizeEmail(email), strings.TrimSpace(name)
+			return normalizeAddressHeader(email), strings.TrimSpace(name)
 		}
 	}
 	item := items[0]
@@ -1671,7 +1701,7 @@ func firstAddressParts(value string) (string, string) {
 	// Shift_JIS) are handled by our CharsetReader, while the address list
 	// structure is parsed from the raw header (avoiding commas/semicolons
 	// inside decoded display names breaking the parser).
-	return normalizeEmail(item.Address), strings.TrimSpace(decodeMIMEHeader(item.Name))
+	return normalizeAddressHeader(item.Address), strings.TrimSpace(decodeMIMEHeader(item.Name))
 }
 
 // decodeMIMEHeader decodes all RFC 2047 encoded words (=?charset?encoding?data?=)
@@ -1756,7 +1786,7 @@ func addressList(value string) []string {
 	}
 	out := make([]string, 0, len(items))
 	for _, item := range items {
-		out = append(out, normalizeEmail(item.Address))
+		out = append(out, normalizeAddressHeader(item.Address))
 	}
 	return out
 }
