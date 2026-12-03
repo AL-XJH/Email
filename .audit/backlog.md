@@ -2570,3 +2570,8 @@
 - LQ-011 移动端侧栏菜单被模态 Sheet 挡住：三个打开入口统一走 `openAfterSidebarClosed`——Sheet 打开时先关闭它，等 260ms（退场动画、body pointer-events 恢复）再挂菜单。长按后第一下点击不再只关菜单。
 - LQ-012 双指手势取消长按：`useLongPressMenu` 的 touchstart/touchmove 在多指时清 timer（不动 fired，避免菜单已开时丢 click 保护）、touchcancel 清 fired；侧栏 `beginTouchGesture`/`moveTouchGesture` 多指时 `clearTouchGesture()`。
 - 验证：`pnpm run check` rc=0。未做浏览器合成触摸复现（审查用的 m03 fixture 不在仓库里），这两条是代码级修复。
+
+## 2026-12-03 审查报告第十五轮修复（LQ-013，未部署）
+
+- 文件夹/标签排序增加键盘与读屏入口：右键/长按菜单新增「上移 / 下移」，边界项自动禁用；走既有 `reorderCustomFolder` / `reorderLabel`，与拖拽同一条持久化路径。
+- 验证：`pnpm run check` rc=0。未部署。

@@ -22,6 +22,8 @@ import type { PanelImperativeHandle } from "react-resizable-panels"
 import {
   Archive,
   ArchiveRestore,
+  ArrowDown,
+  ArrowUp,
   Ban,
   Check,
   ChevronDown,
@@ -2427,6 +2429,27 @@ export function MailPage() {
     const nextFolders = assignCustomFolderOrders(nextMenu)
     reorderFolders.mutate(nextFolders)
   }
+  function customFolderNeighbor(item: MailMenuItem, direction: -1 | 1): MailMenuItem | null {
+    const list = mailMenuItems.filter((entry) => entry.type === "folder" && entry.custom)
+    const index = list.findIndex((entry) => entry.key === item.key)
+    if (index < 0) return null
+    return list[index + direction] ?? null
+  }
+  function moveCustomFolder(item: MailMenuItem, direction: -1 | 1) {
+    const neighbor = customFolderNeighbor(item, direction)
+    if (!neighbor) return
+    reorderCustomFolder(item.key, { key: neighbor.key, edge: direction < 0 ? "before" : "after" })
+  }
+  function labelNeighbor(label: MailLabel, direction: -1 | 1): MailLabel | null {
+    const index = labelItems.findIndex((entry) => entry.id === label.id)
+    if (index < 0) return null
+    return labelItems[index + direction] ?? null
+  }
+  function moveLabelBy(label: MailLabel, direction: -1 | 1) {
+    const neighbor = labelNeighbor(label, direction)
+    if (!neighbor) return
+    reorderLabel(label.id, { id: neighbor.id, edge: direction < 0 ? "before" : "after" })
+  }
   function reorderLabel(draggedId: string, target: LabelDropTarget) {
     if (!canManageSelectedLabels || reorderLabels.isPending) return
     const dragged = labelItems.find((item) => item.id === draggedId)
@@ -3432,6 +3455,16 @@ export function MailPage() {
           closeLabelContextMenu()
           setLabelRename({ label, name: label.name })
         }}
+        onMoveUp={(label) => {
+          closeLabelContextMenu()
+          moveLabelBy(label, -1)
+        }}
+        onMoveDown={(label) => {
+          closeLabelContextMenu()
+          moveLabelBy(label, 1)
+        }}
+        canMoveUp={(label) => labelNeighbor(label, -1) !== null}
+        canMoveDown={(label) => labelNeighbor(label, 1) !== null}
         onDelete={(label) => {
           closeLabelContextMenu()
           confirmDeleteLabel(label)
@@ -4240,6 +4273,16 @@ export function MailPage() {
           closeSidebarContextMenu()
           setFolderDialogOpen(true)
         }}
+        onMoveUp={(item) => {
+          closeSidebarContextMenu()
+          moveCustomFolder(item, -1)
+        }}
+        onMoveDown={(item) => {
+          closeSidebarContextMenu()
+          moveCustomFolder(item, 1)
+        }}
+        canMoveUp={(item) => customFolderNeighbor(item, -1) !== null}
+        canMoveDown={(item) => customFolderNeighbor(item, 1) !== null}
         onDelete={(item) => {
           closeSidebarContextMenu()
           confirmDeleteFolder(item)
@@ -5511,6 +5554,10 @@ function SidebarContextMenu({
   onRename,
   onCreateFolder,
   onDelete,
+  onMoveUp,
+  onMoveDown,
+  canMoveUp,
+  canMoveDown,
 }: {
   state: SidebarContextMenuState | null
   canOrganize: boolean
@@ -5521,6 +5568,10 @@ function SidebarContextMenu({
   onRename: (item: MailMenuItem) => void
   onCreateFolder: () => void
   onDelete: (item: MailMenuItem) => void
+  onMoveUp: (item: MailMenuItem) => void
+  onMoveDown: (item: MailMenuItem) => void
+  canMoveUp: (item: MailMenuItem) => boolean
+  canMoveDown: (item: MailMenuItem) => boolean
 }) {
   useUiLanguage()
   const menuRef = React.useRef<HTMLDivElement>(null)
@@ -5569,6 +5620,10 @@ function SidebarContextMenu({
     onRename: () => onRename(item),
     onCreateFolder,
     onDelete: () => onDelete(item),
+    onMoveUp: () => onMoveUp(item),
+    onMoveDown: () => onMoveDown(item),
+    moveUpDisabled: !canMoveUp(item),
+    moveDownDisabled: !canMoveDown(item),
   })
   return (
     <div
@@ -5627,6 +5682,10 @@ function sidebarMenuEntries(
     onRename: () => void
     onCreateFolder: () => void
     onDelete: () => void
+    onMoveUp: () => void
+    onMoveDown: () => void
+    moveUpDisabled: boolean
+    moveDownDisabled: boolean
   }
 ): SidebarMenuEntry[] {
   const entries: SidebarMenuEntry[] = [
@@ -5639,6 +5698,21 @@ function sidebarMenuEntries(
     },
   ]
   if (actions.canOrganize && item.type === "folder" && item.custom) {
+    // 键盘/读屏入口：排序不再只有指针拖拽。
+    entries.push({
+      key: "move-up",
+      label: "上移",
+      icon: <ArrowUp className="h-4 w-4" />,
+      onSelect: actions.onMoveUp,
+      disabled: actions.pending || actions.moveUpDisabled,
+    })
+    entries.push({
+      key: "move-down",
+      label: "下移",
+      icon: <ArrowDown className="h-4 w-4" />,
+      onSelect: actions.onMoveDown,
+      disabled: actions.pending || actions.moveDownDisabled,
+    })
     entries.push({
       key: "rename",
       label: "重命名",
@@ -5676,6 +5750,10 @@ function LabelContextMenu({
   onRefresh,
   onRename,
   onDelete,
+  onMoveUp,
+  onMoveDown,
+  canMoveUp,
+  canMoveDown,
 }: {
   state: { label: MailLabel | null; x: number; y: number } | null
   onClose: () => void
@@ -5684,6 +5762,10 @@ function LabelContextMenu({
   onRefresh: () => void
   onRename: (label: MailLabel) => void
   onDelete: (label: MailLabel) => void
+  onMoveUp: (label: MailLabel) => void
+  onMoveDown: (label: MailLabel) => void
+  canMoveUp: (label: MailLabel) => boolean
+  canMoveDown: (label: MailLabel) => boolean
 }) {
   useUiLanguage()
   const menuRef = React.useRef<HTMLDivElement>(null)
@@ -5762,6 +5844,34 @@ function LabelContextMenu({
           <PencilLine className="h-4 w-4" />
           <span>{uiText("重命名")}</span>
         </Button>
+      )}
+      {state.label && (
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            role="menuitem"
+            tabIndex={-1}
+            disabled={!canMoveUp(state.label)}
+            className={itemClass}
+            onClick={() => state.label && onMoveUp(state.label)}
+          >
+            <ArrowUp className="h-4 w-4" />
+            <span>{uiText("上移")}</span>
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            role="menuitem"
+            tabIndex={-1}
+            disabled={!canMoveDown(state.label)}
+            className={itemClass}
+            onClick={() => state.label && onMoveDown(state.label)}
+          >
+            <ArrowDown className="h-4 w-4" />
+            <span>{uiText("下移")}</span>
+          </Button>
+        </>
       )}
       <Button
         type="button"
