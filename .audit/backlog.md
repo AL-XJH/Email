@@ -2564,3 +2564,9 @@
 
 - 页脚与空态跟随「本页可见条数」：`MailPagination` 的 `itemCount` 改传 `visibleMessages.length`（桌面与紧凑列表都改），0 可见时显示 `0 / 总数` 而不是 `21–20 / N`；本页邮件全被客户端过滤（打开即标已读）时，空态改为「本页没有符合筛选的邮件，可翻到下一页」。
 - 验证：`pnpm run check` rc=0。未部署（未做浏览器截图，逻辑直接由派生数据决定）。
+
+## 2026-12-03 审查报告第十四轮修复（LQ-011/012，未部署）
+
+- LQ-011 移动端侧栏菜单被模态 Sheet 挡住：三个打开入口统一走 `openAfterSidebarClosed`——Sheet 打开时先关闭它，等 260ms（退场动画、body pointer-events 恢复）再挂菜单。长按后第一下点击不再只关菜单。
+- LQ-012 双指手势取消长按：`useLongPressMenu` 的 touchstart/touchmove 在多指时清 timer（不动 fired，避免菜单已开时丢 click 保护）、touchcancel 清 fired；侧栏 `beginTouchGesture`/`moveTouchGesture` 多指时 `clearTouchGesture()`。
+- 验证：`pnpm run check` rc=0。未做浏览器合成触摸复现（审查用的 m03 fixture 不在仓库里），这两条是代码级修复。

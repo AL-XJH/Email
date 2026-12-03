@@ -39,7 +39,14 @@ function useLongPressMenu(onLongPress?: (x: number, y: number) => void) {
   return {
     handlers: {
       onTouchStart: (event: React.TouchEvent) => {
-        if (!onLongPress || event.touches.length !== 1) return
+        // 第二根手指落下（双指缩放/双指点击）要取消尚未触发的长按计时器，
+        // 否则计时器到点仍然弹菜单。只清 timer，不动 fired：菜单已经打开时
+        // 再落第二指不能把「消费这次 click」的保护也清掉。
+        if (event.touches.length !== 1) {
+          clear()
+          return
+        }
+        if (!onLongPress) return
         const target = event.target instanceof Element ? event.target : null
         if (target?.closest("button,a,input,textarea,[role=menu]")) return
         clear()
@@ -52,7 +59,11 @@ function useLongPressMenu(onLongPress?: (x: number, y: number) => void) {
         }, 500)
       },
       onTouchMove: (event: React.TouchEvent) => {
-        if (!timer.current || event.touches.length !== 1) return
+        if (event.touches.length !== 1) {
+          clear()
+          return
+        }
+        if (!timer.current) return
         const touch = event.touches[0]
         if (Math.hypot(touch.clientX - origin.current.x, touch.clientY - origin.current.y) > 14) {
           clear()
@@ -65,7 +76,10 @@ function useLongPressMenu(onLongPress?: (x: number, y: number) => void) {
           fired.current = false
         }
       },
-      onTouchCancel: clear,
+      onTouchCancel: () => {
+        clear()
+        fired.current = false
+      },
     },
     consumeClick: () => {
       if (!fired.current) return false

@@ -2564,15 +2564,26 @@ export function MailPage() {
     setDraggingExternalAccountId("")
     setExternalAccountDropTarget(null)
   }
+  // 移动端侧栏是 Radix 模态 Sheet：打开时它把 body 的 pointer-events 关掉、
+  // 还把兄弟节点标成 aria-hidden。菜单渲染在 Sheet 之外，直接弹出来既点不动、
+  // 读屏也看不到。先关 Sheet，等退场动画（pointer-events 恢复）后再挂菜单。
+  function openAfterSidebarClosed(openMenu: () => void) {
+    if (!mobileSidebarOpen) {
+      openMenu()
+      return
+    }
+    setMobileSidebarOpen(false)
+    window.setTimeout(openMenu, 260)
+  }
   function openSidebarContextMenuAt(item: MailMenuItem, x: number, y: number) {
-    setSidebarContextMenu({ item, x, y })
+    openAfterSidebarClosed(() => setSidebarContextMenu({ item, x, y }))
   }
   function openLabelContextMenuAt(label: MailLabel | null, x: number, y: number) {
     if (!canManageSelectedLabels) return
-    setLabelContextMenu({ label, x, y })
+    openAfterSidebarClosed(() => setLabelContextMenu({ label, x, y }))
   }
   function openExternalAccountContextMenuAt(account: ExternalImapAccount, x: number, y: number) {
-    setExternalAccountContextMenu({ account, x, y })
+    openAfterSidebarClosed(() => setExternalAccountContextMenu({ account, x, y }))
   }
   function detachTouchMove(gesture: NonNullable<typeof touchGestureRef.current>) {
     if (gesture.nativeElement && gesture.nativeMove) {
@@ -2600,7 +2611,11 @@ export function MailPage() {
     kind: "folder" | "label" | "label-group" | "external",
     id: string
   ) {
-    if (event.touches.length !== 1) return
+    // 多指手势（缩放/双指点击）不应继续长按候选：第二指落下就取消计时器。
+    if (event.touches.length !== 1) {
+      clearTouchGesture()
+      return
+    }
     if ((kind === "label" || kind === "label-group") && !canManageSelectedLabels) return
     clearTouchGesture()
     const touch = event.touches[0]
@@ -2638,7 +2653,11 @@ export function MailPage() {
   }
   function moveTouchGesture(event: React.TouchEvent) {
     const gesture = touchGestureRef.current
-    if (!gesture || event.touches.length !== 1) return
+    if (!gesture) return
+    if (event.touches.length !== 1) {
+      clearTouchGesture()
+      return
+    }
     const touch = event.touches[0]
     const distance = Math.hypot(touch.clientX - gesture.startX, touch.clientY - gesture.startY)
     gesture.distance = distance
