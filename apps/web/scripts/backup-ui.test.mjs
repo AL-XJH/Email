@@ -50,7 +50,6 @@ for (const language of ["zh-CN", "zh-TW", "en"]) {
       passwordSet: true,
       recipient: "password:synthetic-generation",
       revision: "test",
-      environmentKeyConfigured: false,
     })
     const markup = env.render(
       "src/components/backup-encryption-settings.tsx",
@@ -72,7 +71,6 @@ for (const language of ["zh-CN", "zh-TW", "en"]) {
         passwordSet: false,
         recipient: "synthetic-legacy-public-key",
         revision: "test",
-        environmentKeyConfigured: true,
       })
       const markup = env.render(
         "src/components/backup-encryption-settings.tsx",

@@ -43,7 +43,6 @@ type backupEncryptionView struct {
 	PasswordSet              bool   `json:"passwordSet"`
 	Recipient                string `json:"recipient"`
 	Revision                 string `json:"revision"`
-	EnvironmentKeyConfigured bool   `json:"environmentKeyConfigured"`
 }
 
 func validBackupPassword(value string) bool {
@@ -143,7 +142,10 @@ func (a *App) handleBackupEncryption(w http.ResponseWriter, r *http.Request) {
 			backupEncryptionError(w, err)
 			return
 		}
-		respondJSON(w, http.StatusOK, backupEncryptionView{Mode: current.Mode, Configured: current.Password != "", PasswordSet: current.Password != "", Recipient: current.Recipient, Revision: current.Revision})
+		respondJSON(w, http.StatusOK, backupEncryptionView{
+			Mode: current.Mode, Configured: current.Password != "", PasswordSet: current.Password != "",
+			Recipient: current.Recipient, Revision: current.Revision,
+		})
 		return
 	}
 	var request struct {

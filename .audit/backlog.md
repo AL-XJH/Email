@@ -2553,3 +2553,9 @@
 
 - 非文件夹视图「全部已读」逐封标记改为「逐封吞错 + 计数」：任何一封失败不再让整个操作 reject，已成功的部分照常刷新，toast 报「已标记 N，M 封失败」。
 - 验证：`pnpm run check` rc=0（tsc/eslint/prettier/vite）。未部署。
+
+## 2026-12-03 审查报告第十二轮修复（LQ-045，未部署）
+
+- 删除 `backupEncryptionView.EnvironmentKeyConfigured`：`saveBackupEncryption` 只支持 password 模式，key 模式没有保存/消费入口，这个字段永远是 false；同时移除前端 `api-types.ts` 字段、测试 fixture、`docs/API.md` 契约描述。保留 `backupEncryptionRecord.Mode=="key"` 的旧记录兼容读取。
+- 用例 `TestBackupEncryptionUnavailableWithoutServerKey`：没有服务端密钥时接口 503，避免再出现「看起来支持、实际没实现」的字段。
+- 验证：`go vet` + `go test -run Backup ./internal/app` 61s 全绿；`pnpm run check` rc=0；`backup-ui.test.mjs` 通过。未部署。

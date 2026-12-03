@@ -65,7 +65,7 @@ These session-authenticated routes require an actual super administrator (`user.
 | `DELETE /api/admin/backups/destinations/{id}` | JSON body 为 `{revision}`；仅删除配置，不删除远端备份 |
 | `GET /api/admin/backups/artifacts` | `{available, items, maxBytes}`，仅列出宿主机发布的认证密文目录；不接收文件路径 |
 | `GET /api/admin/backups/capabilities` | `{onlineBackupAvailable, restoreAvailable, discoveryAvailable, restoreMaxBytes, driveOAuthAvailable, encryptionMode?, recipient?, reason?}`；独立发现不依赖本地归档目录，恢复大小上限以 `restoreMaxBytes` 为准；Drive 标志仅表示 OAuth 客户端配置可用，地点是否授权看 `credentialsSet`；不返回密码、私钥、客户端 secret 或本地路径 |
-| `GET /api/admin/backups/encryption` | `{mode,configured,passwordSet,recipient,revision,environmentKeyConfigured}`；`mode` 仅为 `password`；未设置密码（含旧公钥配置）时 `configured/passwordSet=false`、`recipient=""`，初始无记录的 `revision="0"`；设置后 `recipient` 为不透明密码配置代，不返回密码；`environmentKeyConfigured` 为废弃兼容字段，恒为 `false` |
+| `GET /api/admin/backups/encryption` | `{mode,configured,passwordSet,recipient,revision}`；`mode` 仅为 `password`；未设置密码（含旧公钥配置）时 `configured/passwordSet=false`、`recipient=""`，初始无记录的 `revision="0"`；设置后 `recipient` 为不透明密码配置代，不返回密码 |
 | `POST /api/admin/backups/encryption` | `{revision,mode,password,confirmPassword,currentPassword?}`；仅接受 `mode=password`，管理员须自行输入并确认新密码；已有密码时修改须原备份密码；不自动生成密码，不接受切换到公钥模式 |
 | `GET /api/admin/backups/schedules` | `{revision, items}`，每地点独立计划，返回启停、执行周期及适用参数、IANA 时区、下次触发、最近入队 ID 和安全错误码；不返回私有锚点、配置代或凭据 |
 | `POST /api/admin/backups/destinations/{id}/schedule` | `{revision,destinationsRevision,expectedRecipient,enabled,timezone,period?,time?,minute?,weekdays?,dayOfMonth?,interval?,unit?}`；周期参数见下文，启用前绑定当前加密配置及地点配置，CAS 防陈旧更新 |

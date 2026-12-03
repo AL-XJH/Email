@@ -51,7 +51,7 @@ func TestBackupRequiresAdministratorPasswordDespiteEnvironmentOrLegacyKey(t *tes
 				t.Fatal("fixture did not retain a valid environment public key")
 			}
 			var view backupEncryptionView
-			if code := client.do("GET", "/api/admin/backups/encryption", nil, &view); code != http.StatusOK || view.Mode != "password" || view.Configured || view.PasswordSet || view.Recipient != "" || view.EnvironmentKeyConfigured {
+			if code := client.do("GET", "/api/admin/backups/encryption", nil, &view); code != http.StatusOK || view.Mode != "password" || view.Configured || view.PasswordSet || view.Recipient != "" {
 				t.Fatal("missing administrator password advertised configured encryption", code, view)
 			}
 			if legacy && (view.Revision == "0" || view.Revision == current.Revision) || !legacy && view.Revision != "0" {

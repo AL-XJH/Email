@@ -687,3 +687,13 @@ func TestExternalImportCopiesRemoteStarFlag(t *testing.T) {
 		t.Fatal("remote \\Flagged was not copied into is_starred")
 	}
 }
+
+// key 模式没有保存入口（saveBackupEncryption 只存 password），视图里那个
+// 永远为 false 的 environmentKeyConfigured 已删除；这里锁住「未配密钥时接口
+// 明确不可用」的契约，避免又冒出一个「看起来支持、实际没实现」的字段。
+func TestBackupEncryptionUnavailableWithoutServerKey(t *testing.T) {
+	_, admin, _ := newAdminPaginationTest(t)
+	if code := admin.do("GET", "/api/admin/backups/encryption", nil, nil); code != http.StatusServiceUnavailable {
+		t.Fatalf("get encryption without key=%d, want 503", code)
+	}
+}

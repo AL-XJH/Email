@@ -811,7 +811,6 @@ export type BackupEncryptionConfiguration = {
   passwordSet: boolean
   recipient: string
   revision: string
-  environmentKeyConfigured: boolean
 }
 
 export type BackupArtifact = {

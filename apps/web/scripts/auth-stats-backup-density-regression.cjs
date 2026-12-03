@@ -85,7 +85,6 @@ const encryption = {
   passwordSet: true,
   recipient: "password:test",
   revision: "enc-1",
-  environmentKeyConfigured: true,
 }
 const capabilities = {
   onlineBackupAvailable: true,
