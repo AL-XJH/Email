@@ -821,6 +821,42 @@ export function MailPage() {
   }
   // 失败回滚只回滚这一封。整体还原快照会把同一时间别的邮件的乐观更新一起抹掉：
   // 弱网下连着点几个星标/已读，只要有一个请求失败，已经成功的几个会从界面上跳回去。
+  // cachedMessage 按详情→列表顺序取当前缓存行，用于字段级乐观回滚。
+  function cachedMessage(id: string): MailMessage | undefined {
+    const detail = qc.getQueriesData<MailMessage>({ queryKey: ["message", id] })
+    for (const [, data] of detail) {
+      if (data?.id === id) return data
+    }
+    for (const [, data] of [
+      ...qc.getQueriesData<InfiniteData<MailListResponse>>({ queryKey: ["messages"] }),
+      ...qc.getQueriesData<InfiniteData<MailListResponse>>({ queryKey: ["external-messages"] }),
+    ]) {
+      const found = data?.pages
+        ?.flatMap((page) => page.items || [])
+        .find((message) => message.id === id)
+      if (found) return found
+    }
+    return undefined
+  }
+  type MessageFieldSnapshot = { id: string; fields: Partial<MailMessage> }
+  // 回滚只还原这次真正改过的字段。整行快照会把同一时间别的乐观更新一起抹掉：
+  // 连着点星标和已读，只要星标请求失败，已经成功的已读也会跳回未读。
+  function snapshotMessageFields(
+    id: string,
+    keys: (keyof MailMessage)[]
+  ): MessageFieldSnapshot | undefined {
+    const message = cachedMessage(id)
+    if (!message) return undefined
+    const fields: Partial<MailMessage> = {}
+    for (const key of keys) {
+      ;(fields as Record<string, unknown>)[String(key)] = message[key]
+    }
+    return { id, fields }
+  }
+  function restoreMessageFields(snapshot?: MessageFieldSnapshot) {
+    if (!snapshot) return
+    updateCachedMessage(snapshot.id, snapshot.fields)
+  }
   function restoreCachedMessage(id: string, snapshot?: MessageCacheSnapshot) {
     if (!snapshot) return
     let previous: MailMessage | undefined
@@ -886,7 +922,7 @@ export function MailPage() {
   const star = useMutation({
     mutationFn: ({ id, starred }: { id: string; starred: boolean }) => api.star(id, starred),
     onMutate: ({ id, starred }) => {
-      const snapshot = snapshotMessageCaches()
+      const snapshot = snapshotMessageFields(id, ["isStarred"])
       updateCachedMessage(id, { isStarred: starred })
       return snapshot
     },
@@ -900,7 +936,7 @@ export function MailPage() {
       await qc.invalidateQueries({ queryKey: ["labels"] })
     },
     onError: (error, variables, snapshot) => {
-      restoreCachedMessage(variables.id, snapshot)
+      restoreMessageFields(snapshot)
       toast({ title: "操作失败", description: errorMessage(error) })
     },
   })
@@ -926,7 +962,7 @@ export function MailPage() {
     mutationFn: ({ id, read }: { id: string; read: boolean }) => api.markRead(id, read),
     onMutate: ({ id, read }) => {
       if (!read) autoReadMessageRef.current = id
-      const snapshot = snapshotMessageCaches()
+      const snapshot = snapshotMessageFields(id, ["isRead"])
       updateCachedMessage(id, { isRead: read })
       return snapshot
     },
@@ -938,8 +974,8 @@ export function MailPage() {
       await qc.invalidateQueries({ queryKey: ["folders"] })
       await qc.invalidateQueries({ queryKey: ["mail-stats"] })
     },
-    onError: (error, variables, snapshot) => {
-      restoreCachedMessage(variables.id, snapshot)
+    onError: (error, _variables, snapshot) => {
+      restoreMessageFields(snapshot)
       toast({ title: "操作失败", description: errorMessage(error) })
     },
   })
@@ -950,7 +986,7 @@ export function MailPage() {
         : api.markExternalRead(id, remoteId, read),
     onMutate: ({ remoteId, read }) => {
       if (!read) autoReadMessageRef.current = remoteId
-      const snapshot = snapshotMessageCaches()
+      const snapshot = snapshotMessageFields(remoteId, ["isRead"])
       updateCachedMessage(remoteId, { isRead: read })
       return snapshot
     },
@@ -963,7 +999,7 @@ export function MailPage() {
       await qc.invalidateQueries({ queryKey: ["mail-stats"] })
     },
     onError: (error, variables, snapshot) => {
-      restoreCachedMessage(variables.remoteId, snapshot)
+      restoreMessageFields(snapshot)
       toast({ title: "操作失败", description: errorMessage(error) })
     },
   })
@@ -972,7 +1008,7 @@ export function MailPage() {
       api.addLabel(id, { name: label.name, color: label.color }),
     onMutate: async ({ id, label }) => {
       await qc.cancelQueries({ queryKey: ["messages"] })
-      const snapshot = snapshotMessageCaches()
+      const snapshot = snapshotMessageFields(id, ["labels"])
       patchCachedMessage(id, (message) =>
         (message.labels || []).some((item) => item.id === label.id)
           ? message
@@ -980,8 +1016,8 @@ export function MailPage() {
       )
       return snapshot
     },
-    onError: (_error, vars, snapshot) => {
-      restoreCachedMessage(vars.id, snapshot)
+    onError: (_error, _vars, snapshot) => {
+      restoreMessageFields(snapshot)
       toast({ title: "添加标签失败" })
     },
     onSettled: () => {
@@ -993,15 +1029,15 @@ export function MailPage() {
     mutationFn: ({ id, labelId }: { id: string; labelId: string }) => api.removeLabel(id, labelId),
     onMutate: async ({ id, labelId }) => {
       await qc.cancelQueries({ queryKey: ["messages"] })
-      const snapshot = snapshotMessageCaches()
+      const snapshot = snapshotMessageFields(id, ["labels"])
       patchCachedMessage(id, (message) => ({
         ...message,
         labels: (message.labels || []).filter((item) => item.id !== labelId),
       }))
       return snapshot
     },
-    onError: (_error, vars, snapshot) => {
-      restoreCachedMessage(vars.id, snapshot)
+    onError: (_error, _vars, snapshot) => {
+      restoreMessageFields(snapshot)
       toast({ title: "移除标签失败" })
     },
     onSettled: () => {
