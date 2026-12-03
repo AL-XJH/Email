@@ -487,6 +487,14 @@ func validateReport(data []byte, copied []online.CollectedFile, drivers ...strin
 			if !strings.HasPrefix(item.Destination, "dkim/") {
 				return report, nil, errInvalid
 			}
+		case "branding":
+			// 头像与站点图标随快照一起走，但不能带 ID，也必须落在 data/ 下的固定位置。
+			if item.MessageID != "" || item.AttachmentID != "" {
+				return report, nil, errInvalid
+			}
+			if item.Destination != "data/favicon.ico" && !strings.HasPrefix(item.Destination, "data/avatars/") {
+				return report, nil, errInvalid
+			}
 		default:
 			return report, nil, errInvalid
 		}

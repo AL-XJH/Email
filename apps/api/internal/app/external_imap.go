@@ -4029,11 +4029,17 @@ func (c *goExternalIMAPClient) FetchNew(ctx context.Context, folder string, afte
 	if err != nil {
 		return nil, err
 	}
-	inlineUIDs := externalIMAPInlineBodyUIDs(meta, externalIMAPInlineBodyMaxBytes)
+	// 正文内联阈值不能高于单封上限：否则一封超过 maxMessageBytes 的邮件会先被
+	// 整封读进内存，再在下面按大小跳过，等于白下载还可能撑爆进程。
+	inlineLimit := int64(externalIMAPInlineBodyMaxBytes)
+	if c.maxMessageBytes > 0 && c.maxMessageBytes < inlineLimit {
+		inlineLimit = c.maxMessageBytes
+	}
+	inlineUIDs := externalIMAPInlineBodyUIDs(meta, inlineLimit)
 	bodies := make(map[imap.UID][]byte, len(meta))
 	if staticUIDSetCount(inlineUIDs) > 0 {
 		bodySection := &imap.FetchItemBodySection{Peek: true}
-		withBody, err := collectFetchBuffersLimited(c.client.Fetch(inlineUIDs, &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{bodySection}}), externalIMAPInlineBodyMaxBytes)
+		withBody, err := collectFetchBuffersLimited(c.client.Fetch(inlineUIDs, &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{bodySection}}), inlineLimit)
 		if err != nil {
 			return nil, err
 		}

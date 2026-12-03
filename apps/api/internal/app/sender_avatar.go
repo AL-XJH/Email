@@ -61,6 +61,11 @@ var freeMailDomains = map[string]bool{
 	"icloud.com": true, "me.com": true, "yahoo.com": true,
 	"sendgrid.net": true, "amazonses.com": true, "mailchimp.com": true,
 	"mcsv.net": true, "rsgsv.net": true, "hubspotemail.net": true,
+	// 漏掉的常见个人邮箱域：这些域下的发件人一律不该按显示名套品牌徽标。
+	"aliyun.com": true, "mail.ru": true, "zoho.com": true, "zohomail.com": true,
+	"189.cn": true, "21cn.com": true, "gmx.net": true, "gmx.de": true,
+	"web.de": true, "yandex.ru": true, "ya.ru": true, "aol.com": true,
+	"fastmail.com": true, "tutanota.com": true, "tuta.io": true,
 }
 
 var genericSenderNameTokens = map[string]bool{
@@ -150,19 +155,27 @@ func resolveSenderLogoSlug(domain, name string) string {
 		return ""
 	}
 	host := normalizeSenderDomain(domain)
-	if host != "" && isFreeMailDomain(host) {
+	if host == "" {
+		// 只有拿不到域名时才退回显示名匹配。
+		return senderLogoByName(m, name)
+	}
+	if isFreeMailDomain(host) {
 		// A personal Gmail/Outlook/QQ sender should stay an initial avatar even
 		// when the display name happens to contain a brand word.
 		return ""
 	}
-	if host != "" {
-		labels := strings.Split(host, ".")
-		for i := 0; i < len(labels)-1; i++ {
-			if slug, ok := m.Domains[strings.Join(labels[i:], ".")]; ok {
-				return slug
-			}
+	labels := strings.Split(host, ".")
+	for i := 0; i < len(labels)-1; i++ {
+		if slug, ok := m.Domains[strings.Join(labels[i:], ".")]; ok {
+			return slug
 		}
 	}
+	// 域名不在品牌表里就到此为止：否则任何域名都能用显示名（或裸 local part）
+	// 冒充品牌，阅读页就会显示对方的品牌徽标。
+	return ""
+}
+
+func senderLogoByName(m *senderLogoMap, name string) string {
 	nameKey := normalizeSenderName(name)
 	if nameKey == "" {
 		return ""

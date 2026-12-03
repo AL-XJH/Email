@@ -178,7 +178,7 @@ func (a *App) syncMaildirOnceDetailed(ctx context.Context) (maildirSyncCounts, e
 			// 改名（去 S 标记、加星）时，目录 mtime 和上一轮一模一样。只凭签名
 			// 跳过，这次改名要等下一次全量扫描（约 100 秒）才被看见。
 			// 这里只做一个廉价的核对：库里面向该目录的文件是否都还在。
-			missing, err := a.maildirDirectoryHasMissingFiles(ctx, target.Directory)
+			missing, err := a.maildirDirectoryHasMissingFiles(ctx, target.Directory, target.Folder.ID)
 			if err != nil {
 				return counts, err
 			}
@@ -737,14 +737,24 @@ func (a *App) syncKnownMaildirFileState(ctx context.Context, mb maildirMailbox, 
 	return true, updated, err
 }
 
-// maildirDirectoryHasMissingFiles 判断库里面向 dir 的文件是否已不在磁盘上。
+// maildirDirectoryHasMissingFiles 判断库里属于 folderID 的文件是否已不在磁盘上。
 //
 // 它只在一个场景被调用：目录 mtime 没变、准备跳过这个目录之前。外部 MUA 在
 // 同一时钟 tick 内改名文件时 mtime 不会变，但旧路径会立刻消失——这正是
 // 「跳过就会漏掉」的精确信号。文件都在就返回 false，目录照常跳过。
-func (a *App) maildirDirectoryHasMissingFiles(ctx context.Context, dir string) (bool, error) {
+//
+// 只查这一个文件夹的行：以前每个「签名未变」的目录都扫一遍 messages 全表，
+// 33 个文件夹 → 66 个目录，邮件量上去后每 5 秒固定几百毫秒，还会和 web 请求
+// 抢 SQLite 的单连接。catch-all（folder_id/mailbox_id 均为 NULL）另走一条小查询。
+func (a *App) maildirDirectoryHasMissingFiles(ctx context.Context, dir, folderID string) (bool, error) {
 	prefix := dir + string(filepath.Separator)
-	rows, err := a.db.QueryContext(ctx, `SELECT raw_path FROM messages WHERE raw_path<>'' AND folder_id IS NOT NULL`)
+	query := `SELECT raw_path FROM messages WHERE folder_id=? AND raw_path<>''`
+	args := []any{folderID}
+	if folderID == "" {
+		query = `SELECT raw_path FROM messages WHERE folder_id IS NULL AND mailbox_id IS NULL AND raw_path<>''`
+		args = nil
+	}
+	rows, err := a.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return false, err
 	}

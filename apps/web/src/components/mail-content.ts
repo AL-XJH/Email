@@ -1,5 +1,5 @@
 import DOMPurify from "dompurify"
-import { paddingNeedsMobileFlush } from "@/lib/mobile-padding"
+import { mobileFlushSelectors, paddingNeedsMobileFlush } from "@/lib/mobile-padding"
 import { translateUiText, type Language } from "@/lib/language"
 
 export type ComposerValue = { text: string; html: string }
@@ -219,7 +219,30 @@ function normalizeMailFrameLayout(html: string) {
       el.setAttribute("data-lq-mobile-flush", "true")
     }
   }
+  // 同样的留白写在 <style> 的 class 里时，元素身上没有 style 属性，上面那轮
+  // 扫不到；营销模板普遍这么写，手机上就仍是 80px 横向留白。这里只认简单
+  // 选择器，逐个打标记，效果与内联写法一致。
+  const stylesheetSelectors = new Set<string>()
+  for (const styleEl of Array.from(doc.querySelectorAll("style"))) {
+    for (const selector of mobileFlushSelectors(styleEl.textContent || "")) {
+      stylesheetSelectors.add(selector)
+    }
+  }
+  for (const selector of stylesheetSelectors) {
+    for (const el of queryAllSafe(doc, selector)) {
+      el.setAttribute("data-lq-mobile-flush", "true")
+    }
+  }
   return wholeDocument ? doc.documentElement.outerHTML : doc.body.innerHTML
+}
+
+// 邮件里的选择器不保证合法，querySelectorAll 命中非法语法会抛，按空集处理。
+function queryAllSafe(doc: Document, selector: string): Element[] {
+  try {
+    return Array.from(doc.querySelectorAll(selector))
+  } catch {
+    return []
+  }
 }
 
 export function buildMailFrameSrcDoc(

@@ -214,7 +214,9 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	current := currentUser(r)
 	var req struct {
-		DisplayName        string    `json:"displayName"`
+		// 缺省（nil）表示「不动显示名」：列表里的快捷操作只该改它明说的字段，
+		// 否则一个管理员点「停用」会把另一个管理员刚改的显示名按旧快照写回去。
+		DisplayName        *string   `json:"displayName"`
 		Role               string    `json:"role"`
 		Disabled           *bool     `json:"disabled"`
 		PermissionGroupIDs *[]string `json:"permissionGroupIds"`
@@ -223,10 +225,14 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
-	displayName := strings.TrimSpace(req.DisplayName)
-	if displayName == "" {
-		badRequest(w, errors.New("displayName is required"))
-		return
+	var displayNameOverride *string
+	if req.DisplayName != nil {
+		trimmed := strings.TrimSpace(*req.DisplayName)
+		if trimmed == "" {
+			badRequest(w, errors.New("displayName is required"))
+			return
+		}
+		displayNameOverride = &trimmed
 	}
 	role := strings.TrimSpace(req.Role)
 	if role == "" {
@@ -240,6 +246,10 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		respondError(w, http.StatusNotFound, "user not found")
 		return
+	}
+	displayName := existing.DisplayName
+	if displayNameOverride != nil {
+		displayName = *displayNameOverride
 	}
 	if current == nil || (current.Role != "admin" && (existing.Role == "admin" || role == "admin")) {
 		respondError(w, http.StatusForbidden, "only administrators can modify administrator users")
@@ -1180,7 +1190,7 @@ func (a *App) handleAdminMessages(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if a.canUseMessageFTS(q) {
-			where = append(where, "(m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) OR EXISTS (SELECT 1 FROM attachments sa WHERE sa.message_id=m.id AND LOWER(sa.filename) LIKE LOWER(?) ESCAPE '\\') OR LOWER(mb.address) LIKE LOWER(?) ESCAPE '\\' OR LOWER(u.email) LIKE LOWER(?) ESCAPE '\\')")
+			where = append(where, "(m.id IN (SELECT id FROM messages WHERE rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) UNION SELECT sa.message_id FROM attachments sa WHERE LOWER(sa.filename) LIKE LOWER(?) ESCAPE '\\') OR LOWER(mb.address) LIKE LOWER(?) ESCAPE '\\' OR LOWER(u.email) LIKE LOWER(?) ESCAPE '\\')")
 			like := "%" + escapeLike(q) + "%"
 			args = append(args, messageFTSLiteralQuery(q, adminSearchColumns), like, like, like)
 		} else {
@@ -1659,6 +1669,43 @@ type detachedMailboxFiles struct {
 //     文件重新导入给新主人。
 //
 // 管理端与 OpenAPI 两条改归属的路径都要调用它，少一处就是一个权限残留。
+// handleMailboxTransferImpact 汇报「把邮箱改归属给另一个用户」会不可逆地丢掉什么。
+// 前端保存前拿这份数字做确认，别只给一句「邮箱已更新」就把旧主人的导入件、
+// 待发邮件和共享全删了。
+func (a *App) handleMailboxTransferImpact(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if _, err := a.mailboxByID(r.Context(), id); err != nil {
+		respondError(w, http.StatusNotFound, "mailbox not found")
+		return
+	}
+	impact := struct {
+		ImportedMessages  int `json:"importedMessages"`
+		ExternalAccounts  int `json:"externalAccounts"`
+		ScheduledSends    int `json:"scheduledSends"`
+		ActiveShares      int `json:"activeShares"`
+	}{}
+	queries := []struct {
+		target *int
+		query  string
+	}{
+		{&impact.ImportedMessages, `SELECT COUNT(DISTINCT em.local_message_id) FROM external_imap_messages em
+			JOIN external_imap_accounts ea ON ea.id=em.account_id
+			WHERE ea.mailbox_id=? AND em.local_message_id<>''`},
+		{&impact.ExternalAccounts, `SELECT COUNT(*) FROM external_imap_accounts WHERE mailbox_id=?`},
+		{&impact.ScheduledSends, `SELECT COUNT(*) FROM scheduled_sends WHERE mailbox_id=? AND status IN ('pending','failed')`},
+		{&impact.ActiveShares, `SELECT COUNT(*) FROM mailbox_shares WHERE mailbox_id=? AND revoked_at IS NULL`},
+	}
+	for _, item := range queries {
+		var n int
+		if err := a.db.QueryRowContext(r.Context(), item.query, id).Scan(&n); err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to inspect mailbox")
+			return
+		}
+		*item.target = n
+	}
+	respondJSON(w, http.StatusOK, impact)
+}
+
 func (a *App) detachMailboxOwnerArtifactsTx(ctx context.Context, tx *sql.Tx, mailboxID, stamp string) (detachedMailboxFiles, error) {
 	var files detachedMailboxFiles
 	// 先把旧主人通过外部 IMAP 导入的本地邮件删掉。external_imap_accounts 的

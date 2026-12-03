@@ -2575,3 +2575,89 @@
 
 - 文件夹/标签排序增加键盘与读屏入口：右键/长按菜单新增「上移 / 下移」，边界项自动禁用；走既有 `reorderCustomFolder` / `reorderLabel`，与拖拽同一条持久化路径。
 - 验证：`pnpm run check` rc=0。未部署。
+
+## 2026-12-04 审查报告第十六轮修复（LQ-037/005/008/027/021/038/087/039，未部署）
+
+- LQ-037 启动重建全表扫：`rebuildStyleSheetMessageBodies` / `rebuildHTMLOnlyMessageSnippets` 前置「行数指纹」标记（`startupRepairFingerprint` = `v1:COUNT(*)`，存在 `system_settings`），数据没变化就跳过整表扫；新邮件入库后指纹变化会自动重跑，不再出现「打了标记就永远不修新数据」。用例 `TestStartupRepairMarkerSkipsSteadyStateAndRerunsAfterNewMail`。
+- LQ-005 紧凑行未读点在 `sm` 断点垂直居中：`mail-message-row.tsx` 加 `sm:top-1/2 sm:mt-0 sm:-translate-y-1/2`，移动端布局不动。
+- LQ-008 删除标签的乐观更新按邮件记 `labels` 字段（`touchedLabels`），失败只回滚这几封的标签，不再整体回写缓存快照；删掉已无引用的 `MessageCacheSnapshot` / `snapshotMessageCaches` / `restoreCachedMessage`。
+- LQ-027 maildir 缺失文件检查按文件夹取 `raw_path`（`folder_id=?`，catch-all 单独走 `folder_id IS NULL AND mailbox_id IS NULL`），不再为同步一个文件夹扫全库。
+- LQ-021 外部 IMAP 内联正文读取限长取 `min(2 MiB, maxMessageBytes)`（`externalIMAPInlineBodyUIDs` + `collectFetchBuffersLimited`）。**部分修复**：ENVELOPE 元数据分支仍是 `Fetch(...).Collect()`，go-imap 在解析器内读 literal，没法在库外限长；超大字段风险只能靠服务端配合。
+- LQ-038 搜索不再因为附件名 `OR LIKE` 让 FTS 失效：三处查询改成 `m.id IN (FTS 命中 UNION attachments.filename LIKE)`，FTS 走索引、附件名单独补一条。
+- LQ-087 搜索多词按 AND 切分（`{cols} : "词"` 逐词连接），引号内不切；任一词不足 3 个字符（trigram 下限）或没有词时退回整串短语，保持旧语义且不丢词。
+- LQ-039 Reply-To 回填标记从「每封一行 `system_settings`」改成 `messages.reply_to_checked_path` 列（`migrateReplyToHeaderMarkers` 迁移旧标记后清理）。
+- 验证：`go vet` + 全量 `go test -parallel 2 ./...` 12 包全绿（`ok internal/app 270.9s`）。
+
+## 2026-12-04 审查报告第十七轮修复（LQ-041/042/043/052/054/071/074/072，未部署）
+
+- LQ-041 恢复请求复用终态 job：同 requestId + 同指纹但 job 已终态时返回 409 `backup_restore_finished`，不再静默返回旧结果；前端 `backup-upload-panel` 在失败后重新生成 requestId 再允许重试。
+- LQ-042 artifact 保留数 14 → 20，必须大于 pending job 上限 16，否则排队中的 job 源 artifact 被裁掉后报 `artifact_unavailable`（注释写明这条依赖）。
+- LQ-043 interval 计划保存不再重置相位：同周期同单位且旧计划启用时沿用旧 `AnchorAt`，避免每次保存把锚点平移到 now。
+- LQ-052（部分）`deploy/nginx/default.conf` 的 `/api/` 关 `proxy_buffering`/`proxy_cache` 并把超时提到 1h（SSE 与长任务）；`docker-compose.stack.yml` 不再发布 443（conf 只 listen 80，TLS 由宿主反代）。**未改镜像默认值**：本仓库只产出 all-in-one 镜像，`ghcr.io/al-xjh/lanqin-email-{api,web,...}` 不存在，改成自建 tag 只会 pull 失败；改为在 `deploy/.env.example` 注明 split stack 默认跑上游镜像、不含本仓库修复。
+- LQ-054 `deploy/postfix/entrypoint.sh` 启动前清 `/var/spool/postfix/pid/master.pid`（容器重启后残留 pid 会让 `postfix check` 失败）。
+- LQ-071 品牌图标只认域名：`resolveSenderLogoSlug` 有域名时只按 `m.Domains` 后缀匹配，匹配不到就返回空，**不再回退显示名匹配**（防任意域名伪造品牌徽标）；`host==""` 才走显示名。免费邮箱名单补 aliyun/mail.ru/zoho/189/21cn/gmx/yandex/aol/fastmail/tuta 等。
+- LQ-074 白/黑名单互斥：新增同作用域时自动删掉对侧那条，响应带 `removedOpposite`，前端额外提示并按需刷新对侧列表。
+- LQ-072 白名单命中但仍三项认证全失败时不豁免：`messageAuthAllFailed` 看 `auth_spf/auth_dkim/auth_dmarc`，任一项 pass 才算通过，全 fail 记 Warn 并当普通邮件处理。
+- 验证：`go vet` + 全量 `go test`（同上一次门禁）+ `pnpm run check` rc=0。
+
+## 2026-12-04 审查报告第十八轮修复（LQ-061/062/084，未部署）
+
+- LQ-061 删收件规则改成事务：同事务内删该规则未投递的 `telegram_notification_outbox`、把该规则 `send_queue` 里 queued/failed 的转发置 canceled（sending 不动，避免删掉正在投递的行）。
+- LQ-062 删除仍被规则引用的转发地址返回 409 并列出规则名（`forwardAddressReferencedRules` 扫 `mail_rules` 的 move/forward 动作）。
+- LQ-084 删除文件夹时返回仍指向它的规则名，前端在成功 toast 里提示「仍有 N 条收件规则指向该文件夹，新邮件到达时会重新创建它」。
+- 验证：同上一次门禁。
+
+## 2026-12-04 审查报告第十九轮修复（LQ-040/044/046/067/068/033，未部署）
+
+- LQ-040 备份快照纳管 `data/avatars/*` 与 `data/favicon.ico`：新增 `collectBackupBranding`，kind=`branding`，恢复侧 `validateReport` 放行该 kind 并约束目标必须在 `data/avatars/` 或 `data/favicon.ico`。
+- LQ-044 备份 job/discovery 历史清理：`pruneBackupHistory` 在 `cleanupExpiredRows` 里按 30 天删终态 job（跳过 restore、跳过 registry 里活跃/待定/最近成功的），同步删 `<id>.` 前缀的 discovery 记录；解密失败的行保守跳过。
+- LQ-046 恢复前大小预检不再只靠 discovery：`BackupRestoreDialog` 用 `discoveryEntry.bytes || artifact.bytes` 判定，`BackupUploadPanel` 把 `restoreMaxBytes` 传进去。
+- LQ-067 恢复工作区 8 条目上限独立错误码 `backup_restore_workspace_limit`（413 + 中文文案），不再和「备份地点/配置大小超限」共用一句提示。
+- LQ-068 恢复提交时对 destinations 只读比较（`backupCASCompare`），不再用随机 nonce 重封装后再比 revision：内容没变就不该因为重加密把 revision 抖掉，另一标签页的合法提交也不会被误判冲突。
+- LQ-033 设置保存不再重挂整棵表单树：`<form>` 去 key，key 只挂在字段容器上；`MailTemplatesPanel` 移出 formKey 容器（仍常挂载 hidden），模板未保存内容不会被静默丢弃。
+- 验证：`go vet` + 全量 `go test` + `pnpm run check`（含 tsc/build）全绿。
+
+## 2026-12-04 审查报告第二十轮修复（LQ-034/078/079/069/085，未部署）
+
+- LQ-034 测试 SMTP 支持直接用未保存的配置：`smtpTestRequest` 加可选 `smtpHost/smtpPort/smtpUsername/smtpPassword/smtpRequireTLS`；**带覆盖时仅超管可用**（等于允许服务端向任意主机发信）；密码留空沿用已保存值。前端只提交与已保存值不同的字段，普通管理员照旧测已保存配置。
+- LQ-078 用户列表快捷改角色/停用只提交 `{role, disabled}`：`displayName` 与权限组改为「不提交=保持原值」，不再用行快照把并发改过的显示名写回去。
+- LQ-079 改邮箱归属前先看影响：新增 `GET /api/admin/mailboxes/{id}/transfer-impact`（导入件/外部账号/待发/生效共享计数），确认框逐条列出将被删除或撤销的量。
+- LQ-069 `<style>` 里写的 class/id/标签 padding 在手机上同样压平：新增 `mobileFlushSelectors(css)`（剥注释、跳过 @ 规则整块、只收单 class/id/标签这类简单选择器），`normalizeMailFrameLayout` 给命中元素打 `data-lq-mobile-flush`。自测 10 条（含 @media/@import/伪类/复合选择器/`padding:32px 16px` 不该压）全过。
+- LQ-085 `docs/openapi.json` 每个 operation 声明所需 scope（32 个，含 `/attachments/{id}` 新增 `head`），删除全局默认 security；`bearerAuth` 描述列出 12 个 scope 与缺 scope 的 403 文案。`/delivery-events` 仍是 HMAC、`security: []`。
+- 验证：`go vet` + 全量 `go test` + `pnpm run check`（含 `tsc -b && vite build`）全绿。
+
+## 2026-12-04 审查报告第二十一轮修复（LQ-083/059，未部署）
+
+- LQ-083 规则「日期」条件不再用进程时区：新增 `LANQIN_RULE_TIMEZONE`（IANA 名称），`ruleDateLocation()` 优先用它、留空才跟随 `time.Local`；`ruleDateConditionMatches` 与 `parseRuleDateValue` 都改走它，非法时区记 Warn 并退回进程时区。`deploy/.env.example` 与 all-in-one 镜像默认 `Asia/Shanghai`（容器进程时区是 UTC，不设会把 CST 00:00–08:00 的邮件算到前一天）。用例 `TestRuleDateConditionUsesConfiguredRuleTimezone`（UTC 12-01T20:30Z 命中 `on 2026-12-02`，并把 `time.Local` 改成别的时区验证不被影响）。
+- LQ-059 审查报告里没有该节（正则匹配不到标题），无可修内容。
+- 验证：见下「门禁」。
+
+## 待决裁 / 跳过（13 条，按报告编号）
+
+产品口径或工程量原因没有动，逐条给出建议，等确认后再做：
+
+- LQ-007 星标视图不含外部导入件的星标（低）。**建议**：`/mail/starred` 补 `EXISTS(external_imap_messages … is_starred=1)` 并入计数；口径上要不要让「星标」跨外部账号统一，得你定。
+- LQ-019 远端文件夹改名/删除后旧镜像与映射不收敛（中）。**建议**：每轮 LIST 后与 `external_imap_folder_states` 对账，用 UIDVALIDITY 相同 + Message-ID 高度重叠识别改名，消失的标 orphan 并停止对旧名做远端操作。工程量最大的一条，建议单独立项。
+- LQ-030 共享续期「保持当前」把过期变永久、恢复已撤销的过期共享返回假成功（中低）。**建议**：不提交有效期=保持原值（含已过去），`expiresInDays:0` 才表示永久；恢复时 `expires_at` 已过直接 400 让用户重选。属于语义变更，要你确认前端交互。
+- LQ-032 已存密钥无法清除（低）。**建议**：加 `clearSecrets:["smtpPassword", …]` 或 `DELETE /api/admin/settings/secrets/{name}`，前端「已设置」旁给清除按钮。「留空=不变」不能改成「留空=清空」，需要为 5 个 secret 各测「不变/覆盖/清除」15 条路径，所以没有直接改。
+- LQ-035 极老库 messages 重建迁移丢列/重编 UID（中低）。**建议**：重建时按 `PRAGMA table_info` 生成列清单显式复制 `imap_uid/imap_modseq/draft_token/reply_to/auth_*/from_name`，并改用显式 schema 版本标记触发。只在极老库升级时命中，改动风险高，建议单独验证。
+- LQ-050 Telegram 设置保存不验当前密码（中低/安全）。**建议**：改 bot token 或 chat ID 时要求 `currentPassword`（可选 TOTP），复用 `beginReauth`/`recordReauthFailure` 限速；测试发送不必二次认证。要不要给普通用户加这道坎，得你定。
+- LQ-057 跨文件夹去重把邮件留在「先处理」的文件夹（中高）。**建议**：命中去重且当前是 INBOX 时把本地行改到 INBOX 镜像并补跑一次 `applyInboundControls`；更彻底的做法是外部视图按映射过滤而不是 `messages.folder_id`。会动到同步与去重的核心路径，建议单独立项。
+- LQ-066 无 Trash 角色的账号删除只动本地（低）。**建议**：目标解析失败时明确提示「该账号没有回收站，只能在服务器客户端删除」并拒绝；或允许但标「仅本地」并写审计。
+- LQ-070 「清空回收站」对落在系统 Trash 的外部导入件只删本地（低）。**建议**：改走按账号+远端文件夹分组的 `externalIMAPDeleteManyOnServer`，成功后再删本地行；上下文语义上要不要真的删远端，需要你定。
+- LQ-073 黑名单依赖 Spam 镜像，缺 Spam 角色时静默失效（低）。**建议**：目标解析失败写 Warn + 界面上明确提示「该账号没有垃圾邮件文件夹，仅在本地标记」；可与 LQ-057 一起做。
+- LQ-075 DMARC `rua` 指向不存在的 `postmaster@`（低）。**建议**：建域名时可选创建 `postmaster@`（保留前缀放行系统创建），或 DNS 面板改成从现有邮箱下拉选，没有可用邮箱时给警告。
+- LQ-076 SPF/DMARC 检测只验「记录存在且唯一」，不验是否授权本机（低）。**建议**：SPF 解析机制列表确认 `mx`/`a`/`ip4`/`include` 覆盖 `PublicHostname`，`-all` 且无授权直接判失败；DMARC `p=none` 只给警告不全绿。会让现有「全绿」结果变严格，属诊断口径变更。
+- LQ-077 联系人没有写信/自动补全入口（低）。**建议**：写信收件人输入框接 `GET /api/me/contacts` 做本地联想；不做就先把标签标成「预留」，别让用户以为能用。
+
+## 2026-12-04 本轮门禁修正（LQ-038/LQ-062/LQ-067/LQ-039/LQ-071）
+
+全量门禁第一次跑出 10 个失败，逐类处理：
+
+- LQ-038 两处新写的 SQL 转义层数写错：`open_api_handlers.go:654` 少了左引号，`admin_handlers.go:1193` 直接写了 4 个反斜杠（运行时 2 个）。SQLite 的 `ESCAPE` 只接受单字符，两处都会 500；统一改成 Go 双引号字符串里 `ESCAPE '\\'`（运行时 `ESCAPE '\'`）。反引号原始字符串里本来就是一个反斜杠，未动。
+- LQ-062 改了删除语义：`TestMailRuleAutomaticForwardQueuesOnceAndKeepsInboxCopy` 现在先断言删除被引用的转发地址返回 409，再删规则、再删地址，原「删除后不再转发」的断言保留。
+- LQ-067 拆了错误码：`TestBackupRestoreWorkspaceRejectsLiveOverlapAndRetainedDataLimit` 的期望从 `errBackupLimit` 改为 `errBackupRestoreWorkspaceLimit`。
+- LQ-039 换了存储位置：`TestReplyToBackfillStartupRetriesAndPreservesRows` 不再读 `system_settings` 里的 `replyToHeaderChecked:<id>`，改读 `messages.reply_to_checked_path`（失败/不安全样本该列为空，成功读到无 Reply-To 的样本值为 raw_path）。
+- LQ-071 去掉显示名回退：`TestResolveSenderLogoSlug` 的 `aliyun.com` 现在是免费邮箱（返回空）、`example.com` + "Microsoft Account Team" 不再借显示名出 Microsoft 徽标（返回空）。
+
+- 复跑门禁：`go vet ./...` + 全量 `go test -parallel 2 ./...` 12 包全绿；`pnpm run check`（shadcn/eslint/prettier/tsc + vite build）通过。未部署。

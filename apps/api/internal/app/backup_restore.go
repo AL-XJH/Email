@@ -26,6 +26,10 @@ import (
 var errBackupRestoreBusy = errors.New("backup_restore_busy")
 var errBackupRestoreSource = errors.New("backup_restore_source_unavailable")
 var errBackupRestoreConfiguration = errors.New("backup_restore_configuration_unavailable")
+var errBackupRestoreFinished = errors.New("backup_restore_finished")
+
+// 恢复工作区（/backups/restore）条目过多与「备份地点/配置大小」是两回事，独立错误码避免误导向。
+var errBackupRestoreWorkspaceLimit = errors.New("backup_restore_workspace_limit")
 
 // The recovery identity is transferred directly to THIS instance's existing
 // bounded worker, never serialized in a job, environment, report or log.
@@ -218,6 +222,12 @@ func (a *App) admitBackupRestore(ctx context.Context, actor string, req backupRe
 		if existing.Kind != "restore" || existing.RequestFingerprint != requestFingerprint {
 			return empty, nil, errBackupConflict
 		}
+		// 同一个 requestId 只在「上一次结果不确定」时重放。已经落终态还复用，
+		// 会让前端的「重试恢复」看起来成功、实际根本没有新任务。
+		switch existing.Status {
+		case "failed", "succeeded", "cancelled":
+			return empty, nil, errBackupRestoreFinished
+		}
 		return existing, nil, nil // Never replay a private-key operation after restart.
 	} else if !errors.Is(err, errBackupMissing) {
 		return empty, nil, err
@@ -300,8 +310,11 @@ func (a *App) admitBackupRestore(ctx context.Context, actor string, req backupRe
 	}
 	entries, readErr := directory.ReadDir(9)
 	directory.Close()
-	if readErr != nil && !errors.Is(readErr, io.EOF) || len(entries) >= 8 {
-		return empty, nil, errBackupLimit
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return empty, nil, errBackupExecution
+	}
+	if len(entries) >= 8 {
+		return empty, nil, errBackupRestoreWorkspaceLimit
 	}
 	now := a.now().UTC()
 	lease := backupLease{ID: id, Token: newID("bkl"), Until: now.Add(backupLeaseTTL)}
@@ -321,10 +334,15 @@ func (a *App) admitBackupRestore(ctx context.Context, actor string, req backupRe
 	for _, guard := range []struct {
 		key, raw string
 		value    any
-	}{{backupRegistryKey, registryRaw, registry}, {backupJobPrefix + source.ID, sourceRaw, source}, {backupDestinationSetting, vaultRaw, vault}, {backupJobPrefix + id, "", job}} {
+	}{{backupRegistryKey, registryRaw, registry}, {backupJobPrefix + source.ID, sourceRaw, source}, {backupJobPrefix + id, "", job}} {
 		if err := a.backupCAS(ctx, tx, guard.key, guard.raw, guard.value); err != nil {
 			return empty, nil, err
 		}
+	}
+	// 目的地配置只做事务内比对，不重写：重封装会换 nonce，内容没变 revision 也会变，
+	// 另一个标签页拿着同一份内容提交就会被误判成冲突。
+	if err := a.backupCASCompare(ctx, tx, backupDestinationSetting, vaultRaw); err != nil {
+		return empty, nil, err
 	}
 	if discoveryGuard != nil {
 		if err := a.backupCAS(ctx, tx, discoveryGuard.key, discoveryGuard.raw, discoveryGuard.value); err != nil {

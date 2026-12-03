@@ -50,6 +50,7 @@ import type {
   MailboxApplyOptions,
   MailTemplate,
   MaildirSyncHealth,
+  SmtpTestOverrides,
   SystemSettings,
   SystemSettingsPayload,
   PublicSettings,
@@ -451,7 +452,9 @@ export const api = {
   updateUser: (
     id: string,
     payload: {
-      displayName: string
+      // 省略 displayName / permissionGroupIds 表示「保持原值」，列表里的快捷
+      // 操作只提交真正要改的字段，避免用过期的行快照覆盖别人的修改。
+      displayName?: string
       role: "admin" | "user"
       disabled: boolean
       permissionGroupIds?: string[]
@@ -510,6 +513,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  // 改归属前先问清楚会丢什么：外部导入的本地邮件、待发邮件、共享、外部账号配置。
+  mailboxTransferImpact: (id: string) =>
+    request<{
+      importedMessages: number
+      externalAccounts: number
+      scheduledSends: number
+      activeShares: number
+    }>(`/api/admin/mailboxes/${id}/transfer-impact`),
   deleteMailbox: (id: string, password?: string) =>
     request<{ ok: boolean }>(`/api/admin/mailboxes/${id}`, {
       method: "DELETE",
@@ -771,10 +782,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  testSmtp: (to: string) =>
+  // overrides 只在设置页有未保存改动时传：让测试发送使用屏幕上的 SMTP 参数，
+  // 而不是已保存的旧参数。全部字段可省略，省略即用服务端已保存的值。
+  testSmtp: (to: string, overrides?: SmtpTestOverrides) =>
     request<{ ok: boolean }>("/api/admin/settings/test-smtp", {
       method: "POST",
-      body: JSON.stringify({ to }),
+      body: JSON.stringify({ to, ...overrides }),
       timeoutMs: MAIL_DELIVERY_TIMEOUT_MS,
     }),
   mailTemplates: () => request<ListResponse<MailTemplate>>("/api/admin/mail-templates"),
@@ -866,7 +879,7 @@ export const api = {
     })
   },
   deleteFolder: (id: string, mailboxId?: string) =>
-    request<{ ok: boolean; moved: number }>(
+    request<{ ok: boolean; moved: number; rules?: string[] }>(
       `/api/mail/folders/${id}${mailboxId ? `?mailboxId=${encodeURIComponent(mailboxId)}` : ""}`,
       { method: "DELETE" }
     ),

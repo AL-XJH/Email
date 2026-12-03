@@ -440,7 +440,7 @@ func TestBackupRestoreWorkspaceRejectsLiveOverlapAndRetainedDataLimit(t *testing
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := a.admitBackupRestore(t.Context(), "synthetic-admin", req); !errors.Is(err, errBackupLimit) {
+	if _, _, err := a.admitBackupRestore(t.Context(), "synthetic-admin", req); !errors.Is(err, errBackupRestoreWorkspaceLimit) {
 		t.Fatal("unbounded retained recovery workspace", err)
 	}
 }

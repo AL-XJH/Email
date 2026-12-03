@@ -119,6 +119,16 @@ func New(cfg Config, logger *slog.Logger) (*App, error) {
 	if strings.TrimSpace(cfg.SiteTitle) == "" {
 		cfg.SiteTitle = "LanQin Email"
 	}
+	// 规则「日期」条件的解释时区：容器里进程时区多为 UTC，不显式指定就会
+	// 把用户本地凌晨的邮件算到前一天。空值表示跟随进程时区。
+	if zone := strings.TrimSpace(cfg.RuleTimezone); zone == "" {
+		ruleDateZone.Store(nil)
+	} else if location, err := time.LoadLocation(zone); err != nil {
+		logger.Warn("ignoring invalid LANQIN_RULE_TIMEZONE; falling back to the process time zone", "value", zone, "err", err)
+		ruleDateZone.Store(nil)
+	} else {
+		ruleDateZone.Store(location)
+	}
 	if cfg.AllowInsecureHTTP {
 		// Session and OAuth state cookies lose their Secure attribute in this mode,
 		// so anyone on the path can lift a login. It exists for local development.
@@ -1286,9 +1296,52 @@ func (a *App) migrateMessageAuthentication(ctx context.Context) error {
 	return nil
 }
 
+// startupRepairFingerprint 给一次性启动修复生成失效指纹：目前用 messages 行数。
+// 行数没变说明没有新邮件入库，标记可以复用；导入/收信会改变行数，下一轮启动
+// 自动重跑一次，避免「加了标记就永远不修新数据」。
+func (a *App) startupRepairFingerprint(ctx context.Context) (string, error) {
+	var n int64
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages`).Scan(&n); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("v1:%d", n), nil
+}
+
+// startupRepairDone 判断一次性启动修复是否已执行过。旧库首次升级时没有标记，
+// 需要完整跑一遍；写标记后后续启动直接跳过，避免每次启动都对 messages 全表扫。
+func (a *App) startupRepairDone(ctx context.Context, key string) (bool, error) {
+	fingerprint, err := a.startupRepairFingerprint(ctx)
+	if err != nil {
+		return false, err
+	}
+	var value string
+	err = a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key=?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return value == fingerprint, nil
+}
+
+func (a *App) markStartupRepairDone(ctx context.Context, key string) error {
+	fingerprint, err := a.startupRepairFingerprint(ctx)
+	if err != nil {
+		return err
+	}
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	_, err = a.db.ExecContext(ctx, `INSERT INTO system_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, key, fingerprint, now)
+	return err
+}
+
 // rebuildStyleSheetMessageBodies 修正旧版本已入库的「text/plain 实际是 CSS」
 // 邮件：用 HTML 重新生成本文和摘要。查询先按 CSS 信号过滤，扫不到就直接返回。
 func (a *App) rebuildStyleSheetMessageBodies(ctx context.Context) error {
+	done, err := a.startupRepairDone(ctx, "styleSheetMessageBodiesRebuilt")
+	if err != nil || done {
+		return err
+	}
 	rows, err := a.db.QueryContext(ctx, `SELECT id,body_text,body_html FROM messages
 		WHERE body_html<>'' AND trim(body_text)<>''
 		AND (body_text LIKE '%@media%' OR body_text LIKE '%!important%' OR body_text LIKE '%font-family:%' OR body_text LIKE '%border-collapse%')`)
@@ -1320,7 +1373,7 @@ func (a *App) rebuildStyleSheetMessageBodies(ctx context.Context) error {
 	}
 	_ = rows.Close()
 	if len(updates) == 0 {
-		return nil
+		return a.markStartupRepairDone(ctx, "styleSheetMessageBodiesRebuilt")
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	tx, err := a.db.BeginTx(ctx, nil)
@@ -1333,10 +1386,17 @@ func (a *App) rebuildStyleSheetMessageBodies(ctx context.Context) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return a.markStartupRepairDone(ctx, "styleSheetMessageBodiesRebuilt")
 }
 
 func (a *App) rebuildHTMLOnlyMessageSnippets(ctx context.Context) error {
+	done, err := a.startupRepairDone(ctx, "htmlOnlyMessageSnippetsRebuilt")
+	if err != nil || done {
+		return err
+	}
 	rows, err := a.db.QueryContext(ctx, `SELECT id,body_html,snippet FROM messages WHERE trim(body_text)='' AND body_html<>''`)
 	if err != nil {
 		return err
@@ -1361,7 +1421,7 @@ func (a *App) rebuildHTMLOnlyMessageSnippets(ctx context.Context) error {
 		return err
 	}
 	if len(updates) == 0 {
-		return nil
+		return a.markStartupRepairDone(ctx, "htmlOnlyMessageSnippetsRebuilt")
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	tx, err := a.db.BeginTx(ctx, nil)
@@ -1374,7 +1434,10 @@ func (a *App) rebuildHTMLOnlyMessageSnippets(ctx context.Context) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return a.markStartupRepairDone(ctx, "htmlOnlyMessageSnippetsRebuilt")
 }
 
 // migrateLabelColors 一次性把旧的自动颜色（空 / #64748b / 按名字哈希的

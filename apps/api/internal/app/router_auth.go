@@ -201,6 +201,7 @@ func (a *App) Router() http.Handler {
 			r.With(a.requirePermission(PermissionDomainsDelete), a.collectionMutationLock).Delete("/admin/domains/{id}", a.handleDeleteDomain)
 			r.With(a.requireAnyPermission(PermissionMailboxesView, PermissionMessagesView)).Get("/admin/mailboxes", a.handleListMailboxes)
 			r.With(a.requirePermission(PermissionMailboxesCreate)).Post("/admin/mailboxes", a.handleCreateMailbox)
+			r.With(a.requirePermission(PermissionMailboxesUpdate)).Get("/admin/mailboxes/{id}/transfer-impact", a.handleMailboxTransferImpact)
 			r.With(a.requirePermission(PermissionMailboxesUpdate), a.collectionMutationLock).Post("/admin/mailboxes/{id}", a.handleUpdateMailbox)
 			r.With(a.requirePermission(PermissionMailboxesDelete), a.collectionMutationLock).Delete("/admin/mailboxes/{id}", a.handleDeleteMailbox)
 			r.With(a.requirePermission(PermissionAliasesView)).Get("/admin/aliases", a.handleListAliases)

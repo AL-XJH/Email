@@ -24,5 +24,9 @@ postconf -e "non_smtpd_milters = inet:rspamd:11332"
 # API 投递会被 554 Relay access denied 拒掉。
 postconf -e "mynetworks_style = subnet"
 postconf -e "message_size_limit = 37748736"
+# 硬重启/宿主崩溃后 /var/spool/postfix/pid/master.pid 可能残留，Postfix 会认为
+# 已有实例在跑而直接退出，容器看起来一直 unhealthy。all-in-one 的 supervisord
+# 也是先 rm 再起。
+rm -f /var/spool/postfix/pid/master.pid
 postfix check
 exec postfix start-fg

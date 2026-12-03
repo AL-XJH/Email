@@ -17,12 +17,13 @@ func TestResolveSenderLogoSlug(t *testing.T) {
 		{name: "google subdomain", domain: "accounts.google.com", from: "Google", want: "google"},
 		{name: "github domain", domain: "github.com", from: "GitHub", want: "github"},
 		{name: "apple subdomain", domain: "support.apple.com", from: "Apple", want: "apple"},
-		{name: "aliyun official", domain: "aliyun.com", from: "Alibaba Cloud", want: "aliyun"},
+		{name: "aliyun personal mailbox", domain: "aliyun.com", from: "Alibaba Cloud", want: ""},
 		{name: "tencent cloud", domain: "cloud_noreply@tencent.com", from: "腾讯云", want: "tencentcloud"},
 		{name: "gate", domain: "mail.gate.com", from: "Gate", want: "gate-io"},
 		{name: "dmit", domain: "dmit.io", from: "DMIT", want: "dmit"},
 		{name: "adspower", domain: "adspower.com", from: "AdsPower", want: "adspower"},
-		{name: "name fallback", domain: "example.com", from: "Microsoft Account Team", want: "microsoft"},
+		// 显示名回退会让任意域名冒充品牌徽标，现已禁用（LQ-071）。
+		{name: "no logo without domain match", domain: "example.com", from: "Microsoft Account Team", want: ""},
 		{name: "free mailbox", domain: "gmail.com", from: "Google", want: ""},
 		{name: "personal", domain: "example.com", from: "Hang Huang", want: ""},
 	}

@@ -46,6 +46,7 @@ import {
   PermissionInfo,
   PermissionLimits,
   RegistrationInvite,
+  SmtpTestOverrides,
   SystemSettings,
 } from "@/lib/api"
 import { cn, decodeMimeHeader, formatBytes, formatDate, formatDateTime } from "@/lib/utils"
@@ -2658,6 +2659,8 @@ function SystemSettingsSection({
   React.useEffect(() => {
     applySettingsState(settings)
   }, [applySettingsState, settings])
+  // 测试发送要读「屏幕上这份未保存的 SMTP 配置」，字段是非受控的，只能从表单里取。
+  const settingsFormRef = React.useRef<HTMLFormElement>(null)
   const save = useMutation({
     // 整份 payload 会带上未挂载标签页的字段（用 settings 回退）。保存前重新读
     // 一次服务端快照，用最新值回填这些字段；否则页面打开时的旧配置会把另一个
@@ -2808,7 +2811,7 @@ function SystemSettingsSection({
   }, [settingsTab, tabs])
   return (
     <form
-      key={formKey}
+      ref={settingsFormRef}
       onSubmit={(event) => {
         event.preventDefault()
         if (!canUpdateSettings) return
@@ -2850,7 +2853,10 @@ function SystemSettingsSection({
         ))}
       </div>
 
-      {settingsTab === "base" && (
+      {/* 设置字段仍随快照重挂载，避免未控输入框停在上一次的值；模板面板放到这个
+          容器外面，否则保存设置触发的重挂载会把未保存的模板正文静默丢掉。 */}
+      <div key={formKey} className="space-y-6">
+        {settingsTab === "base" && (
         <Card>
           <CardHeader>
             <CardTitle>{uiText("基础设置")}</CardTitle>
@@ -2942,7 +2948,12 @@ function SystemSettingsSection({
               <div>
                 <CardTitle>{uiText("发信通道")}</CardTitle>
               </div>
-              {canTestSMTP && <TestSMTPDialog disabled={!settings} />}
+              {canTestSMTP && (
+                <TestSMTPDialog
+                  disabled={!settings}
+                  overrides={() => smtpTestOverrides(settingsFormRef.current, settings, smtpRequireTls)}
+                />
+              )}
             </div>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -3206,18 +3217,6 @@ function SystemSettingsSection({
         </Card>
       )}
 
-      {canViewTemplates && (
-        // 保持挂载：模板正文是长 HTML，切到别的标签就卸载会把未保存内容静默丢掉。
-        <div className={settingsTab === "templates" ? "" : "hidden"}>
-          <MailTemplatesPanel
-            templates={templates.data?.items || []}
-            loading={templates.isLoading}
-            canUpdate={canUpdateTemplates}
-            canReset={canResetTemplates}
-          />
-        </div>
-      )}
-
       {settingsTab === "security" && (
         <Card>
           <CardHeader>
@@ -3346,6 +3345,19 @@ function SystemSettingsSection({
             </div>
           </CardContent>
         </Card>
+        )}
+      </div>
+
+      {canViewTemplates && (
+        // 保持挂载：模板正文是长 HTML，切到别的标签就卸载会把未保存内容静默丢掉。
+        <div className={settingsTab === "templates" ? "" : "hidden"}>
+          <MailTemplatesPanel
+            templates={templates.data?.items || []}
+            loading={templates.isLoading}
+            canUpdate={canUpdateTemplates}
+            canReset={canResetTemplates}
+          />
+        </div>
       )}
 
       {settingsTab === "about" && <AboutProjectCard />}
@@ -3983,13 +3995,44 @@ function AboutRow({ label, children }: { label: string; children: React.ReactNod
   )
 }
 
-function TestSMTPDialog({ disabled }: { disabled?: boolean }) {
+// 把设置页里尚未保存的 SMTP 改动摘出来：只有真的和已保存值不同的字段才传，
+// 否则普通管理员（无覆盖权限）连「没改任何东西的测试发送」都会被拒。
+function smtpTestOverrides(
+  form: HTMLFormElement | null,
+  settings: SystemSettings | null | undefined,
+  requireTls: boolean
+): SmtpTestOverrides {
+  if (!form || !settings) return {}
+  const data = new FormData(form)
+  const overrides: SmtpTestOverrides = {}
+  const read = (name: string) => String(data.get(name) ?? "").trim()
+  const host = read("smtpHost")
+  if (host !== (settings.smtpHost || "")) overrides.smtpHost = host
+  const port = read("smtpPort")
+  if (port !== (settings.smtpPort || "")) overrides.smtpPort = port
+  const username = read("smtpUsername")
+  if (username !== (settings.smtpUsername || "")) overrides.smtpUsername = username
+  // 密码框永远不回填，非空即视为「这次改成了新密码」。
+  const password = String(data.get("smtpPassword") ?? "")
+  if (password !== "") overrides.smtpPassword = password
+  if (requireTls !== settings.smtpRequireTls) overrides.smtpRequireTls = requireTls
+  return overrides
+}
+
+function TestSMTPDialog({
+  disabled,
+  overrides,
+}: {
+  disabled?: boolean
+  overrides?: () => SmtpTestOverrides
+}) {
   useUiLanguage()
 
   const { toast } = useToast()
   const [open, setOpen] = React.useState(false)
   const test = useMutation({
-    mutationFn: (form: FormData) => api.testSmtp(String(form.get("to") || "")),
+    mutationFn: (form: FormData) =>
+      api.testSmtp(String(form.get("to") || ""), overrides ? overrides() : undefined),
     onSuccess: () => {
       setOpen(false)
       toast({ title: "测试邮件已发送" })
@@ -4718,7 +4761,8 @@ function UserActions({
   })
   const update = useMutation({
     mutationFn: (payload: {
-      displayName: string
+      // 省略 displayName / permissionGroupIds 表示保持原值。
+      displayName?: string
       role: "admin" | "user"
       disabled: boolean
       permissionGroupIds?: string[]
@@ -4730,13 +4774,12 @@ function UserActions({
     },
     onError: (e) => toast({ title: "更新失败", description: errorMessage(e) }),
   })
+  // 只提交这次真的要改的字段。整份行快照会把并发管理员改过的显示名、
+  // 权限组按旧值写回去，而且不会有任何提示。
   function quickPatch(patch: Partial<{ role: "admin" | "user"; disabled: boolean }>) {
-    const role = patch.role || user.role
     update.mutate({
-      displayName: user.displayName,
-      role,
+      role: patch.role || user.role,
       disabled: patch.disabled ?? user.disabled,
-      permissionGroupIds: role === "user" ? assignableUserGroupIDs(user) : [],
     })
   }
   if (!canUpdate && !canResetPassword && !onDelete) return null
@@ -5239,10 +5282,21 @@ function EditMailboxDialog({
   const { toast } = useToast()
   const [userId, setUserId] = React.useState(mailbox.userId)
   const [status, setStatus] = React.useState(mailbox.status)
+  // 待确认的保存：改归属会不可逆地清掉旧主人那侧的数据，先算清再问一次。
+  const [pendingSave, setPendingSave] = React.useState<{ form: FormData; quotaMb: number } | null>(
+    null
+  )
   React.useEffect(() => {
     setUserId(mailbox.userId)
     setStatus(mailbox.status)
+    setPendingSave(null)
   }, [mailbox, open])
+  const ownerChanged = userId !== mailbox.userId
+  const transferImpact = useQuery({
+    queryKey: ["admin", "mailbox-transfer-impact", mailbox.id],
+    queryFn: () => api.mailboxTransferImpact(mailbox.id),
+    enabled: open && ownerChanged,
+  })
   const mut = useMutation({
     mutationFn: ({ form, quotaMb }: { form: FormData; quotaMb: number }) =>
       api.updateMailbox(mailbox.id, {
@@ -5253,6 +5307,7 @@ function EditMailboxDialog({
       }),
     onSuccess: () => {
       invalidateAdmin(qc)
+      setPendingSave(null)
       onOpenChange(false)
       toast({ title: "邮箱已更新" })
     },
@@ -5272,6 +5327,10 @@ function EditMailboxDialog({
             const quotaMb = parseQuotaMb(form)
             if (quotaMb === null) {
               toast({ title: "配额无效", description: "配额请填 0 或正整数（0 为不限）" })
+              return
+            }
+            if (ownerChanged) {
+              setPendingSave({ form, quotaMb })
               return
             }
             mut.mutate({ form, quotaMb })
@@ -5317,6 +5376,35 @@ function EditMailboxDialog({
           </DialogFooter>
         </form>
       </DialogContent>
+      <ConfirmDialog
+        open={pendingSave !== null}
+        title={uiMessage("把 {0} 转移给另一个用户？", [mailbox.address])}
+        description={
+          transferImpact.data
+            ? [
+                uiMessage("这次保存会立刻、不可逆地清掉旧主人这侧的数据：", []),
+                uiMessage("· 删除 {0} 封从外部账号导入的本地邮件（远端原信不受影响）", [
+                  transferImpact.data.importedMessages,
+                ]),
+                uiMessage("· 删除 {0} 个外部账号配置", [transferImpact.data.externalAccounts]),
+                uiMessage("· 取消 {0} 封待发送邮件", [transferImpact.data.scheduledSends]),
+                uiMessage("· 撤销 {0} 条共享", [transferImpact.data.activeShares]),
+                uiMessage("取消后可以重新选择归属，不会改动任何数据。", []),
+              ].join("\n")
+            : transferImpact.isError
+              ? uiMessage("无法读取影响范围，请关闭后重试。", [])
+              : uiMessage("正在统计这次转移会清掉的数据…", [])
+        }
+        confirmText="确认转移"
+        destructive
+        pending={mut.isPending}
+        onOpenChange={(next) => {
+          if (!next && !mut.isPending) setPendingSave(null)
+        }}
+        onConfirm={() => {
+          if (pendingSave && !mut.isPending) mut.mutate(pendingSave)
+        }}
+      />
     </Dialog>
   )
 }

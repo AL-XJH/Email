@@ -807,20 +807,6 @@ export function MailPage() {
   const autoRefreshing = Boolean(
     publicSettings.data?.mailAutoRefresh && (listAutoRefreshing || inboxProbe.isRefetching)
   )
-  // 乐观更新的回滚快照：详情与列表都可能被同一次操作改到，出错时整体还原。
-  type MessageCacheSnapshot = {
-    details: [readonly unknown[], MailMessage | undefined][]
-    lists: [readonly unknown[], InfiniteData<MailListResponse> | undefined][]
-  }
-  function snapshotMessageCaches(): MessageCacheSnapshot {
-    return {
-      details: qc.getQueriesData<MailMessage>({ queryKey: ["message"] }),
-      lists: [
-        ...qc.getQueriesData<InfiniteData<MailListResponse>>({ queryKey: ["messages"] }),
-        ...qc.getQueriesData<InfiniteData<MailListResponse>>({ queryKey: ["external-messages"] }),
-      ],
-    }
-  }
   // 失败回滚只回滚这一封。整体还原快照会把同一时间别的邮件的乐观更新一起抹掉：
   // 弱网下连着点几个星标/已读，只要有一个请求失败，已经成功的几个会从界面上跳回去。
   // cachedMessage 按详情→列表顺序取当前缓存行，用于字段级乐观回滚。
@@ -858,27 +844,6 @@ export function MailPage() {
   function restoreMessageFields(snapshot?: MessageFieldSnapshot) {
     if (!snapshot) return
     updateCachedMessage(snapshot.id, snapshot.fields)
-  }
-  function restoreCachedMessage(id: string, snapshot?: MessageCacheSnapshot) {
-    if (!snapshot) return
-    let previous: MailMessage | undefined
-    for (const [, data] of snapshot.details) {
-      if (data?.id === id) {
-        previous = data
-        break
-      }
-    }
-    if (!previous) {
-      for (const [, data] of snapshot.lists) {
-        previous = data?.pages
-          ?.flatMap((page) => page.items || [])
-          .find((message) => message.id === id)
-        if (previous) break
-      }
-    }
-    if (!previous) return
-    const target = previous
-    patchCachedMessage(id, () => target)
   }
   function updateCachedMessage(id: string, patch: Partial<MailMessage>) {
     patchCachedMessage(id, (message) => ({ ...message, ...patch }))
@@ -1128,21 +1093,28 @@ export function MailPage() {
       await qc.cancelQueries({ queryKey: ["labels"] })
       await qc.cancelQueries({ queryKey: ["messages"] })
       await qc.cancelQueries({ queryKey: ["message"] })
-      const prevLabels = qc.getQueryData<ListResponse<MailLabel>>(["labels", activeMailboxId])
+      const prevLabelList = qc.getQueryData<ListResponse<MailLabel>>(["labels", activeMailboxId])
       // 详情缓存 key 是 ["message", id, view, externalAccountId]，setQueryData 只认精确
       // key：以前写 ["message", selectedId] 只会落进没人订阅的幽灵条目，已打开邮件上的
-      // 标签要等 onSettled 的整体失效才消失。这里先快照所有带该标签的邮件，再逐封改
-      // 缓存；回滚也只还原这几封，不会抹掉同期别的乐观更新。
-      const snapshot = snapshotMessageCaches()
-      const touchedMessageIDs = new Set<string>()
-      for (const [, message] of snapshot.details) {
-        if (message?.labels?.some((label) => label.id === id)) touchedMessageIDs.add(message.id)
+      // 标签要等 onSettled 的整体失效才消失。这里先记下每封受影响邮件原来的 labels，
+      // 再逐封改缓存；回滚也只写回 labels 这一个字段，不会把同期成功的星标/已读一起打回。
+      const touchedLabels = new Map<string, MailMessage["labels"]>()
+      const noteMessage = (message?: MailMessage) => {
+        if (!message?.labels?.some((label) => label.id === id)) return
+        if (!touchedLabels.has(message.id)) touchedLabels.set(message.id, message.labels)
       }
-      for (const [, list] of snapshot.lists) {
+      for (const [, message] of qc.getQueriesData<MailMessage>({ queryKey: ["message"] })) {
+        noteMessage(message)
+      }
+      for (const [, list] of [
+        ...qc.getQueriesData<InfiniteData<MailListResponse>>({ queryKey: ["messages"] }),
+        ...qc.getQueriesData<InfiniteData<MailListResponse>>({ queryKey: ["external-messages"] }),
+      ]) {
         for (const message of list?.pages?.flatMap((page) => page.items || []) || []) {
-          if (message.labels?.some((label) => label.id === id)) touchedMessageIDs.add(message.id)
+          noteMessage(message)
         }
       }
+      const touchedMessageIDs = [...touchedLabels.keys()]
       qc.setQueryData<ListResponse<MailLabel>>(["labels", activeMailboxId], (current) =>
         current ? { ...current, items: (current.items || []).filter((l) => l.id !== id) } : current
       )
@@ -1152,7 +1124,7 @@ export function MailPage() {
           labels: (message.labels || []).filter((label) => label.id !== id),
         }))
       }
-      return { prevLabels, snapshot, touchedMessageIDs: [...touchedMessageIDs] }
+      return { prevLabelList, touchedLabels }
     },
     onSuccess: (_data, id) => {
       setPendingConfirm(null)
@@ -1165,9 +1137,11 @@ export function MailPage() {
     },
     onError: (_error, _id, context) => {
       setPendingConfirm(null)
-      if (context?.prevLabels) qc.setQueryData(["labels", activeMailboxId], context.prevLabels)
-      for (const messageID of context?.touchedMessageIDs || [])
-        restoreCachedMessage(messageID, context?.snapshot)
+      if (context?.prevLabelList) qc.setQueryData(["labels", activeMailboxId], context.prevLabelList)
+      // 只写回 labels 字段：整行还原会把同期已经成功的星标/已读乐观更新一起打回。
+      for (const [messageID, labels] of context?.touchedLabels || []) {
+        updateCachedMessage(messageID, { labels })
+      }
       qc.invalidateQueries({ queryKey: ["messages"] })
       toast({ title: "删除标签失败" })
     },
@@ -1334,10 +1308,20 @@ export function MailPage() {
         setSelectedId(null)
       }
       await refreshMailData()
+      const details: UiText[] = []
+      if (result.moved > 0) details.push(uiMessage("已将 {0} 封邮件移回收件箱", [result.moved]))
+      if (result.rules && result.rules.length > 0) {
+        // 规则还会把新邮件搬进这个文件夹，ensureFolder 会把它重新建出来。
+        details.push(
+          uiMessage("仍有 {0} 条收件规则指向该文件夹（{1}），新邮件到达时会重新创建它", [
+            result.rules.length,
+            result.rules.join("、"),
+          ])
+        )
+      }
       toast({
         title: "文件夹已删除",
-        description:
-          result.moved > 0 ? uiMessage("已将 {0} 封邮件移回收件箱", [result.moved]) : undefined,
+        description: details.length > 0 ? { key: "", lines: details } : undefined,
       })
     },
     onError: (error) =>
@@ -2895,9 +2879,15 @@ export function MailPage() {
         email,
         reason: "",
       })
-      .then(() => {
-        toast({ title: uiText("已加入白名单"), description: email })
+      .then((item) => {
+        if (item.removedOpposite) void qc.invalidateQueries({ queryKey: ["blocked-senders"] })
         void qc.invalidateQueries({ queryKey: ["allowed-senders"] })
+        toast({
+          title: uiText("已加入白名单"),
+          description: item.removedOpposite
+            ? uiMessage("{0}（该地址原在拦截列表中，已自动移出）", [email])
+            : email,
+        })
       })
       .catch((error) =>
         toast({ title: uiText("加入白名单失败"), description: errorMessage(error) })

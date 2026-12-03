@@ -158,6 +158,18 @@ type PublicDomain struct {
 
 type smtpTestRequest struct {
 	To string `json:"to"`
+	// 可选覆盖项：管理员在设置页改了 SMTP 参数但还没保存时，测试发送应当用
+	// 屏幕上这份配置发信，否则测的是旧配置，通过后保存反而发不出去。
+	// 留空表示沿用已保存的值；密码留空同样表示沿用已保存的密码。
+	SMTPHost       *string `json:"smtpHost,omitempty"`
+	SMTPPort       *string `json:"smtpPort,omitempty"`
+	SMTPUsername   *string `json:"smtpUsername,omitempty"`
+	SMTPPassword   *string `json:"smtpPassword,omitempty"`
+	SMTPRequireTLS *bool   `json:"smtpRequireTls,omitempty"`
+}
+
+func (r smtpTestRequest) hasOverrides() bool {
+	return r.SMTPHost != nil || r.SMTPPort != nil || r.SMTPUsername != nil || r.SMTPPassword != nil || r.SMTPRequireTLS != nil
 }
 
 func (a *App) handleGetSystemSettings(w http.ResponseWriter, r *http.Request) {
@@ -599,6 +611,28 @@ func (a *App) handleTestSMTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := *a.config()
+	if req.hasOverrides() {
+		// 覆盖发信参数等于让服务端向任意主机发信，只允许超管这么做。
+		if actor := currentUser(r); actor == nil || actor.Role != "admin" {
+			respondError(w, http.StatusForbidden, "只有超级管理员可以测试未保存的 SMTP 配置")
+			return
+		}
+		if req.SMTPHost != nil {
+			cfg.SMTPHost = strings.TrimSpace(*req.SMTPHost)
+		}
+		if req.SMTPPort != nil {
+			cfg.SMTPPort = strings.TrimSpace(*req.SMTPPort)
+		}
+		if req.SMTPUsername != nil {
+			cfg.SMTPUsername = strings.TrimSpace(*req.SMTPUsername)
+		}
+		if req.SMTPPassword != nil && *req.SMTPPassword != "" {
+			cfg.SMTPPassword = *req.SMTPPassword
+		}
+		if req.SMTPRequireTLS != nil {
+			cfg.SMTPRequireTLS = *req.SMTPRequireTLS
+		}
+	}
 	if strings.TrimSpace(cfg.SMTPHost) == "" {
 		badRequest(w, errors.New("SMTP 主机未设置"))
 		return

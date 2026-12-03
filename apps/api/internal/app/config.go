@@ -27,6 +27,9 @@ type Config struct {
 	PublicHostname                  string
 	PublicBaseURL                   string
 	SiteTitle                       string
+	// RuleTimezone 是收件规则「日期」条件的解释时区（IANA 名称）。留空跟随进程
+	// 时区；容器里进程时区通常是 UTC，凌晨邮件会被算到前一天。
+	RuleTimezone                    string
 	SMTPHost                        string
 	SMTPPort                        string
 	SMTPUsername                    string
@@ -112,6 +115,7 @@ func LoadConfig() Config {
 		PublicHostname:                  getenv("LANQIN_PUBLIC_HOSTNAME", "mail.lanqin.local"),
 		PublicBaseURL:                   getenv("LANQIN_PUBLIC_BASE_URL", "http://localhost:5173"),
 		SiteTitle:                       getenv("LANQIN_SITE_TITLE", "LanQin Email"),
+		RuleTimezone:                    getenv("LANQIN_RULE_TIMEZONE", ""),
 		SMTPHost:                        getenv("LANQIN_SMTP_HOST", ""),
 		SMTPPort:                        getenv("LANQIN_SMTP_PORT", "25"),
 		SMTPUsername:                    getenv("LANQIN_SMTP_USERNAME", ""),

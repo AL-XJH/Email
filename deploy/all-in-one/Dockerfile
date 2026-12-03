@@ -101,6 +101,9 @@ RUN sievec /etc/dovecot/sieve/spam.sieve && \
 
 RUN chmod +x /entrypoint.sh /usr/local/bin/lanqin-healthcheck /usr/local/bin/lanqin-dns-check /usr/local/bin/lanqin-rspamd-sync-dkim /usr/local/bin/lanqin-postfix-configure-db /usr/local/bin/lanqin-dovecot-configure-db && mkdir -p /run/nginx /run/rspamd /var/mail/vhosts /data /var/lib/rspamd/dkim
 
+# 规则「日期」条件按用户时区解释；容器进程时区是 UTC，不设会把凌晨邮件算到前一天。
+ENV LANQIN_RULE_TIMEZONE=Asia/Shanghai
+
 EXPOSE 80 443 25 465 587 993 995
 HEALTHCHECK --interval=10s --timeout=8s --start-period=30s --retries=6 \
   CMD ["/usr/local/bin/lanqin-healthcheck"]

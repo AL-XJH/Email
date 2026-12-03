@@ -70,24 +70,20 @@ func TestReplyToBackfillStartupRetriesAndPreservesRows(t *testing.T) {
 		}
 	}
 	for _, id := range []string{missing, broken, oversize, symlink, outsideID} {
-		var reply string
-		var marker int
-		if err := a.db.QueryRow(`SELECT reply_to FROM messages WHERE id=?`, id).Scan(&reply); err != nil {
+		var reply, checkedPath string
+		if err := a.db.QueryRow(`SELECT reply_to,reply_to_checked_path FROM messages WHERE id=?`, id).Scan(&reply, &checkedPath); err != nil {
 			t.Fatal(err)
 		}
-		if err := a.db.QueryRow(`SELECT COUNT(*) FROM system_settings WHERE key=?`, "replyToHeaderChecked:"+id).Scan(&marker); err != nil {
-			t.Fatal(err)
-		}
-		if reply != "" || marker != 0 {
-			t.Fatalf("failed/unsafe raw marked complete: reply=%q marker=%d", reply, marker)
+		if reply != "" || checkedPath != "" {
+			t.Fatalf("failed/unsafe raw marked complete: reply=%q checked=%q", reply, checkedPath)
 		}
 	}
 	var value string
 	if err := a.db.QueryRow(`SELECT reply_to FROM messages WHERE id=?`, preserved).Scan(&value); err != nil || value != "chosen@example.test" {
 		t.Fatalf("existing Reply-To changed: %q err=%v", value, err)
 	}
-	if err := a.db.QueryRow(`SELECT value FROM system_settings WHERE key=?`, "replyToHeaderChecked:"+none).Scan(&value); err != nil || value != filepath.Join(root, "none") {
-		t.Fatalf("successful no-header read not remembered: value=%q err=%v", value, err)
+	if err := a.db.QueryRow(`SELECT reply_to_checked_path FROM messages WHERE id=?`, none).Scan(&value); err != nil || value != filepath.Join(root, "none") {
+		t.Fatalf("successful no-header read not remembered: checked=%q err=%v", value, err)
 	}
 	// Retry the previously unavailable file; no global completed flag may hide it.
 	if err := os.WriteFile(filepath.Join(root, "missing"), []byte(header), 0600); err != nil {

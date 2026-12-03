@@ -62,8 +62,10 @@ export function BackupRestoreDialog({
               (d) => d.id === result.destination_id && !d.disabled && d.credentialsSet
             )
         )
-  const exceedsLimit = !!discoveryEntry && !!maxBytes && discoveryEntry.bytes > maxBytes
-  const unknownLimit = !!discoveryEntry && (!maxBytes || maxBytes <= 0)
+  // 恢复大小预检对所有入口生效：发现结果看索引记录，普通任务看归档本身。
+  const restoreBytes = discoveryEntry?.bytes || source.artifact.bytes
+  const exceedsLimit = !!maxBytes && maxBytes > 0 && restoreBytes > maxBytes
+  const unknownLimit = restoreBytes > 0 && (!maxBytes || maxBytes <= 0)
   const [editor, setEditor] = React.useState<{
     revision: string
     destinationId: string

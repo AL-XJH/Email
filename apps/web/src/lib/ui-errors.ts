@@ -21,6 +21,7 @@ const knownErrors: Record<string, string> = {
   backup_credentials_required: "请完整填写凭据；更换地址或密钥对时需重新填写",
   backup_revision_conflict: "备份配置已变化，请关闭弹窗并刷新后重试",
   backup_destination_limit: "备份地点数量或配置总大小已达到上限",
+  backup_restore_workspace_limit: "恢复工作区条目过多，请清理 /backups/restore 后重试",
   backup_destination_not_found: "备份地点已不存在，请刷新后重试",
   backup_store_unavailable: "无法读取或保存备份配置，请稍后重试",
   backup_execution_unavailable: "服务端尚未配置可验证的加密归档目录",

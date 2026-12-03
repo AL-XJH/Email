@@ -538,7 +538,10 @@ func (a *App) handleDeleteMailFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	a.removeMaildirFolderIfEmpty(mb.ID, folderName)
 	_, _ = a.bumpFolderModSeq(r.Context(), inboxID)
-	respondJSON(w, http.StatusOK, map[string]any{"ok": true, "moved": len(messageIDs)})
+	// 有规则还会往这个文件夹搬信时，删完它下次来邮件就会被 ensureFolder 重建，
+	// 用户会以为「删了又自己回来了」，所以把引用它的规则名一起返回给前端提示。
+	rules := a.ruleFolderReferences(r.Context(), mb.UserID, folderName)
+	respondJSON(w, http.StatusOK, map[string]any{"ok": true, "moved": len(messageIDs), "rules": rules})
 }
 
 func (a *App) ensureCustomFolder(ctx context.Context, mailboxID, name string) (string, error) {
@@ -749,7 +752,10 @@ func (a *App) respondMailMessageListInternal(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		if a.canUseMessageFTS(q) {
-			where += ` AND (m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) OR EXISTS (SELECT 1 FROM attachments sa WHERE sa.message_id=m.id AND LOWER(sa.filename) LIKE LOWER(?) ESCAPE '\'))`
+			// 附件名子查询必须与 FTS 结果合并成一个 IN 子查询：写成
+			// 「rowid IN (FTS) OR EXISTS(attachments)」会让 SQLite 放弃 FTS
+			// 索引驱动，退化成整箱扫描。
+			where += ` AND m.id IN (SELECT id FROM messages WHERE rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) UNION SELECT sa.message_id FROM attachments sa WHERE LOWER(sa.filename) LIKE LOWER(?) ESCAPE '\')`
 			args = append(args, messageFTSLiteralQuery(q, webmailSearchColumns), "%"+escapeLike(q)+"%")
 		} else {
 			where += ` AND (LOWER(m.subject) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.from_addr) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.from_name) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.to_addrs) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.cc_addrs) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.bcc_addrs) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.recipient_addr) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.snippet) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.body_text) LIKE LOWER(?) ESCAPE '\' OR EXISTS (SELECT 1 FROM attachments sa WHERE sa.message_id=m.id AND LOWER(sa.filename) LIKE LOWER(?) ESCAPE '\'))`

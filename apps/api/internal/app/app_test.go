@@ -1285,6 +1285,71 @@ func TestRebuildHTMLOnlyMessageSnippetsDropsStyleContent(t *testing.T) {
 	}
 }
 
+func TestStartupRepairMarkerSkipsSteadyStateAndRerunsAfterNewMail(t *testing.T) {
+	a := newTestApp(t)
+	ctx := context.Background()
+	_, mb := defaultAdminUserAndMailbox(t, a)
+	folderID, err := a.ensureFolder(ctx, mb.ID, "Sent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertBadSnippet := func(id string) {
+		now := a.now().UTC().Format(time.RFC3339Nano)
+		bodyHTML := `<html><head><style>body { margin: 0; }</style></head><body><p>readable ` + id + `</p></body></html>`
+		if _, err := a.db.ExecContext(ctx, `INSERT INTO messages(id,mailbox_id,folder_id,recipient_addr,message_uid,message_id,subject,from_addr,from_name,to_addrs,cc_addrs,bcc_addrs,sent_at,received_at,snippet,body_text,body_html,is_read,is_starred,has_attachments,size_bytes,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, mb.ID, folderID, "", newID("uid"), "<"+id+"@example.test>", "css", mb.Address, "", "[]", "[]", "[]", now, now, "body { margin: 0; }", "", bodyHTML, 1, 0, 0, int64(len(bodyHTML)), now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snippetOf := func(id string) string {
+		var snippet string
+		if err := a.db.QueryRowContext(ctx, `SELECT snippet FROM messages WHERE id=?`, id).Scan(&snippet); err != nil {
+			t.Fatal(err)
+		}
+		return snippet
+	}
+
+	insertBadSnippet("msg_marker_1")
+	if err := a.rebuildHTMLOnlyMessageSnippets(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := snippetOf("msg_marker_1"); got != "readable msg_marker_1" {
+		t.Fatalf("first pass snippet=%q, want body text", got)
+	}
+	done, err := a.startupRepairDone(ctx, "htmlOnlyMessageSnippetsRebuilt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !done {
+		t.Fatal("marker should be recorded after a rebuild so startup can skip the scan")
+	}
+
+	// 行数不变 → 标记继续有效，启动时可以跳过全表扫。
+	done, err = a.startupRepairDone(ctx, "htmlOnlyMessageSnippetsRebuilt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !done {
+		t.Fatal("marker should still match when message count is unchanged")
+	}
+
+	// 新邮件入库改变指纹 → 标记失效，下一轮必须重跑，别把新数据漏掉。
+	insertBadSnippet("msg_marker_2")
+	done, err = a.startupRepairDone(ctx, "htmlOnlyMessageSnippetsRebuilt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done {
+		t.Fatal("marker must be invalidated when new messages arrive")
+	}
+	if err := a.rebuildHTMLOnlyMessageSnippets(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := snippetOf("msg_marker_2"); got != "readable msg_marker_2" {
+		t.Fatalf("second pass snippet=%q, want body text", got)
+	}
+}
+
 func TestMailRulesConditionGroupsAndActions(t *testing.T) {
 	a := newTestApp(t)
 	ts := httptest.NewServer(a.Router())
@@ -1487,6 +1552,13 @@ func TestMailRuleAutomaticForwardQueuesOnceAndKeepsInboxCopy(t *testing.T) {
 		t.Fatalf("inbox copy count=%d err=%v", inboxCount, err)
 	}
 
+	// 仍被收件规则引用的转发地址不能静默删除，否则规则会悄悄失效（LQ-062）。
+	if code := rcpt.do("DELETE", "/api/me/forward-addresses/"+forwardAddress.ID, nil, &map[string]any{}); code != http.StatusConflict {
+		t.Fatalf("delete referenced forward address code=%d", code)
+	}
+	if code := rcpt.do("DELETE", "/api/me/rules/"+rule.ID, nil, &map[string]any{}); code != http.StatusOK {
+		t.Fatalf("delete forward rule code=%d", code)
+	}
 	if code := rcpt.do("DELETE", "/api/me/forward-addresses/"+forwardAddress.ID, nil, &map[string]any{}); code != http.StatusOK {
 		t.Fatalf("delete forward address code=%d", code)
 	}

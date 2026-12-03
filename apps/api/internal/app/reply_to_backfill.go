@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 const replyToHeaderLimit = 64 << 10
@@ -55,6 +54,13 @@ func (a *App) backfillMessageReplyTo(ctx context.Context) error {
 	if rootPath == "" {
 		return nil
 	}
+	if err := a.ensureTableColumn(ctx, "messages", "reply_to_checked_path", `ALTER TABLE messages ADD COLUMN reply_to_checked_path TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := a.migrateReplyToHeaderMarkers(ctx); err != nil {
+		return err
+	}
+
 	root, err := os.OpenRoot(rootPath)
 	if err != nil {
 		if a.log != nil {
@@ -68,7 +74,7 @@ func (a *App) backfillMessageReplyTo(ctx context.Context) error {
 	lastID := ""
 	updated, skipped := int64(0), 0
 	for {
-		rows, err := a.db.QueryContext(ctx, `SELECT m.id,m.raw_path FROM messages m WHERE m.reply_to='' AND m.raw_path<>'' AND m.id>? AND NOT EXISTS (SELECT 1 FROM system_settings s WHERE s.key='replyToHeaderChecked:'||m.id AND s.value=m.raw_path) ORDER BY m.id LIMIT 100`, lastID)
+		rows, err := a.db.QueryContext(ctx, `SELECT m.id,m.raw_path FROM messages m WHERE m.reply_to='' AND m.raw_path<>'' AND m.id>? AND m.reply_to_checked_path<>m.raw_path ORDER BY m.id LIMIT 100`, lastID)
 		if err != nil {
 			return err
 		}
@@ -106,7 +112,7 @@ func (a *App) backfillMessageReplyTo(ctx context.Context) error {
 			if replyTo == "" {
 				// Only a successfully parsed header may be marked checked. Tie the
 				// marker to raw_path so replacing/moving the file permits a retry.
-				if _, err := a.db.ExecContext(ctx, `INSERT INTO system_settings(key,value,updated_at) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM messages WHERE id=? AND raw_path=? AND reply_to='') ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, "replyToHeaderChecked:"+item.id, item.path, a.now().UTC().Format(time.RFC3339Nano), item.id, item.path); err != nil {
+				if _, err := a.db.ExecContext(ctx, `UPDATE messages SET reply_to_checked_path=? WHERE id=? AND raw_path=? AND reply_to=''`, item.path, item.id, item.path); err != nil {
 					return err
 				}
 				continue
@@ -183,4 +189,24 @@ func readReplyToHeader(source io.Reader) (textproto.MIMEHeader, error) {
 			return textproto.NewReader(bufio.NewReader(bytes.NewReader(header.Bytes()))).ReadMIMEHeader()
 		}
 	}
+}
+
+// migrateReplyToHeaderMarkers 把旧版「一封邮件一行 system_settings」的 Reply-To
+// 检查标记搬到 messages.reply_to_checked_path，然后删掉这些行，避免设置表
+// 随邮件数无限增长（旧库升级只跑一次，计数为 0 时直接返回）。
+func (a *App) migrateReplyToHeaderMarkers(ctx context.Context) error {
+	var pending int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM system_settings WHERE key LIKE 'replyToHeaderChecked:%'`).Scan(&pending); err != nil {
+		return err
+	}
+	if pending == 0 {
+		return nil
+	}
+	if _, err := a.db.ExecContext(ctx, `UPDATE messages SET reply_to_checked_path=(SELECT s.value FROM system_settings s WHERE s.key='replyToHeaderChecked:'||messages.id) WHERE reply_to_checked_path='' AND EXISTS (SELECT 1 FROM system_settings s WHERE s.key='replyToHeaderChecked:'||messages.id AND s.value=messages.raw_path)`); err != nil {
+		return err
+	}
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM system_settings WHERE key LIKE 'replyToHeaderChecked:%'`); err != nil {
+		return err
+	}
+	return nil
 }

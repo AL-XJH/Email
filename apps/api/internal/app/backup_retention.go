@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -196,6 +197,92 @@ func (a *App) backupRetentionCandidates(ctx context.Context, current backupJob, 
 		return items[i].At.After(items[j].At)
 	})
 	return items, nil
+}
+
+const backupHistoryRetention = 30 * 24 * time.Hour
+
+func backupJobTerminal(status string) bool {
+	switch status {
+	case "succeeded", "partial", "failed", "cancelled", "interrupted":
+		return true
+	}
+	return false
+}
+
+// pruneBackupHistory 删除超过保留期的终态备份任务及其 discovery 分页。
+//
+// registry 里仍被引用的 ID（进行中、排队、幂等回执）一律保留；解密失败的行
+// 无法判定时间，也保留给人工处理。删除时连带清掉该任务的 discovery 分页，
+// 否则 system_settings 会随着每次备份无界增长。
+func (a *App) pruneBackupHistory(ctx context.Context, cutoff time.Time) {
+	registry, _, err := a.backupRegistry(ctx)
+	if err != nil {
+		a.log.Warn("skip backup history prune: registry unavailable", "error", err)
+		return
+	}
+	keep := map[string]bool{}
+	if registry.Active != nil {
+		keep[registry.Active.ID] = true
+	}
+	for _, id := range registry.Pending {
+		keep[id] = true
+	}
+	for id := range registry.Success {
+		keep[id] = true
+	}
+	column := keyColumnSQL(a.config().DBDriver)
+	rows, err := a.db.QueryContext(ctx, `SELECT `+column+`,value FROM system_settings WHERE `+column+` LIKE ?`, backupJobPrefix+"%")
+	if err != nil {
+		a.log.Warn("skip backup history prune: cannot list jobs", "error", err)
+		return
+	}
+	stale := []string{}
+	for rows.Next() {
+		var key, raw string
+		if err := rows.Scan(&key, &raw); err != nil {
+			rows.Close()
+			a.log.Warn("skip backup history prune: cannot read jobs", "error", err)
+			return
+		}
+		id := strings.TrimPrefix(key, backupJobPrefix)
+		if keep[id] || !backupJobIDPattern.MatchString(id) {
+			continue
+		}
+		var job backupJob
+		if err := a.backupOpen(key, raw, &job); err != nil {
+			continue
+		}
+		if job.Kind == "restore" || !backupJobTerminal(job.Status) {
+			continue
+		}
+		at := job.CreatedAt
+		if job.CompletedAt != nil {
+			at = *job.CompletedAt
+		}
+		if at.IsZero() || at.After(cutoff) {
+			continue
+		}
+		stale = append(stale, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		a.log.Warn("skip backup history prune: cannot iterate jobs", "error", err)
+		return
+	}
+	for _, id := range stale {
+		if _, err := a.db.ExecContext(ctx, `DELETE FROM system_settings WHERE `+column+`=?`, backupJobPrefix+id); err != nil {
+			a.log.Warn("failed to prune backup job", "job", id, "error", err)
+			return
+		}
+		if _, err := a.db.ExecContext(ctx, `DELETE FROM system_settings WHERE `+column+` LIKE ?`, backupDiscoveryPrefix+id+".%"); err != nil {
+			a.log.Warn("failed to prune backup discovery pages", "job", id, "error", err)
+			return
+		}
+	}
+	if len(stale) > 0 {
+		a.log.Info("pruned expired backup jobs", "count", len(stale))
+	}
 }
 
 func (a *App) backupRetentionRecord(ctx context.Context, target backupTarget, keep int) (backupDestinationRecord, error) {

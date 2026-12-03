@@ -510,6 +510,8 @@ export type BlockedSender = {
   email: string
   reason: string
   createdAt: string
+  // 添加时顺手删掉了同作用域的白名单条目
+  removedOpposite?: boolean
 }
 export type AllowedSender = {
   id: string
@@ -517,6 +519,8 @@ export type AllowedSender = {
   email: string
   reason: string
   createdAt: string
+  // 添加时顺手删掉了同作用域的黑名单条目
+  removedOpposite?: boolean
 }
 export type MailStatsSummary = {
   totalMessages: number
@@ -688,6 +692,15 @@ export type SystemSettings = {
   externalImapOutlookClientId: string
   externalImapOutlookClientSecretSet: boolean
 }
+// 测试发送时针对「设置页尚未保存」的 SMTP 参数覆盖项。只有超级管理员能用。
+export type SmtpTestOverrides = {
+  smtpHost?: string
+  smtpPort?: string
+  smtpUsername?: string
+  smtpPassword?: string
+  smtpRequireTls?: boolean
+}
+
 export type SystemSettingsPayload = Omit<
   SystemSettings,
   | "smtpPasswordSet"

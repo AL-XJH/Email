@@ -474,6 +474,9 @@ func collectOnlineBackup(ctx context.Context, cfg Config, directory string, data
 			return report, err
 		}
 	}
+	if err := collectBackupBranding(ctx, dataRoot, root, &budget); err != nil {
+		return report, err
+	}
 	report.Summary.DKIMKeys = count
 	report.Summary.Bytes = opts.MaxBytes - budget.bytes
 	report.Complete = true
@@ -487,6 +490,42 @@ func collectOnlineBackup(ctx context.Context, cfg Config, directory string, data
 	}
 	report.Files = report.Files[:len(report.Files)-1]
 	return report, ctx.Err()
+}
+
+// collectBackupBranding 把用户头像与站点图标一起打进快照。
+//
+// 这两类文件只存在于 data/ 下，不被数据库引用，所以在按引用闭包收集时会被漏掉；
+// 整站恢复后所有头像和站点图标都会丢失。头像目录允许不存在，只有普通文件会被收集。
+func collectBackupBranding(ctx context.Context, dataRoot, output *os.Root, budget *backupSnapshotBudget) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	mappings := make([]online.FileMapping, 0, 16)
+	entries, err := fs.ReadDir(dataRoot.FS(), "avatars")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return online.ErrFileIO
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		mappings = append(mappings, online.FileMapping{Source: "avatars/" + entry.Name(), Destination: "data/avatars/" + entry.Name()})
+	}
+	if info, err := dataRoot.Lstat("favicon.ico"); err == nil && info.Mode().IsRegular() {
+		mappings = append(mappings, online.FileMapping{Source: "favicon.ico", Destination: "data/favicon.ico"})
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return online.ErrFileIO
+	}
+	files, err := budget.copy(ctx, dataRoot, output, mappings)
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		if err := budget.account("branding", "", "", file); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func hashBackupStagedFile(ctx context.Context, root *os.Root, name string) (online.CollectedFile, error) {

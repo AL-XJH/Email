@@ -658,9 +658,15 @@ export function ProfilePage() {
         email: String(form.get("email") || ""),
         reason: String(form.get("reason") || ""),
       }),
-    onSuccess: () => {
+    onSuccess: (item) => {
       qc.invalidateQueries({ queryKey: ["blocked-senders"] })
-      toast({ title: "拦截规则已保存" })
+      // 同一地址在白名单里时后端会顺手清掉，白名单永远优先，不提示的话
+      // 用户会以为「加了拦截但没生效」。
+      if (item.removedOpposite) qc.invalidateQueries({ queryKey: ["allowed-senders"] })
+      toast({
+        title: "拦截规则已保存",
+        description: item.removedOpposite ? "该地址原在白名单中，已自动移出白名单" : undefined,
+      })
     },
     onError: (error) => toast({ title: "保存失败", description: errorMessage(error) }),
   })
@@ -679,9 +685,13 @@ export function ProfilePage() {
         email: String(form.get("email") || ""),
         reason: String(form.get("reason") || ""),
       }),
-    onSuccess: () => {
+    onSuccess: (item) => {
       qc.invalidateQueries({ queryKey: ["allowed-senders"] })
-      toast({ title: "白名单已添加" })
+      if (item.removedOpposite) qc.invalidateQueries({ queryKey: ["blocked-senders"] })
+      toast({
+        title: "白名单已添加",
+        description: item.removedOpposite ? "该地址原在拦截列表中，已自动移出拦截列表" : undefined,
+      })
     },
     onError: (error) => toast({ title: "保存失败", description: errorMessage(error) }),
   })

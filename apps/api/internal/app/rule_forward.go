@@ -262,8 +262,15 @@ func (a *App) handleVerifyForwardAddress(w http.ResponseWriter, r *http.Request)
 func (a *App) handleDeleteForwardAddress(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
-	if _, err := a.forwardAddressStateByID(r.Context(), user.ID, id); err != nil {
+	state, err := a.forwardAddressStateByID(r.Context(), user.ID, id)
+	if err != nil {
 		respondError(w, http.StatusNotFound, "forward address not found")
+		return
+	}
+	// 删掉仍被规则引用的转发地址，等于让那些规则悄悄失效：enqueueRuleForward
+	// 找不到验证记录就 return nil，邮件照收，转发永远不发，而且没有任何提示。
+	if rules := a.forwardAddressReferencedRules(r.Context(), user.ID, state.Email); len(rules) > 0 {
+		respondError(w, http.StatusConflict, "该转发地址仍被收件规则使用："+strings.Join(rules, "、")+"。请先修改或删除这些规则。")
 		return
 	}
 	if err := a.deleteForwardAddressState(r.Context(), user.ID, id); err != nil {
@@ -271,6 +278,34 @@ func (a *App) handleDeleteForwardAddress(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// forwardAddressReferencedRules 返回 actions 中包含该转发地址的规则名。
+func (a *App) forwardAddressReferencedRules(ctx context.Context, userID, email string) []string {
+	target := normalizeRuleForwardAddress(email)
+	if target == "" {
+		return nil
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT name,actions_json,action FROM mail_rules WHERE user_id=? ORDER BY created_at,id`, userID)
+	if err != nil {
+		a.log.Warn("failed to load rules for forward address", "user", userID, "error", err)
+		return nil
+	}
+	defer rows.Close()
+	names := []string{}
+	for rows.Next() {
+		var name, actionsJSON, legacyAction string
+		if err := rows.Scan(&name, &actionsJSON, &legacyAction); err != nil {
+			continue
+		}
+		for _, recipient := range ruleForwardRecipients(decodeRuleActions(actionsJSON, legacyAction)) {
+			if strings.EqualFold(recipient, target) {
+				names = append(names, name)
+				break
+			}
+		}
+	}
+	return names
 }
 
 func (a *App) enqueueForwardVerification(ctx context.Context, user *User, mb *Mailbox, email, code string) error {

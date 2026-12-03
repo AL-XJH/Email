@@ -225,6 +225,14 @@ func (a *App) saveBackupSchedule(ctx context.Context, id string, req backupSched
 	}
 	if index >= 0 {
 		plan.LastJobID = state.Items[index].LastJobID
+		// interval 计划只改别的字段时保留原锚点：否则每次保存都把相位平移到
+		// 「现在」，管理员改个时区/收件人就会让下次执行时间整体漂移。
+		// 新建、周期或单位变化、从停用改为启用时仍然重新锚定。
+		if old := state.Items[index]; plan.Period == "interval" && old.Period == "interval" &&
+			old.Enabled && old.AnchorAt != nil && old.Interval == plan.Interval && old.Unit == plan.Unit {
+			anchor := *old.AnchorAt
+			plan.AnchorAt = &anchor
+		}
 	}
 	if req.Enabled {
 		if target.Config.Disabled {

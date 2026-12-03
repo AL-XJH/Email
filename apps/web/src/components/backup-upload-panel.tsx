@@ -282,10 +282,14 @@ export function BackupUploadPanel({
     void client.invalidateQueries({ queryKey: ["admin", "backup-artifacts", userId] })
   }, [client, userId, completion])
 
-  function openUpload(kind: "upload" | "snapshot" = "upload") {
+  function nextRequestId() {
     const nonce = crypto.getRandomValues(new Uint8Array(16))
+    return Array.from(nonce, (b) => b.toString(16).padStart(2, "0")).join("")
+  }
+
+  function openUpload(kind: "upload" | "snapshot" = "upload") {
     setUpload({
-      requestId: Array.from(nonce, (b) => b.toString(16).padStart(2, "0")).join(""),
+      requestId: nextRequestId(),
       revision,
       kind,
       recipient: capabilities.data?.recipient || "",
@@ -330,6 +334,8 @@ export function BackupUploadPanel({
       client.setQueryData(["admin", "backup-job", userId, job.id], job)
       await client.invalidateQueries({ queryKey: ["admin", "backup-jobs", userId] })
     } catch (e) {
+      // 复用同一个 requestId 重试会命中上一次留下的终态 job（后端按 409 拒绝），换一个再让人重试。
+      setUpload((prev) => (prev ? { ...prev, requestId: nextRequestId() } : prev))
       setError(errorMessage(e))
     } finally {
       busy.current = false
@@ -912,6 +918,7 @@ export function BackupUploadPanel({
                 destinations={destinations}
                 revision={revision}
                 available={!!capabilities.data?.restoreAvailable}
+                maxBytes={capabilities.data?.restoreMaxBytes || 0}
                 onCreated={showJob}
               />
               <BackupDiscoveryResults

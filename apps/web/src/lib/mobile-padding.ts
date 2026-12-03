@@ -27,3 +27,48 @@ export function paddingNeedsMobileFlush(style: string, threshold = 24): boolean 
   }
   return false
 }
+
+// 只接受「最简单」的选择器：单个 class / id / 标签名。复合选择器、后代选择器、
+// 伪类和属性选择器一律跳过——宁可漏压一份留白，也不要把不该改的元素改掉。
+const SIMPLE_SELECTOR = /^(?:[.#][A-Za-z0-9_-]+|[a-zA-Z][A-Za-z0-9]*)$/
+
+// 从 <style> 里挑出「横向留白 > 阈值」的简单选择器。媒体查询、
+// @font-face 之类整块跳过：它们的生效条件由邮件自己控制，不该被我们重写。
+export function mobileFlushSelectors(css: string, threshold = 24): string[] {
+  const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, "")
+  let scannable = ""
+  let index = 0
+  while (index < withoutComments.length) {
+    const at = withoutComments.indexOf("@", index)
+    if (at < 0) {
+      scannable += withoutComments.slice(index)
+      break
+    }
+    scannable += withoutComments.slice(index, at)
+    const open = withoutComments.indexOf("{", at)
+    if (open < 0) break
+    const semicolon = withoutComments.indexOf(";", at)
+    if (semicolon >= 0 && semicolon < open) {
+      // @import / @charset 这类无块语句，只跳过分号，别把后面的规则一起吞掉。
+      index = semicolon + 1
+      continue
+    }
+    let depth = 1
+    let cursor = open + 1
+    while (cursor < withoutComments.length && depth > 0) {
+      if (withoutComments[cursor] === "{") depth++
+      else if (withoutComments[cursor] === "}") depth--
+      cursor++
+    }
+    index = cursor
+  }
+  const selectors: string[] = []
+  for (const rule of scannable.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!paddingNeedsMobileFlush(rule[2], threshold)) continue
+    for (const raw of rule[1].split(",")) {
+      const selector = raw.trim()
+      if (SIMPLE_SELECTOR.test(selector) && !selectors.includes(selector)) selectors.push(selector)
+    }
+  }
+  return selectors
+}

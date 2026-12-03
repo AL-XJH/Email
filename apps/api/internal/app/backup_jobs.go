@@ -335,6 +335,24 @@ func (a *App) backupCAS(ctx context.Context, db dbExecutor, key, previous string
 	return nil
 }
 
+// backupCASCompare 只校验行内容仍是 previous，不写回：用于「读过但没改」的守卫，
+// 避免无关事务把随机 nonce 重封装、把 revision 抖掉。
+func (a *App) backupCASCompare(ctx context.Context, db *sql.Tx, key, previous string) error {
+	column := keyColumnSQL(a.config().DBDriver)
+	var current string
+	err := db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE `+column+`=?`, key).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errBackupConflict
+	}
+	if err != nil {
+		return err
+	}
+	if current != previous {
+		return errBackupConflict
+	}
+	return nil
+}
+
 func backupTargetFingerprint(record backupDestinationRecord) string {
 	record.KeepLast = 0 // Retention changes do not rebind credentials or disable daily schedules.
 	record.Config.Name = ""

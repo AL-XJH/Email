@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -618,13 +619,39 @@ func (a *App) handleCreateRule(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleDeleteRule(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
-	res, err := a.db.ExecContext(r.Context(), `DELETE FROM mail_rules WHERE id=? AND user_id=?`, chi.URLParam(r, "id"), user.ID)
+	ruleID := chi.URLParam(r, "id")
+	ctx := r.Context()
+	// 删规则必须连带撤掉它已经排下的副作用：信件到达时规则会先插一条
+	// Telegram 推送和一条转发，用户删掉规则后这些队列项仍然会照发，
+	// 而且界面上再也没有任何入口能取消它们。
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to delete rule")
+		return
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM mail_rules WHERE id=? AND user_id=?`, ruleID, user.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to delete rule")
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		respondError(w, http.StatusNotFound, "rule not found")
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM telegram_notification_outbox WHERE rule_id=? AND delivered_at IS NULL`, ruleID); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to cancel queued notifications")
+		return
+	}
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	// sending 的条目可能有 SMTP 会话正在跑，交给它自己跑完；只撤还没开始的。
+	if _, err := tx.ExecContext(ctx, `UPDATE send_queue SET status=?,updated_at=?,last_error=? WHERE source=? AND status IN (?,?)`,
+		sendQueueStatusCanceled, now, "rule deleted", ruleForwardSource(ruleID), sendQueueStatusQueued, sendQueueStatusFailed); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to cancel queued forwards")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to delete rule")
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -687,12 +714,18 @@ func (a *App) handleCreateBlockedSender(w http.ResponseWriter, r *http.Request) 
 		badRequest(w, err)
 		return
 	}
+	// 反向同理：加黑名单要摘掉同一邮箱的白名单条目，否则「已拉黑」是个摆设。
+	removedOpposite, dropErr := a.dropOppositeSenderRule(r.Context(), "allowed_senders", user.ID, mailboxID, email)
+	if dropErr != nil {
+		a.log.Warn("failed to drop conflicting allowed sender", "user", user.ID, "email", email, "error", dropErr)
+	}
 	row := a.db.QueryRowContext(r.Context(), `SELECT id,user_id,mailbox_id,email,reason,created_at FROM blocked_senders WHERE user_id=? AND mailbox_id=? AND email=?`, user.ID, mailboxID, email)
 	item, err := scanBlockedSender(row)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load blocked sender")
 		return
 	}
+	item.RemovedOpposite = removedOpposite
 	respondJSON(w, http.StatusCreated, item)
 }
 
@@ -766,12 +799,20 @@ func (a *App) handleCreateAllowedSender(w http.ResponseWriter, r *http.Request) 
 		badRequest(w, err)
 		return
 	}
+	// 同一作用域里同时存在白名单与黑名单时，白名单永远赢，黑名单条目留在
+	// 列表里却毫无作用；用户看不出为什么「拉黑了还在收」。加白即摘掉同一
+	// 邮箱的黑名单条目，并在响应里告诉前端。
+	removedOpposite, dropErr := a.dropOppositeSenderRule(r.Context(), "blocked_senders", user.ID, mailboxID, email)
+	if dropErr != nil {
+		a.log.Warn("failed to drop conflicting blocked sender", "user", user.ID, "email", email, "error", dropErr)
+	}
 	row := a.db.QueryRowContext(r.Context(), `SELECT id,user_id,mailbox_id,email,reason,created_at FROM allowed_senders WHERE user_id=? AND mailbox_id=? AND email=?`, user.ID, mailboxID, email)
 	item, err := scanAllowedSender(row)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load allowed sender")
 		return
 	}
+	item.RemovedOpposite = removedOpposite
 	respondJSON(w, http.StatusCreated, item)
 }
 
@@ -1150,12 +1191,55 @@ func scanAllowedSender(row messageSummaryScanner) (AllowedSender, error) {
 	return item, err
 }
 
+// dropOppositeSenderRule 删掉同一作用域里与刚写入条目冲突的白/黑名单。
+// 表名只接受内部常量，不会拼用户输入。
+func (a *App) dropOppositeSenderRule(ctx context.Context, table, userID, mailboxID, email string) (bool, error) {
+	if table != "blocked_senders" && table != "allowed_senders" {
+		return false, errors.New("invalid sender rule table")
+	}
+	res, err := a.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE user_id=? AND mailbox_id=? AND email=?`, userID, mailboxID, email)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// messageAuthAllFailed 判断这封信的 SPF/DKIM/DMARC 是否「已检测且全不通过」。
+// 白名单是按发件人地址放行的，攻击者只要伪造 From 就能借名单直投收件箱；
+// 所以命中白名单时仍要求至少有一项认证检查过且没有一项 pass。
+// 三项都是 unknown/none（本地没做认证）时返回 false，保持旧行为。
+func (a *App) messageAuthAllFailed(ctx context.Context, messageID string) bool {
+	var spf, dkim, dmarc string
+	if err := a.db.QueryRowContext(ctx, `SELECT LOWER(COALESCE(auth_spf,'')),LOWER(COALESCE(auth_dkim,'')),LOWER(COALESCE(auth_dmarc,'')) FROM messages WHERE id=?`, messageID).Scan(&spf, &dkim, &dmarc); err != nil {
+		return false
+	}
+	failed := 0
+	for _, value := range []string{spf, dkim, dmarc} {
+		switch value {
+		case "":
+		case "unknown", "none":
+		case "pass":
+			return false
+		default:
+			failed++
+		}
+	}
+	return failed > 0
+}
+
 func (a *App) applyInboundControls(ctx context.Context, messageID, mailboxID, from, subject string) {
 	var userID string
 	if err := a.db.QueryRowContext(ctx, `SELECT user_id FROM mailboxes WHERE id=?`, mailboxID).Scan(&userID); err != nil {
 		return
 	}
 	allowed := a.senderAllowed(ctx, userID, mailboxID, from)
+	if allowed && a.messageAuthAllFailed(ctx, messageID) {
+		// 地址在白名单但 SPF/DKIM/DMARC 全不通过：典型的伪造 From，
+		// 不能因为名单里有这个名字就直投收件箱。
+		a.log.Warn("allowlisted sender failed all authentication checks", "mailbox", mailboxID, "from", from, "message", messageID)
+		allowed = false
+	}
 	if allowed {
 		// 白名单发件人：不论反垃圾判成什么，都拉回收件箱。
 		a.moveAllowedMessageToInbox(ctx, messageID, mailboxID)
@@ -1708,6 +1792,18 @@ func parseRuleSizeValue(raw string) (int64, bool) {
 	return n * multiplier, true
 }
 
+// ruleDateZone 是规则「日期」条件的解释时区，由 LANQIN_RULE_TIMEZONE 配置；
+// 未配置时跟随进程时区。容器默认 TZ=UTC，用 UTC 解释日历日会把 CST 凌晨
+// 00:00–08:00 的信算到前一天，"on 2026-12-02" 这类规则整天错位。
+var ruleDateZone atomic.Pointer[time.Location]
+
+func ruleDateLocation() *time.Location {
+	if zone := ruleDateZone.Load(); zone != nil {
+		return zone
+	}
+	return time.Local
+}
+
 func ruleDateConditionMatches(condition MailRuleCondition, source time.Time) bool {
 	if source.IsZero() {
 		return false
@@ -1716,7 +1812,7 @@ func ruleDateConditionMatches(condition MailRuleCondition, source time.Time) boo
 	if !ok {
 		return false
 	}
-	source = source.In(time.Local)
+	source = source.In(ruleDateLocation())
 	switch strings.ToLower(strings.TrimSpace(condition.Operator)) {
 	case "before", "lt":
 		return source.Before(target)
@@ -1739,12 +1835,12 @@ func parseRuleDateValue(raw string) (time.Time, bool) {
 	value := strings.TrimSpace(raw)
 	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
 		if t, err := time.Parse(layout, value); err == nil {
-			return t.In(time.Local), true
+			return t.In(ruleDateLocation()), true
 		}
 	}
-	// 只有日期没有时间时按服务器本地日历日解释；以前 Parse 成 UTC 零点，
+	// 只有日期没有时间时按规则时区的日历日解释；以前 Parse 成 UTC 零点，
 	// Asia/Shanghai 的 00:00–08:00 邮件会被算到前一天。
-	if t, err := time.ParseInLocation("2006-01-02", value, time.Local); err == nil {
+	if t, err := time.ParseInLocation("2006-01-02", value, ruleDateLocation()); err == nil {
 		return t, true
 	}
 	return time.Time{}, false
@@ -2077,4 +2173,36 @@ func (a *App) ruleAttachmentValuesByMessages(ctx context.Context, ids []string) 
 		return nil, err
 	}
 	return result, nil
+}
+
+// ruleFolderReferences 返回把邮件搬进指定文件夹的收件规则名。
+// 文件夹删掉后规则仍会在新邮件到达时把文件夹重新建出来，所以要提前告知用户。
+func (a *App) ruleFolderReferences(ctx context.Context, userID, folderName string) []string {
+	target := strings.TrimSpace(folderName)
+	if target == "" {
+		return []string{}
+	}
+	names := []string{}
+	rows, err := a.db.QueryContext(ctx, `SELECT name,actions_json,action FROM mail_rules WHERE user_id=? ORDER BY created_at,id`, userID)
+	if err != nil {
+		a.log.Warn("failed to load rules for folder references", "user", userID, "error", err)
+		return names
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, actionsJSON, legacyAction string
+		if err := rows.Scan(&name, &actionsJSON, &legacyAction); err != nil {
+			continue
+		}
+		for _, action := range decodeRuleActions(actionsJSON, legacyAction) {
+			if action.Type == "move" && strings.EqualFold(strings.TrimSpace(action.Value), target) {
+				names = append(names, name)
+				break
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		a.log.Warn("failed to scan rules for folder references", "user", userID, "error", err)
+	}
+	return names
 }

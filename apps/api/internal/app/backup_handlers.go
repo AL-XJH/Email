@@ -17,6 +17,10 @@ func backupError(w http.ResponseWriter, err error) {
 		respondError(w, http.StatusServiceUnavailable, errBackupRestoreConfiguration.Error())
 	case errors.Is(err, errBackupRestoreBusy):
 		respondError(w, http.StatusConflict, errBackupRestoreBusy.Error())
+	case errors.Is(err, errBackupRestoreWorkspaceLimit):
+		respondError(w, http.StatusRequestEntityTooLarge, errBackupRestoreWorkspaceLimit.Error())
+	case errors.Is(err, errBackupRestoreFinished):
+		respondError(w, http.StatusConflict, errBackupRestoreFinished.Error())
 	case errors.Is(err, errBackupRestoreSource):
 		respondError(w, http.StatusConflict, errBackupRestoreSource.Error())
 	case errors.Is(err, errBackupExecution):

@@ -170,6 +170,7 @@ func (a *App) cleanupExpiredRows(ctx context.Context) {
 	// 永久失败的行留着是为了「重试」，但整封 base64（含附件）没必要留 30 天：
 	// 一周后清报文，重试入口会明确报「报文已清理，请重新发送」，claim 路径也有
 	// 空报文守卫，不会发空信。
+	a.pruneBackupHistory(ctx, now.Add(-backupHistoryRetention))
 	failedPayloadCutoff := now.Add(-failedSendPayloadRetention).Format(time.RFC3339Nano)
 	if _, err := a.db.ExecContext(ctx, `UPDATE send_queue SET mime_base64='' WHERE status='failed' AND updated_at<? AND mime_base64<>''`, failedPayloadCutoff); err != nil {
 		a.log.Warn("failed to prune failed send payloads", "error", err)

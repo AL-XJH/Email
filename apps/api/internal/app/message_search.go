@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -136,6 +137,50 @@ func validateMessageSearchQuery(query string) error {
 }
 
 func messageFTSLiteralQuery(query, columns string) string {
-	literal := strings.ReplaceAll(query, `"`, `""`)
+	terms := messageFTSTerms(query)
+	if len(terms) < 2 {
+		return messageFTSPhrase(query, columns)
+	}
+	phrases := make([]string, 0, len(terms))
+	for _, term := range terms {
+		// trigram 分词器对 <3 rune 的短语必然 0 命中；这种查询退回整串短语，
+		// 保持旧语义而不是悄悄丢词。
+		if utf8.RuneCountInString(term) < 3 {
+			return messageFTSPhrase(query, columns)
+		}
+		phrases = append(phrases, messageFTSPhrase(term, columns))
+	}
+	return strings.Join(phrases, " AND ")
+}
+
+func messageFTSPhrase(text, columns string) string {
+	literal := strings.ReplaceAll(text, `"`, `""`)
 	return "{" + columns + `} : "` + literal + `"`
+}
+
+// messageFTSTerms 按空白切词；双引号包裹的内容算一个短语（引号本身不进查询）。
+// 以前整串当成一个连续短语，多关键词搜索等于要求原文里连续出现全部词，
+// 绝大多数正常查询都查不到东西。
+func messageFTSTerms(query string) []string {
+	terms := make([]string, 0, 4)
+	var current strings.Builder
+	inQuote := false
+	flush := func() {
+		if current.Len() > 0 {
+			terms = append(terms, current.String())
+			current.Reset()
+		}
+	}
+	for _, r := range query {
+		switch {
+		case r == '"':
+			inQuote = !inQuote
+		case !inQuote && unicode.IsSpace(r):
+			flush()
+		default:
+			current.WriteRune(r)
+		}
+	}
+	flush()
+	return terms
 }

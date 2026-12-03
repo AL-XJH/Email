@@ -303,6 +303,8 @@ type BlockedSender struct {
 	Email     string    `json:"email"`
 	Reason    string    `json:"reason"`
 	CreatedAt time.Time `json:"createdAt"`
+	// RemovedOpposite 表示加这条规则时顺手删掉了同作用域的冲突条目。
+	RemovedOpposite bool `json:"removedOpposite,omitempty"`
 }
 
 type AllowedSender struct {
@@ -312,6 +314,8 @@ type AllowedSender struct {
 	Email     string    `json:"email"`
 	Reason    string    `json:"reason"`
 	CreatedAt time.Time `json:"createdAt"`
+	// RemovedOpposite 表示加这条规则时顺手删掉了同作用域的冲突条目。
+	RemovedOpposite bool `json:"removedOpposite,omitempty"`
 }
 
 type MailStats struct {

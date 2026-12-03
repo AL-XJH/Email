@@ -203,7 +203,9 @@ func (a *App) createBackupArtifact(ctx context.Context, lease backupLease, job b
 	}
 	// Local artifact copies are capped independently of remote retention. A
 	// prune failure must not invalidate the just-published verified artifact.
-	catalog.Prune(ctx, a.config().BackupArtifactDir, 14, key, backupMaxBytes)
+	// 保留份数必须大于备份队列允许的 pending 数（backup_jobs.go 里是 16），
+	// 否则排队中的 job 可能先被 Prune 删掉源 artifact，claim 时报 artifact_unavailable。
+	catalog.Prune(ctx, a.config().BackupArtifactDir, 20, key, backupMaxBytes)
 	job, err = a.updateBackupCapture(ctx, lease, "uploading", &entry, nil)
 	if err != nil {
 		return job, "capture_interrupted"
