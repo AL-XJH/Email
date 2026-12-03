@@ -107,7 +107,7 @@ install -d -m 0700 -o "$API_UID" -g "$API_GID" \
 
 仅需要内网 NAS 时再设置 `LANQIN_BACKUP_NETWORK_ALLOWLIST_JSON`；空值保留公网默认。精确 JSON 示例和约束见 [网络策略](backup-storage.md#明确授权内网-nas)，不要将它替换成全网段/CIDR或允许任意私网的标志。分体部署只给 API 挂备份目录并授予该策略；其他邮件服务不需要这项访问配置。
 
-先渲染检查所选组合，再在计划的部署变更窗口应用。以下为 all-in-one 默认数据库示例；使用 MySQL/PostgreSQL 时，在基础文件和备份文件之间保留已有的对应数据库覆盖文件。构建型部署也继续保留原构建覆盖文件和镜像配置：
+先渲染检查所选组合，再在计划的部署变更窗口应用。以下为 all-in-one 默认数据库示例（当前只支持 SQLite 单后端）。构建型部署继续保留原构建覆盖文件和镜像配置：
 
 ```sh
 docker compose --env-file deploy/.env \
@@ -116,7 +116,7 @@ docker compose --env-file deploy/.env \
   -f deploy/docker-compose.yml -f deploy/docker-compose.backup.yml up -d
 ```
 
-分体部署使用以下组合；不要把 all-in-one 的 MySQL/PostgreSQL 覆盖文件直接叠到 stack，它们定义的应用服务名不同：
+分体部署使用以下组合；all-in-one 与 stack 的覆盖文件服务名不同，不能交叉叠加：
 
 ```sh
 docker compose --env-file deploy/.env \
@@ -125,7 +125,7 @@ docker compose --env-file deploy/.env \
   -f deploy/docker-compose.stack.yml -f deploy/docker-compose.stack.backup.yml up -d
 ```
 
-CI 配置检查覆盖 all-in-one 默认/MySQL/PostgreSQL 加备份文件及分体 stack 加备份文件；`config --quiet` 不启动服务，也不证明镜像构建、宿主机权限、真实上传或恢复已通过。正式恢复的目标目录切换必须在宿主机维护工具或受控离线 helper 中进行；运行中的 bind mount 挂载点不是可直接重命名的安装目标，镜像含 CLI 也不等于可以在运行容器内覆盖 live 挂载。
+CI 的 compose-config 步骤实际渲染：`deploy/docker-compose.yml`（含 `-f build` 覆盖）、`deploy/docker-compose.yml -f deploy/docker-compose.backup.yml`、`deploy/docker-compose.stack.yml`（含 `-f stack.build` 覆盖）、`deploy/docker-compose.stack.yml -f deploy/docker-compose.stack.backup.yml`。MySQL/PostgreSQL 覆盖文件已从仓库删除，不再属于受支持组合；`config --quiet` 不启动服务，也不证明镜像构建、宿主机权限、真实上传或恢复已通过。正式恢复的目标目录切换必须在宿主机维护工具或受控离线 helper 中进行；运行中的 bind mount 挂载点不是可直接重命名的安装目标，镜像含 CLI 也不等于可以在运行容器内覆盖 live 挂载。
 
 停用时先关闭备份计划，等待活动任务完成或明确取消，再移除相应备份覆盖文件和在线备份加密/路径配置，按原部署组合重新应用。保留原主密钥的离线备份。上述回退不会删除三个宿主机目录、已有远端副本或数据卷；不要用删除目录、`down -v` 或清空凭据库来代替关闭功能。成功恢复暂存及中断残留由操作员核对后单独处置，不自动递归清除。
 

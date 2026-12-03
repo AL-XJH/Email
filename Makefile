@@ -64,15 +64,6 @@ dev-up: ## 启动开发环境
 	@echo "Web: http://localhost:5173"
 	@echo "API: http://localhost:8080"
 
-dev-up-postgres: ## 启动开发环境（使用 PostgreSQL）
-	docker compose -f docker-compose.dev.yml --profile postgres up -d
-
-dev-up-mysql: ## 启动开发环境（使用 MySQL）
-	docker compose -f docker-compose.dev.yml --profile mysql up -d
-
-dev-up-all: ## 启动开发环境（包含所有服务）
-	docker compose -f docker-compose.dev.yml --profile postgres --profile mysql --profile mail-testing up -d
-
 dev-down: ## 停止开发环境
 	docker compose -f docker-compose.dev.yml down
 
@@ -88,9 +79,6 @@ dev-clean: ## 停止并清理开发环境（删除数据卷）
 
 docker-build: ## 构建 Docker 镜像
 	docker build -f deploy/all-in-one/Dockerfile -t lanqin-email:latest .
-
-docker-build-optimized: ## 构建优化的 Docker 镜像（Alpine 基础）
-	docker build -f Dockerfile.optimized -t lanqin-email:optimized .
 
 docker-build-dev: ## 构建开发 Docker 镜像
 	docker build -f Dockerfile.dev -t lanqin-email:dev .

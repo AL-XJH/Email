@@ -2530,3 +2530,12 @@
 - 影响：删 A 账号的副本不再把同 Message-ID 的 B 账号副本远端 MOVE/EXPUNGE，也不再把本地 Sent 副本移进回收站。
 - 用例 `TestDeleteTwinsScopeUsesSnapshotBeforeMappingRemoval`（模拟映射摘除后 twin 未被删）。
 - 验证：`go vet` + 全量 `go test -parallel 2 ./...` 12 包。未部署、未推 GHCR。
+
+## 2026-12-03 审查报告第九轮修复（LQ-004/051/053/055/056，未部署）
+
+- LQ-004 CI 监听 `main` 与 `ui/dense`（工作分支此前完全不跑门禁）。
+- LQ-051 `docker-compose.dev.yml` 删除 api 服务下重复的 `volumes:`（Compose 解析直接失败）；删除失效的 `dev-up-postgres`/`dev-up-mysql`/`dev-up-all` 目标；`Dockerfile.dev` Go 1.27.4；dev web 换 node:26 + `npm i -g pnpm@12.23.0`，不再走 corepack。
+- LQ-053 `CONTRIBUTING.md` / `docs/native-deployment.md` 对齐 go.mod/package.json/CI：Go 1.27.4、Node 26、pnpm 12.23.0；clone 指向本 fork；README 圆角 6px → 4px。
+- LQ-055 删除未维护的 `Dockerfile.optimized`、`make docker-build-optimized` 与 `.dockerignore` 条目。
+- LQ-056 `compose-config` job 渲染全部受支持组合（base/build/backup、stack/build/backup、dev）；`docs/backup-admin.md` 改成实际覆盖范围，删除已不存在的 MySQL/PostgreSQL 组合描述。
+- 验证：本地逐条 `docker compose ... config --quiet` 全过；ci.yml 用 PyYAML 解析通过；无 Go/前端代码改动。未部署。

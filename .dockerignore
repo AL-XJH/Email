@@ -26,7 +26,6 @@ CONTRIBUTING.md
 .env.*.local
 docker-compose.dev.yml
 Dockerfile.dev
-Dockerfile.optimized
 
 # 依赖和构建产物
 **/node_modules/

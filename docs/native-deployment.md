@@ -28,21 +28,20 @@ apt-get install -y ca-certificates curl git openssl sqlite3 nginx certbot \
 systemctl stop postfix dovecot rspamd
 ```
 
-构建工具版本以所检出的源码为准：当前 `apps/api/go.mod` 要求 Go **1.27.3**，`apps/web/package.json` 使用 pnpm **10.28.2**，锁文件中的 Vite 8 要求 Node **20.19+ 或 22.12+**，建议使用 Node 24 LTS。Debian 默认的 Go/Node 软件包版本可能不足，请通过官方发行渠道安装并核验下载。运行阶段不需要 Go、Node 或 pnpm。
+构建工具版本以所检出的源码为准：当前 `apps/api/go.mod` 要求 Go **1.27.4**，`apps/web/package.json` 使用 pnpm **12.23.0**，CI 使用 Node **26**；Node 26 起不再内置 corepack，请用 `npm install -g pnpm@12.23.0` 安装 pnpm。Debian 默认的 Go/Node 软件包版本可能不足，请通过官方发行渠道安装并核验下载。运行阶段不需要 Go、Node 或 pnpm。
 
 ## 2. 构建同一版本的 API 与 Web
 
 普通用户在源码根目录执行，先检出准备部署的发布 tag 或确定的提交；不要把不同版本的 API、Web 和邮件配置混用：
 
 ```bash
-git clone https://github.com/LanQin996/LanQin-Email.git
+git clone https://github.com/AL-XJH/Email.git
 cd LanQin-Email
 # 首次构建前：git checkout <发布 tag 或提交>
 git rev-parse HEAD
 go version
 node --version
-corepack enable
-corepack prepare pnpm@10.28.2 --activate
+npm install -g pnpm@12.23.0
 pnpm install --frozen-lockfile --filter lanqin-email-web...
 pnpm --dir apps/web run check
 mkdir -p build

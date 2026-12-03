@@ -2,9 +2,9 @@
 
 ## 前置要求
 
-- Go 1.27+
-- Node.js 20+
-- pnpm 10.28.2 (通过 corepack 启用)
+- Go 1.27.4+（以 `apps/api/go.mod` 为准）
+- Node.js 26+（Node 26 起不再内置 corepack）
+- pnpm 12.23.0（`npm install -g pnpm@12.23.0`，以 `apps/web/package.json` 的 packageManager 为准）
 - Docker 和 Docker Compose (用于部署测试)
 
 ## 快速开始
@@ -12,7 +12,7 @@
 ### 1. 克隆项目
 
 ```bash
-git clone https://github.com/LanQin996/LanQin-Email.git
+git clone https://github.com/AL-XJH/Email.git
 cd LanQin-Email
 ```
 
@@ -33,8 +33,7 @@ go run ./cmd/server
 
 ```bash
 cd apps/web
-corepack enable
-corepack prepare pnpm@10.28.2 --activate
+npm install -g pnpm@12.23.0
 pnpm install
 pnpm run dev
 ```
