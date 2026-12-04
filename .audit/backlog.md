@@ -2748,3 +2748,13 @@
 - 测试：`telegram_body_test.go`、`telegram_notifications_test.go`、`telegram_translate_test.go` 共 6 处消息头断言改为「主题在前、发件人在后」；走 DB `received_at` 的投递级用例第二行会带时间戳，用前缀断言避免把钟点写死。
 - 门禁：`gofmt -l .` 无输出；`go vet ./...` + `go test -parallel 2 ./... -count=1` 12 包全绿（internal/app 325.970s）。前端未改动，未跑 web gate。
 - 未验证：没有真实 Telegram 客户端截图核对；结构与用户此前在私聊选定的 B 版预览一致。
+
+## 2026-12-04 上线 .240（推送排版 + 移除上移/下移）
+
+- 镜像 `ghcr.io/al-xjh/lanqin-email:v1.3.0-lanqin.240`（源码 `9a0cba1`，digest `sha256:7fc0d695cf6eed7617b453519ddc34b3140de48db33abbfbfebf82650866e3e6`，size 856），来源 `ui/dense` HEAD。
+- 回滚点：`.env.bak-before-240` + `data/lanqin.db.before-240`（容器内 `sqlite3 .backup`，49,356,800 B）。
+- 结果：容器第 5 次轮询 healthy；`/readyz` 200 四项 ready；web 200；`messages=280 users=2 mailboxes=3 folders=47 external_imap_messages=131` 前后一致；近 5 分钟无 `level=error`/`panic`。
+- 前端确认（`c2dd3ba` 已进包）：镜像内 `assets/*.js` 中「下移」计数为 0；`mail-*.js` 里搜到的「上移」实际是「标签会从所有邮件上移除」这句文案的子串，不是菜单项。
+- 推送排版实测：服务器 `smtplib` 发一封自测信到 `xjh@alxjh.cn`（主题「推送排版自测 · 新版消息头」，正文含验证码 864213），25 秒后 outbox 最新行 `tgn_o1BV0diJaHTXO-kdydVpVA` 已 `delivered_at=2026-12-04T10:53:21Z`、`last_error` 空，`payload_json.text` 为 `<b>推送排版自测 · 新版消息头</b>\nxjh · 今天 18:53\n\n<blockquote>…</blockquote>`，`code=864213` 已供「复制验证码」按钮；时区按 `Asia/Shanghai` 折算正确。
+- 外部同步：部署后一轮 `external_imap_sync_runs` 两个账号 `ok`；QQ 账号 `ximap_ZMkoDdqXPC6tBC-UBUh2wg` 仍间歇 `oauth xoauth2 authenticate failed: imap: NO User is authenticated but not connected.`（服务商侧，.239 之前就有，下一轮自恢复）。
+- 启动日志里的 `skipping imap-created maildir folder with a reserved or unusable name`（Archive/Drafts/Sent/Spam/Trash）是 maildir 扫描的正常跳过，不是回归。
