@@ -2758,3 +2758,46 @@
 - 推送排版实测：服务器 `smtplib` 发一封自测信到 `xjh@alxjh.cn`（主题「推送排版自测 · 新版消息头」，正文含验证码 864213），25 秒后 outbox 最新行 `tgn_o1BV0diJaHTXO-kdydVpVA` 已 `delivered_at=2026-12-04T10:53:21Z`、`last_error` 空，`payload_json.text` 为 `<b>推送排版自测 · 新版消息头</b>\nxjh · 今天 18:53\n\n<blockquote>…</blockquote>`，`code=864213` 已供「复制验证码」按钮；时区按 `Asia/Shanghai` 折算正确。
 - 外部同步：部署后一轮 `external_imap_sync_runs` 两个账号 `ok`；QQ 账号 `ximap_ZMkoDdqXPC6tBC-UBUh2wg` 仍间歇 `oauth xoauth2 authenticate failed: imap: NO User is authenticated but not connected.`（服务商侧，.239 之前就有，下一轮自恢复）。
 - 启动日志里的 `skipping imap-created maildir folder with a reserved or unusable name`（Archive/Drafts/Sent/Spam/Trash）是 maildir 扫描的正常跳过，不是回归。
+
+## 2026-12-04 TG 推送最终版式 + 翻译开关/引擎 + 外部邮件深链修复
+
+用户口径（m03311）：推送版式定为
+
+```
+新邮件 · 您的账户登录验证码
+发件人 · GitHub
+正文：
+我们检测到来自新设备的登录尝试。……
+…
+12/04 · 17:41
+```
+
+截断只留一个「…」，不再写「…（已截断，完整内容请点「打开邮件」）」。Linux.do 的通知邮件换成 `Linux.do · <主题>` / `回复人 · <昵称>`，并把 Discourse 模板自带的「---／访问话题…回复此电子邮件／要退订」尾巴去掉，按钮文案改「点击查看」、跳话题链接。
+
+- `apps/api/internal/app/telegram_notifications.go`：
+  - `telegramTruncatedHint` 改为 `"…"`。
+  - payload 增 `Source`、`TopicURL`；`telegramHeaderLabels(source)` 决定「新邮件/发件人」或「Linux.do/回复人」；`telegramHeaderLines(source, from, subject)` 只出两行（时间移出消息头）。
+  - `telegramReceivedStamp` 固定绝对时间 `"01/02 · 15:04"`（`ruleDateLocation()`），不再有「今天」这种跨天就错的相对说法。
+  - `telegramFooterHTML(receivedAt)` → `<i>12/04 · 17:41</i>`；`telegramMessageContent` / `telegramMessagePartsFor` 统一拼装：头 + 空行 + `<blockquote>正文：\n…</blockquote>` +（截断时）`\n…` + 空行时间。
+  - `telegramIsLinuxDoNotification`（按 `@linux.do` 后缀）、`telegramLinuxDoTopic`（正则取 `/t/topic/<id>(/<post>)?`）、`stripLinuxDoFooter`。
+  - `enqueueTelegramNotification` 查 `external_imap_messages` 得 `account_id`，走新的 `telegramMessageURLFor(mailboxID, messageID, externalAccountID)` 在深链上加 `externalAccountId`；Linux.do 通知的按钮 URL 换成话题地址。
+- `apps/api/internal/app/telegram_translate.go`：入口两道开关 `MailTranslateEnabled && TelegramTranslateEnabled`，关了不翻；重拼 parts 改用 `telegramMessagePartsFor`（带 source/时间）。
+- 翻译引擎可配：`config.go` 增 `TelegramTranslateEnabled`、`TranslateProvider`（`builtin`/`ai`）、`TranslateAIBaseURL/Key/Model/Prompt`；新文件 `translate_ai.go` 走 OpenAI 兼容 `/chat/completions`（批量 8 条 / 3000 字 / 30s 超时，只输出等长 JSON 数组），AI 未配全或调用失败自动退回内置免费接口；`mail_translate.go` 的 `translateTexts` 按 provider 分派，缓存键带 provider。
+- 设置页接线：`settings_handlers.go` 的 `SystemSettings`/`systemSettingsUpdate`/snapshot/persist/seal 全加这七项，`translateAiKey` 进 `settingSecretClearers`；provider=ai 但缺 key 或 model 直接 400。
+- 前端：`apps/web/src/pages/admin.tsx`「邮件」页新增「启用邮件翻译」开关 + 「Telegram 推送自动翻译」+ 「翻译引擎」选择 + AI 基址/Key/模型/提示词；`api-types.ts` 同步字段。
+
+### 外部邮箱邮件推送链接打不开（用户报的 bug）
+
+现象：`https://mail.alxjh.cn/?mailboxId=…&messageId=mail_LPzyWXNsLzz_hCErzVZQsw` 打开提示「请求的内容不存在或无权访问」。
+
+- 根因：该件是 external IMAP 导入件（`messages.folder_id` 指向「外部 · QQ邮箱 · 收件箱」）。网页端深链一律 `mailView="folder"`，详情走 `api.message(id)`，后端 `loadMessageForReadRequest` 用 `messageIsExternalImport` 判定后返回 404；external 视图的详情接口是 `/mail/external-accounts/{accountId}/messages/{localMessageId}`，链接里没带 accountId。
+- 后端：`telegramMessageURLFor` 补 `externalAccountId` 参数（深链多一个 `externalAccountId=…`）。
+- 前端 `apps/web/src/pages/mail.tsx`：深链 effect 解析 `externalAccountId`，有值时 `pendingOpenIdRef.current = messageId` + `setSelectedExternalAccountId` + `setMailView("external")`（切视图会清 selectedId，用 pending 带过去），URL 清理时一并 delete 该参数。
+
+### 门禁
+
+- `gofmt -l .` 无输出；`go vet ./...` + `go test -parallel 2 ./... -count=1` **12 包全绿**（internal/app 275.849s，`API_EXIT=0`）。
+- `pnpm run check` 全绿（shadcn/eslint/prettier/tsc -b/vite build ✓ 825ms，`WEB_EXIT=0`）。
+- 用例修正（都是新契约带来的期望差，产品代码无问题）：翻译用例的 `&App{}` 是零值 Config，两道开关默认 false，需显式 `updateConfig` 打开；`telegramReceivedStamp` 断言补 `·`；消息头与 `<blockquote>` 之间多了一个空行，断言改成 `lines[2]==""`、`lines[3]=="<blockquote>正文："`；截断时「…」在 `</blockquote>` 之后（且无 footer 时是串尾），断言从 `Contains("\n…\n")` 改成 `HasSuffix("\n…")`。
+
+**未验证**：没有真实 Telegram 客户端截图核对新按钮文案与话题跳转；Linux.do 推送用的是本地样例邮件正文，未等真实新邮件触发。
