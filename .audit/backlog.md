@@ -2824,3 +2824,37 @@
 
 - `gofmt -l .` 无输出；`go vet ./...` + `go test -parallel 2 ./... -count=1` 12 包全绿（internal/app 277.183s，`API_EXIT=0`）。
 - 前端未改动，未跑 web gate。
+
+## 2026-12-04 上线 .241
+
+镜像 `ghcr.io/al-xjh/lanqin-email:v1.3.0-lanqin.241`（源码 `b39af45`，digest `sha256:10c5e9102510fd69d70b92acf55e1414aa0b370135a827fa5b0d736c6ca3a50c`，size 856）。带的内容：外部邮件推送深链补 `externalAccountId`、翻译总开关与可配引擎（内置 / AI）、取消 Linux.do 特殊版式。
+
+- 回滚点：`.env.bak-before-241`、`data/lanqin.db.before-241`（容器内 `sqlite3 /data/lanqin.db ".backup …"`，49,356,800 B）。
+- 部署：`sed` 改 `LANQIN_IMAGE` → `compose pull` → `up -d`，第 5 次健康轮询 `healthy`；`/readyz` 200（database/schema/storage/workers 全 ready）；web 200。
+- 计数前后一致：`messages=282 users=2 mailboxes=3 folders=47 external_imap_messages=132`。
+- 日志：近 5 分钟无 `level=error|panic|fatal`（过滤 x509/SSL/shared cipher 噪声后为空）；`non-static uid set` 计数 0。
+- 前端资产：`admin-*.js` 含「翻译引擎」，`mail-*.js` 含 `externalAccountId`，确认新前端已生效。
+
+### 端到端验证（Linux.do 特殊版式确实没了）
+
+给 `xjh@alxjh.cn` 发一封 `From: Linux.do <noreply@linux.do>` 的 SMTP 自测信（正文照抄真实的 Discourse 尾巴）。outbox 最新行 `delivered_at=2026-12-04T13:28:40Z`、`last_error` 空，`payload_json.text`：
+
+```
+<b>新邮件 · 取消特殊头自测 · linuxdo 域</b>
+发件人 · Linux.do
+
+<blockquote>正文：
+vipdon 回复了你的话题
+
+看看这个 vps
+
+---
+
+[访问话题](https://linux.do/t/topic/3298994/26)或者回复此电子邮件以进行回复。
+
+要退订这些电子邮件，请[点击此处](https://linux.do/email/uns</blockquote>
+…
+<i>12/04 · 21:28</i>
+```
+
+即：消息头回到「新邮件 / 发件人」，Discourse 尾巴原样进正文（超出 200 字被截断、只留 `…`），按钮是站内「打开邮件」深链。注意 `.240` 及更早入队的旧行仍是老格式（头部带「今天 HH:MM」），那是历史 payload，worker 不重排。
