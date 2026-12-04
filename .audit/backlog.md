@@ -2898,3 +2898,18 @@ XJH，你好：
 ```
 
 未验证：未截图核对 Telegram 客户端渲染（`<i>` 在引用块外是否真显斜体）。
+
+## 2026-12-04 数据统计页：被自动收入垃圾邮件的次数
+
+需求：数据统计页（个人设置 → 数据统计 → 「使用情况」卡片）增加「垃圾拦截」计数。
+
+实现：
+- 新表 `spam_interceptions(id,user_id,mailbox_id,message_id,from_addr,reason,created_at)` + 两个索引（`app.go` 建表列表，`(mailbox_id,created_at)` 与 `(user_id,created_at)`）。用明细表而不是计数器：邮件清空/删除后次数仍然留得住，也方便以后按原因拆。
+- `personal_handlers.go`：`moveBlockedMessageToSpam` 改成在 `moveMessageMaildir` 成功之后调 `recordSpamInterception(ctx, messageID, mailboxID, spamReasonBlockedSender)`。没有垃圾文件夹（外部账号远端无 Spam 角色）不记——没真搬进去就不算拦下。
+- `MailStats` 新增 `AutoSpamCount int64`（`json:"autoSpamCount"`）；`handleMailStats` 在配额之后按 `mailboxId` 或 user 汇总查 `COUNT(1)`，失败 500。
+- 前端 `api-types.ts` 补字段；`profile.tsx` 的 `StatsSummary` 卡片加「垃圾拦截」，容器 `lg:grid-cols-5` → `lg:grid-cols-6`。
+- 用例 `spam_interception_test.go`：黑名单导入件搬进镜像垃圾箱后表里有行（reason=`blocked_sender`、from_addr 非空），单邮箱与全量视图都是 1，删掉邮件后仍是 1。
+
+口径：目前只有「黑名单发件人」一条路径会自动把邮件搬进垃圾邮件，所以这就是全部来源。历史邮件不回溯（上线前已经在垃圾箱里的不补记）。
+
+门禁：`gofmt -l .` 无输出；`go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` 12 包全绿（internal/app 见提交记录）；`pnpm run check` 绿（vite build ✓ 648ms）。
