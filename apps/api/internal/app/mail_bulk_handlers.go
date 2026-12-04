@@ -318,6 +318,11 @@ func (a *App) applyMessageDeleteOne(ctx context.Context, msg *MailMessage) error
 				return err
 			}
 		} else {
+			// 远端没有 Trash 角色时 externalIMAPMoveOnServer 会静默只做本地移动，
+			// 用户以为服务器上的信也删了。这里直接拒绝并说明原因。
+			if hasRemoteTrash, known := a.externalIMAPRemoteTrashState(ctx, accountID); known && !hasRemoteTrash {
+				return externalIMAPRemoteError(externalIMAPNoTrashMessage)
+			}
 			trashID, hasMirror := a.externalIMAPMirrorFolderIDForRole(ctx, accountID, "Trash")
 			if err := a.externalIMAPMoveOnServer(ctx, msg, trashID, "Trash"); err != nil {
 				return err
@@ -532,6 +537,12 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 			byAccount[accountID] = append(byAccount[accountID], msg)
 		}
 		for accountID, list := range byAccount {
+			if hasRemoteTrash, known := a.externalIMAPRemoteTrashState(r.Context(), accountID); known && !hasRemoteTrash {
+				for _, msg := range list {
+					remoteFailed[msg.ID] = externalIMAPRemoteError(externalIMAPNoTrashMessage)
+				}
+				continue
+			}
 			trashID, hasMirror := a.externalIMAPMirrorFolderIDForRole(r.Context(), accountID, "Trash")
 			movedFailed := a.externalIMAPMoveManyOnServer(r.Context(), list, trashID, "Trash")
 			for id, itemErr := range movedFailed {

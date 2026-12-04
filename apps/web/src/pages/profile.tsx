@@ -3761,12 +3761,15 @@ function CleanupSection({
   function confirmCleanup(
     target: "empty-trash" | "empty-spam" | "archive-read-inbox",
     title: string,
-    destructive = false
+    destructive = false,
+    note?: string
   ) {
     setPendingConfirm({
       title,
       description: mailbox
-        ? uiMessage("将对 {0} 执行此清理操作。", [mailbox.address])
+        ? [uiMessage("将对 {0} 执行此清理操作。", [mailbox.address]), note]
+            .filter(Boolean)
+            .join(" ")
         : "请先选择邮箱。",
       confirmText: destructive ? "确认清空" : "确认处理",
       destructive,
@@ -3807,7 +3810,14 @@ function CleanupSection({
             detail={trashCount !== undefined ? uiText("{0} 封邮件", [trashCount]) : undefined}
             danger
             disabled={!mailbox || pending}
-            onClick={() => confirmCleanup("empty-trash", "清空回收站？", true)}
+            onClick={() =>
+              confirmCleanup(
+                "empty-trash",
+                "清空回收站？",
+                true,
+                uiText("外部导入的邮件只删除本地副本，原邮箱中的邮件不会被删除。")
+              )
+            }
           />
         </CardContent>
       </Card>

@@ -44,8 +44,26 @@ func (a *App) dnsRecordsFor(d *Domain) []DNSRecord {
 	}
 	return append(records,
 		DNSRecord{Type: "TXT", Name: d.DKIMSelector + "._domainkey." + name, Value: "v=DKIM1; k=rsa; p=" + d.DKIMPublicKey, TTL: 300},
-		DNSRecord{Type: "TXT", Name: "_dmarc." + name, Value: "v=DMARC1; p=quarantine; rua=mailto:postmaster@" + name, TTL: 300},
+		DNSRecord{Type: "TXT", Name: "_dmarc." + name, Value: "v=DMARC1; p=quarantine; rua=mailto:" + a.dmarcReportAddress(d), TTL: 300},
 	)
+}
+
+// dmarcReportAddress 写一个该域名下真实存在的收件人到 DMARC rua。以前固定写
+// postmaster@：这个前缀在保留名单里，用户不能自助申请，也不一定开 catch-all，
+// 聚合报告会被全部退掉，管理员永远看不到 DMARC 数据。
+func (a *App) dmarcReportAddress(d *Domain) string {
+	name := strings.TrimSuffix(d.Name, ".")
+	rows, err := a.db.QueryContext(context.Background(), `SELECT address FROM mailboxes WHERE domain_id=? AND status='active' ORDER BY CASE WHEN local_part='postmaster' THEN 0 ELSE 1 END, created_at LIMIT 1`, d.ID)
+	if err == nil {
+		defer rows.Close()
+		if rows.Next() {
+			var address string
+			if rows.Scan(&address) == nil && strings.TrimSpace(address) != "" {
+				return strings.TrimSpace(address)
+			}
+		}
+	}
+	return "postmaster@" + name
 }
 
 func (a *App) checkDNS(ctx context.Context, d *Domain) DNSCheckResult {

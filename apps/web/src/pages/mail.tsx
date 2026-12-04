@@ -1137,7 +1137,8 @@ export function MailPage() {
     },
     onError: (_error, _id, context) => {
       setPendingConfirm(null)
-      if (context?.prevLabelList) qc.setQueryData(["labels", activeMailboxId], context.prevLabelList)
+      if (context?.prevLabelList)
+        qc.setQueryData(["labels", activeMailboxId], context.prevLabelList)
       // 只写回 labels 字段：整行还原会把同期已经成功的星标/已读乐观更新一起打回。
       for (const [messageID, labels] of context?.touchedLabels || []) {
         updateCachedMessage(messageID, { labels })

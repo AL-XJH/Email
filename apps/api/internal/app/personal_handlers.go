@@ -1328,6 +1328,12 @@ func (a *App) moveAllowedMessageToInbox(ctx context.Context, messageID, mailboxI
 func (a *App) moveBlockedMessageToSpam(ctx context.Context, messageID, mailboxID string) {
 	target, ok := a.externalIMAPMoveTargetForMessage(ctx, mailboxID, messageID, "Spam")
 	if !ok {
+		// 外部账号的远端没有 Spam/Junk 角色（自建 IMAP、部分企业邮）：只能
+		// 本地标记。界面按这条日志给提示，不能静默当作已经拦下。
+		if a.log != nil {
+			a.log.Warn("external account has no spam folder; blocked message only marked locally",
+				"message", messageID, "mailbox", mailboxID)
+		}
 		return
 	}
 	spamID, err := a.ensureFolder(ctx, mailboxID, target)

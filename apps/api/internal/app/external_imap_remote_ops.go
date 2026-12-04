@@ -98,6 +98,36 @@ func (a *App) externalIMAPRemoteFolderForLocal(ctx context.Context, accountID, l
 	return "", false
 }
 
+// externalIMAPRemoteTrashState 判断账号远端有没有回收站角色。known=false 表示
+// 还没有文件夹快照（同步没跑过），这时不能据此拒绝删除，沿用它原来的本地删除。
+func (a *App) externalIMAPRemoteTrashState(ctx context.Context, accountID string) (hasTrash, known bool) {
+	if strings.TrimSpace(accountID) == "" {
+		return false, false
+	}
+	folders, _, ok := a.loadExternalIMAPFolderSnapshot(ctx, accountID)
+	if !ok {
+		return false, false
+	}
+	for _, folder := range folders {
+		if strings.EqualFold(folder.Role, "Trash") {
+			return true, true
+		}
+	}
+	// QQ/网易等不带 SPECIAL-USE，role 是 "Deleted Messages" 这种非标准值。
+	for _, candidate := range []string{"Deleted Messages", "已删除", "Deleted", "Trash", "回收站", "已删除邮件"} {
+		for _, folder := range folders {
+			if strings.EqualFold(folder.Name, candidate) {
+				return true, true
+			}
+		}
+	}
+	return false, true
+}
+
+// externalIMAPNoTrashMessage 用于「外部账号远端没有回收站角色」时的删除拦截。
+// 这条路径以前只删本地，用户以为服务器上的信也删了。
+const externalIMAPNoTrashMessage = "该邮箱账号没有回收站文件夹，无法在服务器端删除，请登录原邮箱客户端处理"
+
 func externalIMAPSystemRole(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "inbox", "收件箱":
