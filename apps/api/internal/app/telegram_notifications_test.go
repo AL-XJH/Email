@@ -434,8 +434,8 @@ func TestTelegramHeaderSenderSubjectAndNoAddresses(t *testing.T) {
 		"输入此临时验证码以继续：857149", 0)
 	text := parts[0]
 	lines := strings.Split(text, "\n")
-	if len(lines) < 3 || lines[0] != "<b>ChatGPT</b>" || lines[1] != "<b>您的临时 ChatGPT 验证码</b>" {
-		t.Fatalf("消息顺序应为发件人、主题，实际: %q", text)
+	if len(lines) < 3 || lines[0] != "<b>您的临时 ChatGPT 验证码</b>" || lines[1] != "ChatGPT" {
+		t.Fatalf("消息顺序应为主题、发件人，实际: %q", text)
 	}
 	for _, unwanted := range []string{"验证码:", "收件人:", "发件人:", "noreply@example.test"} {
 		if strings.Contains(text, unwanted) {
@@ -530,8 +530,11 @@ func TestTelegramNotificationCarriesVerificationCodeButton(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	text, _ := delivered["text"].(string)
-	if !strings.HasPrefix(text, "<b>ChatGPT</b>\n<b>您的临时 ChatGPT 验证码</b>\n\n") {
-		t.Fatalf("推送顺序应为发件人、主题: %q", text)
+	if !strings.HasPrefix(text, "<b>您的临时 ChatGPT 验证码</b>\nChatGPT") {
+		t.Fatalf("推送顺序应为主题、发件人: %q", text)
+	}
+	if !strings.Contains(text, "<blockquote>") {
+		t.Fatalf("正文应放进引用块: %q", text)
 	}
 	if strings.Contains(text, "验证码:") || strings.Contains(text, "收件人:") || strings.Contains(text, "noreply@example.test") {
 		t.Fatalf("推送不应再带验证码行/收件人/发件人邮箱: %q", text)

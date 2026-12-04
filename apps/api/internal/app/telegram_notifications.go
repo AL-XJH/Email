@@ -74,6 +74,8 @@ type telegramNotificationPayload struct {
 	Body    string `json:"body,omitempty"`
 	Mailbox string `json:"mailbox,omitempty"`
 	From    string `json:"from,omitempty"`
+	// SentAt 是收信时间（RFC3339Nano），只用来在消息头第二行显示「今天 15:04」。
+	SentAt string `json:"sentAt,omitempty"`
 }
 
 type telegramAPIResponse struct {
@@ -397,7 +399,7 @@ func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID
 	if strings.TrimSpace(fromName) == "" {
 		fromLabel = telegramDisplayName(fromAddress)
 	}
-	parts := telegramMessageParts(fromLabel, subject, body, telegramNotificationTextBudget)
+	parts := telegramMessagePartsAt(fromLabel, subject, body, receivedAt, telegramNotificationTextBudget)
 	payload := telegramNotificationPayload{
 		Text:    parts[0],
 		Parts:   parts,
@@ -407,6 +409,7 @@ func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID
 		Body:    body,
 		Mailbox: mailboxAddress,
 		From:    fromLabel,
+		SentAt:  receivedAt,
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	eventKey := "telegram:" + ruleID + ":" + messageID
@@ -449,15 +452,35 @@ func telegramDisplayName(from string) string {
 	return telegramCleanLine(value, "未知发件人")
 }
 
-// telegramHeaderLines 消息头顺序与网页一致：发件人、主题。收件人与发件人
-// 邮箱不再进入推送正文，验证码只留给按钮复制。
+// telegramHeaderLines 消息头：主题做标题（第一行），第二行是「发件人 · 收信时间」。
+// 收件人与发件人邮箱不进入推送正文，验证码只留给按钮复制。
 // 主题/发件人必须参与 200 字预算：超长主题曾让整条推送突破 budget，
 // 极端情况下超过 Telegram 4096 上限被判永久失败、通知直接丢掉。
-func telegramHeaderLines(from, subject string) []string {
-	return []string{
-		telegramTruncateRunes(telegramDisplayName(from), 60),
-		telegramTruncateRunes(telegramCleanLine(subject, "(无主题)"), 80),
+func telegramHeaderLines(from, subject, receivedAt string) []string {
+	sender := telegramTruncateRunes(telegramCleanLine(telegramDisplayName(from), "未知发件人"), 60)
+	if stamp := telegramReceivedStamp(receivedAt); stamp != "" {
+		sender += " · " + stamp
 	}
+	return []string{
+		telegramTruncateRunes(telegramCleanLine(subject, "(无主题)"), 80),
+		sender,
+	}
+}
+
+// telegramReceivedStamp 收信时间：当天写「今天 15:04」，跨天写「01-02 15:04」。
+// 时间按 LANQIN_RULE_TIMEZONE 折算，和规则里的日期条件保持同一个时区。
+func telegramReceivedStamp(receivedAt string) string {
+	received := parseTime(strings.TrimSpace(receivedAt))
+	if received.IsZero() {
+		return ""
+	}
+	location := ruleDateLocation()
+	localized := received.In(location)
+	now := time.Now().In(location)
+	if localized.Year() == now.Year() && localized.YearDay() == now.YearDay() {
+		return "今天 " + localized.Format("15:04")
+	}
+	return localized.Format("01-02 15:04")
 }
 
 // telegramTruncateRunes 按可见字符数截断，超出时补省略号。
@@ -472,10 +495,10 @@ func telegramTruncateRunes(value string, max int) string {
 	return strings.TrimSpace(string(runes[:max])) + "…"
 }
 
-// telegramHeaderHTML 消息头的 HTML 版本：发件人、主题各占一行并加粗。
-func telegramHeaderHTML(from, subject string) string {
-	lines := telegramHeaderLines(from, subject)
-	return "<b>" + telegramEscapeText(lines[0]) + "</b>\n<b>" + telegramEscapeText(lines[1]) + "</b>"
+// telegramHeaderHTML 消息头的 HTML 版本：主题加粗当标题，发件人与收信时间占第二行。
+func telegramHeaderHTML(from, subject, receivedAt string) string {
+	lines := telegramHeaderLines(from, subject, receivedAt)
+	return "<b>" + telegramEscapeText(lines[0]) + "</b>\n" + telegramEscapeText(lines[1])
 }
 
 // telegramVisibleRuneLen 数 Telegram 解析后真正显示出来的字符：
@@ -486,13 +509,19 @@ func telegramVisibleRuneLen(value string) int {
 	return len([]rune(html.UnescapeString(plain)))
 }
 
-// telegramMessageParts 把邮件拼成一条推送：发件人、主题、正文，总长度不超过
+// telegramMessageParts 把邮件拼成一条推送：主题、发件人+收信时间、正文，总长度不超过
 // telegramNotificationTextBudget（默认 200 字）。超出时截断并提示打开邮件。
 func telegramMessageParts(from, subject, body string, budget int) []string {
+	return telegramMessagePartsAt(from, subject, body, "", budget)
+}
+
+// telegramMessagePartsAt 带收信时间的版本：正文放进 <blockquote> 引用块，
+// 和消息头拉开层次，长邮件阅读时不容易混在一起。
+func telegramMessagePartsAt(from, subject, body, receivedAt string, budget int) []string {
 	if budget <= 0 {
 		budget = telegramNotificationTextBudget
 	}
-	header := telegramHeaderHTML(from, subject)
+	header := telegramHeaderHTML(from, subject, receivedAt)
 	body, links := protectLongLinks(normalizePlainBody(body))
 	body = strings.TrimSpace(body)
 	if body == "" {
@@ -500,13 +529,14 @@ func telegramMessageParts(from, subject, body string, budget int) []string {
 	}
 	headerLen := telegramVisibleRuneLen(header)
 	hintLen := telegramVisibleRuneLen(telegramTruncatedHint)
-	available := budget - headerLen - 4
+	available := budget - headerLen - 5 // 两个空行 + 提示行前的换行
 	if available < hintLen+20 {
 		available = hintLen + 20
 	}
 	if available < 40 {
 		available = 40
 	}
+	truncated := false
 	bodyRunes := []rune(body)
 	if len(bodyRunes) > available {
 		cutLen := available - hintLen - 3
@@ -514,9 +544,14 @@ func telegramMessageParts(from, subject, body string, budget int) []string {
 			cutLen = 1
 		}
 		chunk, _ := takeTelegramChunk(bodyRunes, cutLen)
-		body = chunk + "\n\n" + telegramTruncatedHint
+		body = chunk
+		truncated = true
 	}
-	return []string{header + "\n\n" + telegramChunkHTML(body, links)}
+	message := header + "\n\n<blockquote>" + telegramChunkHTML(body, links) + "</blockquote>"
+	if truncated {
+		message += "\n" + telegramTruncatedHint
+	}
+	return []string{message}
 }
 
 // takeTelegramChunk 按 rune 数切一段，返回本段和剩余部分。

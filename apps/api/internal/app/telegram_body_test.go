@@ -55,12 +55,12 @@ func TestTelegramMessagePartsShortBodySingleMessage(t *testing.T) {
 		t.Fatalf("短邮件不该分段，实际 %d 段", len(parts))
 	}
 	lines := strings.Split(parts[0], "\n")
-	// 消息顺序与网页一致：发件人、主题；验证码只留按钮。
-	if lines[0] != "<b>ChatGPT</b>" {
-		t.Fatalf("第一行应该是发件人，实际 %q", lines[0])
+	// 消息头：主题做标题（第一行），第二行是发件人；验证码只留按钮。
+	if lines[0] != "<b>您的临时验证码</b>" {
+		t.Fatalf("第一行应该是加粗主题，实际 %q", lines[0])
 	}
-	if lines[1] != "<b>您的临时验证码</b>" {
-		t.Fatalf("第二行应该是加粗主题，实际:\n%s", parts[0])
+	if lines[1] != "ChatGPT" {
+		t.Fatalf("第二行应该是发件人，实际 %q（整条：%s）", lines[1], parts[0])
 	}
 	if strings.Contains(parts[0], "验证码:") {
 		t.Fatalf("推送正文不该再重复验证码行:\n%s", parts[0])
@@ -79,9 +79,9 @@ func TestTelegramMessagePartsMatchesWebOrder(t *testing.T) {
 	if len(parts) != 1 {
 		t.Fatalf("短邮件不该分段，实际 %d 段", len(parts))
 	}
-	wantPrefix := "<b>Meta</b>\n<b>用验证码 362185 登录</b>\n\n"
+	wantPrefix := "<b>用验证码 362185 登录</b>\nMeta\n\n<blockquote>"
 	if !strings.HasPrefix(parts[0], wantPrefix) {
-		t.Fatalf("推送顺序应为发件人、主题、正文，实际:\n%s", parts[0])
+		t.Fatalf("推送顺序应为主题、发件人、引用块正文，实际:\n%s", parts[0])
 	}
 	if !strings.Contains(parts[0], body) {
 		t.Fatalf("正文不完整:\n%s", parts[0])
@@ -122,8 +122,8 @@ func TestTelegramMessagePartsRespectsBudget(t *testing.T) {
 	if !strings.Contains(parts[0], "已截断，完整内容请点「打开邮件」") {
 		t.Fatalf("超长邮件应提示去网页看全文:\n%.160q", parts[0])
 	}
-	if !strings.HasPrefix(parts[0], "<b>Sender</b>\n<b>长邮件</b>\n") {
-		t.Fatalf("消息头第一行应该是发件人、第二行主题:\n%.120q", parts[0])
+	if !strings.HasPrefix(parts[0], "<b>长邮件</b>\nSender\n\n<blockquote>") {
+		t.Fatalf("消息头第一行应该是主题、第二行发件人:\n%.120q", parts[0])
 	}
 }
 
