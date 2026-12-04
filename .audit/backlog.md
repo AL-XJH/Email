@@ -2716,3 +2716,15 @@
 - 新增 `apps/api/internal/app/external_imap_folder_reconcile_test.go`：改名跟随（状态行新名字 + 本地文件夹不变 + 映射指向新名字）、删除断开（状态/映射清零、本地邮件保留、文件夹加后缀）、空列表不动。
 - 门禁：与第二批同一次全量复跑（`go vet ./...` + 12 包全绿，internal/app 约 285s）。注意该文件的 `time` 导入漏过两次，漏了是 `[build failed]` 而不是用例失败，grep 门禁输出时要用 `lq-vet.sh` 才看得到 `undefined: time`。
 - 未验证：没有真实账号做过「远端改名/删除」实验，全部由本地假 LIST 结果覆盖。
+
+## 2026-12-04 上线 .238 与 ESEARCH 零命中热修（.239）
+
+**部署**：`ghcr.io/al-xjh/lanqin-email:v1.3.0-lanqin.238`（源码 `03a91eb`，digest `sha256:52fc8150cafb3f6a74a19e3a5dcc4b66b537ffb296a33f8c9f948edc5a9c617e`）已上生产，容器 healthy，`/readyz` 四项 ready，webmail 200，25/80/443/465/587/993/995 全监听；DB 前后 `messages=279 users=2 mailboxes=3 folders=47 external_imap_messages=131` 一致；回滚点 `.env.bak-before-238` + `/data/lanqin.db.before-238`（600）。上线前用生产库副本在 Bero 起一次性容器验证过迁移（readyz 200、schema ready、`external_imap_messages.is_starred` 与 `messages.reply_to_checked_path` 补列成功）。启动标记 `styleSheetMessageBodiesRebuilt=v1:279` / `htmlOnlyMessageSnippetsRebuilt=v1:279` 正常写入，说明 LQ-037 的一次性全表修复被正确跳过。
+
+**上线后发现（本轮回归）**：Gmail 账号每个文件夹每轮同步刷 `failed to reconcile external imap star state … error="external imap flagged search returned non-static uid set"`。
+
+- 根因：`uidSearchAllOptions()` 对支持 ESEARCH 的服务端带 `ReturnAll`，零命中时服务端只回 `* ESEARCH (TAG "…") UID`，不带 `ALL` 数据项；`imapclient/search.go` 在这种情况下直接返回、`SearchData.All` 保持 nil。`FetchFlaggedUIDs` / `FetchUnseenUIDs` 把 nil 当成「非静态 UID 集合」报错——实际是空集合。Gmail 上没有星标的文件夹必然命中。
+- 修法：新增 `staticSearchUIDSet(data *imap.SearchData, kind string) (imap.UIDSet, error)`（`external_imap.go`，`boundedSearchUIDs` 上方）：`data.All == nil` 返回空集合，非 nil 但非静态 UID 集合才报错。两个取集合的函数都改用它，错误信息改成 `fmt.Errorf` 带 kind。
+- 回归：`apps/api/internal/app/external_imap_search_test.go` 锁四种输入（nil data / 空 ESEARCH / 静态 UID 集合 / SEARCHRES 与 SeqSet 拒绝）。
+- 顺带说明：`FetchUnseenUIDs` 同一 bug 自 `e8f0d98` 就存在（已读回写在「整文件夹全已读」时静默失败），这次一并修掉。
+- 门禁：`go vet ./internal/app/` 无输出；全量 `go vet ./...` + `go test -parallel 2 ./... -count=1` 12 包全绿（internal/app 266.874s）。前端未改动，未跑 web gate。
