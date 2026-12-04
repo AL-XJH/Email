@@ -2728,3 +2728,7 @@
 - 回归：`apps/api/internal/app/external_imap_search_test.go` 锁四种输入（nil data / 空 ESEARCH / 静态 UID 集合 / SEARCHRES 与 SeqSet 拒绝）。
 - 顺带说明：`FetchUnseenUIDs` 同一 bug 自 `e8f0d98` 就存在（已读回写在「整文件夹全已读」时静默失败），这次一并修掉。
 - 门禁：`go vet ./internal/app/` 无输出；全量 `go vet ./...` + `go test -parallel 2 ./... -count=1` 12 包全绿（internal/app 266.874s）。前端未改动，未跑 web gate。
+
+**热修上线**：`v1.3.0-lanqin.239`（源码 `ec58f97`，digest `sha256:fda6f5b24cf5e48016d653b565ef84f070d5cd442766dbb50acd87e52925af3a`）已在生产运行，容器 healthy，`/readyz` 四项 ready，webmail 200。回滚点 `.env.bak-before-239` + `data/lanqin.db.before-239`（`sqlite3 .backup` 生成，49,356,800 B）。上线后 `messages=280 users=2 mailboxes=3 folders=47 external_imap_messages=131`，与上线前一致（+1 是期间新到的信）。
+
+部署后第一轮同步（09:59Z）三个外部账号全部 `ok`，`docker logs` 中 `non-static uid set` 计数为 0，近 5 分钟无 `level=warn`/`level=error`。修复前 Gmail 账号（`ximap_dOj_BW5APdouiq1PWWwZNA`）每轮每文件夹都会刷该 WARN。
