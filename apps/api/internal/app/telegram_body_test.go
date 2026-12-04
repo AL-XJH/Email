@@ -242,39 +242,19 @@ Outstanding invoice OD-7K2M9R4Q — $84.00 not yet paid.`
 	}
 }
 
-// Linux.do（Discourse）通知：头两行写明来源，正文尾巴的「访问话题/退订」去掉。
-func TestTelegramLinuxDoNotificationLayout(t *testing.T) {
-	body := "vipdon 回复了你的话题\n\n看看这个 vps\n\n---\n\n[访问话题](https://linux.do/t/topic/3298994/26)或者回复此电子邮件以进行回复。\n\n要退订这些电子邮件，请[点击此处](https://linux.do/email/unsubscribe/abc)。"
-	if !telegramIsLinuxDoNotification("linux.do <noreply@linux.do>") {
-		t.Fatalf("应识别为 Linux.do 通知")
-	}
-	if telegramIsLinuxDoNotification("noreply@notlinux.do") {
-		t.Fatalf("后缀必须精确匹配 @linux.do")
-	}
-	if topic := telegramLinuxDoTopic(body); topic != "https://linux.do/t/topic/3298994/26" {
-		t.Fatalf("话题链接提取错误：%q", topic)
-	}
-	cleaned := stripLinuxDoFooter(body)
-	for _, unwanted := range []string{"访问话题", "退订", "---", "回复此电子邮件"} {
-		if strings.Contains(cleaned, unwanted) {
-			t.Fatalf("Discourse 尾巴没清干净（残留 %q）：%q", unwanted, cleaned)
-		}
-	}
-	if !strings.Contains(cleaned, "看看这个 vps") {
-		t.Fatalf("正文被误删：%q", cleaned)
-	}
-	parts := telegramMessagePartsFor(telegramMessageContent{
-		Source:     telegramSourceLinuxDo,
-		From:       "vipdon",
-		Subject:    "[福利羊毛] nodaroo免费vps",
-		Body:       cleaned,
-		ReceivedAt: "2026-12-04T09:41:00Z",
-	})
+// 曾经为 Linux.do（Discourse）通知做过另一套消息头、剥尾巴、按钮跳话题；
+// 用户要求取消这套特殊处理，所有邮件统一「新邮件 / 发件人」，正文原样推送。
+func TestTelegramHeaderIgnoresSenderDomain(t *testing.T) {
+	body := "vipdon 回复了你的话题\n\n看看这个 vps\n\n---\n\n[访问话题](https://linux.do/t/topic/3298994/26)或者回复此电子邮件以进行回复。"
+	parts := telegramMessageParts("noreply@linux.do", "[福利羊毛] nodaroo免费vps", body, 0)
 	text := parts[0]
-	if !strings.HasPrefix(text, "<b>Linux.do · [福利羊毛] nodaroo免费vps</b>\n回复人 · vipdon\n\n<blockquote>正文：\n") {
-		t.Fatalf("Linux.do 消息头不对：%q", text)
+	if !strings.HasPrefix(text, "<b>新邮件 · [福利羊毛] nodaroo免费vps</b>\n发件人 · noreply\n\n<blockquote>正文：\n") {
+		t.Fatalf("Linux.do 邮件也应当走普通消息头：%q", text)
 	}
-	if ok, _ := regexp.MatchString(`<i>\d{2}/\d{2} · \d{2}:\d{2}</i>$`, text); !ok {
-		t.Fatalf("收信时间应写在末尾，形如「12/04 · 17:41」：%q", text)
+	if !strings.Contains(text, "看看这个 vps") {
+		t.Fatalf("正文被误删：%q", text)
+	}
+	if strings.Contains(text, "<i>") {
+		t.Fatalf("收信时间为空时不该有斜体时间行：%q", text)
 	}
 }

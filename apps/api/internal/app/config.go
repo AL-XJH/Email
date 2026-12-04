@@ -82,9 +82,9 @@ type Config struct {
 	TranslateAIKey     string
 	TranslateAIModel   string
 	// TranslateAIPrompt 留空用内置提示词，填了整体替换。
-	TranslateAIPrompt string
-	SenderLogoDir                   string
-	NotificationSecretKey           string
+	TranslateAIPrompt     string
+	SenderLogoDir         string
+	NotificationSecretKey string
 	// 补同步/历史导入进来的旧邮件不该再推 Telegram；0 表示不限制。
 	TelegramNotifyMaxAgeMinutes int
 	// 新建外部 IMAP 账号前先真连一次，避免存进去才发现连不上。

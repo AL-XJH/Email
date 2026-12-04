@@ -38,8 +38,6 @@ var (
 	telegramBotTokenPattern = regexp.MustCompile(`^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$`)
 	telegramChatIDPattern   = regexp.MustCompile(`^(?:-?[0-9]{1,20}|@[A-Za-z0-9_]{5,32})$`)
 	telegramHTMLTagPattern  = regexp.MustCompile(`<[^>]*>`)
-	// Linux.do（Discourse）通知邮件里的话题链接，推送按钮直接跳这里。
-	telegramLinuxDoTopicPattern = regexp.MustCompile(`https?://linux\.do/t/topic/\d+(?:/\d+)?`)
 )
 
 type TelegramSettings struct {
@@ -77,11 +75,6 @@ type telegramNotificationPayload struct {
 	Body    string `json:"body,omitempty"`
 	Mailbox string `json:"mailbox,omitempty"`
 	From    string `json:"from,omitempty"`
-	// Source 区分普通新邮件与 Linux.do 通知（Discourse 模板），决定消息头的
-	// 第一行前缀和第二行的标签：Linux.do 的「发件人」其实是回复人/发信人。
-	Source string `json:"source,omitempty"`
-	// TopicURL 是 Linux.do 通知里的话题链接，有它时按钮直接跳话题而不是站内邮件。
-	TopicURL string `json:"topicUrl,omitempty"`
 	// SentAt 是收信时间（RFC3339Nano），用来在消息末尾显示「01/02 · 15:04」。
 	SentAt string `json:"sentAt,omitempty"`
 }
@@ -407,25 +400,13 @@ func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID
 	if strings.TrimSpace(fromName) == "" {
 		fromLabel = telegramDisplayName(fromAddress)
 	}
-	// Linux.do（Discourse）的通知邮件自带「访问话题…或者回复此电子邮件以进行回复。」
-	// 和退订尾巴：推送里是死文字，点了也回不了信，去掉；话题链接改挂到按钮上。
-	topicURL := telegramLinuxDoTopic(body)
-	source := telegramSourceMail
-	if telegramIsLinuxDoNotification(fromAddress) {
-		source = telegramSourceLinuxDo
-		body = stripLinuxDoFooter(body)
-	}
 	// 外部邮箱导入的邮件在网页端只能从外部账号视图打开，深链要带上账号 id。
 	var externalAccountID string
 	if err := a.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT account_id FROM external_imap_messages WHERE local_message_id=? LIMIT 1),'')`, messageID).Scan(&externalAccountID); err != nil {
 		externalAccountID = ""
 	}
 	actionURL := a.telegramMessageURLFor(mailboxID, messageID, externalAccountID)
-	if source == telegramSourceLinuxDo && topicURL != "" {
-		actionURL = topicURL
-	}
 	parts := telegramMessagePartsFor(telegramMessageContent{
-		Source:     source,
 		From:       fromLabel,
 		Subject:    subject,
 		Body:       body,
@@ -433,17 +414,15 @@ func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID
 		Budget:     telegramNotificationTextBudget,
 	})
 	payload := telegramNotificationPayload{
-		Text:     parts[0],
-		Parts:    parts,
-		URL:      actionURL,
-		Code:     code,
-		Subject:  subject,
-		Body:     body,
-		Mailbox:  mailboxAddress,
-		From:     fromLabel,
-		Source:   source,
-		TopicURL: topicURL,
-		SentAt:   receivedAt,
+		Text:    parts[0],
+		Parts:   parts,
+		URL:     actionURL,
+		Code:    code,
+		Subject: subject,
+		Body:    body,
+		Mailbox: mailboxAddress,
+		From:    fromLabel,
+		SentAt:  receivedAt,
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	eventKey := "telegram:" + ruleID + ":" + messageID
@@ -451,51 +430,6 @@ func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID
 		VALUES(?,?,?,?,?,?,?,?,?,?)`, `(event_key)`)
 	_, err = a.db.ExecContext(ctx, query, newID("tgn"), eventKey, userID, mailboxID, messageID, ruleID, jsonEncode(payload), now, now, now)
 	return err
-}
-
-// telegramIsLinuxDoNotification 判断这封信是不是 Linux.do 的通知邮件。
-// 只看发件域：Linux.do 的回复通知、点赞、私信都从 @linux.do 发出。
-func telegramIsLinuxDoNotification(fromAddress string) bool {
-	addr := strings.ToLower(strings.TrimSpace(fromAddress))
-	if i := strings.LastIndex(addr, "<"); i >= 0 {
-		addr = strings.Trim(addr[i:], "<> ")
-	}
-	if at := strings.LastIndex(addr, "@"); at >= 0 {
-		addr = addr[at:]
-	}
-	return strings.HasSuffix(addr, "@linux.do")
-}
-
-// telegramLinuxDoTopic 从正文里取 Linux.do 话题链接，取不到返回空串。
-func telegramLinuxDoTopic(body string) string {
-	return telegramLinuxDoTopicPattern.FindString(body)
-}
-
-// stripLinuxDoFooter 去掉 Discourse 通知邮件末尾的「---／访问话题…／要退订…」。
-// 这几行在 Telegram 里是死文字（点了不能直接回信），改成按钮跳话题更直接。
-// 只在识别为 Linux.do 通知时调用，普通邮件里的分隔线不动。
-func stripLinuxDoFooter(body string) string {
-	lines := strings.Split(body, "\n")
-	cut := -1
-	for i, line := range lines {
-		if strings.Contains(line, "访问话题") || strings.Contains(line, "回复此电子邮件") || strings.Contains(line, "要退订") {
-			cut = i
-			break
-		}
-	}
-	if cut < 0 {
-		return strings.TrimSpace(body)
-	}
-	// 顺带吃掉上方的分隔线和空行，别在正文尾巴留一条「---」。
-	for cut > 0 {
-		prev := strings.TrimSpace(lines[cut-1])
-		if prev == "" || strings.HasPrefix(prev, "---") {
-			cut--
-			continue
-		}
-		break
-	}
-	return strings.TrimSpace(strings.Join(lines[:cut], "\n"))
 }
 
 // telegramCleanLine 把多行/多空格压成一行，空值用 fallback。
@@ -531,32 +465,16 @@ func telegramDisplayName(from string) string {
 	return telegramCleanLine(value, "未知发件人")
 }
 
-// telegramSourceMail / telegramSourceLinuxDo 决定消息头的措辞。
-const (
-	telegramSourceMail    = "mail"
-	telegramSourceLinuxDo = "linuxdo"
-)
-
-// telegramHeaderLabels 第一行前缀与第二行标签。Linux.do 的通知邮件不是「新邮件」，
-// 写信的人也不是「发件人」——是回复或私信的人。
-func telegramHeaderLabels(source string) (string, string) {
-	if source == telegramSourceLinuxDo {
-		return "Linux.do", "回复人"
-	}
-	return "新邮件", "发件人"
-}
-
 // telegramHeaderLines 消息头两行：第一行「新邮件 · 主题」，第二行「发件人 · 昵称」。
 // 收信时间不进消息头，统一放在消息末尾（见 telegramFooterHTML）。
 // 主题/发件人必须参与 200 字预算：超长主题曾让整条推送突破 budget，
 // 极端情况下超过 Telegram 4096 上限被判永久失败、通知直接丢掉。
-func telegramHeaderLines(source, from, subject string) []string {
-	label, senderLabel := telegramHeaderLabels(source)
+func telegramHeaderLines(from, subject string) []string {
 	title := telegramTruncateRunes(telegramCleanLine(subject, "(无主题)"), 80)
 	sender := telegramTruncateRunes(telegramCleanLine(telegramDisplayName(from), "未知发件人"), 60)
 	return []string{
-		label + " · " + title,
-		senderLabel + " · " + sender,
+		"新邮件 · " + title,
+		"发件人 · " + sender,
 	}
 }
 
@@ -583,9 +501,9 @@ func telegramTruncateRunes(value string, max int) string {
 	return strings.TrimSpace(string(runes[:max])) + "…"
 }
 
-// telegramHeaderHTML 消息头的 HTML 版本：第一行加粗当标题，第二行是发件人/回复人。
-func telegramHeaderHTML(source, from, subject string) string {
-	lines := telegramHeaderLines(source, from, subject)
+// telegramHeaderHTML 消息头的 HTML 版本：第一行加粗当标题，第二行是发件人。
+func telegramHeaderHTML(from, subject string) string {
+	lines := telegramHeaderLines(from, subject)
 	return "<b>" + telegramEscapeText(lines[0]) + "</b>\n" + telegramEscapeText(lines[1])
 }
 
@@ -608,7 +526,6 @@ func telegramVisibleRuneLen(value string) int {
 
 // telegramMessageContent 一条推送要显示的全部内容。
 type telegramMessageContent struct {
-	Source     string
 	From       string
 	Subject    string
 	Body       string
@@ -625,7 +542,6 @@ func telegramMessageParts(from, subject, body string, budget int) []string {
 // telegramMessagePartsAt 带收信时间的版本（普通新邮件）。
 func telegramMessagePartsAt(from, subject, body, receivedAt string, budget int) []string {
 	return telegramMessagePartsFor(telegramMessageContent{
-		Source:     telegramSourceMail,
 		From:       from,
 		Subject:    subject,
 		Body:       body,
@@ -649,7 +565,7 @@ func telegramMessagePartsFor(content telegramMessageContent) []string {
 	if budget <= 0 {
 		budget = telegramNotificationTextBudget
 	}
-	header := telegramHeaderHTML(content.Source, content.From, content.Subject)
+	header := telegramHeaderHTML(content.From, content.Subject)
 	footer := telegramFooterHTML(content.ReceivedAt)
 	body, links := protectLongLinks(normalizePlainBody(content.Body))
 	body = strings.TrimSpace(body)
@@ -980,7 +896,6 @@ func (a *App) deliverTelegramMessage(ctx context.Context, settings telegramSetti
 
 // telegramReplyMarkup 组装消息底部的按钮：
 // 第一行是「复制验证码」（copy_text，点一下直接进剪贴板），第二行是打开入口。
-// Linux.do 通知的话题链接改挂在这个按钮上，点「点击查看」直接去话题。
 func telegramReplyMarkup(payload telegramNotificationPayload, withCopy bool) map[string]any {
 	rows := [][]map[string]any{}
 	if withCopy && payload.Code != "" {
@@ -990,11 +905,7 @@ func telegramReplyMarkup(payload telegramNotificationPayload, withCopy bool) map
 		}})
 	}
 	if payload.URL != "" {
-		label := "打开邮件"
-		if payload.Source == telegramSourceLinuxDo {
-			label = "点击查看"
-		}
-		rows = append(rows, []map[string]any{{"text": label, "url": payload.URL}})
+		rows = append(rows, []map[string]any{{"text": "打开邮件", "url": payload.URL}})
 	}
 	if len(rows) == 0 {
 		return nil

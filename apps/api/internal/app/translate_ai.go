@@ -33,8 +33,8 @@ const translateAIDefaultPrompt = `你是邮件翻译引擎。用户会给你一�
 var translateAIHTTPClient = &http.Client{Timeout: translateAITimeout}
 
 type translateAIChatRequest struct {
-	Model       string              `json:"model"`
-	Temperature float64             `json:"temperature"`
+	Model       string               `json:"model"`
+	Temperature float64              `json:"temperature"`
 	Messages    []translateAIMessage `json:"messages"`
 }
 
