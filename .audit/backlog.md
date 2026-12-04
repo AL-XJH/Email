@@ -2801,3 +2801,26 @@
 - 用例修正（都是新契约带来的期望差，产品代码无问题）：翻译用例的 `&App{}` 是零值 Config，两道开关默认 false，需显式 `updateConfig` 打开；`telegramReceivedStamp` 断言补 `·`；消息头与 `<blockquote>` 之间多了一个空行，断言改成 `lines[2]==""`、`lines[3]=="<blockquote>正文："`；截断时「…」在 `</blockquote>` 之后（且无 footer 时是串尾），断言从 `Contains("\n…\n")` 改成 `HasSuffix("\n…")`。
 
 **未验证**：没有真实 Telegram 客户端截图核对新按钮文案与话题跳转；Linux.do 推送用的是本地样例邮件正文，未等真实新邮件触发。
+
+## 2026-12-04 TG 推送：取消 Linux.do 特殊版式
+
+用户要求取消上一节里给 Linux.do 通知邮件做的整套特殊处理，所有邮件统一走普通版式。
+
+删掉的东西：
+
+- `telegramLinuxDoTopicPattern`（话题链接正则）。
+- payload 的 `Source`、`TopicURL` 字段——旧 outbox 行里的这两个键读出来会被忽略，不需要迁移。
+- `telegramIsLinuxDoNotification`、`telegramLinuxDoTopic`、`stripLinuxDoFooter` 三个函数（`apps/api/internal/app/telegram_notifications.go`）。
+- `telegramSourceMail` / `telegramSourceLinuxDo` 常量与 `telegramHeaderLabels`；`telegramHeaderLines` 签名收成 `(from, subject)`，固定写「新邮件 · 主题」「发件人 · 昵称」。
+- `telegramHeaderHTML(from, subject)`、`telegramMessageContent` 去掉 `Source` 字段；`telegram_translate.go` 重拼 parts 时不再传 source。
+- `telegramReplyMarkup` 按钮固定「打开邮件」，「点击查看」分支删除。
+- `enqueueTelegramNotification` 不再取话题链接、不再剥 Discourse 尾巴、按钮 URL 不再换成话题地址；正文里 Discourse 自带的「---／访问话题…／要退订」会原样出现在推送里。
+
+用例：`TestTelegramLinuxDoNotificationLayout` 换成 `TestTelegramHeaderIgnoresSenderDomain`（`noreply@linux.do` 的信也必须走「新邮件 / 发件人」，正文不删、无收信时间时不出时间行）。
+
+顺带修掉上一轮遗留的 gofmt 问题：`config.go`、`telegram_notifications.go`、`translate_ai.go` 三处未格式化（上一轮提交前漏跑 `gofmt -w`）。
+
+### 门禁
+
+- `gofmt -l .` 无输出；`go vet ./...` + `go test -parallel 2 ./... -count=1` 12 包全绿（internal/app 277.183s，`API_EXIT=0`）。
+- 前端未改动，未跑 web gate。
