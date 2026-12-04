@@ -2733,3 +2733,18 @@
 **热修上线**：`v1.3.0-lanqin.239`（源码 `ec58f97`，digest `sha256:fda6f5b24cf5e48016d653b565ef84f070d5cd442766dbb50acd87e52925af3a`）已在生产运行，容器 healthy，`/readyz` 四项 ready，webmail 200。回滚点 `.env.bak-before-239` + `data/lanqin.db.before-239`（`sqlite3 .backup` 生成，49,356,800 B）。上线后 `messages=280 users=2 mailboxes=3 folders=47 external_imap_messages=131`，与上线前一致（+1 是期间新到的信）。
 
 部署后第一轮同步（09:59Z）三个外部账号全部 `ok`，`docker logs` 中 `non-static uid set` 计数为 0，近 5 分钟无 `level=warn`/`level=error`。修复前 Gmail 账号（`ximap_dOj_BW5APdouiq1PWWwZNA`）每轮每文件夹都会刷该 WARN。
+
+## 2026-12-04 Telegram 推送排版改版（B 方案）
+
+用户要求推送排版带格式。方案：主题做标题、第二行「发件人 · 收信时间」、正文放进 `<blockquote>` 引用块，仍是 HTML parse_mode 单条消息（不拆条、不改 200 字预算）。
+
+- `apps/api/internal/app/telegram_notifications.go`：
+  - payload 增 `SentAt`（收信时间 RFC3339Nano），`enqueueTelegramNotification` 填充。
+  - `telegramHeaderLines(from, subject, receivedAt)`：第一行主题（超 80 rune 截断，空则「(无主题)」），第二行发件人（60 rune）+ ` · ` + `telegramReceivedStamp`。
+  - `telegramReceivedStamp`：当天「今天 15:04」，跨天「01-02 15:04」，时区取 `ruleDateLocation()`（`LANQIN_RULE_TIMEZONE`，镜像默认 `Asia/Shanghai`）。
+  - `telegramHeaderHTML` 负责 HTML 转义；`telegramMessagePartsAt(from, subject, body, receivedAt, budget)` 把正文包进 `<blockquote>…</blockquote>`，截断提示 `telegramTruncatedHint` 落在引用块外、单独一行。
+  - 预算口径不变：`available = budget - headerLen - 5`，按可见字符计（blockquote 标签不占额度），截断后总可见长度仍 ≤ 200。`telegramMessageParts` 保留为 `receivedAt=""` 的薄封装。
+- `apps/api/internal/app/telegram_translate.go`：译文重拼 parts 时改用 `telegramMessagePartsAt(..., payload.SentAt, ...)`，译文消息头同样带时间。
+- 测试：`telegram_body_test.go`、`telegram_notifications_test.go`、`telegram_translate_test.go` 共 6 处消息头断言改为「主题在前、发件人在后」；走 DB `received_at` 的投递级用例第二行会带时间戳，用前缀断言避免把钟点写死。
+- 门禁：`gofmt -l .` 无输出；`go vet ./...` + `go test -parallel 2 ./... -count=1` 12 包全绿（internal/app 325.970s）。前端未改动，未跑 web gate。
+- 未验证：没有真实 Telegram 客户端截图核对；结构与用户此前在私聊选定的 B 版预览一致。
