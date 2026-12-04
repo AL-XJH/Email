@@ -319,6 +319,8 @@ export function MailPage() {
   const [urlParams, setURLParams] = useSearchParams()
   const deepLinkMailboxId = urlParams.get("mailboxId") || ""
   const deepLinkMessageId = urlParams.get("messageId") || ""
+  // 外部邮箱导入的邮件后端只让走 external 视图读，深链要带上 accountId。
+  const deepLinkExternalAccountId = urlParams.get("externalAccountId") || ""
   const me = useMe()
   const [folder, setFolder] = React.useState("Inbox")
   const [mailView, setMailView] = React.useState<MailView>("folder")
@@ -1494,11 +1496,30 @@ export function MailPage() {
       const next = new URLSearchParams(urlParams)
       next.delete("mailboxId")
       next.delete("messageId")
+      next.delete("externalAccountId")
       setURLParams(next, { replace: true })
       return
     }
     if (selectedMailboxId !== target.id) {
       setSelectedMailboxId(target.id)
+      return
+    }
+    if (deepLinkExternalAccountId) {
+      // 外部邮箱导入的邮件必须走 external 视图，否则详情接口按普通邮件读会 404。
+      if (mailView !== "external" || selectedExternalAccountId !== deepLinkExternalAccountId) {
+        // 切 mailView 会触发清空 selectedId 的 effect，用 pending 把要打开的邮件带过去。
+        pendingOpenIdRef.current = deepLinkMessageId
+        setSelectedLabelId("")
+        setSelectedExternalAccountId(deepLinkExternalAccountId)
+        setMailView("external")
+        return
+      }
+      setSelectedId(deepLinkMessageId)
+      const next = new URLSearchParams(urlParams)
+      next.delete("mailboxId")
+      next.delete("messageId")
+      next.delete("externalAccountId")
+      setURLParams(next, { replace: true })
       return
     }
     if (mailView !== "folder" || folder !== "Inbox") {
@@ -1515,12 +1536,14 @@ export function MailPage() {
     next.delete("messageId")
     setURLParams(next, { replace: true })
   }, [
+    deepLinkExternalAccountId,
     deepLinkMailboxId,
     deepLinkMessageId,
     folder,
     mailView,
     mailboxList.data?.items,
     mailboxList.isSuccess,
+    selectedExternalAccountId,
     selectedMailboxId,
     setURLParams,
     toast,

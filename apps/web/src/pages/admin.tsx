@@ -2617,6 +2617,9 @@ function SystemSettingsSection({
   const [userMailboxDomainIds, setUserMailboxDomainIds] = React.useState<string[]>([])
   const [externalImapEnabled, setExternalImapEnabled] = React.useState(false)
   const [externalImapAllowPrivateHosts, setExternalImapAllowPrivateHosts] = React.useState(false)
+  const [mailTranslateEnabled, setMailTranslateEnabled] = React.useState(true)
+  const [telegramTranslateEnabled, setTelegramTranslateEnabled] = React.useState(true)
+  const [translateProvider, setTranslateProvider] = React.useState("builtin")
   const faviconInput = React.useRef<HTMLInputElement>(null)
   const refreshFavicon = React.useCallback(() => {
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
@@ -2655,6 +2658,9 @@ function SystemSettingsSection({
     setUserMailboxDomainIds(value.userMailboxDomainIds || [])
     setExternalImapEnabled(value.externalImapEnabled)
     setExternalImapAllowPrivateHosts(value.externalImapAllowPrivateHosts)
+    setMailTranslateEnabled(value.mailTranslateEnabled)
+    setTelegramTranslateEnabled(value.telegramTranslateEnabled)
+    setTranslateProvider(value.translateProvider || "builtin")
   }, [])
   React.useEffect(() => {
     applySettingsState(settings)
@@ -2730,6 +2736,13 @@ function SystemSettingsSection({
           base?.externalImapOutlookClientId || ""
         ),
         externalImapOutlookClientSecret: fieldValue(form, "externalImapOutlookClientSecret", ""),
+        mailTranslateEnabled,
+        telegramTranslateEnabled,
+        translateProvider,
+        translateAiBaseUrl: fieldValue(form, "translateAiBaseUrl", base?.translateAiBaseUrl || ""),
+        translateAiKey: fieldValue(form, "translateAiKey", ""),
+        translateAiModel: fieldValue(form, "translateAiModel", base?.translateAiModel || ""),
+        translateAiPrompt: fieldValue(form, "translateAiPrompt", base?.translateAiPrompt || ""),
         clearSecrets: form.getAll("clearSecrets").map(String),
       })
     },
@@ -2787,6 +2800,13 @@ function SystemSettingsSection({
         settings.externalImapGmailClientSecretSet,
         settings.externalImapOutlookClientId,
         settings.externalImapOutlookClientSecretSet,
+        settings.mailTranslateEnabled,
+        settings.telegramTranslateEnabled,
+        settings.translateProvider,
+        settings.translateAiBaseUrl,
+        settings.translateAiKeySet,
+        settings.translateAiModel,
+        settings.translateAiPrompt,
       ].join("|")
     : "loading"
   const tabs = React.useMemo<{ key: typeof settingsTab; label: string }[]>(
@@ -3113,6 +3133,67 @@ function SystemSettingsSection({
                     min={5}
                     defaultValue={String(settings?.mailRefreshSeconds || 30)}
                   />
+                </div>
+              )}
+              <Separator />
+              <SwitchRow
+                label={uiText("启用邮件翻译")}
+                checked={mailTranslateEnabled}
+                onCheckedChange={setMailTranslateEnabled}
+              />
+              {mailTranslateEnabled && (
+                <div className="space-y-5 border-t pt-5">
+                  <SwitchRow
+                    label={uiText("Telegram 推送自动翻译")}
+                    checked={telegramTranslateEnabled}
+                    onCheckedChange={setTelegramTranslateEnabled}
+                  />
+                  <SelectField
+                    label="翻译引擎"
+                    value={translateProvider}
+                    onValueChange={setTranslateProvider}
+                    items={[
+                      ["builtin", "内置免费接口（无需配置）"],
+                      ["ai", "AI 翻译（OpenAI 兼容接口）"],
+                    ]}
+                  />
+                  {translateProvider === "ai" && (
+                    <div className="space-y-5">
+                      <Field
+                        name="translateAiBaseUrl"
+                        label="AI 接口地址"
+                        placeholder="https://api.openai.com/v1"
+                        defaultValue={settings?.translateAiBaseUrl || ""}
+                        required={false}
+                      />
+                      <SecretField
+                        name="translateAiKey"
+                        label="AI API Key"
+                        isSet={settings?.translateAiKeySet}
+                      />
+                      <Field
+                        name="translateAiModel"
+                        label="模型名"
+                        placeholder="gpt-4o-mini"
+                        defaultValue={settings?.translateAiModel || ""}
+                        required={false}
+                      />
+                      <div className="space-y-2">
+                        <Label>{uiText("翻译提示词")}</Label>
+                        <Textarea
+                          name="translateAiPrompt"
+                          defaultValue={settings?.translateAiPrompt || ""}
+                          placeholder={uiText("留空使用默认提示词")}
+                          className="min-h-28 font-mono text-sm"
+                        />
+                      </div>
+                    </div>
+                  )}
+                  <p className="text-sm text-muted-foreground">
+                    {uiText(
+                      "内置引擎走公共免费接口，可能限流；AI 引擎用自己的模型，质量与速度更稳。AI 未配置好时会自动退回内置引擎。"
+                    )}
+                  </p>
                 </div>
               )}
             </CardContent>

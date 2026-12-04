@@ -74,6 +74,15 @@ type Config struct {
 	ExternalIMAPOutlookClientSecret string
 	MailTranslateEnabled            bool
 	MailTranslateMaxChars           int
+	// TelegramTranslateEnabled 只控推送自动翻译，关掉不影响网页上的翻译按钮。
+	TelegramTranslateEnabled bool
+	// TranslateProvider 是翻译引擎：builtin（内置免费接口）或 ai（OpenAI 兼容）。
+	TranslateProvider  string
+	TranslateAIBaseURL string
+	TranslateAIKey     string
+	TranslateAIModel   string
+	// TranslateAIPrompt 留空用内置提示词，填了整体替换。
+	TranslateAIPrompt string
 	SenderLogoDir                   string
 	NotificationSecretKey           string
 	// 补同步/历史导入进来的旧邮件不该再推 Telegram；0 表示不限制。
@@ -160,6 +169,12 @@ func LoadConfig() Config {
 		ExternalIMAPOutlookClientSecret: getenv("LANQIN_EXTERNAL_IMAP_OUTLOOK_CLIENT_SECRET", ""),
 		MailTranslateEnabled:            getenvBool("LANQIN_MAIL_TRANSLATE_ENABLED", true),
 		MailTranslateMaxChars:           getenvInt("LANQIN_MAIL_TRANSLATE_MAX_CHARS", 8000),
+		TelegramTranslateEnabled:        getenvBool("LANQIN_TELEGRAM_TRANSLATE_ENABLED", true),
+		TranslateProvider:               normalizeTranslateProvider(getenv("LANQIN_TRANSLATE_PROVIDER", translateProviderBuiltin)),
+		TranslateAIBaseURL:              getenv("LANQIN_TRANSLATE_AI_BASE_URL", ""),
+		TranslateAIKey:                  getenv("LANQIN_TRANSLATE_AI_KEY", ""),
+		TranslateAIModel:                getenv("LANQIN_TRANSLATE_AI_MODEL", ""),
+		TranslateAIPrompt:               getenv("LANQIN_TRANSLATE_AI_PROMPT", ""),
 		SenderLogoDir:                   getenv("LANQIN_SENDER_LOGO_DIR", filepath.Join(dataDir, "logos")),
 		NotificationSecretKey:           getenv("LANQIN_NOTIFICATION_SECRET_KEY", ""),
 		TelegramNotifyMaxAgeMinutes:     getenvInt("LANQIN_TELEGRAM_NOTIFY_MAX_AGE_MINUTES", 60),

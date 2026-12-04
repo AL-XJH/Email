@@ -691,6 +691,13 @@ export type SystemSettings = {
   externalImapGmailClientSecretSet: boolean
   externalImapOutlookClientId: string
   externalImapOutlookClientSecretSet: boolean
+  mailTranslateEnabled: boolean
+  telegramTranslateEnabled: boolean
+  translateProvider: string
+  translateAiBaseUrl: string
+  translateAiKeySet: boolean
+  translateAiModel: string
+  translateAiPrompt: string
 }
 // 测试发送时针对「设置页尚未保存」的 SMTP 参数覆盖项。只有超级管理员能用。
 export type SmtpTestOverrides = {
@@ -710,6 +717,7 @@ export type SystemSettingsPayload = Omit<
   | "externalImapSecretSet"
   | "externalImapGmailClientSecretSet"
   | "externalImapOutlookClientSecretSet"
+  | "translateAiKeySet"
 > & {
   smtpPassword: string
   turnstileSecretKey: string
@@ -717,6 +725,7 @@ export type SystemSettingsPayload = Omit<
   externalImapSecretKey: string
   externalImapGmailClientSecret: string
   externalImapOutlookClientSecret: string
+  translateAiKey: string
   clearSecrets?: string[]
 }
 export type PublicDomain = { id: string; name: string }

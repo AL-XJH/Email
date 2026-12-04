@@ -56,6 +56,13 @@ type SystemSettings struct {
 	ExternalIMAPGmailClientSecretSet   bool     `json:"externalImapGmailClientSecretSet"`
 	ExternalIMAPOutlookClientID        string   `json:"externalImapOutlookClientId"`
 	ExternalIMAPOutlookClientSecretSet bool     `json:"externalImapOutlookClientSecretSet"`
+	MailTranslateEnabled               bool     `json:"mailTranslateEnabled"`
+	TelegramTranslateEnabled           bool     `json:"telegramTranslateEnabled"`
+	TranslateProvider                  string   `json:"translateProvider"`
+	TranslateAIBaseURL                 string   `json:"translateAiBaseUrl"`
+	TranslateAIKeySet                  bool     `json:"translateAiKeySet"`
+	TranslateAIModel                   string   `json:"translateAiModel"`
+	TranslateAIPrompt                  string   `json:"translateAiPrompt"`
 }
 
 type systemSettingsUpdate struct {
@@ -96,6 +103,13 @@ type systemSettingsUpdate struct {
 	ExternalIMAPGmailClientSecret   string   `json:"externalImapGmailClientSecret"`
 	ExternalIMAPOutlookClientID     string   `json:"externalImapOutlookClientId"`
 	ExternalIMAPOutlookClientSecret string   `json:"externalImapOutlookClientSecret"`
+	MailTranslateEnabled            bool     `json:"mailTranslateEnabled"`
+	TelegramTranslateEnabled        bool     `json:"telegramTranslateEnabled"`
+	TranslateProvider               string   `json:"translateProvider"`
+	TranslateAIBaseURL              string   `json:"translateAiBaseUrl"`
+	TranslateAIKey                  string   `json:"translateAiKey"`
+	TranslateAIModel                string   `json:"translateAiModel"`
+	TranslateAIPrompt               string   `json:"translateAiPrompt"`
 
 	// ClearSecrets 显式删除已存密钥。空串仍然表示「不修改」：一个只改了站点
 	// 标题的部分更新不能把 SMTP 口令清掉，但没有清除入口又会让退役凭据
@@ -536,6 +550,21 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	if strings.TrimSpace(req.ExternalIMAPOutlookClientSecret) != "" {
 		next.ExternalIMAPOutlookClientSecret = strings.TrimSpace(req.ExternalIMAPOutlookClientSecret)
 	}
+	// 翻译：引擎只有内置免费接口和 AI（OpenAI 兼容）两种。切到 AI 却没填
+	// 密钥/模型时直接拒绝——不然会静默退回内置引擎，管理员以为在用自己的模型。
+	next.MailTranslateEnabled = req.MailTranslateEnabled
+	next.TelegramTranslateEnabled = req.TelegramTranslateEnabled
+	next.TranslateProvider = normalizeTranslateProvider(req.TranslateProvider)
+	next.TranslateAIBaseURL = strings.TrimSpace(req.TranslateAIBaseURL)
+	if strings.TrimSpace(req.TranslateAIKey) != "" {
+		next.TranslateAIKey = strings.TrimSpace(req.TranslateAIKey)
+	}
+	next.TranslateAIModel = strings.TrimSpace(req.TranslateAIModel)
+	next.TranslateAIPrompt = strings.TrimSpace(req.TranslateAIPrompt)
+	if next.TranslateProvider == translateProviderAI && (strings.TrimSpace(next.TranslateAIKey) == "" || next.TranslateAIModel == "") {
+		badRequest(w, errors.New("AI 翻译需要 API Key 和模型名；只想用内置引擎请把引擎切回「内置免费接口」"))
+		return
+	}
 	clearedSecrets, err := applySettingSecretClears(&next, req.ClearSecrets)
 	if err != nil {
 		badRequest(w, err)
@@ -770,6 +799,13 @@ func (a *App) systemSettingsSnapshot() SystemSettings {
 		ExternalIMAPGmailClientSecretSet:   strings.TrimSpace(a.config().ExternalIMAPGmailClientSecret) != "",
 		ExternalIMAPOutlookClientID:        a.config().ExternalIMAPOutlookClientID,
 		ExternalIMAPOutlookClientSecretSet: strings.TrimSpace(a.config().ExternalIMAPOutlookClientSecret) != "",
+		MailTranslateEnabled:               a.config().MailTranslateEnabled,
+		TelegramTranslateEnabled:           a.config().TelegramTranslateEnabled,
+		TranslateProvider:                  normalizeTranslateProvider(a.config().TranslateProvider),
+		TranslateAIBaseURL:                 a.config().TranslateAIBaseURL,
+		TranslateAIKeySet:                  strings.TrimSpace(a.config().TranslateAIKey) != "",
+		TranslateAIModel:                   a.config().TranslateAIModel,
+		TranslateAIPrompt:                  a.config().TranslateAIPrompt,
 	}
 }
 
@@ -868,6 +904,20 @@ func (a *App) loadPersistedSystemSettings(ctx context.Context) error {
 			a.updateConfig(func(cfg *Config) { cfg.ExternalIMAPOutlookClientID = value })
 		case "externalImapOutlookClientSecret":
 			a.updateConfig(func(cfg *Config) { cfg.ExternalIMAPOutlookClientSecret = a.openSettingSecret(value) })
+		case "mailTranslateEnabled":
+			a.updateConfig(func(cfg *Config) { cfg.MailTranslateEnabled = value == "true" })
+		case "telegramTranslateEnabled":
+			a.updateConfig(func(cfg *Config) { cfg.TelegramTranslateEnabled = value == "true" })
+		case "translateProvider":
+			a.updateConfig(func(cfg *Config) { cfg.TranslateProvider = normalizeTranslateProvider(value) })
+		case "translateAiBaseUrl":
+			a.updateConfig(func(cfg *Config) { cfg.TranslateAIBaseURL = value })
+		case "translateAiKey":
+			a.updateConfig(func(cfg *Config) { cfg.TranslateAIKey = a.openSettingSecret(value) })
+		case "translateAiModel":
+			a.updateConfig(func(cfg *Config) { cfg.TranslateAIModel = value })
+		case "translateAiPrompt":
+			a.updateConfig(func(cfg *Config) { cfg.TranslateAIPrompt = value })
 		}
 	}
 	return rows.Err()
@@ -904,7 +954,7 @@ func (a *App) openSettingSecret(value string) string {
 // sealPersistedSettingSecrets 把历史明文密钥原地加密；否则升级后只有再次保存
 // 设置才会加密，备份/数据库泄露仍然能看到 SMTP 口令和 IMAP 根密钥。
 func (a *App) sealPersistedSettingSecrets(ctx context.Context) error {
-	keys := []string{"smtpPassword", "turnstileSecretKey", "linuxDoClientSecret", "externalImapSecretKey", "externalImapGmailClientSecret", "externalImapOutlookClientSecret"}
+	keys := []string{"smtpPassword", "turnstileSecretKey", "linuxDoClientSecret", "externalImapSecretKey", "externalImapGmailClientSecret", "externalImapOutlookClientSecret", "translateAiKey"}
 	for _, key := range keys {
 		var value string
 		err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key=?`, key).Scan(&value)
@@ -934,6 +984,7 @@ var settingSecretClearers = map[string]func(*Config){
 	"externalImapSecretKey":           func(cfg *Config) { cfg.ExternalIMAPSecretKey = "" },
 	"externalImapGmailClientSecret":   func(cfg *Config) { cfg.ExternalIMAPGmailClientSecret = "" },
 	"externalImapOutlookClientSecret": func(cfg *Config) { cfg.ExternalIMAPOutlookClientSecret = "" },
+	"translateAiKey":                  func(cfg *Config) { cfg.TranslateAIKey = "" },
 }
 
 func applySettingSecretClears(cfg *Config, names []string) ([]string, error) {
@@ -994,6 +1045,13 @@ func (a *App) saveSystemSettings(ctx context.Context, cfg Config) error {
 		"externalImapGmailClientSecret":   a.sealSettingSecret(cfg.ExternalIMAPGmailClientSecret),
 		"externalImapOutlookClientId":     cfg.ExternalIMAPOutlookClientID,
 		"externalImapOutlookClientSecret": a.sealSettingSecret(cfg.ExternalIMAPOutlookClientSecret),
+		"mailTranslateEnabled":            strconv.FormatBool(cfg.MailTranslateEnabled),
+		"telegramTranslateEnabled":        strconv.FormatBool(cfg.TelegramTranslateEnabled),
+		"translateProvider":               normalizeTranslateProvider(cfg.TranslateProvider),
+		"translateAiBaseUrl":              cfg.TranslateAIBaseURL,
+		"translateAiKey":                  a.sealSettingSecret(cfg.TranslateAIKey),
+		"translateAiModel":                cfg.TranslateAIModel,
+		"translateAiPrompt":               cfg.TranslateAIPrompt,
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	keyColumn := keyColumnSQL(databaseDriverSQLite)

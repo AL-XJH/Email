@@ -63,6 +63,10 @@ func TestTranslateTelegramPayloadTranslatesEnglish(t *testing.T) {
 	defer func() { googleDictEndpoint = old }()
 
 	a := &App{}
+	a.updateConfig(func(cfg *Config) {
+		cfg.MailTranslateEnabled = true
+		cfg.TelegramTranslateEnabled = true
+	})
 	payload := telegramNotificationPayload{
 		Text:    "old",
 		Subject: "Your invoice for November is available",
@@ -80,7 +84,7 @@ func TestTranslateTelegramPayloadTranslatesEnglish(t *testing.T) {
 	if len(got.Parts) == 0 || !strings.Contains(got.Parts[0], "机器翻译") {
 		t.Fatalf("正文没翻译: %#v", got.Parts)
 	}
-	if !strings.HasPrefix(got.Parts[0], "<b>这是机器翻译的中文内容。</b>\nStripe\n\n<blockquote>") {
+	if !strings.HasPrefix(got.Parts[0], "<b>新邮件 · 这是机器翻译的中文内容。</b>\n发件人 · Stripe\n\n<blockquote>正文：\n") {
 		t.Fatalf("消息头应为译文主题、发件人: %q", got.Parts[0])
 	}
 	if strings.Contains(got.Parts[0], "user@example.test") {
@@ -101,6 +105,10 @@ func TestTranslateTelegramPayloadLeavesChineseAlone(t *testing.T) {
 	defer func() { googleDictEndpoint = old }()
 
 	a := &App{}
+	a.updateConfig(func(cfg *Config) {
+		cfg.MailTranslateEnabled = true
+		cfg.TelegramTranslateEnabled = true
+	})
 	payload := telegramNotificationPayload{
 		Text:    "原样",
 		Subject: "【京东】您的订单已签收",
@@ -121,6 +129,11 @@ func TestTranslateTelegramPayloadLeavesChineseAlone(t *testing.T) {
 func TestTelegramWorkerSendsTranslatedText(t *testing.T) {
 	resetTranslateCache(t)
 	a := newTelegramTestApp(t)
+	// 推送翻译默认要开两个开关，测试里显式打开，别依赖 env。
+	a.updateConfig(func(cfg *Config) {
+		cfg.MailTranslateEnabled = true
+		cfg.TelegramTranslateEnabled = true
+	})
 	var sent []string
 	telegram := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -181,7 +194,7 @@ func TestTelegramWorkerSendsTranslatedText(t *testing.T) {
 	if strings.Contains(first, "Your monthly invoice is now available") {
 		t.Fatalf("原文没被替换掉: %q", first)
 	}
-	if !strings.HasPrefix(first, "<b>这是译文正文。</b>\nStripe Billing\n\n<blockquote>") {
+	if !strings.HasPrefix(first, "<b>新邮件 · 这是译文正文。</b>\n发件人 · Stripe Billing\n\n<blockquote>正文：\n") {
 		t.Fatalf("第一行应为译文主题、第二行发件人: %q", first)
 	}
 	if strings.Contains(first, "user@example.test") {

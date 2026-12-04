@@ -59,24 +59,25 @@ var translateCache = struct {
 	items map[string]string
 }{items: make(map[string]string)}
 
-func translateCacheKey(target, text string) string {
-	return target + "\x00" + text
+// 缓存键带引擎名：切换引擎后不能把上一个引擎的译文直接当成新引擎的结果。
+func translateCacheKey(provider, target, text string) string {
+	return provider + "\x00" + target + "\x00" + text
 }
 
-func translateCacheGet(target, text string) (string, bool) {
+func translateCacheGet(provider, target, text string) (string, bool) {
 	translateCache.Lock()
 	defer translateCache.Unlock()
-	value, ok := translateCache.items[translateCacheKey(target, text)]
+	value, ok := translateCache.items[translateCacheKey(provider, target, text)]
 	return value, ok
 }
 
-func translateCachePut(target, text, translated string) {
+func translateCachePut(provider, target, text, translated string) {
 	translateCache.Lock()
 	defer translateCache.Unlock()
 	if len(translateCache.items) >= translateCacheSize {
 		translateCache.items = make(map[string]string)
 	}
-	translateCache.items[translateCacheKey(target, text)] = translated
+	translateCache.items[translateCacheKey(provider, target, text)] = translated
 }
 
 func (a *App) handleTranslateMailMessage(w http.ResponseWriter, r *http.Request) {
@@ -209,9 +210,17 @@ func (a *App) handleTranslateExternalIMAPMessage(w http.ResponseWriter, r *http.
 }
 
 // translateTexts 批量翻译：返回与入参等长的切片（失败的位置保留原文）。
+//
+// 引擎由后台设置决定：ai 走 OpenAI 兼容接口，配不全或调用失败时自动退回
+// 内置免费接口，翻译按钮不能因为模型配额用完就整站不可用。
 func (a *App) translateTexts(ctx context.Context, texts []string, target string) ([]string, string, error) {
 	out := make([]string, len(texts))
 	copy(out, texts)
+
+	provider := normalizeTranslateProvider(a.config().TranslateProvider)
+	if provider == translateProviderAI && !a.aiTranslateConfigured() {
+		provider = translateProviderBuiltin
+	}
 
 	// 先吃缓存，命中的不再打上游
 	pending := make([]int, 0, len(texts))
@@ -221,7 +230,7 @@ func (a *App) translateTexts(ctx context.Context, texts []string, target string)
 		if trimmed == "" {
 			continue
 		}
-		if cached, ok := translateCacheGet(target, trimmed); ok {
+		if cached, ok := translateCacheGet(provider, target, trimmed); ok {
 			out[i] = cached
 			continue
 		}
@@ -231,6 +240,24 @@ func (a *App) translateTexts(ctx context.Context, texts []string, target string)
 		return out, source, nil
 	}
 
+	if provider == translateProviderAI {
+		translated, err := a.aiTranslateTexts(ctx, gather(texts, pending), target)
+		if err == nil {
+			for n, i := range pending {
+				if n < len(translated) && strings.TrimSpace(translated[n]) != "" {
+					out[i] = translated[n]
+					translateCachePut(provider, target, strings.TrimSpace(texts[i]), translated[n])
+				}
+			}
+			return out, "ai", nil
+		}
+		// 退回内置引擎时用 builtin 的缓存键，别把免费接口的译文写进 AI 的缓存位。
+		if a.log != nil {
+			a.log.Warn("ai translate failed; falling back to builtin engines", "error", err)
+		}
+		provider = translateProviderBuiltin
+	}
+
 	// 1. dict-chrome-ex，可批量
 	translated, src, err := googleDictTranslate(ctx, gather(texts, pending), target)
 	if err == nil {
@@ -238,7 +265,7 @@ func (a *App) translateTexts(ctx context.Context, texts []string, target string)
 		for n, i := range pending {
 			if n < len(translated) && strings.TrimSpace(translated[n]) != "" {
 				out[i] = translated[n]
-				translateCachePut(target, strings.TrimSpace(texts[i]), translated[n])
+				translateCachePut(provider, target, strings.TrimSpace(texts[i]), translated[n])
 			}
 		}
 		return out, source, nil
@@ -257,7 +284,7 @@ func (a *App) translateTexts(ctx context.Context, texts []string, target string)
 			source = src
 		}
 		out[i] = value
-		translateCachePut(target, strings.TrimSpace(texts[i]), value)
+		translateCachePut(provider, target, strings.TrimSpace(texts[i]), value)
 		if n == len(pending)-1 {
 			return out, source, nil
 		}
@@ -284,7 +311,7 @@ func (a *App) translateTexts(ctx context.Context, texts []string, target string)
 			continue
 		}
 		out[i] = value
-		translateCachePut(target, trimmed, value)
+		translateCachePut(provider, target, trimmed, value)
 	}
 	// 只要有一段真的翻出来了就算成功。以前用「译文 == 原文」判断失败，
 	// 但专有名词、`Re:` 这种短句翻完本来就等于原文，会被误判成整单失败（502）。

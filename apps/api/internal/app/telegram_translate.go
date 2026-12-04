@@ -59,6 +59,12 @@ func telegramNeedsTranslation(text string, minLatin int) bool {
 // 不能卡住投递；而且失败了还能靠 outbox 重试，重试时缓存里已有译文。
 // 翻译不通就原样发原文，绝不因为翻译把推送弄丢。
 func (a *App) translateTelegramPayload(ctx context.Context, payload telegramNotificationPayload) telegramNotificationPayload {
+	cfg := a.config()
+	// 两道开关都要开：总开关（后台「邮件翻译」）决定实例是否提供翻译能力，
+	// Telegram 开关只决定这条通道要不要翻——关了就不能靠推送偷偷打外部翻译接口。
+	if !cfg.MailTranslateEnabled || !cfg.TelegramTranslateEnabled {
+		return payload
+	}
 	body := strings.TrimSpace(payload.Body)
 	if body == "" {
 		return payload
@@ -99,7 +105,14 @@ func (a *App) translateTelegramPayload(ctx context.Context, payload telegramNoti
 	if a.log != nil {
 		a.log.Info("Telegram notification translated before sending", "target", "zh-CN")
 	}
-	parts := telegramMessagePartsAt(payload.From, payload.Subject, payload.Body, payload.SentAt, telegramNotificationTextBudget)
+	parts := telegramMessagePartsFor(telegramMessageContent{
+		Source:     payload.Source,
+		From:       payload.From,
+		Subject:    payload.Subject,
+		Body:       payload.Body,
+		ReceivedAt: payload.SentAt,
+		Budget:     telegramNotificationTextBudget,
+	})
 	if len(parts) > 0 {
 		payload.Text = parts[0]
 		payload.Parts = parts
