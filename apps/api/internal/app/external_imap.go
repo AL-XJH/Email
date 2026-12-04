@@ -4242,6 +4242,23 @@ func (c *goExternalIMAPClient) uidSearchAllOptions() *imap.SearchOptions {
 	return nil
 }
 
+// staticSearchUIDSet 取 SEARCH 结果里的静态 UID 集合。
+// ESEARCH 服务端（Gmail 等）在零命中时只回 `* ESEARCH (TAG "…") UID`，
+// 不带 ALL 数据项，此时 data.All 是 nil——那是「没有一封命中」，不是错误。
+func staticSearchUIDSet(data *imap.SearchData, kind string) (imap.UIDSet, error) {
+	if data == nil {
+		return nil, fmt.Errorf("external imap %s search returned no data", kind)
+	}
+	if data.All == nil {
+		return imap.UIDSet{}, nil
+	}
+	set, ok := data.All.(imap.UIDSet)
+	if !ok || set.Dynamic() {
+		return nil, fmt.Errorf("external imap %s search returned non-static uid set", kind)
+	}
+	return set, nil
+}
+
 // boundedSearchUIDs reads only the requested edge of a possibly large,
 // range-compressed SEARCH result. SEARCH results are always static UID sets.
 func boundedSearchUIDs(numSet imap.NumSet, limit int, newestFirst bool) []imap.UID {
@@ -4510,9 +4527,9 @@ func (c *goExternalIMAPClient) FetchFlaggedUIDs(ctx context.Context, folder stri
 	if err != nil {
 		return nil, err
 	}
-	set, ok := data.All.(imap.UIDSet)
-	if !ok || set.Dynamic() {
-		return nil, errors.New("external imap flagged search returned non-static uid set")
+	set, err := staticSearchUIDSet(data, "flagged")
+	if err != nil {
+		return nil, err
 	}
 	flagged := map[uint32]bool{}
 	for _, uidRange := range set {
@@ -4540,9 +4557,9 @@ func (c *goExternalIMAPClient) FetchUnseenUIDs(ctx context.Context, folder strin
 	if err != nil {
 		return nil, err
 	}
-	set, ok := data.All.(imap.UIDSet)
-	if !ok || set.Dynamic() {
-		return nil, errors.New("external imap unseen search returned non-static uid set")
+	set, err := staticSearchUIDSet(data, "unseen")
+	if err != nil {
+		return nil, err
 	}
 	unseen := map[uint32]bool{}
 	for _, uidRange := range set {
