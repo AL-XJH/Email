@@ -2575,6 +2575,7 @@
 
 - 文件夹/标签排序增加键盘与读屏入口：右键/长按菜单新增「上移 / 下移」，边界项自动禁用；走既有 `reorderCustomFolder` / `reorderLabel`，与拖拽同一条持久化路径。
 - 验证：`pnpm run check` rc=0。未部署。
+- **2026-12-04 按要求移除，勿再补回**：用户明确不要这个入口。已删 `sidebarMenuEntries` 里的 move-up/move-down 两条 entry、`SidebarContextMenu` 与 `LabelContextMenu` 的 `onMoveUp`/`onMoveDown`/`canMoveUp`/`canMoveDown` 四组入参、辅助函数 `customFolderNeighbor`/`moveCustomFolder`/`labelNeighbor`/`moveLabelBy`，以及 lucide `ArrowUp`/`ArrowDown` 导入。拖拽排序（`reorderCustomFolder`/`reorderLabel`/`reorderExternalAccount`）保持不动。今后审查再提「键盘排序入口」一律跳过。
 
 ## 2026-12-04 审查报告第十六轮修复（LQ-037/005/008/027/021/038/087/039，未部署）
 
