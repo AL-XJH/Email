@@ -2670,3 +2670,13 @@
 - 同时删掉 `migrate` 启动流程里的调用点。当前 schema（`app.go:577` 起的建表语句）本身就带 `recipient_addr`，新库与近期升级的库都不受影响。
 - 门禁复跑：`go vet ./...` + 全量 `go test -parallel 2 ./...` 12 包全绿（internal/app 244s）。未部署。
 - 其余「补列」类迁移（`ensureTableColumn`、`migrateDraftTokens`、`migrateMessageThreadingHeaders` 等）保留：它们对我们自己开发库仍可能命中，且是幂等 no-op，删掉只有风险没有收益。
+
+## 2026-12-04 待决裁项直接开工（第一批 4 条）
+
+用户口径：「别一条条给我选项」。除 LQ-019（动同步核心）外，其余按文档推荐项直接做。
+
+- **LQ-066** 无回收站账号的删除改为拒绝。新增 `externalIMAPRemoteTrashState(ctx, accountID) (hasTrash, known bool)`（`external_imap_remote_ops.go:99` 附近）：有文件夹快照且无 Trash 角色时才拒绝，快照缺失（同步没跑过）仍沿用原来的本地删除，避免误伤。单封 `applyMessageDeleteOne` 与批量路径（`mail_bulk_handlers.go:321`、`:539`）都接上，文案常量 `externalIMAPNoTrashMessage`。
+- **LQ-070** 清空回收站的确认框加说明：「外部导入的邮件只删除本地副本，原邮箱中的邮件不会被删除」。`profile.tsx` 的 `confirmCleanup` 增加可选 `note` 参数拼进 description。
+- **LQ-073** `moveBlockedMessageToSpam` 在 `externalIMAPMoveTargetForMessage` 解析失败时写 `Warn`（账号没有 Spam 角色、只能本地标记），不再静默。
+- **LQ-075** DMARC `rua` 不再固定 `postmaster@`：新增 `dmarcReportAddress`，优先取该域名下 `local_part='postmaster'` 的活跃邮箱，否则取最早创建的一个，都没有才回退 `postmaster@`。
+- 门禁：`go vet` + 全量 `go test -parallel 2` 12 包全绿（internal/app 274s）；`pnpm run check` 通过（prettier 顺带格式化了 `admin.tsx`/`mail.tsx`/`profile.tsx`）。未部署。
