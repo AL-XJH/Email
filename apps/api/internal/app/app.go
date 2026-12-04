@@ -966,9 +966,6 @@ func (a *App) migrate(ctx context.Context) error {
 	if _, err := a.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_scheduled_sends_draft ON scheduled_sends(draft_id)`); err != nil {
 		return err
 	}
-	if err := a.migrateMessagesForUnregistered(ctx); err != nil {
-		return err
-	}
 	if err := a.migrateMessagesFromName(ctx); err != nil {
 		return err
 	}
@@ -1943,119 +1940,6 @@ func (a *App) migrateUsersForTwoFactor(ctx context.Context) error {
 	}
 	if !columns["two_factor_enabled"] {
 		if _, err := a.db.ExecContext(ctx, `ALTER TABLE users ADD COLUMN two_factor_enabled INTEGER NOT NULL DEFAULT 0`); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (a *App) migrateMessagesForUnregistered(ctx context.Context) error {
-	rows, err := a.db.QueryContext(ctx, `PRAGMA table_info(messages)`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	hasRecipientAddr := false
-	mailboxNullable := false
-	folderNullable := false
-	for rows.Next() {
-		var cid int
-		var name, typ string
-		var notnull int
-		var dflt any
-		var pk int
-		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
-			return err
-		}
-		switch name {
-		case "recipient_addr":
-			hasRecipientAddr = true
-		case "mailbox_id":
-			mailboxNullable = notnull == 0
-		case "folder_id":
-			folderNullable = notnull == 0
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if hasRecipientAddr && mailboxNullable && folderNullable {
-		return nil
-	}
-
-	if _, err := a.db.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
-		return err
-	}
-	// PRAGMA foreign_keys 是按连接生效的开关，重建表期间必须关掉。
-	// 恢复这一步不能只写个 defer 把错误丢掉：一旦它没执行成功，
-	// 这个进程剩下的生命周期里所有外键都不再生效，脏数据会一路写进去。
-	defer func() {
-		if _, err := a.db.ExecContext(context.Background(), `PRAGMA foreign_keys = ON`); err != nil {
-			if a.log != nil {
-				a.log.Error("failed to re-enable foreign keys after migration", "error", err)
-			}
-		}
-	}()
-
-	tx, err := a.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, stmt := range []string{
-		`DROP INDEX IF EXISTS idx_messages_mailbox_folder_received`,
-		`DROP INDEX IF EXISTS idx_messages_search`,
-		`DROP INDEX IF EXISTS idx_messages_mailbox_raw_path`,
-		`DROP INDEX IF EXISTS idx_messages_unregistered_raw_path`,
-	} {
-		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `CREATE TABLE messages_new (
-		id TEXT PRIMARY KEY,
-		mailbox_id TEXT REFERENCES mailboxes(id) ON DELETE CASCADE,
-		folder_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
-		recipient_addr TEXT NOT NULL DEFAULT '',
-		message_uid TEXT NOT NULL,
-		message_id TEXT NOT NULL,
-		thread_id TEXT NOT NULL DEFAULT '',
-		subject TEXT NOT NULL,
-		from_addr TEXT NOT NULL,
-		from_name TEXT NOT NULL DEFAULT '',
-		to_addrs TEXT NOT NULL,
-		cc_addrs TEXT NOT NULL DEFAULT '[]',
-		bcc_addrs TEXT NOT NULL DEFAULT '[]',
-		sent_at TEXT NOT NULL,
-		received_at TEXT NOT NULL,
-		snippet TEXT NOT NULL,
-		body_text TEXT NOT NULL,
-		body_html TEXT NOT NULL,
-		is_read INTEGER NOT NULL DEFAULT 0,
-		is_starred INTEGER NOT NULL DEFAULT 0,
-		has_attachments INTEGER NOT NULL DEFAULT 0,
-		size_bytes INTEGER NOT NULL DEFAULT 0,
-		raw_path TEXT NOT NULL DEFAULT '',
-		created_at TEXT NOT NULL,
-		updated_at TEXT NOT NULL
-	)`); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO messages_new(id,mailbox_id,folder_id,recipient_addr,message_uid,message_id,thread_id,subject,from_addr,from_name,to_addrs,cc_addrs,bcc_addrs,sent_at,received_at,snippet,body_text,body_html,is_read,is_starred,has_attachments,size_bytes,raw_path,created_at,updated_at)
-		SELECT id,mailbox_id,folder_id,'',message_uid,message_id,'',subject,from_addr,'',to_addrs,cc_addrs,bcc_addrs,sent_at,received_at,snippet,body_text,body_html,is_read,is_starred,has_attachments,size_bytes,raw_path,created_at,updated_at FROM messages`); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DROP TABLE messages`); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `ALTER TABLE messages_new RENAME TO messages`); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	for _, stmt := range messageIndexes() {
-		if _, err := a.db.ExecContext(ctx, stmt); err != nil {
 			return err
 		}
 	}

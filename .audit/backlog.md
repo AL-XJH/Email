@@ -2661,3 +2661,12 @@
 - LQ-071 去掉显示名回退：`TestResolveSenderLogoSlug` 的 `aliyun.com` 现在是免费邮箱（返回空）、`example.com` + "Microsoft Account Team" 不再借显示名出 Microsoft 徽标（返回空）。
 
 - 复跑门禁：`go vet ./...` + 全量 `go test -parallel 2 ./...` 12 包全绿；`pnpm run check`（shadcn/eslint/prettier/tsc + vite build）通过。未部署。
+
+## 2026-12-04 LQ-035 改为删除老库适配代码
+
+产品尚未上架，不存在从极老 schema 升级上来的实例，因此不走「修好重建迁移」而是直接删掉这段兼容代码：
+
+- 删除 `apps/api/internal/app/app.go` 的 `migrateMessagesForUnregistered`（原 1952–2064 行，113 行）：它检测「缺 `recipient_addr` 或 `mailbox_id`/`folder_id` 不可空」就重建 `messages` 表，重建时按固定列集 `INSERT ... SELECT`，`recipient_addr`/`from_name`/`thread_id` 写死为空，之后 `backfillFolderIMAPUIDs` 还会给 `imap_uid=0` 的行重新编号。
+- 同时删掉 `migrate` 启动流程里的调用点。当前 schema（`app.go:577` 起的建表语句）本身就带 `recipient_addr`，新库与近期升级的库都不受影响。
+- 门禁复跑：`go vet ./...` + 全量 `go test -parallel 2 ./...` 12 包全绿（internal/app 244s）。未部署。
+- 其余「补列」类迁移（`ensureTableColumn`、`migrateDraftTokens`、`migrateMessageThreadingHeaders` 等）保留：它们对我们自己开发库仍可能命中，且是幂等 no-op，删掉只有风险没有收益。
