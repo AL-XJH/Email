@@ -557,3 +557,21 @@ func TestTelegramNotificationCarriesVerificationCodeButton(t *testing.T) {
 		t.Fatalf("copy_text button wrong: %#v", button)
 	}
 }
+
+// 外部邮箱导入的邮件，推送深链必须带 externalAccountId：网页端只从
+// external 视图读这类邮件，少了这个参数点进去就是「内容不存在」。
+func TestTelegramMessageURLIncludesExternalAccount(t *testing.T) {
+	a := &App{}
+	a.setConfig(Config{PublicBaseURL: "https://mail.example.test"})
+	plain := a.telegramMessageURLFor("mbx_1", "mail_1", "")
+	external := a.telegramMessageURLFor("mbx_1", "mail_1", "ximap_1")
+	if strings.Contains(plain, "externalAccountId=") {
+		t.Fatalf("普通邮件不该带 externalAccountId: %q", plain)
+	}
+	if !strings.Contains(external, "externalAccountId=ximap_1") {
+		t.Fatalf("外部邮件深链缺少 externalAccountId: %q", external)
+	}
+	if !strings.Contains(external, "mailboxId=mbx_1") || !strings.Contains(external, "messageId=mail_1") {
+		t.Fatalf("深链缺少邮箱或邮件参数: %q", external)
+	}
+}
