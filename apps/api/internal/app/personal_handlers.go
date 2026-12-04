@@ -195,7 +195,7 @@ func (a *App) handleCreateContact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := normalizeEmail(req.Email)
-	if email == "" || !strings.Contains(email, "@") {
+	if email == "" || !validRecipientAddress(email) {
 		badRequest(w, errors.New("invalid email"))
 		return
 	}

@@ -38,11 +38,11 @@ type backupEncryptionConfiguration struct {
 }
 
 type backupEncryptionView struct {
-	Mode                     string `json:"mode"`
-	Configured               bool   `json:"configured"`
-	PasswordSet              bool   `json:"passwordSet"`
-	Recipient                string `json:"recipient"`
-	Revision                 string `json:"revision"`
+	Mode        string `json:"mode"`
+	Configured  bool   `json:"configured"`
+	PasswordSet bool   `json:"passwordSet"`
+	Recipient   string `json:"recipient"`
+	Revision    string `json:"revision"`
 }
 
 func validBackupPassword(value string) bool {

@@ -22,7 +22,9 @@ export function dnsCheckMessage(message: string, ok: boolean): string {
     if (match[4] === "记录有效") return uiText("{0} 记录有效", [label])
     return uiText("{0} 存在多条记录，会导致 SPF 校验错误", [label])
   }
-  return uiText(ok ? "DNS 检测通过" : "DNS 检测未通过")
+  // 后端新文案（SPF 是否授权本机、DMARC 策略级别）还没有翻译词条，
+  // 直接显示原话，别再退回笼统的「DNS 检测通过/未通过」把原因吞掉。
+  return message || uiText(ok ? "DNS 检测通过" : "DNS 检测未通过")
 }
 
 export function dnsStatusLabel(status: string): string {

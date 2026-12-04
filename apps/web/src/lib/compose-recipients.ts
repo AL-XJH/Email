@@ -1,4 +1,4 @@
-import type { ScheduleSendPayload, SendPayload } from "./api-types"
+import type { Contact, ScheduleSendPayload, SendPayload } from "./api-types"
 
 // 地址输入框的分隔规则：不能按空白直接 split——`John Doe <john@example.com>`
 // 会被拆成三段。中英文逗号/分号与中文顿号永远分隔；空白只在当前已是一整个
@@ -98,4 +98,84 @@ export function scheduledRecipientPayloads(
     batchId: separated.length > 1 ? clientToken : undefined,
     sendAt,
   }))
+}
+
+// 正在输入的那一段收件人：从上一个顶层分隔符之后到行尾。联想必须只替换这一段
+// ——用整串替换会把已经填好的其他人一起吃掉。
+export function currentRecipientSegment(value: string): { start: number; text: string } {
+  let start = 0
+  let quote = false
+  let angle = 0
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]
+    if (ch === '"') {
+      quote = !quote
+      continue
+    }
+    if (!quote && ch === "<") {
+      angle += 1
+      continue
+    }
+    if (!quote && ch === ">" && angle > 0) {
+      angle -= 1
+      continue
+    }
+    if (!quote && angle === 0 && recipientSeparators.has(ch)) start = i + 1
+  }
+  return { start, text: value.slice(start) }
+}
+
+// 已经填在框里的收件人（不含正在输入的这段）不该再出现在联想里。
+function completedRecipientKeys(value: string, before: number): Set<string> {
+  const keys = new Set<string>()
+  for (const part of splitEmails(value.slice(0, before))) {
+    const key = recipientKey(part)
+    if (key) keys.add(key)
+  }
+  return keys
+}
+
+// 联系人联想：姓名或地址匹配即可，前缀优先、姓名次之。空输入不出建议。
+export function contactSuggestions(contacts: Contact[], value: string, limit = 6): Contact[] {
+  const { start, text } = currentRecipientSegment(value)
+  const query = text.trim().toLowerCase()
+  if (!query) return []
+  const present = completedRecipientKeys(value, start)
+  const scored: { contact: Contact; score: number }[] = []
+  for (const contact of contacts) {
+    const email = (contact.email || "").trim().toLowerCase()
+    if (!email || present.has(email)) continue
+    const name = (contact.name || "").trim().toLowerCase()
+    let score = -1
+    if (email.startsWith(query) || (name && name.startsWith(query))) score = 0
+    else if (name && name.includes(query)) score = 1
+    else if (email.includes(query)) score = 2
+    if (score >= 0) scored.push({ contact, score })
+  }
+  scored.sort((left, right) => {
+    if (left.score !== right.score) return left.score - right.score
+    return (left.contact.name || left.contact.email).localeCompare(
+      right.contact.name || right.contact.email
+    )
+  })
+  return scored.slice(0, limit).map((item) => item.contact)
+}
+
+// 选中联想项：把正在输入的那段换成「姓名 <地址>」，保留前面的收件人，末尾补
+// 分隔符以便继续输入。姓名里有分隔符/引号/尖括号时必须加引号，否则后端解析
+// 会把名字拆成两个人。
+export function replaceCurrentRecipient(value: string, contact: Contact): string {
+  const { start } = currentRecipientSegment(value)
+  const prefix = value.slice(0, start)
+  const email = (contact.email || "").trim()
+  const name = (contact.name || "").trim()
+  let address = email
+  if (name && name.toLowerCase() !== email.toLowerCase()) {
+    const quoted =
+      /[",;<>\r\n]/.test(name) || recipientSeparators.has(name[0] || "")
+        ? `"${name.replace(/"/g, '\\"')}"`
+        : name
+    address = `${quoted} <${email}>`
+  }
+  return `${prefix}${address}, `
 }

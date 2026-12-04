@@ -251,15 +251,17 @@ func TestExternalIMAPAllMailFolderDeduplicatesAcrossFolders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msgID, err := a.insertExternalIMAPMessageOnce(ctx, account, "[Gmail]/所有邮件",
+	msgID, reused, err := a.insertExternalIMAPMessageOnce(ctx, account, "[Gmail]/所有邮件",
 		externalIMAPRemoteMessage{UID: 1, UIDValidity: 7, IsRead: true},
 		storedMessage{MailboxID: mailbox.ID, FolderID: allFolderID, MessageID: "<dup@example.test>", Subject: "dup", From: "sender@example.test"},
 		nil, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if msgID != "" {
-		t.Fatalf("duplicate message must not be inserted again, got id=%q", msgID)
+	// 去重命中时返回已存在的行并标记 reused：调用方要把这封信挪进当前文件夹的镜像，
+	// 不能新建第二份。
+	if !reused || msgID != existingID {
+		t.Fatalf("duplicate message must reuse the stored copy: id=%q want=%q reused=%v", msgID, existingID, reused)
 	}
 	var copies int
 	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE mailbox_id=? AND message_id=?`, mailbox.ID, "<dup@example.test>").Scan(&copies); err != nil {
@@ -310,7 +312,7 @@ func TestExternalIMAPAllMailDoesNotAdoptLocalCopyOutsideMirror(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mirrorID, err := a.insertExternalIMAPMessageOnce(ctx, account, "[Gmail]/所有邮件",
+	mirrorID, _, err := a.insertExternalIMAPMessageOnce(ctx, account, "[Gmail]/所有邮件",
 		externalIMAPRemoteMessage{UID: 1, UIDValidity: 7, IsRead: true},
 		storedMessage{MailboxID: mailbox.ID, FolderID: allFolderID, MessageID: "<self-sent@example.test>", Subject: "self sent", From: mailbox.Address},
 		nil, false, true)
@@ -477,7 +479,7 @@ func TestExternalIMAPCrossFolderDedupeBothDirections(t *testing.T) {
 	base := storedMessage{MailboxID: mailbox.ID, MessageID: "<both@example.test>", Subject: "both", From: "sender@example.test"}
 	first := base
 	first.FolderID = allID
-	firstID, err := a.insertExternalIMAPMessageOnce(ctx, account, "[Gmail]/所有邮件",
+	firstID, _, err := a.insertExternalIMAPMessageOnce(ctx, account, "[Gmail]/所有邮件",
 		externalIMAPRemoteMessage{UID: 1, UIDValidity: 9}, first, nil, false, false)
 	if err != nil {
 		t.Fatal(err)
@@ -487,13 +489,13 @@ func TestExternalIMAPCrossFolderDedupeBothDirections(t *testing.T) {
 	}
 	second := base
 	second.FolderID = inboxID
-	secondID, err := a.insertExternalIMAPMessageOnce(ctx, account, "INBOX",
+	reusedID, reused, err := a.insertExternalIMAPMessageOnce(ctx, account, "INBOX",
 		externalIMAPRemoteMessage{UID: 1, UIDValidity: 4}, second, nil, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if secondID != "" {
-		t.Fatalf("INBOX import must reuse the copy stored by All Mail, got %q", secondID)
+	if !reused || reusedID != firstID {
+		t.Fatalf("INBOX import must reuse the copy stored by All Mail: id=%q reused=%v want id=%q", reusedID, reused, firstID)
 	}
 	var copies int
 	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE mailbox_id=? AND message_id=?`, mailbox.ID, "<both@example.test>").Scan(&copies); err != nil {
@@ -501,6 +503,79 @@ func TestExternalIMAPCrossFolderDedupeBothDirections(t *testing.T) {
 	}
 	if copies != 1 {
 		t.Fatalf("expected exactly one stored copy, got %d", copies)
+	}
+}
+
+// 「所有邮件」先导入、INBOX 后到：本地副本必须挪进收件箱镜像，否则收件箱视图
+// 和侧栏计数里永远没有这封信（列表按 folder_id 取，「所有邮件」按映射取）。
+func TestExternalIMAPInboxArrivalMovesReusedCopyIntoInboxMirror(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	_, mailbox := defaultAdminUserAndMailbox(t, a)
+	ctx := context.Background()
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	accountID := "ximap_inbox_move"
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO external_imap_accounts(id,user_id,mailbox_id,name,host,port,tls_mode,username,password_ciphertext,storage_mode,sync_read_state,enabled,last_status,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, accountID, mailbox.UserID, mailbox.ID, "Gmail", "imap.gmail.com", 993, externalIMAPTLS, "remote@example.test", "ciphertext", externalIMAPStorageLocal, 1, 1, "idle", now, now); err != nil {
+		t.Fatal(err)
+	}
+	inboxID, err := a.ensureFolder(ctx, mailbox.ID, "Inbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allID, err := a.ensureFolder(ctx, mailbox.ID, "外部 · Gmail · [Gmail]/所有邮件")
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := a.externalIMAPAccountByID(ctx, accountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allMailID, _, err := a.insertExternalIMAPMessageOnce(ctx, account, "[Gmail]/所有邮件",
+		externalIMAPRemoteMessage{UID: 1, UIDValidity: 9},
+		storedMessage{MailboxID: mailbox.ID, FolderID: allID, MessageID: "<inbox-late@example.test>", Subject: "inbox late", From: "sender@example.test"},
+		nil, false, true)
+	if err != nil || allMailID == "" {
+		t.Fatalf("all mail import: id=%q err=%v", allMailID, err)
+	}
+	raw := strings.Join([]string{
+		"From: sender@example.test",
+		"To: remote@example.test",
+		"Subject: inbox late",
+		"Message-ID: <inbox-late@example.test>",
+		"MIME-Version: 1.0",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"body",
+	}, "\r\n")
+	imported, skipped, err := a.importExternalIMAPMessage(ctx, account, externalIMAPRemoteFolder{Name: "INBOX"}, inboxID, false,
+		externalIMAPRemoteMessage{UID: 3, UIDValidity: 4, ReceivedAt: a.now()}, []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imported || !skipped {
+		t.Fatalf("INBOX arrival must reuse the existing copy: imported=%v skipped=%v", imported, skipped)
+	}
+	var folderID string
+	if err := a.db.QueryRowContext(ctx, `SELECT folder_id FROM messages WHERE id=?`, allMailID).Scan(&folderID); err != nil {
+		t.Fatal(err)
+	}
+	if folderID != inboxID {
+		t.Fatalf("reused copy folder=%q, want inbox %q", folderID, inboxID)
+	}
+	var copies int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE mailbox_id=? AND message_id=?`, mailbox.ID, "<inbox-late@example.test>").Scan(&copies); err != nil {
+		t.Fatal(err)
+	}
+	if copies != 1 {
+		t.Fatalf("expected exactly one stored copy, got %d", copies)
+	}
+	var mappings int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT remote_folder) FROM external_imap_messages WHERE local_message_id=?`, allMailID).Scan(&mappings); err != nil {
+		t.Fatal(err)
+	}
+	if mappings != 2 {
+		t.Fatalf("expected both folder mappings to survive, got %d", mappings)
 	}
 }
 

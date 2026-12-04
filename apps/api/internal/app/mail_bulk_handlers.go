@@ -695,6 +695,20 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 		}
 		a.externalIMAPSyncReadStateOnServer(r.Context(), targets, action == "read")
 	}
+	// 星标同理：一次勾选一批，合并成一条 STORE 推到远端。
+	if action == "star" || action == "unstar" {
+		failedSet := make(map[string]bool, len(failed))
+		for _, id := range failed {
+			failedSet[id] = true
+		}
+		targets := make([]string, 0, len(ids))
+		for _, id := range ids {
+			if owned[id] != nil && !failedSet[id] {
+				targets = append(targets, id)
+			}
+		}
+		a.externalIMAPSyncStarStateOnServer(r.Context(), targets, action == "star")
+	}
 	respondJSON(w, http.StatusOK, map[string]any{
 		"ok":      len(failed) == 0,
 		"updated": updated,

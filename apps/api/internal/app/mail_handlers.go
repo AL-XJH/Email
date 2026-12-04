@@ -715,7 +715,9 @@ func (a *App) handleStarredMessages(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "mailbox not found")
 		return
 	}
-	a.respondMailMessageList(w, r, access, `m.mailbox_id=? AND m.is_starred=1`, []any{access.Mailbox.ID})
+	// 星标是跨来源的一个口径：外部账号导入/直连的邮件被加星后也必须出现在这里，
+	// 否则用户在外部视图里点的星在「星标邮件」里找不到。
+	a.respondMailMessageListInternal(w, r, access, `m.mailbox_id=? AND m.is_starred=1`, []any{access.Mailbox.ID}, true, "")
 }
 
 func (a *App) respondMailMessageList(w http.ResponseWriter, r *http.Request, access *mailboxReadAccess, where string, args []any) {
@@ -3249,6 +3251,8 @@ func (a *App) handleStar(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to update message")
 		return
 	}
+	// 外部导入件：星标同样要落到原邮箱，否则手机上看到的还是没有星。
+	a.externalIMAPSyncStarStateOnServer(r.Context(), []string{msg.ID}, starred)
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true, "starred": starred})
 }
 

@@ -20,6 +20,7 @@ type TelegramSettingsCardProps = {
     botToken?: string
     chatId: string
     enabled: boolean
+    currentPassword?: string
   }) => Promise<TelegramSettings>
   onTest: () => Promise<void>
   onDelete: () => Promise<void>
@@ -37,6 +38,7 @@ export function TelegramSettingsCard({
   const [botToken, setBotToken] = React.useState("")
   const [chatId, setChatId] = React.useState("")
   const [enabled, setEnabled] = React.useState(true)
+  const [currentPassword, setCurrentPassword] = React.useState("")
   const [confirmOpen, setConfirmOpen] = React.useState(false)
 
   React.useEffect(() => {
@@ -45,11 +47,23 @@ export function TelegramSettingsCard({
     setEnabled(item?.configured ? item.enabled : true)
   }, [item?.chatId, item?.configured, item?.enabled])
 
+  // 改令牌/聊天 ID 或切换启用状态等于重新指定「把邮件外发到哪里」，
+  // 需要当前密码确认；单纯停用不用密码，好让发现被篡改时能立刻掐断。
+  const targetChanged =
+    botToken.trim() !== "" || chatId.trim() !== (item?.configured ? item.chatId : "")
+  const needsPassword = targetChanged || enabled !== (item?.configured ? item.enabled : false)
+
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     try {
-      await onSave({ botToken: botToken.trim() || undefined, chatId: chatId.trim(), enabled })
+      await onSave({
+        botToken: botToken.trim() || undefined,
+        chatId: chatId.trim(),
+        enabled,
+        currentPassword: currentPassword || undefined,
+      })
       setBotToken("")
+      setCurrentPassword("")
     } catch {
       // Mutation-level error handling keeps the entered credentials available for correction.
     }
@@ -99,6 +113,18 @@ export function TelegramSettingsCard({
               required
             />
           </Field>
+          {needsPassword && (
+            <Field label={uiText("当前密码")} className="md:col-span-2">
+              <PasswordInput
+                value={currentPassword}
+                onChange={(event) => setCurrentPassword(event.target.value)}
+                placeholder={uiText("修改令牌 / 聊天 ID 或启用通知时需要验证")}
+                disabled={unavailable}
+                autoComplete="current-password"
+                required
+              />
+            </Field>
+          )}
           <div className="flex items-center gap-3 md:col-span-2">
             <Switch
               checked={enabled}
@@ -112,7 +138,11 @@ export function TelegramSettingsCard({
             <Button
               type="submit"
               disabled={
-                unavailable || pending || !chatId.trim() || (!item?.tokenSet && !botToken.trim())
+                unavailable ||
+                pending ||
+                !chatId.trim() ||
+                (!item?.tokenSet && !botToken.trim()) ||
+                (needsPassword && !currentPassword)
               }
             >
               {pending ? uiText("处理中...") : uiText("保存")}
@@ -175,11 +205,19 @@ export function TelegramSettingsCard({
   )
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+function Field({
+  label,
+  children,
+  className,
+}: {
+  label: string
+  children: React.ReactNode
+  className?: string
+}) {
   useUiLanguage()
 
   return (
-    <div className="space-y-2">
+    <div className={className ? `space-y-2 ${className}` : "space-y-2"}>
       <Label>{uiText(label)}</Label>
       {children}
     </div>

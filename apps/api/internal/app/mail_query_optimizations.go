@@ -76,12 +76,15 @@ type mailboxTotals struct {
 
 func (a *App) loadMailboxTotals(ctx context.Context, mailboxID string) (mailboxTotals, error) {
 	var t mailboxTotals
-	err := a.db.QueryRowContext(ctx, `SELECT COUNT(m.id),
-		COALESCE(SUM(CASE WHEN m.is_read=0 THEN 1 ELSE 0 END),0),
+	// 邮件总数/未读/占用只算本机邮件；星标跨来源算——外部账号的星标视图也有
+	// 这一颗星，侧栏数字和点进去看到的列表必须一致。
+	err := a.db.QueryRowContext(ctx, `SELECT
+		COALESCE(SUM(CASE WHEN ex.local_message_id IS NULL THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ex.local_message_id IS NULL AND m.is_read=0 THEN 1 ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN m.is_starred=1 THEN 1 ELSE 0 END),0),
-		COALESCE(SUM(m.size_bytes),0)
+		COALESCE(SUM(CASE WHEN ex.local_message_id IS NULL THEN m.size_bytes ELSE 0 END),0)
 		FROM messages m`+externalLocalMessageJoin+`
-		WHERE m.mailbox_id=? AND ex.local_message_id IS NULL`, mailboxID).
+		WHERE m.mailbox_id=?`, mailboxID).
 		Scan(&t.TotalMessages, &t.UnreadMessages, &t.StarredMessages, &t.StorageBytes)
 	return t, err
 }

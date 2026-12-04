@@ -66,6 +66,7 @@ import {
 } from "@/lib/api"
 import { cn, formatBytes, formatDate, formatDateTime } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
+import { RecipientInput } from "@/components/recipient-input"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -250,6 +251,15 @@ export function ComposeDialog({
     queryFn: () => api.defaultSignature(mailbox?.id),
     enabled: open && !!mailbox?.id && canManageSignatures,
   })
+  // 联系人联想：没有联系人权限的账号会 403，这里不该重试刷屏，直接空建议。
+  const contactsQuery = useQuery({
+    queryKey: ["contacts"],
+    queryFn: api.contacts,
+    enabled: open,
+    retry: false,
+    staleTime: 60_000,
+  })
+  const contactList = contactsQuery.data?.items || []
   const signatureText = defaultSignature.data?.signature?.content || ""
   const composerText =
     draft?.html ||
@@ -1106,43 +1116,43 @@ export function ComposeDialog({
                 </div>
               }
             >
-              <Input
+              <RecipientInput
                 name="to"
                 placeholder={uiText("邮箱地址，多个用逗号分隔")}
-                aria-label={uiText("收件人")}
+                ariaLabel={uiText("收件人")}
                 value={toValue}
-                onChange={(event) => {
+                onChange={setToValue}
+                onEdited={() => {
                   userEditedRef.current = true
-                  setToValue(event.target.value)
                 }}
-                className="h-9 min-w-0 flex-none rounded-md border border-border/50 bg-muted/70 px-2 shadow-none focus-visible:ring-1 focus-visible:ring-brand/20 sm:flex-1"
+                contacts={contactList}
               />
             </ComposeField>
             {showCc && (
               <ComposeField label={uiText("抄送")}>
-                <Input
+                <RecipientInput
                   name="cc"
                   placeholder="cc@example.com"
                   value={ccValue}
-                  onChange={(event) => {
+                  onChange={setCcValue}
+                  onEdited={() => {
                     userEditedRef.current = true
-                    setCcValue(event.target.value)
                   }}
-                  className="h-9 min-w-0 flex-none rounded-md border border-border/50 bg-muted/70 px-2 shadow-none focus-visible:ring-1 focus-visible:ring-brand/20 sm:flex-1"
+                  contacts={contactList}
                 />
               </ComposeField>
             )}
             {showBcc && (
               <ComposeField label={uiText("密送")}>
-                <Input
+                <RecipientInput
                   name="bcc"
                   placeholder="bcc@example.com"
                   value={bccValue}
-                  onChange={(event) => {
+                  onChange={setBccValue}
+                  onEdited={() => {
                     userEditedRef.current = true
-                    setBccValue(event.target.value)
                   }}
-                  className="h-9 min-w-0 flex-none rounded-md border border-border/50 bg-muted/70 px-2 shadow-none focus-visible:ring-1 focus-visible:ring-brand/20 sm:flex-1"
+                  contacts={contactList}
                 />
               </ComposeField>
             )}

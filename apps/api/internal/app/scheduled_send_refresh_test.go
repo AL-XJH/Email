@@ -37,7 +37,7 @@ func TestSaveDraftRefreshesPendingScheduledContent(t *testing.T) {
 			MailboxID: mailboxID, From: mb.Address, FromName: mb.DisplayName,
 			To: to, Subject: subject, Text: "old", HTML: "<p>old</p>",
 			Attachments: []AttachmentInput{{Filename: "old.txt", ContentBase64: "b2xk"}},
-			DraftID: draft, BatchID: batch,
+			DraftID:     draft, BatchID: batch,
 		}
 		if _, err := a.db.ExecContext(ctx, `INSERT INTO scheduled_sends(id,user_id,mailbox_id,draft_id,batch_id,payload_json,send_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'pending',?,?)`,
 			id, mb.UserID, mailboxID, nullableString(draft), batch, jsonEncode(payload), now, now, now); err != nil {
@@ -89,4 +89,3 @@ func TestSaveDraftRefreshesPendingScheduledContent(t *testing.T) {
 		t.Fatalf("sent row was modified: %+v", sent)
 	}
 }
-

@@ -579,7 +579,7 @@ func filterMaildirFolder(items []maildirFolder, name string) []maildirFolder {
 
 // removeGhostMirrorParentFolder 清掉旧版本错误采纳的「镜像上级目录」行。
 // 只删没有邮件、也没有 folder_state 引用的空壳；磁盘目录只用 os.Remove
-//（只能删空目录），绝不能 RemoveAll——它的子目录里可能放着真正的嵌套镜像邮件。
+// （只能删空目录），绝不能 RemoveAll——它的子目录里可能放着真正的嵌套镜像邮件。
 func (a *App) removeGhostMirrorParentFolder(ctx context.Context, mailboxID, name string, known []maildirFolder) bool {
 	var folderID, folderName string
 	for _, folder := range known {

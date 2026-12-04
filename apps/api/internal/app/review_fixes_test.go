@@ -169,7 +169,7 @@ func TestTelegramQueuedNotificationNotSentAfterUserDisabled(t *testing.T) {
 	defer telegram.Close()
 	a.telegramAPIBaseURL = telegram.URL
 	_, client := loginTelegramTestAdmin(t, a)
-	if code := client.do("POST", "/api/me/telegram", map[string]any{"botToken": testTelegramBotToken, "chatId": "123456789", "enabled": true}, nil); code != http.StatusOK {
+	if code := client.do("POST", "/api/me/telegram", map[string]any{"botToken": testTelegramBotToken, "chatId": "123456789", "enabled": true, "currentPassword": "ChangeMe123!"}, nil); code != http.StatusOK {
 		t.Fatalf("save Telegram code=%d", code)
 	}
 	user, mailbox := defaultAdminUserAndMailbox(t, a)

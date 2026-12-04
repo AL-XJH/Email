@@ -10,23 +10,23 @@ import (
 const defaultMaildirScanSeconds = 5
 
 type Config struct {
-	Addr                            string
-	DBPath                          string
-	DBDriver                        string
-	DBDSN                           string
-	DBMaxOpenConns                  int
-	DBMaxIdleConns                  int
-	DBConnMaxLifetimeSeconds        int
-	DBConnMaxIdleTimeSeconds        int
-	DBConnectTimeoutSeconds         int
-	DataDir                         string
-	CookieName                      string
-	SessionTTLHours                 int
-	AdminEmail                      string
-	AdminPassword                   string
-	PublicHostname                  string
-	PublicBaseURL                   string
-	SiteTitle                       string
+	Addr                     string
+	DBPath                   string
+	DBDriver                 string
+	DBDSN                    string
+	DBMaxOpenConns           int
+	DBMaxIdleConns           int
+	DBConnMaxLifetimeSeconds int
+	DBConnMaxIdleTimeSeconds int
+	DBConnectTimeoutSeconds  int
+	DataDir                  string
+	CookieName               string
+	SessionTTLHours          int
+	AdminEmail               string
+	AdminPassword            string
+	PublicHostname           string
+	PublicBaseURL            string
+	SiteTitle                string
 	// RuleTimezone 是收件规则「日期」条件的解释时区（IANA 名称）。留空跟随进程
 	// 时区；容器里进程时区通常是 UTC，凌晨邮件会被算到前一天。
 	RuleTimezone                    string

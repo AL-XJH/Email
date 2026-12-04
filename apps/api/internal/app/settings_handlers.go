@@ -97,6 +97,11 @@ type systemSettingsUpdate struct {
 	ExternalIMAPOutlookClientID     string   `json:"externalImapOutlookClientId"`
 	ExternalIMAPOutlookClientSecret string   `json:"externalImapOutlookClientSecret"`
 
+	// ClearSecrets 显式删除已存密钥。空串仍然表示「不修改」：一个只改了站点
+	// 标题的部分更新不能把 SMTP 口令清掉，但没有清除入口又会让退役凭据
+	// 永久留在 system_settings 与每日备份里，所以单开一条显式通道。
+	ClearSecrets []string `json:"clearSecrets"`
+
 	// present records which keys the client actually sent. 缺省值不能当成 false/空：
 	// 一个只带 siteTitle 的 POST 以前会把 twoFactorEnabled、turnstileEnabled 等
 	// 全部写成 false，等于静默关闭安全功能。
@@ -531,6 +536,26 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	if strings.TrimSpace(req.ExternalIMAPOutlookClientSecret) != "" {
 		next.ExternalIMAPOutlookClientSecret = strings.TrimSpace(req.ExternalIMAPOutlookClientSecret)
 	}
+	clearedSecrets, err := applySettingSecretClears(&next, req.ClearSecrets)
+	if err != nil {
+		badRequest(w, err)
+		return
+	}
+	// 清除后要重新校验依赖关系：Turnstile/Linux.do 的密钥在启用状态下被删掉，
+	// 登录页会当场验证失败，而错误只会在用户登录时才暴露。
+	if next.TurnstileEnabled && strings.TrimSpace(next.TurnstileSecretKey) == "" {
+		badRequest(w, errors.New("Turnstile 已启用，不能清除密钥；请先关闭 Turnstile"))
+		return
+	}
+	if (next.LinuxDoSSOEnabled || next.LinuxDoRegistrationEnabled) && strings.TrimSpace(next.LinuxDoClientSecret) == "" {
+		badRequest(w, errors.New("Linux.do 登录或注册已启用，不能清除 Client Secret；请先关闭相关开关"))
+		return
+	}
+	if next.SMTPUsername != "" && strings.TrimSpace(next.SMTPPassword) == "" &&
+		!strings.EqualFold(next.SMTPHost, "localhost") && next.SMTPHost != "127.0.0.1" && next.SMTPHost != "::1" {
+		badRequest(w, errors.New("中继用户名已设置，清空密码会导致发信认证失败；请同时清空中继用户名"))
+		return
+	}
 	if next.ExternalIMAPEnabled && strings.TrimSpace(next.ExternalIMAPSecretKey) == "" {
 		badRequest(w, errors.New("外部 IMAP 加密密钥未设置"))
 		return
@@ -554,6 +579,13 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	a.setConfig(next)
+	if len(clearedSecrets) > 0 {
+		actorID := ""
+		if actor := currentUser(r); actor != nil {
+			actorID = actor.ID
+		}
+		a.log.Info("cleared stored setting secrets", "keys", strings.Join(clearedSecrets, ","), "actor_id", actorID)
+	}
 	respondJSON(w, http.StatusOK, a.systemSettingsSnapshot())
 }
 
@@ -891,6 +923,36 @@ func (a *App) sealPersistedSettingSecrets(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// settingSecretClearers 是 clearSecrets 允许的字段集合：只列真正存密钥的键，
+// 未知字段报错而不是静默忽略，避免前端拼错名字后以为已经清掉。
+var settingSecretClearers = map[string]func(*Config){
+	"smtpPassword":                    func(cfg *Config) { cfg.SMTPPassword = "" },
+	"turnstileSecretKey":              func(cfg *Config) { cfg.TurnstileSecretKey = "" },
+	"linuxDoClientSecret":             func(cfg *Config) { cfg.LinuxDoClientSecret = "" },
+	"externalImapSecretKey":           func(cfg *Config) { cfg.ExternalIMAPSecretKey = "" },
+	"externalImapGmailClientSecret":   func(cfg *Config) { cfg.ExternalIMAPGmailClientSecret = "" },
+	"externalImapOutlookClientSecret": func(cfg *Config) { cfg.ExternalIMAPOutlookClientSecret = "" },
+}
+
+func applySettingSecretClears(cfg *Config, names []string) ([]string, error) {
+	seen := make(map[string]bool, len(names))
+	cleared := make([]string, 0, len(names))
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		clear, ok := settingSecretClearers[name]
+		if !ok {
+			return nil, fmt.Errorf("未知的密钥字段：%s", name)
+		}
+		clear(cfg)
+		cleared = append(cleared, name)
+	}
+	return cleared, nil
 }
 
 func (a *App) saveSystemSettings(ctx context.Context, cfg Config) error {

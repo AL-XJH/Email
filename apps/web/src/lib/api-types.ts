@@ -717,6 +717,7 @@ export type SystemSettingsPayload = Omit<
   externalImapSecretKey: string
   externalImapGmailClientSecret: string
   externalImapOutlookClientSecret: string
+  clearSecrets?: string[]
 }
 export type PublicDomain = { id: string; name: string }
 export type PublicSettings = {

@@ -291,7 +291,12 @@ export const api = {
   }) => request<MailRule>("/api/me/rules", { method: "POST", body: JSON.stringify(payload) }),
   deleteRule: (id: string) => request<{ ok: boolean }>(`/api/me/rules/${id}`, { method: "DELETE" }),
   telegramSettings: () => request<TelegramSettings>("/api/me/telegram"),
-  saveTelegramSettings: (payload: { botToken?: string; chatId: string; enabled: boolean }) =>
+  saveTelegramSettings: (payload: {
+    botToken?: string
+    chatId: string
+    enabled: boolean
+    currentPassword?: string
+  }) =>
     request<TelegramSettings>("/api/me/telegram", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -846,6 +851,11 @@ export const api = {
     request<{ ok: boolean }>(
       `/api/mail/external-accounts/${id}/messages/${encodeURIComponent(remoteId)}/mark-read`,
       { method: "POST", body: JSON.stringify({ read }) }
+    ),
+  externalStar: (id: string, remoteId: string, starred: boolean) =>
+    request<{ ok: boolean }>(
+      `/api/mail/external-accounts/${id}/messages/${encodeURIComponent(remoteId)}/star`,
+      { method: "POST", body: JSON.stringify({ starred }) }
     ),
   folders: (mailboxId?: string) =>
     request<ListResponse<MailFolder>>(

@@ -2730,6 +2730,7 @@ function SystemSettingsSection({
           base?.externalImapOutlookClientId || ""
         ),
         externalImapOutlookClientSecret: fieldValue(form, "externalImapOutlookClientSecret", ""),
+        clearSecrets: form.getAll("clearSecrets").map(String),
       })
     },
     onSuccess: () => {
@@ -2988,8 +2989,9 @@ function SystemSettingsSection({
                   defaultValue={settings?.smtpUsername || ""}
                   required={false}
                 />
-                <Field
+                <SecretField
                   name="smtpPassword"
+                  isSet={settings?.smtpPasswordSet}
                   label={
                     settings?.smtpPasswordSet
                       ? uiText("中继密码（留空不变）")
@@ -3134,8 +3136,9 @@ function SystemSettingsSection({
               {externalImapEnabled && (
                 <div className="space-y-5 border-t pt-5">
                   <div className="grid gap-4 md:grid-cols-2">
-                    <Field
+                    <SecretField
                       name="externalImapSecretKey"
+                      isSet={settings?.externalImapSecretSet}
                       label={
                         settings?.externalImapSecretSet
                           ? uiText("密码加密密钥（留空不变）")
@@ -3177,8 +3180,9 @@ function SystemSettingsSection({
                         defaultValue={settings?.externalImapGmailClientId || ""}
                         required={false}
                       />
-                      <Field
+                      <SecretField
                         name="externalImapGmailClientSecret"
+                        isSet={settings?.externalImapGmailClientSecretSet}
                         label={
                           settings?.externalImapGmailClientSecretSet
                             ? uiText("Gmail Client Secret（留空不变）")
@@ -3209,8 +3213,9 @@ function SystemSettingsSection({
                         defaultValue={settings?.externalImapOutlookClientId || ""}
                         required={false}
                       />
-                      <Field
+                      <SecretField
                         name="externalImapOutlookClientSecret"
+                        isSet={settings?.externalImapOutlookClientSecretSet}
                         label={
                           settings?.externalImapOutlookClientSecretSet
                             ? uiText("Outlook Client Secret（留空不变）")
@@ -3267,8 +3272,9 @@ function SystemSettingsSection({
                     defaultValue={settings?.turnstileSiteKey || ""}
                     required
                   />
-                  <Field
+                  <SecretField
                     name="turnstileSecretKey"
+                    isSet={settings?.turnstileSecretSet}
                     label={
                       settings?.turnstileSecretSet ? uiText("Secret Key（留空不变）") : "Secret Key"
                     }
@@ -3334,8 +3340,9 @@ function SystemSettingsSection({
                     defaultValue={settings?.linuxDoClientId || ""}
                     required={linuxDoSSOEnabled}
                   />
-                  <Field
+                  <SecretField
                     name="linuxDoClientSecret"
+                    isSet={settings?.linuxDoClientSecretSet}
                     label={
                       settings?.linuxDoClientSecretSet
                         ? uiText("Client Secret（留空不变）")
@@ -5819,6 +5826,53 @@ function SwitchRow({
     <div className={`flex min-h-14 items-center justify-between gap-4 ${className}`}>
       <Label className="text-base font-medium">{uiText(label)}</Label>
       <Switch checked={checked} onCheckedChange={onCheckedChange} />
+    </div>
+  )
+}
+// SecretField 与 Field 的唯一区别：已设置时多一个显式「清除」动作。空串仍表示
+// 「不修改」，清除只能通过 clearSecrets 提交，免得同时改别的字段时把口令清掉。
+function SecretField({
+  label,
+  isSet,
+  required = false,
+  ...props
+}: React.InputHTMLAttributes<HTMLInputElement> & { label: string; isSet?: boolean }) {
+  useUiLanguage()
+  const [pendingClear, setPendingClear] = React.useState(false)
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <Label>{uiText(label)}</Label>
+        {isSet && !pendingClear && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-2 text-xs text-muted-foreground"
+            onClick={() => setPendingClear(true)}
+          >
+            {uiText("清除")}
+          </Button>
+        )}
+      </div>
+      {pendingClear ? (
+        <div className="flex min-h-9 items-center justify-between gap-2 rounded-md border border-dashed border-border px-3 text-sm text-muted-foreground">
+          <span>{uiText("保存后删除已存密钥")}</span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-2 text-xs"
+            onClick={() => setPendingClear(false)}
+          >
+            {uiText("撤销")}
+          </Button>
+          <Input type="hidden" name="clearSecrets" value={String(props.name || "")} readOnly />
+        </div>
+      ) : (
+        <Input required={required} {...props} />
+      )}
     </div>
   )
 }

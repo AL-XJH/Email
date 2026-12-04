@@ -5404,7 +5404,16 @@ function MailboxShareEditDialog({
     setLabelIds(share.labelIds)
     setIncludeStarred(share.includeStarred)
     setAllowAttachments(share.allowAttachments)
-    setExpiration(share.expiresAt ? "keep" : "0")
+    // 已过期 / 已撤销 / 已退出的共享不能默认「保持当前」：后端会拒绝这个组合，
+    // 默认给一个明确的重新有效期，避免用户点了保存才发现没续上。
+    const expired = !!share.expiresAt && new Date(share.expiresAt).getTime() <= Date.now()
+    setExpiration(
+      expired || share.status === "revoked" || share.status === "left"
+        ? "7"
+        : share.expiresAt
+          ? "keep"
+          : "0"
+    )
     setCustomExpiresAt(share.expiresAt ? dateTimeLocalValue(new Date(share.expiresAt)) : "")
   }, [share])
 
@@ -5436,6 +5445,12 @@ function MailboxShareEditDialog({
     else if (expiration !== "keep") payload.expiresInDays = Number(expiration) as 0 | 7 | 30 | 90
     onSave(payload)
   }
+
+  const shareNeedsRenewal =
+    !!share &&
+    ((!!share.expiresAt && new Date(share.expiresAt).getTime() <= Date.now()) ||
+      share.status === "revoked" ||
+      share.status === "left")
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -5471,7 +5486,7 @@ function MailboxShareEditDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {share.expiresAt && (
+                  {share.expiresAt && !shareNeedsRenewal && (
                     <SelectItem value="keep">
                       {uiText("保持当前（{0} 到期）", [
                         new Date(share.expiresAt).toLocaleDateString(getInitialLanguage()),
@@ -5485,6 +5500,11 @@ function MailboxShareEditDialog({
                   <SelectItem value="custom">{uiText("自定义时间")}</SelectItem>
                 </SelectContent>
               </Select>
+              {shareNeedsRenewal && (
+                <div className="text-xs text-muted-foreground">
+                  {uiText("该共享已过期或被撤销，需要选择新的有效期才能恢复。")}
+                </div>
+              )}
             </Field>
             {expiration === "custom" && (
               <Field label={uiText("自定义到期时间")}>

@@ -1679,10 +1679,10 @@ func (a *App) handleMailboxTransferImpact(w http.ResponseWriter, r *http.Request
 		return
 	}
 	impact := struct {
-		ImportedMessages  int `json:"importedMessages"`
-		ExternalAccounts  int `json:"externalAccounts"`
-		ScheduledSends    int `json:"scheduledSends"`
-		ActiveShares      int `json:"activeShares"`
+		ImportedMessages int `json:"importedMessages"`
+		ExternalAccounts int `json:"externalAccounts"`
+		ScheduledSends   int `json:"scheduledSends"`
+		ActiveShares     int `json:"activeShares"`
 	}{}
 	queries := []struct {
 		target *int

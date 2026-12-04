@@ -35,7 +35,7 @@ func TestExternalIMAPImportRollbackRemovesAttachmentFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.db.ExecContext(context.Background(), `DROP TRIGGER IF EXISTS fail_external_mapping_update`)
-	_, err = a.insertExternalIMAPMessageOnce(ctx, account, "INBOX",
+	_, _, err = a.insertExternalIMAPMessageOnce(ctx, account, "INBOX",
 		externalIMAPRemoteMessage{UID: 42, UIDValidity: 9},
 		storedMessage{MailboxID: mailbox.ID, FolderID: inboxID, MessageID: "<rollback@example.test>", Subject: "rollback", From: "sender@example.test", ReceivedAt: a.now().UTC()},
 		[]AttachmentInput{{Filename: "payload.txt", ContentType: "text/plain", ContentBase64: base64.StdEncoding.EncodeToString([]byte("synthetic attachment"))}},

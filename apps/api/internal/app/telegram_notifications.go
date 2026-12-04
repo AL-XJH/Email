@@ -114,9 +114,10 @@ func (a *App) handleSaveTelegramSettings(w http.ResponseWriter, r *http.Request)
 	}
 	user := currentUser(r)
 	var req struct {
-		BotToken string `json:"botToken"`
-		ChatID   string `json:"chatId"`
-		Enabled  bool   `json:"enabled"`
+		BotToken        string `json:"botToken"`
+		ChatID          string `json:"chatId"`
+		Enabled         bool   `json:"enabled"`
+		CurrentPassword string `json:"currentPassword"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		badRequest(w, err)
@@ -131,6 +132,15 @@ func (a *App) handleSaveTelegramSettings(w http.ResponseWriter, r *http.Request)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		respondError(w, http.StatusInternalServerError, "failed to load Telegram settings")
 		return
+	}
+	// 建立或改指「把邮件持续外发到第三方」的通道，跟改密/2FA/API token 同级：
+	// 光有会话不足以证明是本人。只停用（enabled 由真变假且目标没动）保持免密，
+	// 否则发现通道被人改掉时无法第一时间掐断。
+	targetChanged := strings.TrimSpace(req.BotToken) != "" || chatID != existing.ChatID
+	if targetChanged || (req.Enabled && !existing.Enabled) {
+		if !a.requireAdminReauth(w, r, req.CurrentPassword) {
+			return
+		}
 	}
 	token := strings.TrimSpace(req.BotToken)
 	ciphertext := existing.BotTokenCiphertext
@@ -186,6 +196,8 @@ func (a *App) handleSaveTelegramSettings(w http.ResponseWriter, r *http.Request)
 		respondError(w, http.StatusInternalServerError, "failed to save Telegram settings")
 		return
 	}
+	a.log.Info("telegram notification settings updated", "user_id", user.ID,
+		"enabled", req.Enabled, "target_changed", targetChanged, "client_ip", r.RemoteAddr)
 	item, err := a.telegramSettingsSnapshot(r.Context(), user.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load Telegram settings")

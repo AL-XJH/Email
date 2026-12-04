@@ -517,6 +517,7 @@ func postgresFreshSchema() []string {
 			message_id VARCHAR(512) NOT NULL DEFAULT '',
 			local_message_id VARCHAR(64) NOT NULL DEFAULT '',
 			is_read INTEGER NOT NULL DEFAULT 0,
+			is_starred INTEGER NOT NULL DEFAULT 0,
 			created_at VARCHAR(35) NOT NULL,
 			updated_at VARCHAR(35) NOT NULL,
 			PRIMARY KEY(account_id,remote_folder,uid_validity,uid)

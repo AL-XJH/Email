@@ -4449,10 +4449,21 @@ func TestDNSRecords(t *testing.T) {
 }
 
 func TestDNSRecordValidation(t *testing.T) {
-	if status := spfCheckStatus([]string{"google-site-verification=test", "v=spf1 mx -all"}, "域名 SPF"); !status.OK {
+	ctx := context.Background()
+	localIPs := []net.IP{net.ParseIP("192.0.2.10")}
+	authorizingLookups := func() *spfLookup {
+		return &spfLookup{
+			txt: func(context.Context, string) ([]string, error) { return nil, nil },
+			mx: func(context.Context, string) ([]*net.MX, error) {
+				return []*net.MX{{Host: "mx.lanqin.local."}}, nil
+			},
+			ips: func(context.Context, string) ([]net.IP, error) { return localIPs, nil },
+		}
+	}
+	if status := spfCheckStatus(ctx, authorizingLookups(), []string{"google-site-verification=test", "v=spf1 mx -all"}, "域名 SPF", "mail.lanqin.local", localIPs); !status.OK {
 		t.Fatalf("valid SPF status=%+v", status)
 	}
-	if status := spfCheckStatus([]string{"v=spf1 mx -all", "v=spf1 a -all"}, "域名 SPF"); status.OK || !strings.Contains(status.Message, "多条") {
+	if status := spfCheckStatus(ctx, authorizingLookups(), []string{"v=spf1 mx -all", "v=spf1 a -all"}, "域名 SPF", "mail.lanqin.local", localIPs); status.OK || !strings.Contains(status.Message, "多条") {
 		t.Fatalf("duplicate SPF status=%+v", status)
 	}
 	if status := dkimCheckStatus([]string{"v=DKIM1; k=rsa; p=abc123"}, "abc123"); !status.OK {

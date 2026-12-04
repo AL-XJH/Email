@@ -270,6 +270,14 @@ func (a *App) handleUpdateMailboxShare(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
+	// 「不提交有效期」= 保持当前值（包括已经过去的那个），不是「改成永久」：
+	// 以前这里把 expired 状态的共享静默写成 expires_at=NULL，受分享者从此
+	// 永久可读；而撤销后又过期的共享会 200 却仍然过期。两种情况都要求重新
+	// 选一个有效期，别让「保持当前」承担「续期」的语义。
+	if expiresAt == nil && share.ExpiresAt != nil && !share.ExpiresAt.After(now) {
+		badRequest(w, errors.New("该共享已过期，请选择新的有效期后再保存"))
+		return
+	}
 	allowAttachments := share.AllowAttachments
 	if req.AllowAttachments != nil {
 		allowAttachments = *req.AllowAttachments
@@ -282,12 +290,9 @@ func (a *App) handleUpdateMailboxShare(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	stamp := now.Format(time.RFC3339Nano)
 	var result sql.Result
-	if expiresAt == nil && share.Status == "expired" {
-		// 过期共享上「不填新的过期时间」不能继续留着过去的 expires_at：
-		// 接口返回续期成功，收件人实际仍然被拒。这里明确改成永久。
-		result, err = tx.ExecContext(r.Context(), `UPDATE mailbox_shares SET scope=?,include_starred=?,allow_attachments=?,expires_at=NULL,revoked_at=NULL,left_at=NULL,version=version+1,updated_at=?
-			WHERE id=? AND owner_user_id=? AND mailbox_id=? AND version=?`, req.Scope, req.IncludeStarred, allowAttachments, stamp, id, user.ID, mb.ID, req.Version)
-	} else if expiresAt == nil {
+	if expiresAt == nil {
+		// 保持原 expires_at：永久共享必须显式传 expiresInDays=0，
+		// 「没选有效期」不再等价于「永不过期」。
 		result, err = tx.ExecContext(r.Context(), `UPDATE mailbox_shares SET scope=?,include_starred=?,allow_attachments=?,revoked_at=NULL,left_at=NULL,version=version+1,updated_at=?
 			WHERE id=? AND owner_user_id=? AND mailbox_id=? AND version=?`, req.Scope, req.IncludeStarred, allowAttachments, stamp, id, user.ID, mb.ID, req.Version)
 	} else {

@@ -907,6 +907,40 @@ export function MailPage() {
       toast({ title: "操作失败", description: errorMessage(error) })
     },
   })
+  // 远端直连视图的星标：没有本地导入行，只能直接对远端 UID 写 \Flagged。
+  const starExternal = useMutation({
+    mutationFn: ({ id, remoteId, starred }: { id: string; remoteId: string; starred: boolean }) =>
+      externalMessagesStoredLocally
+        ? api.star(remoteId, starred)
+        : api.externalStar(id, remoteId, starred),
+    onMutate: ({ remoteId, starred }) => {
+      const snapshot = snapshotMessageFields(remoteId, ["isStarred"])
+      updateCachedMessage(remoteId, { isStarred: starred })
+      return snapshot
+    },
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ["external-messages"] })
+      await qc.invalidateQueries({ queryKey: ["mail-external-folders"] })
+      await qc.invalidateQueries({ queryKey: ["message"] })
+      await qc.invalidateQueries({ queryKey: ["folders"] })
+      await qc.invalidateQueries({ queryKey: ["mail-stats"] })
+    },
+    onError: (error, _variables, snapshot) => {
+      restoreMessageFields(snapshot)
+      toast({ title: "操作失败", description: errorMessage(error) })
+    },
+  })
+  const toggleStar = (message: MailMessage) => {
+    if (mailView === "external" && selectedExternalAccountId && !externalMessagesStoredLocally) {
+      starExternal.mutate({
+        id: selectedExternalAccountId,
+        remoteId: message.id,
+        starred: !message.isStarred,
+      })
+      return
+    }
+    star.mutate({ id: message.id, starred: !message.isStarred })
+  }
   const deleteExternalAccount = useMutation({
     mutationFn: (id: string) => api.deleteExternalImapAccount(id),
     onSuccess: async (_data, id) => {
@@ -2801,8 +2835,7 @@ export function MailPage() {
       return
     }
     if (action === "star") {
-      if (mailView === "external" && !externalMessagesStoredLocally) return
-      star.mutate({ id: message.id, starred: !message.isStarred })
+      toggleStar(message)
       return
     }
     if (action === "archive") {
@@ -3618,10 +3651,7 @@ export function MailPage() {
       onToggleSelected={toggleCompactSelect}
       scheduledDraftIds={scheduledDraftIds}
       onCloseReader={closeReader}
-      onStar={(message) => {
-        if (mailView !== "external" || externalMessagesStoredLocally)
-          star.mutate({ id: message.id, starred: !message.isStarred })
-      }}
+      onStar={toggleStar}
       onReply={openReply}
       onReplyAll={openReplyAll}
       onForward={openForward}
@@ -3795,10 +3825,7 @@ export function MailPage() {
                 onClick={() => openMessage(m.id)}
                 onContextMenu={(event) => openMessageContextMenu(event, m)}
                 onLongPress={(x, y) => openMessageMenuAt(x, y, m)}
-                onStar={() => {
-                  if (mailView !== "external" || externalMessagesStoredLocally)
-                    star.mutate({ id: m.id, starred: !m.isStarred })
-                }}
+                onStar={() => toggleStar(m)}
                 canOrganize={canOrganizeCurrentView}
               />
             ))}

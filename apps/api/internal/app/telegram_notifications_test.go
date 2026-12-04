@@ -72,7 +72,7 @@ func TestTelegramSettingsEncryptsTokenAndSupportsTestDelivery(t *testing.T) {
 		t.Fatalf("initial code=%d settings=%+v", code, initial)
 	}
 	var saved TelegramSettings
-	if code := client.do("POST", "/api/me/telegram", map[string]any{"botToken": testTelegramBotToken, "chatId": "-1001234567890", "enabled": true}, &saved); code != http.StatusOK {
+	if code := client.do("POST", "/api/me/telegram", map[string]any{"botToken": testTelegramBotToken, "chatId": "-1001234567890", "enabled": true, "currentPassword": "ChangeMe123!"}, &saved); code != http.StatusOK {
 		t.Fatalf("save code=%d settings=%+v", code, saved)
 	}
 	if !saved.Configured || !saved.TokenSet || saved.BotUsername != "lanqin_test_bot" || saved.ChatID != "-1001234567890" {
@@ -90,7 +90,7 @@ func TestTelegramSettingsEncryptsTokenAndSupportsTestDelivery(t *testing.T) {
 		t.Fatalf("decrypt token=%q err=%v", plain, err)
 	}
 
-	if code := client.do("POST", "/api/me/telegram", map[string]any{"botToken": "", "chatId": "@lanqin_channel", "enabled": true}, &saved); code != http.StatusOK || saved.ChatID != "@lanqin_channel" {
+	if code := client.do("POST", "/api/me/telegram", map[string]any{"botToken": "", "chatId": "@lanqin_channel", "enabled": true, "currentPassword": "ChangeMe123!"}, &saved); code != http.StatusOK || saved.ChatID != "@lanqin_channel" {
 		t.Fatalf("update code=%d settings=%+v", code, saved)
 	}
 	if code := client.do("POST", "/api/me/telegram/test", nil, nil); code != http.StatusOK {
@@ -137,7 +137,7 @@ func TestTelegramRuleOutboxIsIdempotentAndRetriesRateLimit(t *testing.T) {
 	defer telegram.Close()
 	a.telegramAPIBaseURL = telegram.URL
 	_, client := loginTelegramTestAdmin(t, a)
-	if code := client.do("POST", "/api/me/telegram", map[string]any{"botToken": testTelegramBotToken, "chatId": "123456789", "enabled": true}, nil); code != http.StatusOK {
+	if code := client.do("POST", "/api/me/telegram", map[string]any{"botToken": testTelegramBotToken, "chatId": "123456789", "enabled": true, "currentPassword": "ChangeMe123!"}, nil); code != http.StatusOK {
 		t.Fatalf("save Telegram code=%d", code)
 	}
 	var rule MailRule
@@ -255,14 +255,14 @@ func TestTelegramSettingsAreUserScopedAndCleanupOnlyPendingOutbox(t *testing.T) 
 	if code := other.do("POST", "/api/auth/login", map[string]string{"email": otherMailbox.Address, "password": "Password123!"}, nil); code != http.StatusOK {
 		t.Fatalf("other login code=%d", code)
 	}
-	if code := admin.do("POST", "/api/me/telegram", map[string]any{"botToken": testTelegramBotToken, "chatId": "111", "enabled": true}, nil); code != http.StatusOK {
+	if code := admin.do("POST", "/api/me/telegram", map[string]any{"botToken": testTelegramBotToken, "chatId": "111", "enabled": true, "currentPassword": "ChangeMe123!"}, nil); code != http.StatusOK {
 		t.Fatalf("save admin Telegram code=%d", code)
 	}
 	var otherInitial TelegramSettings
 	if code := other.do("GET", "/api/me/telegram", nil, &otherInitial); code != http.StatusOK || otherInitial.Configured {
 		t.Fatalf("other initial code=%d settings=%+v", code, otherInitial)
 	}
-	if code := other.do("POST", "/api/me/telegram", map[string]any{"botToken": testTelegramBotToken, "chatId": "222", "enabled": true}, nil); code != http.StatusOK {
+	if code := other.do("POST", "/api/me/telegram", map[string]any{"botToken": testTelegramBotToken, "chatId": "222", "enabled": true, "currentPassword": "Password123!"}, nil); code != http.StatusOK {
 		t.Fatalf("save other Telegram code=%d", code)
 	}
 	var adminSettings TelegramSettings
@@ -303,7 +303,7 @@ func TestTelegramSettingsAreUserScopedAndCleanupOnlyPendingOutbox(t *testing.T) 
 	}
 
 	upstreamAvailable = true
-	if code := admin.do("POST", "/api/me/telegram", map[string]any{"botToken": "", "chatId": "111", "enabled": true}, nil); code != http.StatusOK {
+	if code := admin.do("POST", "/api/me/telegram", map[string]any{"botToken": "", "chatId": "111", "enabled": true, "currentPassword": "ChangeMe123!"}, nil); code != http.StatusOK {
 		t.Fatalf("re-enable Telegram code=%d", code)
 	}
 	insertOutbox("tgn_pending_delete", "telegram:pending-delete", false)
@@ -499,7 +499,7 @@ func TestTelegramNotificationCarriesVerificationCodeButton(t *testing.T) {
 	a.telegramAPIBaseURL = telegram.URL
 
 	_, client := loginTelegramTestAdmin(t, a)
-	if code := client.do("POST", "/api/me/telegram", map[string]any{"botToken": testTelegramBotToken, "chatId": "424242", "enabled": true}, nil); code != http.StatusOK {
+	if code := client.do("POST", "/api/me/telegram", map[string]any{"botToken": testTelegramBotToken, "chatId": "424242", "enabled": true, "currentPassword": "ChangeMe123!"}, nil); code != http.StatusOK {
 		t.Fatalf("save Telegram settings code=%d", code)
 	}
 

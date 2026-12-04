@@ -88,22 +88,31 @@ func (a *App) checkDNS(ctx context.Context, d *Domain) DNSCheckResult {
 		checks["mx"] = DNSCheckStatus{OK: ok, Message: boolMessage(ok, "MX 指向正确", "MX 未指向当前邮件主机"), Found: found}
 	}
 
-	rootTXT, _ := resolver.LookupTXT(ctx, d.Name)
-	checks["spf"] = spfCheckStatus(rootTXT, "域名 SPF")
-
 	heloName := strings.TrimSuffix(a.config().PublicHostname, ".")
+	// 本机发信出口：公网主机名解析出的地址。SPF 必须授权它，否则自己发出的
+	// 邮件会在接收方 SPF 校验失败——只判断「有没有 SPF 记录」等于没检查。
+	hostIPs, _ := resolver.LookupIP(ctx, "ip", heloName)
+	lookups := &spfLookup{
+		txt: func(c context.Context, name string) ([]string, error) { return resolver.LookupTXT(c, name) },
+		mx:  func(c context.Context, name string) ([]*net.MX, error) { return resolver.LookupMX(c, name) },
+		ips: func(c context.Context, name string) ([]net.IP, error) { return resolver.LookupIP(c, "ip", name) },
+	}
+
+	rootTXT, _ := resolver.LookupTXT(ctx, d.Name)
+	checks["spf"] = spfCheckStatus(ctx, lookups, rootTXT, "域名 SPF", heloName, hostIPs)
+
 	heloTXT := rootTXT
 	if !strings.EqualFold(strings.TrimSuffix(d.Name, "."), heloName) {
 		heloTXT, _ = resolver.LookupTXT(ctx, heloName)
 	}
-	checks["helo_spf"] = spfCheckStatus(heloTXT, "HELO 主机 "+heloName+" 的 SPF")
+	checks["helo_spf"] = spfCheckStatus(ctx, lookups, heloTXT, "HELO 主机 "+heloName+" 的 SPF", heloName, hostIPs)
 
 	dkimName := d.DKIMSelector + "._domainkey." + d.Name
 	dkimTXT, _ := resolver.LookupTXT(ctx, dkimName)
 	checks["dkim"] = dkimCheckStatus(dkimTXT, d.DKIMPublicKey)
 
 	dmarcTXT, _ := resolver.LookupTXT(ctx, "_dmarc."+d.Name)
-	checks["dmarc"] = txtContains(dmarcTXT, "v=DMARC1", "DMARC 记录存在", "未找到 DMARC 记录")
+	checks["dmarc"] = dmarcCheckStatus(dmarcTXT)
 
 	status := "ok"
 	for _, c := range checks {
@@ -115,7 +124,29 @@ func (a *App) checkDNS(ctx context.Context, d *Domain) DNSCheckResult {
 	return DNSCheckResult{Domain: d.Name, Status: status, Checks: checks}
 }
 
-func spfCheckStatus(records []string, label string) DNSCheckStatus {
+// spfLookup 是 SPF 授权检查要用的那三个查询，抽成函数字段好在测试里喂假数据。
+// budget 记累计 DNS 查询次数，按 SPF 规范上限 10 次，防止 include 链互相引用时死循环。
+type spfLookup struct {
+	txt    func(ctx context.Context, name string) ([]string, error)
+	mx     func(ctx context.Context, name string) ([]*net.MX, error)
+	ips    func(ctx context.Context, name string) ([]net.IP, error)
+	budget int
+}
+
+const spfLookupLimit = 10
+
+func (s *spfLookup) spend() bool {
+	if s == nil {
+		return false
+	}
+	if s.budget >= spfLookupLimit {
+		return false
+	}
+	s.budget++
+	return true
+}
+
+func spfCheckStatus(ctx context.Context, lookups *spfLookup, records []string, label, heloName string, localIPs []net.IP) DNSCheckStatus {
 	found := append([]string{}, records...)
 	spfRecords := make([]string, 0, 1)
 	for _, item := range records {
@@ -129,7 +160,204 @@ func spfCheckStatus(records []string, label string) DNSCheckStatus {
 	if len(spfRecords) > 1 {
 		return DNSCheckStatus{OK: false, Message: label + "存在多条记录，会导致 SPF 校验错误", Found: found}
 	}
-	return DNSCheckStatus{OK: true, Message: label + "记录有效", Found: found}
+	if len(localIPs) == 0 {
+		return DNSCheckStatus{OK: false, Message: label + "记录存在，但无法解析发信主机 " + heloName + " 的地址，无法确认是否授权本机", Found: found}
+	}
+	authorized, unresolved := spfAuthorizes(ctx, lookups, spfRecords[0], heloName, localIPs)
+	if authorized {
+		return DNSCheckStatus{OK: true, Message: label + "记录有效，已授权本机发信", Found: found}
+	}
+	if unresolved {
+		return DNSCheckStatus{OK: false, Message: label + "记录未能确认授权本机发信（含无法静态判定的机制，如 ptr/exists/redirect），请人工核对", Found: found}
+	}
+	return DNSCheckStatus{OK: false, Message: label + "记录没有授权本机发信地址 " + joinIPs(localIPs) + "，发出的邮件会被判为伪造", Found: found}
+}
+
+// spfAuthorizes 顺着 include/redirect 链判断本机地址是否被授权。
+// unresolved=true 表示遇到了无法静态求值的机制，结论只能算「不知道」。
+func spfAuthorizes(ctx context.Context, lookups *spfLookup, record, domain string, localIPs []net.IP) (bool, bool) {
+	unresolved := false
+	for _, term := range strings.Fields(record) {
+		lower := strings.ToLower(term)
+		if strings.HasPrefix(lower, "v=spf1") {
+			continue
+		}
+		qualified := term
+		if len(qualified) > 0 && strings.ContainsRune("+-~?", rune(qualified[0])) {
+			qualified = qualified[1:]
+		}
+		lower = strings.ToLower(qualified)
+		switch {
+		case lower == "all" || strings.HasSuffix(lower, ":all"):
+			continue
+		case strings.HasPrefix(lower, "include:"):
+			target := strings.TrimSpace(qualified[len("include:"):])
+			if target == "" {
+				unresolved = true
+				continue
+			}
+			if !lookups.spend() {
+				unresolved = true
+				continue
+			}
+			txt, err := lookups.txt(ctx, target)
+			if err != nil {
+				unresolved = true
+				continue
+			}
+			for _, item := range txt {
+				if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(item)), "v=spf1") {
+					continue
+				}
+				ok, bad := spfAuthorizes(ctx, lookups, item, target, localIPs)
+				if ok {
+					return true, false
+				}
+				unresolved = unresolved || bad
+			}
+		case strings.HasPrefix(lower, "ip4:") || strings.HasPrefix(lower, "ip6:"):
+			if spfIPMatches(qualified[4:], localIPs) {
+				return true, false
+			}
+		case lower == "a" || strings.HasPrefix(lower, "a:") || strings.HasPrefix(lower, "a/"):
+			host := domain
+			if strings.HasPrefix(lower, "a:") {
+				host = qualified[2:]
+			}
+			if !lookups.spend() {
+				unresolved = true
+				continue
+			}
+			ips, err := lookups.ips(ctx, host)
+			if err != nil {
+				unresolved = true
+				continue
+			}
+			if spfIPsIntersect(ips, localIPs) {
+				return true, false
+			}
+		case lower == "mx" || strings.HasPrefix(lower, "mx:") || strings.HasPrefix(lower, "mx/"):
+			host := domain
+			if strings.HasPrefix(lower, "mx:") {
+				host = qualified[3:]
+			}
+			if !lookups.spend() {
+				unresolved = true
+				continue
+			}
+			mxs, err := lookups.mx(ctx, host)
+			if err != nil {
+				unresolved = true
+				continue
+			}
+			for _, entry := range mxs {
+				if !lookups.spend() {
+					unresolved = true
+					break
+				}
+				ips, err := lookups.ips(ctx, strings.TrimSuffix(entry.Host, "."))
+				if err != nil {
+					unresolved = true
+					continue
+				}
+				if spfIPsIntersect(ips, localIPs) {
+					return true, false
+				}
+			}
+		case strings.HasPrefix(lower, "redirect="):
+			if !lookups.spend() {
+				unresolved = true
+				continue
+			}
+			txt, err := lookups.txt(ctx, qualified[len("redirect="):])
+			if err != nil {
+				unresolved = true
+				continue
+			}
+			for _, item := range txt {
+				if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(item)), "v=spf1") {
+					continue
+				}
+				if ok, _ := spfAuthorizes(ctx, lookups, item, qualified[len("redirect="):], localIPs); ok {
+					return true, false
+				}
+			}
+			unresolved = true
+		default:
+			// exists:/ptr/exp= 这类机制无法在不查真实解析器的情况下求值。
+			unresolved = true
+		}
+	}
+	return false, unresolved
+}
+
+func spfIPMatches(entry string, localIPs []net.IP) bool {
+	entry = strings.TrimSpace(entry)
+	if strings.Contains(entry, "/") {
+		_, network, err := net.ParseCIDR(entry)
+		if err != nil {
+			return false
+		}
+		for _, ip := range localIPs {
+			if network.Contains(ip) {
+				return true
+			}
+		}
+		return false
+	}
+	ip := net.ParseIP(entry)
+	if ip == nil {
+		return false
+	}
+	for _, local := range localIPs {
+		if local.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func spfIPsIntersect(left, right []net.IP) bool {
+	for _, a := range left {
+		for _, b := range right {
+			if a.Equal(b) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func joinIPs(ips []net.IP) string {
+	parts := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		parts = append(parts, ip.String())
+	}
+	return strings.Join(parts, "、")
+}
+
+// dmarcCheckStatus 不只看「有没有 DMARC」：p=none 只收集报告、不拦伪造邮件，
+// 等于对外宣称「我知道自己被冒名了」，标成失败让用户改。
+func dmarcCheckStatus(records []string) DNSCheckStatus {
+	found := append([]string{}, records...)
+	for _, item := range records {
+		tags := dnsTagValues(item)
+		if !strings.EqualFold(tags["v"], "DMARC1") {
+			continue
+		}
+		policy := strings.ToLower(strings.TrimSpace(tags["p"]))
+		switch policy {
+		case "quarantine", "reject":
+			return DNSCheckStatus{OK: true, Message: "DMARC 策略为 p=" + policy, Found: found}
+		case "none":
+			return DNSCheckStatus{OK: false, Message: "DMARC 策略为 p=none，只收集报告不拦截伪造邮件；建议改为 quarantine 或 reject", Found: found}
+		case "":
+			return DNSCheckStatus{OK: false, Message: "DMARC 记录缺少 p= 策略", Found: found}
+		default:
+			return DNSCheckStatus{OK: false, Message: "DMARC 策略 p=" + policy + " 无效", Found: found}
+		}
+	}
+	return DNSCheckStatus{OK: false, Message: "未找到 DMARC 记录", Found: found}
 }
 
 func dkimCheckStatus(records []string, publicKey string) DNSCheckStatus {
