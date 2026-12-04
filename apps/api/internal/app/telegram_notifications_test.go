@@ -421,8 +421,8 @@ func TestTelegramRequestTimeoutAndNotificationTextLimit(t *testing.T) {
 
 	parts := telegramMessageParts("Sender", "Subject <&>", strings.Repeat("摘要 <&> ", 1000), 0)
 	text := parts[0]
-	if telegramVisibleRuneLen(text) > telegramNotificationTextBudget+20 || !strings.HasSuffix(text, telegramTruncatedHint) {
-		t.Fatalf("notification text length=%d suffix=%q", telegramVisibleRuneLen(text), text[len(text)-3:])
+	if telegramVisibleRuneLen(text) > telegramNotificationTextBudget+20 || !strings.HasSuffix(text, "</blockquote>") || !strings.Contains(text, "\n"+telegramTruncatedHint+"</blockquote>") {
+		t.Fatalf("notification text length=%d suffix=%q", telegramVisibleRuneLen(text), text[len(text)-20:])
 	}
 	if !strings.Contains(text, "Subject &lt;&amp;&gt;") || !strings.Contains(text, "摘要 &lt;&amp;&gt;") {
 		t.Fatalf("notification text escaped or lost plain text content: %q", text[:200])
@@ -434,7 +434,7 @@ func TestTelegramHeaderSenderSubjectAndNoAddresses(t *testing.T) {
 		"输入此临时验证码以继续：857149", 0)
 	text := parts[0]
 	lines := strings.Split(text, "\n")
-	if len(lines) < 4 || lines[0] != "<b>新邮件 · 您的临时 ChatGPT 验证码</b>" || lines[1] != "发件人 · ChatGPT" || lines[2] != "" || lines[3] != "<blockquote>正文：" {
+	if len(lines) < 4 || lines[0] != "<b>新邮件</b> · 您的临时 ChatGPT 验证码" || lines[1] != "<b>发件人</b> · ChatGPT" || lines[2] != "" || lines[3] != "<blockquote>正文：" {
 		t.Fatalf("消息顺序应为「新邮件 · 主题」「发件人 · 昵称」空行「正文：」，实际: %q", text)
 	}
 	for _, unwanted := range []string{"验证码:", "收件人:", "noreply@example.test"} {
@@ -530,8 +530,9 @@ func TestTelegramNotificationCarriesVerificationCodeButton(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	text, _ := delivered["text"].(string)
-	if !strings.HasPrefix(text, "<b>新邮件 · 您的临时 ChatGPT 验证码</b>\n发件人 · ChatGPT\n\n<blockquote>正文：\n") {
-		t.Fatalf("推送顺序应为「新邮件 · 主题」「发件人 · 昵称」再接引用块正文: %q", text)
+	if !strings.HasPrefix(text, "<b>新邮件</b> · 您的临时 ChatGPT 验证码\n<b>发件人</b> · ChatGPT\n<i>") ||
+		!strings.Contains(text, "</i>\n\n<blockquote>正文：\n") {
+		t.Fatalf("推送顺序应为「新邮件 · 主题」「发件人 · 昵称」「时间」再接引用块正文: %q", text)
 	}
 	if !strings.Contains(text, "<blockquote>") {
 		t.Fatalf("正文应放进引用块: %q", text)
