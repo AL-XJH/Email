@@ -2858,3 +2858,43 @@ vipdon 回复了你的话题
 ```
 
 即：消息头回到「新邮件 / 发件人」，Discourse 尾巴原样进正文（超出 200 字被截断、只留 `…`），按钮是站内「打开邮件」深链。注意 `.240` 及更早入队的旧行仍是老格式（头部带「今天 HH:MM」），那是历史 payload，worker 不重排。
+
+## 2026-12-04 Telegram 推送版式再调整（加粗标签、时间上移、省略号进引用块）
+
+用户要求三点：①「新邮件」「发件人」两个标签加粗，主题与昵称不加粗；②收信时间挪到发件人下面（原来是消息末尾）；③截断的 `…` 放进引用块内。
+
+改后版式：
+
+```
+<b>新邮件</b> · 主题
+<b>发件人</b> · 昵称
+<i>12/04 · 17:41</i>
+
+<blockquote>正文：
+（正文）
+…</blockquote>
+```
+
+实现（`apps/api/internal/app/telegram_notifications.go`）：
+- `telegramHeaderHTML(from, subject)` 不再复用 `telegramHeaderLines`（该函数已删），直接拼 `<b>新邮件</b> · 主题` / `<b>发件人</b> · 昵称，主题仍截 80 rune、昵称 60 rune。
+- `telegramMessagePartsFor`：时间拼进 `head`（发件人下一行），`…` 由「引用块外」改为「引用块内最后一行」，`</blockquote>` 收尾；预算开销从 5 改为 4（只剩一个空行 + 正文标签 + `…` 换行）。
+- 空正文时直接返回 `head`（含时间行）。
+
+用例全部跟随新契约更新（都是断言问题，非产品 bug）：`telegram_body_test.go`（短邮件/顺序/预算/超长/域无关共 5 处）、`telegram_notifications_test.go`（超长断言改成 `HasSuffix("</blockquote>")` + Contains `\n…</blockquote>`；顺序与带时间前缀 2 处）、`telegram_translate_test.go`（2 处）。
+
+门禁：`gofmt -l .` 无输出；`go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` 12 包全绿，internal/app 244.708s，`API_EXIT=0`。前端未改动。
+
+样例输出（探针实跑，可见 96 / 198 字）：
+
+```
+<b>新邮件</b> · 您的账户登录验证码
+<b>发件人</b> · GitHub
+<i>12/04 · 09:41</i>
+
+<blockquote>正文：
+XJH，你好：
+你的账户正在申请登录，验证码：857149。
+如果并非你本人操作，请忽略此邮件。</blockquote>
+```
+
+未验证：未截图核对 Telegram 客户端渲染（`<i>` 在引用块外是否真显斜体）。
