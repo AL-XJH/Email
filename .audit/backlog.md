@@ -2680,3 +2680,39 @@
 - **LQ-073** `moveBlockedMessageToSpam` 在 `externalIMAPMoveTargetForMessage` 解析失败时写 `Warn`（账号没有 Spam 角色、只能本地标记），不再静默。
 - **LQ-075** DMARC `rua` 不再固定 `postmaster@`：新增 `dmarcReportAddress`，优先取该域名下 `local_part='postmaster'` 的活跃邮箱，否则取最早创建的一个，都没有才回退 `postmaster@`。
 - 门禁：`go vet` + 全量 `go test -parallel 2` 12 包全绿（internal/app 274s）；`pnpm run check` 通过（prettier 顺带格式化了 `admin.tsx`/`mail.tsx`/`profile.tsx`）。未部署。
+
+## 2026-12-04 待决裁项第二批：LQ-007/030/032/050/057/076/077
+
+用户口径不变：项目初级阶段，不留旧版兼容，能做彻底就不做折中。
+
+- **LQ-007** 星标跨来源统一。外部导入件原来不进星标视图、不计星标数，星标动作也不回写远端。
+  - `external_imap_messages` 增 `is_starred`（`schema_postgres.go:520` 建表 + `migrateExternalIMAP` 补列），导入时由 FETCH FLAGS 的 `\Flagged` 写入（`insertExternalIMAPMessageOnce` 的 INSERT 扩成九列）。
+  - `/mail/starred` 不再 `AND NOT EXISTS(external_imap_messages …)`；`loadMailboxTotals` 的星标数改成条件聚合含外部件，总数/未读/占用仍只算本地邮件，避免同一封被镜像重复计数。
+  - 新增 `POST /mail/external-accounts/{id}/messages/{remoteId}/star`（`handleExternalIMAPStar`）：local 存储模式按本地邮件 ID 走 `applyMessageStar` 再推远端，remote 直连模式直接 STORE。
+  - 远端推送 `externalIMAPSyncStarStateOnServer`/`reconcileExternalIMAPStarState`（`external_imap_remote_ops.go`），每轮同步按 `em.is_starred` 与远端 flagged 集合对账；不受 `sync_read_state` 开关限制——星标是用户显式动作，与移动/删除同级。
+  - 前端 `mail.tsx` 新增 `starExternal` + `toggleStar`，外部视图的星标按钮不再禁用；`api.ts` 加 `externalStar`。
+- **LQ-030** 共享续期不再把过期变永久。`handleUpdateMailboxShare` 在没有新有效期、且原共享已过期时直接 400（「该共享已过期，请选择新的有效期后再保存」）；`expiresInDays=0` 才是永久。前端 `profile.tsx` 对过期/已撤销/已退出的共享默认选「7 天」并提示；「保持当前」只对仍有效的共享出现。新增 `mailbox_share_renewal_test.go`。
+- **LQ-032** 已存密钥可清除。`systemSettingsUpdate` 加 `clearSecrets: []string`，`applySettingSecretClears` 支持 smtpPassword / turnstileSecretKey / linuxDoClientSecret / externalImapSecretKey / externalImapGmailClientSecret / externalImapOutlookClientSecret；未知字段 400。清后有守卫：Turnstile 或 Linux.do 已启用、中继用户名已设置时不许清。前端 `admin.tsx` 新增 `SecretField`（「清除」按钮 → 虚线框 + 撤销），保存时提交 `clearSecrets`。新增 `settings_secret_clear_test.go`。
+- **LQ-050** Telegram 设置改目标要验密码。`handleSaveTelegramSettings` 在「换 bot token / 换 chat ID / 由停用改为启用」时要求 `currentPassword`，走 `requireAdminReauth`（自带失败限速）；停用保持免密，方便发现被篡改时立刻掐断。前端 `telegram-settings-card.tsx` 在需要时渲染「当前密码」并禁用保存。新增 `telegram_reauth_test.go`。
+- **LQ-057** 跨文件夹去重会把信永久留在「先处理」的文件夹。原因是收件箱视图与侧栏计数按 `messages.folder_id` 取，而 Gmail 的「所有邮件」通常先同步。现在 `insertExternalIMAPMessageOnce` 返回 `(id, reused, err)`：复用了别的文件夹的副本、且当前是 INBOX 时，把本地行 `moveMessageMaildir` 挪进收件箱镜像并补跑 `applyInboundControls`（入站规则与 Telegram 通知不再漏）；「所有邮件」视图按映射取，照旧可见。新增 `TestExternalIMAPInboxArrivalMovesReusedCopyIntoInboxMirror`。
+- **LQ-076** SPF/DMARC 检测验授权而不是验存在。`checkDNS` 先解析 `PublicHostname` 的地址，再交给 `spfCheckStatus`：`spfAuthorizes` 展开 `all`/`include:`/`ip4`/`ip6`/`a`/`mx`/`redirect=`（include 链最多 10 次查询，防循环），`-all` 且不含本机地址判失败；`ptr`/`exists`/`exp` 等无法静态求值的机制单独给「请人工核对」。`dmarcCheckStatus` 把 `p=none` 判为未通过（只收报告不拦截）。前端 `diagnostic-messages.ts` 的兜底改成透传后端文案，否则新提示会被吞成「检测通过/未通过」。新增 `dns_check_test.go`。
+- **LQ-077** 联系人接进写信。写信的收件人/抄送/密送换成 `RecipientInput`（`components/recipient-input.tsx`）：按联系人姓名或地址过滤，只匹配并替换「正在输入的这一段」，回车/点击选中后写成 `姓名 <地址>`，输入法组合期间的 Enter 不抢。联系人查询 `enabled: open`、`retry: false`（无联系人权限的账号 403 不该刷屏）。后端 `handleCreateContact` 的校验从 `strings.Contains(email, "@")` 换成 `validRecipientAddress`。
+- 门禁：`gofmt -l .` 无输出 + `go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` 12 包全绿（internal/app 约 285s）；`pnpm run check` 全绿（shadcn/eslint/prettier/tsc -b + vite build ✓ 664ms）。
+- 门禁期间修的三处用例问题（都是新契约带来的期望变化，不是产品代码 bug）：
+  - `TestExternalIMAPAllMailFolderDeduplicatesAcrossFolders`：LQ-057 把 `insertExternalIMAPMessageOnce` 改成 `(id, reused, err)`，跨文件夹命中不再插入，断言要改成「复用同一 id 且 `reused=true`」。
+  - `TestSettingsSecretClearPaths`：断言写反了——被守卫拒绝的清除操作之后密钥必须仍然是原值。
+  - `TestMailboxShareRenewalRequiresNewExpiry`：过期后调用「保持原有效期」的更新仍期待 200，实际按 LQ-030 必须 400；续期只能显式带 `expiresInDays`。另外 7 天有效期正好落在 `mailboxShareStatus` 的 7 天窗口内，状态是 `expiring` 不是 `active`，断言不该等 `active`。
+  - 顺带把该用例的 `update` 闭包改成先收 `json.RawMessage` 再解：非 200 时能把后端错误文案打进失败信息，否则只看到一个状态码。
+
+## 2026-12-04 LQ-019 远端文件夹改名/删除对账
+
+同步以前只按 `remote_folder` 名字找 `external_imap_folder_states`，于是远端改名后旧状态行永远留着、旧镜像文件夹冻结不动、新名字又被当成新文件夹建一个空镜像；远端删除后状态行与映射都还在，之后对这封邮件做移动/删除/标已读一律打向一个已不存在的文件夹，每次都失败且没有自愈路径。
+
+- 新增 `apps/api/internal/app/external_imap_folder_reconcile.go`：`reconcileExternalIMAPFolders(ctx, account, folders)`，在 `syncExternalIMAPAccount` 与 `syncExternalIMAPAccountFolder` 的 `ListFolders` 之后调用（后者顺带补了缺失的 `saveExternalIMAPFolderSnapshot`）。
+- **改名识别**按 UIDVALIDITY：它由服务器在文件夹创建时随机生成、改名保持不变。只在「一个消失的名字 + 一个没有状态行的新名字共享同一个非零 UIDVALIDITY」时才判定改名；同一 UIDVALIDITY 有多个候选则视为不确定，按删除处理。
+- 改名 `renameExternalIMAPFolderState`：事务内把状态行、映射（`external_imap_messages.remote_folder`）、`external_imap_pending_fetches`、`external_imap_deleted_messages`、`external_imap_hidden_folders` 全部挪到新名字；映射跟着挪是安全的，UIDVALIDITY 未变意味着 UID 仍指向同一封信，不用重下一遍邮件。目标名上残留的重复映射（改名被识别之前已按新名字导过几封）先按 `(uid_validity,uid)` 清掉，避免撞主键；新名字那个空镜像文件夹若已无邮件则删除，否则 `folders` 的 `UNIQUE(mailbox_id,name)` 会让旧镜像改不了名。本地文件夹 id 不变，下一轮 `syncExternalIMAPFolder` 按新名字就地改名。
+- 删除 `detachExternalIMAPFolder`：清状态行、映射、待重试、墓碑、隐藏标记，本地邮件与本地文件夹保留（用户数据），文件夹名加后缀「（远端已删除）」并处理重名。断开关联后这些邮件在本地当普通邮件用，不再对已消失的远端名字发命令。
+- **空 LIST 不动作**：`len(folders)==0` 直接返回，服务器偶发返回空时不能把几千封邮件的映射一起清掉。
+- 新增 `apps/api/internal/app/external_imap_folder_reconcile_test.go`：改名跟随（状态行新名字 + 本地文件夹不变 + 映射指向新名字）、删除断开（状态/映射清零、本地邮件保留、文件夹加后缀）、空列表不动。
+- 门禁：与第二批同一次全量复跑（`go vet ./...` + 12 包全绿，internal/app 约 285s）。注意该文件的 `time` 导入漏过两次，漏了是 `[build failed]` 而不是用例失败，grep 门禁输出时要用 `lq-vet.sh` 才看得到 `undefined: time`。
+- 未验证：没有真实账号做过「远端改名/删除」实验，全部由本地假 LIST 结果覆盖。
