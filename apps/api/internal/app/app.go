@@ -905,6 +905,17 @@ func (a *App) migrate(ctx context.Context) error {
 			updated_at TEXT NOT NULL,
 			UNIQUE(user_id, mailbox_id, email)
 		)`,
+		`CREATE TABLE IF NOT EXISTS spam_interceptions (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			mailbox_id TEXT NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
+			message_id TEXT NOT NULL DEFAULT '',
+			from_addr TEXT NOT NULL DEFAULT '',
+			reason TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_spam_interceptions_mailbox_created ON spam_interceptions(mailbox_id, created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_spam_interceptions_user_created ON spam_interceptions(user_id, created_at)`,
 		`CREATE TABLE IF NOT EXISTS mail_labels (
 			id TEXT PRIMARY KEY,
 			mailbox_id TEXT NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,

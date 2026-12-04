@@ -322,6 +322,7 @@ type MailStats struct {
 	TotalMessages   int64                  `json:"totalMessages"`
 	UnreadMessages  int64                  `json:"unreadMessages"`
 	StarredMessages int64                  `json:"starredMessages"`
+	AutoSpamCount   int64                  `json:"autoSpamCount"`
 	AttachmentCount int64                  `json:"attachmentCount"`
 	AttachmentBytes int64                  `json:"attachmentBytes"`
 	StorageBytes    int64                  `json:"storageBytes"`

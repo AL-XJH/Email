@@ -534,6 +534,7 @@ export type MailStats = {
   totalMessages: number
   unreadMessages: number
   starredMessages: number
+  autoSpamCount: number
   attachmentCount: number
   attachmentBytes: number
   storageBytes: number

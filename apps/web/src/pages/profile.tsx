@@ -5891,6 +5891,7 @@ function StatsSummary({ stats }: { stats?: MailStats }) {
     { id: "total", label: "总邮件", value: stats?.totalMessages || 0 },
     { id: "unread", label: "未读", value: stats?.unreadMessages || 0 },
     { id: "starred", label: "星标", value: stats?.starredMessages || 0 },
+    { id: "spam", label: "垃圾拦截", value: stats?.autoSpamCount || 0 },
     {
       id: "attachments",
       label: "附件",
@@ -5912,7 +5913,7 @@ function StatsSummary({ stats }: { stats?: MailStats }) {
         <CardTitle>{uiText("使用情况")}</CardTitle>
       </CardHeader>
       <CardContent>
-        <div className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-5 lg:gap-x-0">
+        <div className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-6 lg:gap-x-0">
           {cards.map((c) => (
             <div
               key={c.id}

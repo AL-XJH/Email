@@ -938,6 +938,18 @@ func (a *App) handleMailStats(w http.ResponseWriter, r *http.Request) {
 			stats.QuotaUsedPct = float64(stats.StorageBytes) / float64(stats.QuotaBytes) * 100
 		}
 	}
+	// 「被自动收入垃圾邮件」的次数：按 spam_interceptions 明细算，邮件后来被清空/
+	// 删除也不减。多邮箱视图按 user 汇总。
+	spamQuery := `SELECT COUNT(1) FROM spam_interceptions WHERE user_id=?`
+	spamArgs := []any{user.ID}
+	if mailboxID != "" {
+		spamQuery += ` AND mailbox_id=?`
+		spamArgs = append(spamArgs, mailboxID)
+	}
+	if err := a.db.QueryRowContext(r.Context(), spamQuery, spamArgs...).Scan(&stats.AutoSpamCount); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load spam stats")
+		return
+	}
 	if mailboxID != "" {
 		byFolder, err := a.loadFolderBreakdown(r.Context(), mailboxID)
 		if err != nil {
@@ -1340,7 +1352,33 @@ func (a *App) moveBlockedMessageToSpam(ctx context.Context, messageID, mailboxID
 	if err != nil {
 		return
 	}
-	_ = a.moveMessageMaildir(ctx, messageID, spamID)
+	if err := a.moveMessageMaildir(ctx, messageID, spamID); err != nil {
+		return
+	}
+	a.recordSpamInterception(ctx, messageID, mailboxID, spamReasonBlockedSender)
+}
+
+// spamReasonBlockedSender 黑名单发件人（个人设置 → 黑名单）命中。
+const spamReasonBlockedSender = "blocked_sender"
+
+// recordSpamInterception 记一次「被自动收入垃圾邮件」，供数据统计页计数。
+// 用明细表而不是计数器：邮件后来被清空/删除，次数仍然留得住，也方便按原因拆开。
+// 只在邮件真的被搬进垃圾邮件之后调用——没有垃圾文件夹的账号不算拦下。
+func (a *App) recordSpamInterception(ctx context.Context, messageID, mailboxID, reason string) {
+	var userID, fromAddr string
+	err := a.db.QueryRowContext(ctx, `SELECT mb.user_id, COALESCE(m.from_addr,'') FROM mailboxes mb LEFT JOIN messages m ON m.id=? WHERE mb.id=?`, messageID, mailboxID).Scan(&userID, &fromAddr)
+	if err != nil {
+		if a.log != nil {
+			a.log.Warn("failed to record spam interception", "message", messageID, "mailbox", mailboxID, "error", err)
+		}
+		return
+	}
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO spam_interceptions(id,user_id,mailbox_id,message_id,from_addr,reason,created_at) VALUES(?,?,?,?,?,?,?)`,
+		newID("spam"), userID, mailboxID, messageID, fromAddr, reason, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		if a.log != nil {
+			a.log.Warn("failed to record spam interception", "message", messageID, "mailbox", mailboxID, "error", err)
+		}
+	}
 }
 
 type ruleMessage struct {
