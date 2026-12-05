@@ -14,6 +14,17 @@ module.exports = {
           soft: "hsl(var(--brand-soft))",
           strong: "hsl(var(--brand-strong))",
         },
+        stats: {
+          DEFAULT: "hsl(var(--stats))",
+          soft: "hsl(var(--stats-soft))",
+          strong: "hsl(var(--stats-strong))",
+        },
+        success: {
+          DEFAULT: "hsl(var(--success))",
+          soft: "hsl(var(--success-soft))",
+          strong: "hsl(var(--success-strong))",
+          border: "hsl(var(--success-border))",
+        },
         background: "hsl(var(--background))",
         foreground: "hsl(var(--foreground))",
         primary: {

@@ -4997,7 +4997,7 @@ function ScheduledStatusBadge({ status }: { status: ScheduledSend["status"] }) {
         : status === "failed"
           ? "border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300"
           : status === "sent"
-            ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+            ? "border-success-border bg-success-soft text-success-strong dark:text-success"
             : "border-zinc-200 bg-zinc-100 text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400"
   return (
     <Badge
@@ -5474,7 +5474,7 @@ function SendQueueStatusBadge({
       : status === "sending"
         ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300"
         : status === "delivered"
-          ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+          ? "border-success-border bg-success-soft text-success-strong dark:text-success"
           : status === "failed"
             ? retrying
               ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300"

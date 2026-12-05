@@ -113,6 +113,9 @@ type storedMessage struct {
 	IsStarred      bool
 	RawPath        string
 	Authentication MailAuthentication
+	// SpamVerdict 记录收信时 MTA/过滤器的判定（X-Spam-Status: Yes），
+	// 用于「垃圾判定」统计；与用户黑名单拦截是两条独立来源。
+	SpamVerdict bool
 }
 
 func (a *App) handleMyMailboxes(w http.ResponseWriter, r *http.Request) {

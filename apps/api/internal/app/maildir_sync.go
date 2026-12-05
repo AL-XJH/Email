@@ -1014,6 +1014,11 @@ func (a *App) syncMaildirFile(ctx context.Context, mb maildirMailbox, folder mai
 		return false, true, nil
 	}
 	id, err := a.insertMessage(ctx, msg, attachments)
+	if err == nil && msg.SpamVerdict {
+		// Rspamd 已经把它判成垃圾并投进 Spam；明细写入后统计页的「垃圾判定」
+		// 才能反映真实判定量，而不是只有本站黑名单这一条来源。
+		a.recordSpamInterception(ctx, id, mb.ID, spamReasonRspamd)
+	}
 	if err == nil {
 		applyControls := strings.EqualFold(folder.Name, "Inbox")
 		if strings.EqualFold(folder.Name, "Spam") {
@@ -1531,6 +1536,7 @@ func (a *App) parseMaildirMessage(raw []byte, fallbackTo string) (storedMessage,
 		BodyHTML:       bodyHTML,
 		IsRead:         false,
 		Authentication: parseMailAuthentication(textproto.MIMEHeader(m.Header)),
+		SpamVerdict:    messageJudgedSpamHeader(m.Header.Get("X-Spam-Status")),
 	}, parsed.Attachments, nil
 }
 

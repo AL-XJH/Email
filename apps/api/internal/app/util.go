@@ -260,6 +260,10 @@ func NewHTMLPolicy() *HTMLPolicy {
 		}
 		return !strings.ContainsAny(id, "\r\n	")
 	})
+	// 有些发信方（尤其是营销/支付通知）直接把图片 base64 塞进 src="data:image/…"。
+	// UGCPolicy 默认会删掉非标准协议的 src，正文就只剩一个空 <img>。只放行
+	// gif/png/jpeg/webp 的 base64 内联图，且前端 iframe 的 CSP 已经允许 data:。
+	p.AllowDataURIImages()
 	p.AllowElements("html", "head", "body", "center", "font")
 	p.AllowAttrs("style").Globally()
 	p.AllowAttrs("class").Matching(bluemonday.SpaceSeparatedTokens).Globally()

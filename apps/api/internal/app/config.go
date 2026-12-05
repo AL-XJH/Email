@@ -85,7 +85,10 @@ type Config struct {
 	TranslateAIKey     string
 	TranslateAIModel   string
 	// TranslateAIPrompt 留空用内置提示词，填了整体替换。
-	TranslateAIPrompt     string
+	TranslateAIPrompt string
+	// TranslateAIThinking 控制请求里的思考开关：default 不传（接口默认）、
+	// on（thinking.type=enabled）、off（thinking.type=disabled）。
+	TranslateAIThinking   string
 	SenderLogoDir         string
 	NotificationSecretKey string
 	// 补同步/历史导入进来的旧邮件不该再推 Telegram；0 表示不限制。
@@ -178,6 +181,7 @@ func LoadConfig() Config {
 		TranslateAIKey:                  getenv("LANQIN_TRANSLATE_AI_KEY", ""),
 		TranslateAIModel:                getenv("LANQIN_TRANSLATE_AI_MODEL", ""),
 		TranslateAIPrompt:               getenv("LANQIN_TRANSLATE_AI_PROMPT", ""),
+		TranslateAIThinking:             normalizeTranslateAIThinking(getenv("LANQIN_TRANSLATE_AI_THINKING", translateAIThinkingDefault)),
 		SenderLogoDir:                   getenv("LANQIN_SENDER_LOGO_DIR", filepath.Join(dataDir, "logos")),
 		NotificationSecretKey:           getenv("LANQIN_NOTIFICATION_SECRET_KEY", ""),
 		TelegramNotifyMaxAgeMinutes:     getenvIntAllowZero("LANQIN_TELEGRAM_NOTIFY_MAX_AGE_MINUTES", 60),

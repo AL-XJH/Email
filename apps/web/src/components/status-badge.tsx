@@ -10,8 +10,7 @@ export type StatusTone = "success" | "warning" | "danger" | "info" | "muted"
  * 品牌蓝留给身份与交互（角色、选中、链接），状态用语义色，深色下不发光。
  */
 const toneClasses: Record<StatusTone, string> = {
-  success:
-    "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300",
+  success: "border-success-border bg-success-soft text-success-strong dark:text-success",
   warning:
     "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300",
   danger:

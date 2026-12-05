@@ -56,6 +56,15 @@
     --brand-foreground: 0 0% 100%;
     --brand-soft: 221 90% 96%;
     --brand-strong: 221 72% 42%;
+    /* 数据统计专用强调色：NIPPON COLORS 浅葱 #33A6B8，文字用深一档的藍 #0D5661。 */
+    --stats: 188 57% 46%;
+    --stats-strong: 188 76% 22%;
+    --stats-soft: 188 55% 95%;
+    /* 全站统一的「成功/已复制」绿：NIPPON COLORS 常磐緑 #1B813E。 */
+    --success: 140 65% 31%;
+    --success-strong: 140 70% 24%;
+    --success-soft: 140 45% 95%;
+    --success-border: 140 35% 78%;
     --radius: 4px;
     --button-ink: 222 30% 13%;
     --button-ink-hover: 222 26% 24%;
@@ -138,6 +147,13 @@
     --brand-foreground: 224 30% 10%;
     --brand-soft: 221 40% 18%;
     --brand-strong: 217 91% 72%;
+    --stats: 187 45% 62%;
+    --stats-strong: 187 50% 78%;
+    --stats-soft: 189 35% 18%;
+    --success: 140 45% 55%;
+    --success-strong: 140 50% 72%;
+    --success-soft: 145 28% 15%;
+    --success-border: 142 30% 30%;
     --button-ink: 220 14% 20%;
     --button-ink-hover: 220 12% 31%;
     --button-ink-active: 220 14% 25%;

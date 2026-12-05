@@ -1,5 +1,5 @@
 import React, { useState } from "react"
-import { Archive, HardDrive, Inbox, Paperclip, Send } from "lucide-react"
+import { HardDrive, Inbox } from "lucide-react"
 import type { MailStats } from "@/lib/api"
 import { uiText, useLanguage } from "@/lib/language"
 import { cn, formatBytes } from "@/lib/utils"
@@ -35,20 +35,7 @@ export function MailStatistics({
   const readRatio = total > 0 ? read / total : 0
   const quotaRatio = stats.quotaBytes > 0 ? stats.storageBytes / stats.quotaBytes : 0
   const max = Math.max(1, ...folders.map((folder) => folder[metric]))
-  const countRole = (role: string) =>
-    stats.byFolder
-      .filter((folder) => folder.role === role)
-      .reduce((sum, folder) => sum + folder.count, 0)
-  const metrics = [
-    { label: uiText("收件箱"), value: number(countRole("inbox")), icon: Inbox },
-    { label: uiText("已发送"), value: number(countRole("sent")), icon: Send },
-    { label: uiText("草稿箱"), value: number(countRole("drafts")), icon: Archive },
-    {
-      label: uiText("平均邮件大小"),
-      value: total > 0 ? formatBytes(stats.storageBytes / total) : "—",
-      icon: Paperclip,
-    },
-  ]
+  const averageSize = total > 0 ? formatBytes(stats.storageBytes / total) : "—"
   // 空邮箱不画 0% 圆环和四条全 0 的图表：没有数据时只留一处说明，
   // 避免同一句「暂无邮件数据」在两张卡里重复出现。
   if (total === 0) {
@@ -65,29 +52,6 @@ export function MailStatistics({
   }
   return (
     <div className="space-y-4" data-lanqin-i18n-ignore>
-      <Card className="overflow-hidden">
-        <div className="grid grid-cols-2 xl:grid-cols-4">
-          {metrics.map(({ label, value, icon: Icon }, index) => (
-            <div
-              key={label}
-              data-stats-metric
-              className={cn(
-                "border-border/70 px-4 py-3",
-                index % 2 === 1 && "border-l",
-                index % 4 !== 0 && "xl:border-l",
-                index >= 2 && "border-t",
-                index < 2 && "xl:border-t-0"
-              )}
-            >
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                <span className="truncate">{label}</span>
-              </div>
-              <div className="mt-1 text-lg font-semibold tabular-nums sm:text-xl">{value}</div>
-            </div>
-          ))}
-        </div>
-      </Card>
       <div className="grid gap-4 xl:grid-cols-3" data-stats-split>
         <Card className="xl:col-span-2">
           <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0">
@@ -101,7 +65,7 @@ export function MailStatistics({
                 className={cn(
                   "border",
                   metric === "count"
-                    ? "border-brand/30 bg-brand-soft text-brand hover:bg-brand-soft/80 hover:text-brand"
+                    ? "border-stats/30 bg-stats-soft text-stats-strong hover:bg-stats-soft/80 hover:text-stats-strong"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
@@ -115,7 +79,7 @@ export function MailStatistics({
                 className={cn(
                   "border",
                   metric === "bytes"
-                    ? "border-brand/30 bg-brand-soft text-brand hover:bg-brand-soft/80 hover:text-brand"
+                    ? "border-stats/30 bg-stats-soft text-stats-strong hover:bg-stats-soft/80 hover:text-stats-strong"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
@@ -159,7 +123,7 @@ export function MailStatistics({
                       aria-hidden
                     >
                       <div
-                        className="h-full rounded-full bg-brand transition-[width] duration-500 ease-out-quart motion-reduce:transition-none"
+                        className="h-full rounded-full bg-stats transition-[width] duration-500 ease-out-quart motion-reduce:transition-none"
                         style={{ width: `${(folder[metric] / max) * 100}%` }}
                       />
                     </div>
@@ -197,7 +161,7 @@ export function MailStatistics({
                       strokeWidth="10"
                       pathLength="100"
                       strokeDasharray={`${readRatio * 100} 100`}
-                      className="text-brand transition-[stroke-dasharray] duration-500 ease-out-quart motion-reduce:transition-none"
+                      className="text-stats transition-[stroke-dasharray] duration-500 ease-out-quart motion-reduce:transition-none"
                     />
                   </svg>
                   <div className="absolute inset-0 flex flex-col items-center justify-center">
@@ -210,7 +174,7 @@ export function MailStatistics({
                 <dl className="min-w-0 flex-1 space-y-2 text-sm">
                   <div className="flex items-baseline justify-between gap-2">
                     <dt className="flex items-center gap-2 text-muted-foreground">
-                      <span className="h-1.5 w-1.5 rounded-full bg-brand" aria-hidden />
+                      <span className="h-1.5 w-1.5 rounded-full bg-stats" aria-hidden />
                       {uiText("已读")}
                     </dt>
                     <dd className="font-medium tabular-nums">{number(read)}</dd>
@@ -257,7 +221,7 @@ export function MailStatistics({
                     <div
                       className={cn(
                         "h-full rounded-full transition-[width] duration-500 ease-out-quart motion-reduce:transition-none",
-                        quotaRatio >= 0.9 ? "bg-destructive" : "bg-brand"
+                        quotaRatio >= 0.9 ? "bg-destructive" : "bg-stats"
                       )}
                       style={{ width: `${Math.min(100, Math.max(0, quotaRatio * 100))}%` }}
                     />
@@ -268,15 +232,14 @@ export function MailStatistics({
                         formatBytes(Math.max(0, stats.quotaBytes - stats.storageBytes)),
                       ])}
                     </span>
-                    <span className={cn(quotaRatio >= 0.9 && "text-destructive")}>
-                      {quotaRatio >= 1
-                        ? uiText("存储容量已用尽")
-                        : quotaRatio >= 0.9
-                          ? uiText("存储容量即将用尽")
-                          : uiText("存储容量使用正常")}
-                    </span>
+                    <span>{uiText("平均邮件大小 {0}", [averageSize])}</span>
                   </div>
                 </>
+              )}
+              {stats.quotaBytes <= 0 && (
+                <div className="text-xs tabular-nums text-muted-foreground">
+                  {uiText("平均邮件大小 {0}", [averageSize])}
+                </div>
               )}
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3 text-sm">
                 <span className="text-muted-foreground">{uiText("附件")}</span>

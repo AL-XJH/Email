@@ -61,8 +61,11 @@ type SystemSettings struct {
 	TranslateProvider                  string   `json:"translateProvider"`
 	TranslateAIBaseURL                 string   `json:"translateAiBaseUrl"`
 	TranslateAIKeySet                  bool     `json:"translateAiKeySet"`
+	// TranslateAIKeyHint 是已存密钥的辨认指纹（dd37******e7a1），明文不出后端。
+	TranslateAIKeyHint                 string   `json:"translateAiKeyHint"`
 	TranslateAIModel                   string   `json:"translateAiModel"`
 	TranslateAIPrompt                  string   `json:"translateAiPrompt"`
+	TranslateAIThinking                string   `json:"translateAiThinking"`
 }
 
 type systemSettingsUpdate struct {
@@ -110,6 +113,7 @@ type systemSettingsUpdate struct {
 	TranslateAIKey                  string   `json:"translateAiKey"`
 	TranslateAIModel                string   `json:"translateAiModel"`
 	TranslateAIPrompt               string   `json:"translateAiPrompt"`
+	TranslateAIThinking             string   `json:"translateAiThinking"`
 
 	// ClearSecrets 显式删除已存密钥。空串仍然表示「不修改」：一个只改了站点
 	// 标题的部分更新不能把 SMTP 口令清掉，但没有清除入口又会让退役凭据
@@ -353,6 +357,9 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	}
 	if !req.has("translateAiPrompt") {
 		req.TranslateAIPrompt = next.TranslateAIPrompt
+	}
+	if !req.has("translateAiThinking") {
+		req.TranslateAIThinking = next.TranslateAIThinking
 	}
 	next.PublicHostname = normalizeHostname(req.PublicHostname)
 	if next.PublicHostname == "" {
@@ -598,6 +605,7 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	}
 	next.TranslateAIModel = strings.TrimSpace(req.TranslateAIModel)
 	next.TranslateAIPrompt = strings.TrimSpace(req.TranslateAIPrompt)
+	next.TranslateAIThinking = normalizeTranslateAIThinking(req.TranslateAIThinking)
 	// 三条实例级边界，只持 admin.settings.update 的委派管理员不能碰：
 	//  1) externalImapAllowPrivateHosts 打开后任何用户都能用 IMAP 探内网主机；
 	//  2) translateAiBaseUrl 决定把已存的 AI key 作为 Authorization 发到哪，
@@ -864,8 +872,10 @@ func (a *App) systemSettingsSnapshot() SystemSettings {
 		TranslateProvider:                  normalizeTranslateProvider(a.config().TranslateProvider),
 		TranslateAIBaseURL:                 a.config().TranslateAIBaseURL,
 		TranslateAIKeySet:                  strings.TrimSpace(a.config().TranslateAIKey) != "",
+		TranslateAIKeyHint:                 maskSettingSecret(a.config().TranslateAIKey),
 		TranslateAIModel:                   a.config().TranslateAIModel,
 		TranslateAIPrompt:                  a.config().TranslateAIPrompt,
+		TranslateAIThinking:                normalizeTranslateAIThinking(a.config().TranslateAIThinking),
 	}
 }
 
@@ -978,9 +988,25 @@ func (a *App) loadPersistedSystemSettings(ctx context.Context) error {
 			a.updateConfig(func(cfg *Config) { cfg.TranslateAIModel = value })
 		case "translateAiPrompt":
 			a.updateConfig(func(cfg *Config) { cfg.TranslateAIPrompt = value })
+		case "translateAiThinking":
+			a.updateConfig(func(cfg *Config) { cfg.TranslateAIThinking = normalizeTranslateAIThinking(value) })
 		}
 	}
 	return rows.Err()
+}
+
+// maskSettingSecret 给已保存的密钥留一个可辨认的指纹：前 4 位 + ****** + 后 4 位。
+// 只用于回显「已配置的是哪把 key」，明文永远不出后端。
+func maskSettingSecret(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	runes := []rune(value)
+	if len(runes) <= 8 {
+		return strings.Repeat("*", len(runes))
+	}
+	return string(runes[:4]) + "******" + string(runes[len(runes)-4:])
 }
 
 func (a *App) sealSettingSecret(value string) string {
@@ -1112,6 +1138,7 @@ func (a *App) saveSystemSettings(ctx context.Context, cfg Config) error {
 		"translateAiKey":                  a.sealSettingSecret(cfg.TranslateAIKey),
 		"translateAiModel":                cfg.TranslateAIModel,
 		"translateAiPrompt":               cfg.TranslateAIPrompt,
+		"translateAiThinking":             normalizeTranslateAIThinking(cfg.TranslateAIThinking),
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	keyColumn := keyColumnSQL(databaseDriverSQLite)

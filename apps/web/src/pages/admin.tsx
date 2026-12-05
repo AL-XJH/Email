@@ -353,7 +353,7 @@ function OverviewSection({
               onClick={() => onSectionChange(item.section)}
             >
               {item.done ? (
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-success-strong dark:text-success" />
               ) : (
                 <Circle className="h-4 w-4 shrink-0 text-muted-foreground" />
               )}
@@ -2656,6 +2656,7 @@ function SystemSettingsSection({
   const [mailTranslateEnabled, setMailTranslateEnabled] = React.useState(true)
   const [telegramTranslateEnabled, setTelegramTranslateEnabled] = React.useState(true)
   const [translateProvider, setTranslateProvider] = React.useState("builtin")
+  const [translateAiThinking, setTranslateAiThinking] = React.useState("default")
   const faviconInput = React.useRef<HTMLInputElement>(null)
   const refreshFavicon = React.useCallback(() => {
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
@@ -2697,6 +2698,7 @@ function SystemSettingsSection({
     setMailTranslateEnabled(value.mailTranslateEnabled)
     setTelegramTranslateEnabled(value.telegramTranslateEnabled)
     setTranslateProvider(value.translateProvider || "builtin")
+    setTranslateAiThinking(value.translateAiThinking || "default")
   }, [])
   React.useEffect(() => {
     applySettingsState(settings)
@@ -2779,6 +2781,7 @@ function SystemSettingsSection({
         translateAiKey: fieldValue(form, "translateAiKey", ""),
         translateAiModel: fieldValue(form, "translateAiModel", base?.translateAiModel || ""),
         translateAiPrompt: fieldValue(form, "translateAiPrompt", base?.translateAiPrompt || ""),
+        translateAiThinking,
         clearSecrets: form.getAll("clearSecrets").map(String),
       })
     },
@@ -2843,6 +2846,7 @@ function SystemSettingsSection({
         settings.translateAiKeySet,
         settings.translateAiModel,
         settings.translateAiPrompt,
+        settings.translateAiThinking,
       ].join("|")
     : "loading"
   const tabs = React.useMemo<{ key: typeof settingsTab; label: string }[]>(
@@ -3206,6 +3210,7 @@ function SystemSettingsSection({
                         name="translateAiKey"
                         label="AI API Key"
                         isSet={settings?.translateAiKeySet}
+                        hint={settings?.translateAiKeyHint}
                         type="password"
                       />
                       <Field
@@ -3214,6 +3219,16 @@ function SystemSettingsSection({
                         placeholder="gpt-4o-mini"
                         defaultValue={settings?.translateAiModel || ""}
                         required={false}
+                      />
+                      <SelectField
+                        label="思考模式"
+                        value={translateAiThinking}
+                        onValueChange={setTranslateAiThinking}
+                        items={[
+                          ["default", "接口默认"],
+                          ["on", "开启思考"],
+                          ["off", "关闭思考"],
+                        ]}
                       />
                       <div className="space-y-2">
                         <Label>{uiText("翻译提示词")}</Label>
@@ -4113,7 +4128,7 @@ function AboutProjectCard() {
                 target="_blank"
                 rel="noreferrer"
               >
-                <Scale className="h-5 w-5 text-emerald-500" />
+                <Scale className="h-5 w-5 text-success dark:text-success" />
                 {uiText("开源协议")}
               </a>
             </Button>
@@ -5811,7 +5826,7 @@ function DNSPanel({ domain, embedded = false }: { domain?: Domain; embedded?: bo
             {Object.entries(check.data.checks).map(([k, v]) => (
               <div key={k} className="flex items-center gap-2 text-sm">
                 <CheckCircle2
-                  className={`h-4 w-4 shrink-0 ${v.ok ? "text-green-600" : "text-destructive"}`}
+                  className={`h-4 w-4 shrink-0 ${v.ok ? "text-success-strong dark:text-success" : "text-destructive"}`}
                 />
                 <span className="font-medium">{uiText(dnsCheckLabel(k))}:</span>{" "}
                 {dnsCheckMessage(v.message, v.ok)}
@@ -5963,8 +5978,8 @@ function SwitchRow({
   useUiLanguage()
 
   return (
-    <div className={`flex min-h-14 items-center justify-between gap-4 ${className}`}>
-      <Label className="text-base font-medium">{uiText(label)}</Label>
+    <div className={`flex min-h-11 items-center justify-between gap-3 ${className}`}>
+      <Label>{uiText(label)}</Label>
       <Switch checked={checked} onCheckedChange={onCheckedChange} />
     </div>
   )
@@ -5974,9 +5989,14 @@ function SwitchRow({
 function SecretField({
   label,
   isSet,
+  hint,
   required = false,
   ...props
-}: React.InputHTMLAttributes<HTMLInputElement> & { label: string; isSet?: boolean }) {
+}: React.InputHTMLAttributes<HTMLInputElement> & {
+  label: string
+  isSet?: boolean
+  hint?: string
+}) {
   useUiLanguage()
   const [pendingClear, setPendingClear] = React.useState(false)
 
@@ -6011,7 +6031,11 @@ function SecretField({
           <Input type="hidden" name="clearSecrets" value={String(props.name || "")} readOnly />
         </div>
       ) : (
-        <Input required={required} {...props} />
+        <Input
+          required={required}
+          {...props}
+          placeholder={props.placeholder ?? (isSet ? hint : undefined)}
+        />
       )}
     </div>
   )

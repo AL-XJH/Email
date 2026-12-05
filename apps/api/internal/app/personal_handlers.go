@@ -949,7 +949,7 @@ func (a *App) handleMailStats(w http.ResponseWriter, r *http.Request) {
 			stats.QuotaUsedPct = float64(stats.StorageBytes) / float64(stats.QuotaBytes) * 100
 		}
 	}
-	// 「被自动收入垃圾邮件」的次数：按 spam_interceptions 明细算，邮件后来被清空/
+	// 「垃圾判定」次数：按 spam_interceptions 明细算（Rspamd 判定 + 本站黑名单），邮件后来被清空/
 	// 删除也不减。多邮箱视图按 user 汇总。
 	spamQuery := `SELECT COUNT(1) FROM spam_interceptions WHERE user_id=?`
 	spamArgs := []any{user.ID}
@@ -1392,6 +1392,9 @@ func (a *App) moveBlockedMessageToSpam(ctx context.Context, messageID, mailboxID
 // spamReasonBlockedSender 黑名单发件人（个人设置 → 黑名单）命中。
 const spamReasonBlockedSender = "blocked_sender"
 
+// spamReasonRspamd 收信时垃圾过滤器（Rspamd）判定并投进 Spam 文件夹。
+const spamReasonRspamd = "rspamd"
+
 // recordSpamInterception 记一次「被自动收入垃圾邮件」，供数据统计页计数。
 // 用明细表而不是计数器：邮件后来被清空/删除，次数仍然留得住，也方便按原因拆开。
 // 只在邮件真的被搬进垃圾邮件之后调用——没有垃圾文件夹的账号不算拦下。
@@ -1402,6 +1405,11 @@ func (a *App) recordSpamInterception(ctx context.Context, messageID, mailboxID, 
 		if a.log != nil {
 			a.log.Warn("failed to record spam interception", "message", messageID, "mailbox", mailboxID, "error", err)
 		}
+		return
+	}
+	// 同一封邮件的同一原因只记一次：重启回填、重复扫描都会再走到这里。
+	var existing int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM spam_interceptions WHERE message_id=? AND reason=?`, messageID, reason).Scan(&existing); err == nil && existing > 0 {
 		return
 	}
 	if _, err := a.db.ExecContext(ctx, `INSERT INTO spam_interceptions(id,user_id,mailbox_id,message_id,from_addr,reason,created_at) VALUES(?,?,?,?,?,?,?)`,

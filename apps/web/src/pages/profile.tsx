@@ -177,7 +177,6 @@ type Tab =
   | "clients"
   | "signatures"
   | "contacts"
-  | "cleanup"
   | "rules"
   | "blocked"
   | "stats"
@@ -196,7 +195,6 @@ const tabs: Record<Tab, { label: string; icon: React.ReactNode }> = {
   clients: { label: "第三方客户端", icon: <Laptop className="h-4 w-4" /> },
   signatures: { label: "签名管理", icon: <KeyRound className="h-4 w-4" /> },
   contacts: { label: "联系人管理", icon: <Contact className="h-4 w-4" /> },
-  cleanup: { label: "邮件清理", icon: <Trash2 className="h-4 w-4" /> },
   rules: { label: "收件规则", icon: <SlidersHorizontal className="h-4 w-4" /> },
   blocked: { label: "被拦截邮件", icon: <Ban className="h-4 w-4" /> },
   stats: { label: "数据统计", icon: <BarChart3 className="h-4 w-4" /> },
@@ -309,7 +307,6 @@ export function ProfilePage() {
     if (key === "clients") return canAccessMail
     if (key === "signatures") return canManageSignatures
     if (key === "contacts") return canManageContacts
-    if (key === "cleanup") return canOrganizeMail
     if (key === "rules") return canManageRules
     if (key === "blocked") return canManageBlocked
     if (key === "stats") return canViewStats
@@ -732,8 +729,15 @@ export function ProfilePage() {
     onError: (error) => toast({ title: "移除失败", description: errorMessage(error) }),
   })
   const cleanup = useMutation({
-    mutationFn: (target: "empty-trash" | "empty-spam" | "archive-read-inbox") =>
-      api.cleanupMail({ mailboxId, target }),
+    // 清理入口现在挂在「数据统计」页，目标邮箱由该页自己的选择器决定，所以把
+    // mailboxId 一并传进来，而不是固定用账户页的当前邮箱。
+    mutationFn: ({
+      target,
+      mailboxId: targetMailboxId,
+    }: {
+      target: "empty-trash" | "empty-spam" | "archive-read-inbox"
+      mailboxId?: string
+    }) => api.cleanupMail({ mailboxId: targetMailboxId || mailboxId, target }),
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["mail-stats"] })
       qc.invalidateQueries({ queryKey: ["mail-stats-full"] })
@@ -1191,16 +1195,6 @@ export function ProfilePage() {
           onCopy={copy}
         />
       )
-    if (tab === "cleanup")
-      return (
-        <CleanupSection
-          mailbox={selectedMailbox}
-          stats={canViewStats ? stats.data : undefined}
-          showStats={canViewStats}
-          pending={cleanup.isPending}
-          onCleanup={(target) => cleanup.mutate(target)}
-        />
-      )
     if (tab === "rules")
       return (
         <RulesSection
@@ -1258,6 +1252,11 @@ export function ProfilePage() {
           onMailboxChange={setStatsMailboxId}
           mailbox={statsMailbox}
           onRefresh={() => stats.refetch()}
+          canCleanup={canOrganizeMail}
+          cleanupPending={cleanup.isPending}
+          onCleanup={(target) =>
+            cleanup.mutate({ target, mailboxId: statsMailbox?.id || mailboxId })
+          }
         />
       )
     return (
@@ -2816,7 +2815,7 @@ function dateInputToISOString(value: string) {
 
 /** 协议能力标记：与发送状态徽章同一套「柔和色块 + 发丝边 + 圆点」语言，深色不发光。 */
 const capabilityBadgeClass =
-  "gap-1 border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+  "gap-1 border-success-border bg-success-soft text-success-strong dark:text-success"
 
 function ClientSettingsSection({
   mailboxes,
@@ -2967,7 +2966,9 @@ function ClientConfigRow({
           {value}
         </code>
         <div className="flex shrink-0 items-center gap-1">
-          <span className="text-xs font-medium text-emerald-600">{security}</span>
+          <span className="text-xs font-medium text-success-strong dark:text-success">
+            {security}
+          </span>
           <Button
             type="button"
             variant="ghost"
@@ -5874,6 +5875,9 @@ function StatsSection({
   loading,
   failed,
   onRefresh,
+  canCleanup,
+  cleanupPending,
+  onCleanup,
 }: {
   stats?: MailStats
   mailbox?: Mailbox
@@ -5882,6 +5886,9 @@ function StatsSection({
   loading: boolean
   failed: boolean
   onRefresh: () => Promise<unknown>
+  canCleanup: boolean
+  cleanupPending: boolean
+  onCleanup: (target: "empty-trash" | "empty-spam" | "archive-read-inbox") => void
 }) {
   useUiLanguage()
 
@@ -5947,6 +5954,15 @@ function StatsSection({
         <>
           {stats.totalMessages > 0 && <StatsSummary stats={stats} />}
           <MailStatistics stats={stats} folderLabel={folderLabel} />
+          {canCleanup && (
+            <CleanupSection
+              mailbox={mailbox}
+              stats={stats}
+              showStats={false}
+              pending={cleanupPending}
+              onCleanup={onCleanup}
+            />
+          )}
         </>
       )}
     </div>
@@ -5992,7 +6008,7 @@ function StatsSummary({ stats }: { stats?: MailStats }) {
     { id: "total", label: "总邮件", value: stats?.totalMessages || 0 },
     { id: "unread", label: "未读", value: stats?.unreadMessages || 0 },
     { id: "starred", label: "星标", value: stats?.starredMessages || 0 },
-    { id: "spam", label: "垃圾拦截", value: stats?.autoSpamCount || 0 },
+    { id: "spam", label: "垃圾判定", value: stats?.autoSpamCount || 0 },
     {
       id: "attachments",
       label: "附件",

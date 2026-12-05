@@ -439,7 +439,7 @@ export const MessageRow = React.memo(function MessageRow({
                     "transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out-quart",
                     "active:scale-[0.94]",
                     codeCopied
-                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 ring-1 ring-emerald-500/20 dark:text-emerald-400"
+                      ? "border-success-border bg-success-soft text-success-strong ring-1 ring-success-border/60 dark:text-success"
                       : "border-brand/25 bg-brand-soft/60 text-brand-strong hover:border-brand/40 hover:bg-brand-soft"
                   )}
                   title={uiText("复制验证码")}

@@ -25,6 +25,10 @@ const (
 	translateAITimeout        = 30 * time.Second
 
 	translateAIMaxResponseBytes = 1 << 20
+
+	translateAIThinkingDefault = "default"
+	translateAIThinkingOn      = "on"
+	translateAIThinkingOff     = "off"
 )
 
 const translateAIDefaultPrompt = `你是邮件翻译引擎。用户会给你一个 JSON 字符串数组，请把每个元素翻译成目标语言。
@@ -54,6 +58,12 @@ type translateAIChatRequest struct {
 	Model       string               `json:"model"`
 	Temperature float64              `json:"temperature"`
 	Messages    []translateAIMessage `json:"messages"`
+	// Thinking 只在显式开/关时出现：不带这个字段就是「接口默认」。
+	Thinking *translateAIThinking `json:"thinking,omitempty"`
+}
+
+type translateAIThinking struct {
+	Type string `json:"type"`
 }
 
 type translateAIMessage struct {
@@ -80,6 +90,30 @@ func normalizeTranslateProvider(value string) string {
 		return translateProviderAI
 	default:
 		return translateProviderBuiltin
+	}
+}
+
+// normalizeTranslateAIThinking 收敛思考模式写法，未知值按「接口默认」处理：
+// 网关不认某个写法时，宁可交给上游默认，也不要给每封邮件都塞一个坏参数。
+func normalizeTranslateAIThinking(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case translateAIThinkingOn, "enabled", "enable", "true", "thinking":
+		return translateAIThinkingOn
+	case translateAIThinkingOff, "disabled", "disable", "false", "no-thinking":
+		return translateAIThinkingOff
+	default:
+		return translateAIThinkingDefault
+	}
+}
+
+func translateAIThinkingPayload(mode string) *translateAIThinking {
+	switch normalizeTranslateAIThinking(mode) {
+	case translateAIThinkingOn:
+		return &translateAIThinking{Type: "enabled"}
+	case translateAIThinkingOff:
+		return &translateAIThinking{Type: "disabled"}
+	default:
+		return nil
 	}
 }
 
@@ -124,7 +158,7 @@ func (a *App) aiTranslateTexts(ctx context.Context, texts []string, target strin
 	out := make([]string, len(texts))
 	for start := 0; start < len(texts); {
 		end := translateAIBatchEnd(texts, start)
-		translated, err := a.aiTranslateChunk(ctx, endpoint, cfg.TranslateAIKey, cfg.TranslateAIModel, system, texts[start:end])
+		translated, err := a.aiTranslateChunk(ctx, endpoint, cfg.TranslateAIKey, cfg.TranslateAIModel, system, cfg.TranslateAIThinking, texts[start:end])
 		if err != nil {
 			return nil, err
 		}
@@ -150,7 +184,7 @@ func translateAIBatchEnd(texts []string, start int) int {
 	return end
 }
 
-func (a *App) aiTranslateChunk(ctx context.Context, endpoint, key, model, system string, chunk []string) ([]string, error) {
+func (a *App) aiTranslateChunk(ctx context.Context, endpoint, key, model, system, thinking string, chunk []string) ([]string, error) {
 	payloadBytes, err := json.Marshal(chunk)
 	if err != nil {
 		return nil, err
@@ -162,6 +196,7 @@ func (a *App) aiTranslateChunk(ctx context.Context, endpoint, key, model, system
 			{Role: "system", Content: system},
 			{Role: "user", Content: string(payloadBytes)},
 		},
+		Thinking: translateAIThinkingPayload(thinking),
 	})
 	if err != nil {
 		return nil, err
