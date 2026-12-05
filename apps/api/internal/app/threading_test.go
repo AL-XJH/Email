@@ -20,6 +20,11 @@ func TestMigrateMessageThreadsWithUnregisteredMail(t *testing.T) {
 	)`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE system_settings (
+		key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL
+	)`); err != nil {
+		t.Fatal(err)
+	}
 	for _, item := range []struct {
 		id, messageID string
 		mailboxID     any
@@ -77,5 +82,27 @@ func TestMessageIDList(t *testing.T) {
 	got := messageIDList("<Root@example.test>  <Parent@example.test> <root@example.test>")
 	if len(got) != 2 || got[0] != "root@example.test" || got[1] != "parent@example.test" {
 		t.Fatalf("unexpected ids: %#v", got)
+	}
+	got = messageIDList("<Root@example.test>,<Parent@example.test>;<root@example.test>")
+	if len(got) != 2 || got[0] != "root@example.test" || got[1] != "parent@example.test" {
+		t.Fatalf("unexpected ids without whitespace: %#v", got)
+	}
+}
+
+func TestResolveThreadIDReturnsLookupError(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{db: db}
+	got, err := a.resolveThreadID(context.Background(), "mailbox-1", "<message@example.test>", "", "<parent@example.test>")
+	if err == nil {
+		t.Fatal("expected thread lookup error")
+	}
+	if got != "" {
+		t.Fatalf("thread id = %q on lookup error, want empty", got)
 	}
 }

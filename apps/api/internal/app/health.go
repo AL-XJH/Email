@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -91,15 +92,30 @@ func (a *App) handleReadiness(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) checkDatabaseReady(ctx context.Context) error {
-	if a == nil || a.db == nil {
-		return context.Canceled
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if a == nil {
+		return errors.New("app health state not initialized")
+	}
+	if a.db == nil {
+		return errors.New("database not configured")
 	}
 	return a.db.PingContext(ctx)
 }
 
 func (a *App) checkSchemaReady(ctx context.Context) error {
-	if a == nil || a.db == nil || a.health == nil || !a.health.schemaInitialized.Load() {
-		return context.Canceled
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if a == nil || a.health == nil {
+		return errors.New("app health state not initialized")
+	}
+	if a.db == nil {
+		return errors.New("database not configured")
+	}
+	if !a.health.schemaInitialized.Load() {
+		return errors.New("schema not initialized")
 	}
 	for _, table := range []string{"users", "messages", "send_queue", "system_settings", "telegram_notification_outbox"} {
 		rows, err := a.db.QueryContext(ctx, "SELECT 1 FROM "+table+" WHERE 1=0")
@@ -114,11 +130,11 @@ func (a *App) checkSchemaReady(ctx context.Context) error {
 }
 
 func (a *App) checkStorageReady(ctx context.Context) error {
-	if a == nil || a.health == nil {
-		return context.Canceled
-	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if a == nil || a.health == nil {
+		return errors.New("app health state not initialized")
 	}
 	attachmentsDir := filepath.Join(a.config().DataDir, "attachments")
 	maildirRoot := strings.TrimSpace(a.config().MaildirRoot)

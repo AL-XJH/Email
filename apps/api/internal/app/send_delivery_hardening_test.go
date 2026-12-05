@@ -27,7 +27,7 @@ func TestDeliveryStatusIgnoresEmptySentMessageID(t *testing.T) {
 		t.Fatal("empty sent_message_id changed send status via foreign events")
 	}
 	req := httptest.NewRequest("GET", "/api/v1/mail/sends/q1/events", nil)
-	events, err := a.deliveryEvents(req, "")
+	events, err := a.deliveryEvents(req, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

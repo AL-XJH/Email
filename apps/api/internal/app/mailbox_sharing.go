@@ -273,7 +273,7 @@ func (a *App) handleCreateMailboxShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	stamp := now.Format(time.RFC3339Nano)
+	stamp := queueTimestamp(now)
 	id := newID("shr")
 	var existingID string
 	var revokedAt, leftAt sql.NullString
@@ -385,7 +385,7 @@ func (a *App) handleUpdateMailboxShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	stamp := now.Format(time.RFC3339Nano)
+	stamp := queueTimestamp(now)
 	var result sql.Result
 	if expiresAt == nil {
 		// 保持原 expires_at：永久共享必须显式传 expiresInDays=0，
@@ -458,7 +458,7 @@ func (a *App) handleDeleteMailboxShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	stamp := a.now().UTC().Format(time.RFC3339Nano)
+	stamp := queueTimestamp(a.now())
 	result, err := tx.ExecContext(r.Context(), `UPDATE mailbox_shares SET revoked_at=?,version=version+1,updated_at=? WHERE id=? AND owner_user_id=? AND revoked_at IS NULL`, stamp, stamp, id, user.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to revoke mailbox share")
@@ -491,7 +491,7 @@ func (a *App) handleLeaveMailboxShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	stamp := a.now().UTC().Format(time.RFC3339Nano)
+	stamp := queueTimestamp(a.now())
 	result, err := tx.ExecContext(r.Context(), `UPDATE mailbox_shares SET left_at=?,version=version+1,updated_at=? WHERE id=? AND shared_with_user_id=? AND left_at IS NULL`, stamp, stamp, id, user.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to leave mailbox share")
@@ -616,7 +616,7 @@ func (a *App) mailboxReadAccessWithID(r *http.Request, mailboxID string) (*mailb
 		FROM mailbox_shares ms JOIN mailboxes mb ON mb.id=ms.mailbox_id JOIN domains d ON d.id=mb.domain_id JOIN users u ON u.id=mb.user_id
 		WHERE ms.mailbox_id=? AND ms.shared_with_user_id=? AND ms.owner_user_id=mb.user_id
 		AND ms.revoked_at IS NULL AND ms.left_at IS NULL AND (ms.expires_at IS NULL OR ms.expires_at>?) AND mb.status='active' AND d.status='active'
-		AND u.disabled=0`, mailboxID, user.ID, a.now().UTC().Format(time.RFC3339Nano))
+		AND u.disabled=0`, mailboxID, user.ID, queueTimestamp(a.now()))
 	var mb Mailbox
 	var created, shareID, scope, sharedBy string
 	var includeStarred, allowAttachments bool
@@ -888,7 +888,7 @@ func shareExpiration(now time.Time, days *int, raw *string, keepAllowed bool) (*
 		}
 		var value any
 		if *days > 0 {
-			value = now.Add(time.Duration(*days) * 24 * time.Hour).Format(time.RFC3339Nano)
+		value = queueTimestamp(now.Add(time.Duration(*days) * 24 * time.Hour))
 		}
 		return &value, nil
 	}
@@ -900,7 +900,7 @@ func shareExpiration(now time.Time, days *int, raw *string, keepAllowed bool) (*
 	if err != nil || !parsed.After(now) {
 		return nil, errors.New("自定义到期时间必须晚于当前时间")
 	}
-	var result any = parsed.UTC().Format(time.RFC3339Nano)
+	var result any = queueTimestamp(parsed)
 	return &result, nil
 }
 
@@ -954,7 +954,7 @@ func (a *App) addNotification(ctx context.Context, executor dbExecutor, userID, 
 func (a *App) recordMailboxShareAccess(ctx context.Context, shareID, mailboxID, actorUserID string) {
 	now := a.now().UTC()
 	result, err := a.db.ExecContext(ctx, `UPDATE mailbox_shares SET last_accessed_at=? WHERE id=? AND (last_accessed_at IS NULL OR last_accessed_at<?)`,
-		now.Format(time.RFC3339Nano), shareID, now.Add(-time.Hour).Format(time.RFC3339Nano))
+		queueTimestamp(now), shareID, queueTimestamp(now.Add(-time.Hour)))
 	if err != nil {
 		a.log.Warn("failed to record mailbox share access", "error", err, "share_id", shareID)
 		return
@@ -969,7 +969,7 @@ func (a *App) generateExpiringShareNotifications(ctx context.Context, userID str
 	rows, err := a.db.QueryContext(ctx, `SELECT ms.id,ms.mailbox_id,mb.address,ms.owner_user_id,ms.shared_with_user_id,ms.expires_at
 		FROM mailbox_shares ms JOIN mailboxes mb ON mb.id=ms.mailbox_id
 		WHERE (ms.owner_user_id=? OR ms.shared_with_user_id=?) AND ms.revoked_at IS NULL AND ms.left_at IS NULL
-		AND ms.expires_at>? AND ms.expires_at<=?`, userID, userID, now.Format(time.RFC3339Nano), now.Add(7*24*time.Hour).Format(time.RFC3339Nano))
+		AND ms.expires_at>? AND ms.expires_at<=?`, userID, userID, queueTimestamp(now), queueTimestamp(now.Add(7*24*time.Hour)))
 	if err != nil {
 		return
 	}

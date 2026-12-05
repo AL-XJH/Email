@@ -41,11 +41,10 @@ export function RecipientInput({
   const listboxId = React.useId()
   const optionId = (index: number) => `${listboxId}-option-${index}`
 
-  const { text: segment } = currentRecipientSegment(value)
-  const typing = segment.trim().length > 0
+  const segment = React.useMemo(() => currentRecipientSegment(value), [value])
   const suggestions = React.useMemo(
-    () => (open && typing ? contactSuggestions(contacts, value) : []),
-    [contacts, open, typing, value]
+    () => contactSuggestions(contacts, value, undefined, segment),
+    [contacts, segment, value]
   )
 
   React.useEffect(() => {
@@ -65,7 +64,7 @@ export function RecipientInput({
     inputRef.current?.focus()
   }
 
-  const expanded = suggestions.length > 0
+  const expanded = open && suggestions.length > 0
   const activeIndex = expanded ? Math.min(active, suggestions.length - 1) : 0
 
   return (
@@ -104,7 +103,16 @@ export function RecipientInput({
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || composingRef.current) return
           if (!expanded) {
-            if (event.key === "Escape") setOpen(false)
+            if (event.key === "Escape") {
+              setOpen(false)
+              return
+            }
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              if (suggestions.length === 0) return
+              event.preventDefault()
+              setOpen(true)
+              setActive(event.key === "ArrowDown" ? 0 : suggestions.length - 1)
+            }
             return
           }
           if (event.key === "ArrowDown") {
@@ -146,7 +154,7 @@ export function RecipientInput({
         >
           {suggestions.map((contact, index) => (
             <Button
-              key={contact.id || contact.email}
+              key={contact.id}
               id={optionId(index)}
               type="button"
               variant="ghost"

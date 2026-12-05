@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -90,6 +91,7 @@ type backupDAVSettings struct {
 
 type backupDestinationList struct {
 	EncryptionConfigured bool                    `json:"encryptionConfigured"`
+	MaxKeepLast          int                     `json:"maxKeepLast"`
 	Revision             string                  `json:"revision"`
 	Items                []backupDestinationView `json:"items"`
 }
@@ -141,10 +143,10 @@ func (a *App) loadBackupDestinationState(ctx context.Context) (backupDestination
 	}
 	plain, err := aead.Open(nil, data[:aead.NonceSize()], data[aead.NonceSize():], []byte(backupDestinationSetting))
 	if err != nil {
-		return backupDestinationState{}, "", errBackupKey
+		return backupDestinationState{}, "", fmt.Errorf("%w: %w", errBackupKey, err)
 	}
 	if err := json.Unmarshal(plain, &state); err != nil {
-		return backupDestinationState{}, "", errBackupStore
+		return backupDestinationState{}, "", fmt.Errorf("%w: %w", errBackupStore, err)
 	}
 	if state.Version != 1 || len(state.Items) > 64 {
 		return backupDestinationState{}, "", errBackupStore
@@ -214,7 +216,7 @@ func (a *App) saveBackupDestinationState(ctx context.Context, previous string, s
 }
 
 func backupDestinationResponse(state backupDestinationState, raw string, configured bool) backupDestinationList {
-	response := backupDestinationList{EncryptionConfigured: configured, Revision: backupRevision(raw), Items: []backupDestinationView{}}
+	response := backupDestinationList{EncryptionConfigured: configured, MaxKeepLast: maxBackupKeepLast, Revision: backupRevision(raw), Items: []backupDestinationView{}}
 	for _, record := range state.Items {
 		d := record.Config
 		view := backupDestinationView{ID: d.ID, Name: d.Name, Type: d.Type, Disabled: d.Disabled, CredentialsSet: true, SessionTokenSet: record.Credentials.SessionToken != ""}

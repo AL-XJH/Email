@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -47,6 +48,9 @@ func TestRestoreStagedAndPreparedDataCannotStartApplication(t *testing.T) {
 		a, err := New(Config{DataDir: dir, DBPath: filepath.Join(dir, "not-opened.db")}, nil)
 		if a != nil || !errors.Is(err, errRestoreIncomplete) {
 			t.Fatal("staged/prepared backup was activated", name, err)
+		}
+		if !strings.Contains(err.Error(), name) {
+			t.Fatalf("startup error does not identify blocking marker %q: %v", name, err)
 		}
 	}
 }

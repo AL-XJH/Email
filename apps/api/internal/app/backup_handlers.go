@@ -9,11 +9,12 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-func backupError(w http.ResponseWriter, err error) {
+func (a *App) backupError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errBackupResume):
 		respondError(w, http.StatusConflict, errBackupResume.Error())
 	case errors.Is(err, errBackupRestoreConfiguration):
+		a.log.Error("backup request failed", "error", err)
 		respondError(w, http.StatusServiceUnavailable, errBackupRestoreConfiguration.Error())
 	case errors.Is(err, errBackupRestoreBusy):
 		respondError(w, http.StatusConflict, errBackupRestoreBusy.Error())
@@ -24,10 +25,12 @@ func backupError(w http.ResponseWriter, err error) {
 	case errors.Is(err, errBackupRestoreSource):
 		respondError(w, http.StatusConflict, errBackupRestoreSource.Error())
 	case errors.Is(err, errBackupExecution):
+		a.log.Error("backup request failed", "error", err)
 		respondError(w, http.StatusServiceUnavailable, errBackupExecution.Error())
 	case errors.Is(err, errBackupQueue):
 		respondError(w, http.StatusTooManyRequests, errBackupQueue.Error())
 	case errors.Is(err, errBackupKey):
+		a.log.Error("backup request failed", "error", err)
 		respondError(w, http.StatusServiceUnavailable, errBackupKey.Error())
 	case errors.Is(err, errBackupConflict):
 		respondError(w, http.StatusConflict, errBackupConflict.Error())
@@ -38,6 +41,7 @@ func backupError(w http.ResponseWriter, err error) {
 	case errors.Is(err, errBackupInvalid), errors.Is(err, errBackupAuth):
 		respondError(w, http.StatusBadRequest, err.Error())
 	default:
+		a.log.Error("backup request failed", "error", err)
 		respondError(w, http.StatusInternalServerError, "backup_store_unavailable")
 	}
 }
@@ -59,7 +63,7 @@ func (a *App) handleBackupDestinations(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	state, raw, err := a.loadBackupDestinationState(r.Context())
 	if err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	_, keyErr := a.backupCipher()
@@ -93,7 +97,7 @@ func (a *App) handleDeleteBackupDestination(w http.ResponseWriter, r *http.Reque
 func (a *App) mutateBackupDestination(w http.ResponseWriter, r *http.Request, operation string) {
 	w.Header().Set("Cache-Control", "no-store")
 	if _, err := a.backupCipher(); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	var req backupDestinationRequest
@@ -102,21 +106,21 @@ func (a *App) mutateBackupDestination(w http.ResponseWriter, r *http.Request, op
 			Revision string `json:"revision"`
 		}
 		if err := decodeBackupRequest(r, &body); err != nil {
-			backupError(w, err)
+			a.backupError(w, err)
 			return
 		}
 		req.Revision = body.Revision
 	} else if err := decodeBackupRequest(r, &req); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	state, raw, err := a.loadBackupDestinationState(r.Context())
 	if err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	if req.Revision != backupRevision(raw) {
-		backupError(w, errBackupConflict)
+		a.backupError(w, errBackupConflict)
 		return
 	}
 	id, index := chi.URLParam(r, "id"), -1
@@ -127,7 +131,7 @@ func (a *App) mutateBackupDestination(w http.ResponseWriter, r *http.Request, op
 		}
 	}
 	if operation != "create" && index == -1 {
-		backupError(w, errBackupMissing)
+		a.backupError(w, errBackupMissing)
 		return
 	}
 	status := http.StatusOK
@@ -142,12 +146,12 @@ func (a *App) mutateBackupDestination(w http.ResponseWriter, r *http.Request, op
 		}
 		policy, err := a.backupNetworkPolicy()
 		if err != nil {
-			backupError(w, err)
+			a.backupError(w, err)
 			return
 		}
 		record, err := buildBackupDestinationWithNetworkPolicy(id, req, old, policy)
 		if err != nil {
-			backupError(w, err)
+			a.backupError(w, err)
 			return
 		}
 		if old == nil {
@@ -157,7 +161,7 @@ func (a *App) mutateBackupDestination(w http.ResponseWriter, r *http.Request, op
 		}
 	}
 	if err := a.saveBackupDestinationState(r.Context(), raw, state); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	// Clients refetch the list and revision after a mutation. Never echo the

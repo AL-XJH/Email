@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -167,15 +168,16 @@ func Copy(ctx context.Context, source, out string, sourceUID int, reportSHA, dri
 		if err := parent.Mkdir(workName, 0o700); err != nil {
 			return errInvalid
 		}
-		workInfo, err := parent.Lstat(workName)
-		if err != nil || !outputPrivate(workInfo) {
-			return errInvalid
-		}
+		var workInfo os.FileInfo
 		defer func() {
-			if current, err := parent.Lstat(workName); err == nil && current.IsDir() && os.SameFile(workInfo, current) {
+			if current, err := parent.Lstat(workName); err == nil && current.IsDir() && (workInfo == nil || os.SameFile(workInfo, current)) {
 				_ = parent.RemoveAll(workName)
 			}
 		}()
+		workInfo, err = parent.Lstat(workName)
+		if err != nil || !outputPrivate(workInfo) {
+			return errInvalid
+		}
 		prepared, err := install.Prepare(ctx, stagePath, filepath.Join(parentPath, workName), "/data", "/var/mail/vhosts", limits, reportSHA)
 		if err != nil {
 			return failure(ctx)
@@ -275,7 +277,7 @@ func allowed(name string) bool {
 	if !fs.ValidPath(name) || !utf8.ValidString(name) || len(name) > 4096 || strings.ContainsAny(name, "\\\x00") || strings.Count(name, "/") > 66 || strings.IndexFunc(name, unicode.IsControl) >= 0 || !filepath.IsLocal(filepath.FromSlash(name)) {
 		return false
 	}
-	if strings.Contains(name, ":") && (!strings.HasPrefix(name, "snapshot/mail/") || !online.ValidMaildirPath(strings.TrimPrefix(name, "snapshot/mail/"))) {
+	if strings.Contains(name, ":") && (runtime.GOOS == "windows" || !strings.HasPrefix(name, "snapshot/mail/") || !online.ValidMaildirPath(strings.TrimPrefix(name, "snapshot/mail/"))) {
 		return false
 	}
 	if name == "READY" || name == "snapshot" {

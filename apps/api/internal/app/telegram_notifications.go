@@ -28,6 +28,8 @@ const (
 	defaultTelegramAPIBaseURL        = "https://api.telegram.org"
 	telegramNotificationMaxAttempts  = 10
 	telegramNotificationTestCooldown = 10 * time.Second
+	// 手动重推同一封邮件的最小间隔，避免重复请求堆积 outbox、连续外发。
+	telegramNotificationManualCooldown = 10 * time.Second
 	// 推送总长度（消息头 + 正文 + 时间）最多 200 字；超出部分截断。
 	telegramNotificationTextBudget = 200
 	// 只留一个省略号：后面没有可点的地方，写「完整内容请点打开邮件」是废话。
@@ -303,7 +305,20 @@ func (a *App) handleResendTelegramNotification(w http.ResponseWriter, r *http.Re
 		respondError(w, http.StatusInternalServerError, "failed to load message")
 		return
 	}
-	enqueued, err := a.enqueueTelegramNotification(r.Context(), user.ID, mailboxID, messageID, newID("manual"), true)
+	now := a.now().UTC()
+	var recent int
+	if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(1) FROM telegram_notification_outbox
+		WHERE user_id=? AND message_id=? AND julianday(created_at)>julianday(?)`, user.ID, messageID, queueTimestamp(now.Add(-telegramNotificationManualCooldown))).Scan(&recent); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to enqueue Telegram notification")
+		return
+	}
+	if recent > 0 {
+		respondError(w, http.StatusTooManyRequests, "please wait before sending this Telegram notification again")
+		return
+	}
+	// 同一个 10 秒窗口内使用固定 ruleID，event_key 唯一约束会挡住并发重复请求。
+	manualRuleID := "manual:" + now.Truncate(telegramNotificationManualCooldown).Format("20060102150405")
+	enqueued, err := a.enqueueTelegramNotification(r.Context(), user.ID, mailboxID, messageID, manualRuleID, true)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to enqueue Telegram notification")
 		return
@@ -435,10 +450,15 @@ func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID
 	eventKey := "telegram:" + ruleID + ":" + messageID
 	query := insertIgnoreSQL(databaseDriverSQLite, `INSERT INTO telegram_notification_outbox(id,event_key,user_id,mailbox_id,message_id,rule_id,payload_json,next_attempt_at,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?)`, `(event_key)`)
-	if _, err = a.db.ExecContext(ctx, query, newID("tgn"), eventKey, userID, mailboxID, messageID, ruleID, jsonEncode(payload), now, now, now); err != nil {
+	result, err := a.db.ExecContext(ctx, query, newID("tgn"), eventKey, userID, mailboxID, messageID, ruleID, jsonEncode(payload), now, now, now)
+	if err != nil {
 		return false, err
 	}
-	return true, nil
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
 }
 
 // telegramCleanLine 把多行/多空格压成一行，空值用 fallback。
@@ -579,11 +599,8 @@ func telegramMessagePartsFor(content telegramMessageContent) []string {
 	hintLen := telegramVisibleRuneLen(telegramTruncatedHint)
 	// 一个空行（头↔引用块）+ 正文标签占一行 + 「…」那行的换行。
 	available := budget - headLen - len([]rune(bodyLabel)) - 4
-	if available < hintLen+20 {
-		available = hintLen + 20
-	}
-	if available < 40 {
-		available = 40
+	if available < 1 {
+		available = 1
 	}
 	truncated := false
 	bodyRunes := []rune(body)
@@ -720,6 +737,10 @@ func (a *App) processDueTelegramNotifications(ctx context.Context) error {
 		}
 		ids = append(ids, id)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
 	if err := rows.Close(); err != nil {
 		return err
 	}
@@ -745,10 +766,17 @@ func (a *App) processDueTelegramNotifications(ctx context.Context) error {
 			return err
 		}
 		// enqueue 时校验过权限，但那只是快照：管理员停用账号、收回邮件权限或
-		// 把邮箱换给别人后，已经排队的正文不能被继续外发。读不到用户/邮箱就
-		// 按无权限处理（fail-closed），删掉这条排队项，绝不发送。
+		// 把邮箱换给别人后，已经排队的正文不能被继续外发。用户已删除或状态/
+		// 权限不合格时删掉排队项；数据库瞬时错误保留队列，等下一轮重试。
 		user, userErr := a.userByID(ctx, value.userID)
-		if userErr != nil || user.Disabled ||
+		if errors.Is(userErr, errNotFound) {
+			_, _ = a.db.ExecContext(ctx, `DELETE FROM telegram_notification_outbox WHERE id=? AND lease_token=?`, value.id, value.leaseToken)
+			continue
+		}
+		if userErr != nil {
+			return userErr
+		}
+		if user.Disabled ||
 			!userHasPermission(user, PermissionMailRules) ||
 			!userHasPermission(user, PermissionMailAccess) ||
 			!userHasPermission(user, PermissionMailRead) {

@@ -9,7 +9,7 @@ func (a *App) handleBackupSchedules(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	state, raw, err := a.loadBackupSchedules(r.Context())
 	if err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	items := []backupScheduleView{}
@@ -25,11 +25,11 @@ func (a *App) handleSaveBackupSchedule(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var req backupScheduleRequest
 	if err := decodeBackupRequest(r, &req); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	if err := a.saveBackupSchedule(r.Context(), chi.URLParam(r, "id"), req); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]bool{"ok": true})

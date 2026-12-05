@@ -39,6 +39,8 @@ const (
 	translateBatchRunes       = 4000 // 一次批量请求最多多少字符（URL/表单都别撑爆）
 	translateMyMemoryMax      = 450  // MyMemory 单次上限经验值
 	translateMyMemoryMaxItems = 40   // 兜底逐条翻译的条数上限，别让一封 HTML 邮件打成几千次外呼
+	translateGTXMaxItems      = 40               // gtx 逐条翻译同样要设上限，避免大量短节点串行外呼
+	translateTotalBudget      = 60 * time.Second // 一次翻译调用的总时限，避免逐条回退长期占用请求
 	translateCacheSize        = 2000 // 译文缓存条数
 )
 
@@ -135,7 +137,10 @@ func (a *App) translateMailContent(w http.ResponseWriter, r *http.Request, bodyT
 	}
 	translatedHTML := ""
 	if strings.TrimSpace(bodyHTML) != "" {
-		translatedHTML, _ = a.translateHTMLTextNodes(r.Context(), a.policy, bodyHTML, target, maxChars)
+		translatedHTML, err = a.translateHTMLTextNodes(r.Context(), a.policy, bodyHTML, target, maxChars)
+		if err != nil && a.log != nil {
+			a.log.Warn("mail HTML translation failed", "target", target, "error", err)
+		}
 	}
 	respondJSON(w, http.StatusOK, translateMailMessageResponse{
 		TranslatedText: translated[0],
@@ -217,6 +222,9 @@ func (a *App) handleTranslateExternalIMAPMessage(w http.ResponseWriter, r *http.
 // 引擎由后台设置决定：ai 走 OpenAI 兼容接口，配不全或调用失败时自动退回
 // 内置免费接口，翻译按钮不能因为模型配额用完就整站不可用。
 func (a *App) translateTexts(ctx context.Context, texts []string, target string) ([]string, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, translateTotalBudget)
+	defer cancel()
+
 	out := make([]string, len(texts))
 	copy(out, texts)
 
@@ -254,13 +262,30 @@ func (a *App) translateTexts(ctx context.Context, texts []string, target string)
 			}
 			return out, "ai", nil
 		}
+		// 失败前已完成的批次仍然有效，先写入结果和 AI 缓存，内置引擎只补剩余部分。
+		remainingAI := pending[:0]
+		for n, i := range pending {
+			if n < len(translated) && strings.TrimSpace(translated[n]) != "" {
+				out[i] = translated[n]
+				translateCachePut(provider, target, strings.TrimSpace(texts[i]), translated[n])
+				continue
+			}
+			remainingAI = append(remainingAI, i)
+		}
+		pending = remainingAI
+		if len(pending) == 0 {
+			return out, "ai", nil
+		}
 		// 退回内置引擎时用 builtin 的缓存键，别把免费接口的译文写进 AI 的缓存位。
 		if a.log != nil {
 			a.log.Warn("ai translate failed; falling back to builtin engines", "error", err)
 		}
 		// 冷却一小段时间：AI 端点挂了（密钥错、限流、网络不通）时不能让每个
 		// 请求都白等 30 秒超时再退回免费接口。
-		translateAIStartCooldown(a.now())
+		// 请求上下文结束（客户端断开、总预算耗尽）不是上游健康信号，不触发冷却。
+		if ctx.Err() == nil {
+			translateAIStartCooldown(a.now())
+		}
 		provider = translateProviderBuiltin
 		// 上次退回 builtin 时写入的是 builtin 键，这里要重新吃一遍缓存，否则
 		// 同一封邮件每次打开都会再打一次免费接口。
@@ -298,7 +323,13 @@ func (a *App) translateTexts(ctx context.Context, texts []string, target string)
 	// 否则整封都是 Re:/型号/专有名词时会被判成整单失败回 502。
 	succeeded := 0
 	gtxDone := make(map[int]bool, len(pending))
+	gtxAttempted := 0
 	for n, i := range pending {
+		if gtxAttempted >= translateGTXMaxItems {
+			failures = append(failures, "gtx: attempt limit reached")
+			break
+		}
+		gtxAttempted++
 		value, src, gerr := googleGTXTranslate(ctx, strings.TrimSpace(texts[i]), target)
 		if gerr != nil {
 			failures = append(failures, "gtx: "+gerr.Error())
@@ -383,6 +414,14 @@ func googleDictTranslate(ctx context.Context, texts []string, target string) ([]
 		}
 		if source == "" {
 			source = src
+		}
+		if len(part) != end-start {
+			return nil, "", fmt.Errorf("dict response item count %d, want %d", len(part), end-start)
+		}
+		for index, value := range part {
+			if strings.TrimSpace(value) == "" {
+				return nil, "", fmt.Errorf("empty dict response item %d", index)
+			}
 		}
 		results = append(results, part...)
 		start = end

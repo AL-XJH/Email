@@ -849,7 +849,7 @@ export function MessageMetaPanel({
                     {onRemoveLabel && (
                       <button
                         type="button"
-                        className="label-badge-delete -mr-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full opacity-0 transition-opacity hover:bg-muted group-hover/badge:opacity-100"
+                        className="label-badge-delete -mr-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full hover:bg-muted"
                         onClick={() => onRemoveLabel(label.id)}
                         disabled={labelPending}
                         aria-label={uiText("移除标签 {0}", [label.name])}

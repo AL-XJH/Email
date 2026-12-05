@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { sourceLoader } from "./i18n-test-loader.mjs"
 
-const { paddingNeedsMobileFlush } = sourceLoader()("src/lib/mobile-padding")
+const { mobileFlushSelectors, paddingNeedsMobileFlush } = sourceLoader()("src/lib/mobile-padding")
 
 test("纵向 >24 但横向 16 的简写不触发压平", () => {
   assert.equal(paddingNeedsMobileFlush("padding: 32px 16px"), false)
@@ -35,4 +35,23 @@ test("多条声明里任意一条横向超阈值即触发", () => {
 test("带 !important 与单位混合也能解析", () => {
   assert.equal(paddingNeedsMobileFlush("padding: 32px 40px !important"), true)
   assert.equal(paddingNeedsMobileFlush("padding: 2em 12px"), false)
+})
+
+test("em/rem 依赖字号，解析阶段无法换算，跳过不误判", () => {
+  assert.equal(paddingNeedsMobileFlush("padding: 2rem"), false)
+  assert.equal(paddingNeedsMobileFlush("padding: 40em"), false)
+  assert.equal(paddingNeedsMobileFlush("padding-left: 30rem"), false)
+})
+
+test("字符串和 data URI 里的 @ 不会吞掉后面的规则", () => {
+  assert.deepEqual(mobileFlushSelectors('.a { content: "@" }\n.b { padding: 0 40px }'), [".b"])
+  assert.deepEqual(
+    mobileFlushSelectors(".a { background: url(foo@bar.png) }\n.b { padding: 0 40px }"),
+    [".b"]
+  )
+})
+
+test("@media 整块跳过，后续普通规则照常扫描", () => {
+  const css = "@media (max-width: 600px) { .a { padding: 0 40px } } .b { padding: 0 40px }"
+  assert.deepEqual(mobileFlushSelectors(css), [".b"])
 })

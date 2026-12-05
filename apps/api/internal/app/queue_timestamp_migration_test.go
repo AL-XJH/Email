@@ -8,7 +8,7 @@ import (
 
 // 老库里用 time.RFC3339Nano 写下的队列/事件时间列是变宽的，同一秒内字典序与
 // 时间顺序相反：到期谓词会漏掉刚排上的行，列表也会同秒反序。这个用例断言迁移
-// 把历史行重写成定宽，且不可解析的行会留给下次启动重试（不写标记）。
+// 把历史行重写成定宽，且不可解析的行保留原值、不阻塞迁移标记。
 func TestQueueTimestampMigrationNormalizesLegacyRows(t *testing.T) {
 	a := newTestApp(t)
 	ctx := context.Background()
@@ -37,9 +37,12 @@ func TestQueueTimestampMigrationNormalizesLegacyRows(t *testing.T) {
 		VALUES('ev_mig','ext_mig','smtp','sq_mig','','','mig@example.test','delivered','','2026-12-05T12:00:02Z',?)`, nowFixed)
 	exec(`INSERT INTO status_webhook_outbox(id,event_key,event_type,mailbox_id,payload_json,attempt_count,next_attempt_at,last_error,created_at,updated_at,delivered_at,lease_owner,lease_token,lease_until)
 		VALUES('wh_mig','key_mig','message.delivered','mb_mig','{}',0,'2026-12-05T12:00:03.25Z','',?,?,NULL,'','',NULL)`, nowFixed, nowFixed)
-	// 不可解析的行：第一轮迁移跳过它，标记不写。
+	// 不可解析的行：迁移保留原值，但本轮尝试结束后仍写标记。
 	exec(`INSERT INTO delivery_events(id,external_id,provider,queue_id,sent_message_id,rfc_message_id,recipient,status,reason,occurred_at,created_at)
 		VALUES('ev_bad','ext_bad','smtp','','','','mig@example.test','delivered','','not-a-timestamp',?)`, nowFixed)
+	// 合法的零值也必须按定宽保留，不能因为 parsed.IsZero() 被当成失败或清空。
+	exec(`INSERT INTO delivery_events(id,external_id,provider,queue_id,sent_message_id,rfc_message_id,recipient,status,reason,occurred_at,created_at)
+		VALUES('ev_zero','ext_zero','smtp','','','','mig@example.test','delivered','','0001-01-01T00:00:00Z',?)`, nowFixed)
 
 	countDue := func() int {
 		t.Helper()
@@ -55,10 +58,6 @@ func TestQueueTimestampMigrationNormalizesLegacyRows(t *testing.T) {
 
 	if err := a.migrateQueueTimestampFixedWidth(ctx); err != nil {
 		t.Fatalf("first migration: %v", err)
-	}
-	var marker string
-	if err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key=?`, queueTimestampFixedWidthMarker).Scan(&marker); err == nil {
-		t.Fatalf("marker written while unparseable rows remain: %q", marker)
 	}
 	if n := countDue(); n != 1 {
 		t.Fatalf("due rows after normalization = %d, want 1", n)
@@ -78,17 +77,20 @@ func TestQueueTimestampMigrationNormalizesLegacyRows(t *testing.T) {
 	assertColumn(`SELECT lease_until FROM send_queue WHERE id='sq_mig'`, "2026-12-05T12:00:05.000000000Z")
 	assertColumn(`SELECT occurred_at FROM delivery_events WHERE id='ev_mig'`, "2026-12-05T12:00:02.000000000Z")
 	assertColumn(`SELECT next_attempt_at FROM status_webhook_outbox WHERE id='wh_mig'`, "2026-12-05T12:00:03.250000000Z")
+	assertColumn(`SELECT occurred_at FROM delivery_events WHERE id='ev_bad'`, "not-a-timestamp")
+	assertColumn(`SELECT occurred_at FROM delivery_events WHERE id='ev_zero'`, "0001-01-01T00:00:00.000000000Z")
 
-	// 坏行修好后第二轮跑完，标记写入；此后不再重复扫描。
-	exec(`UPDATE delivery_events SET occurred_at=? WHERE id='ev_bad'`, "2026-12-05T12:00:04Z")
-	if err := a.migrateQueueTimestampFixedWidth(ctx); err != nil {
-		t.Fatalf("second migration: %v", err)
+	var marker string
+	if err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key=?`, queueTimestampFixedWidthMarker).Scan(&marker); err != nil {
+		t.Fatalf("marker not written after normalization attempt: %v", err)
 	}
-	assertColumn(`SELECT value FROM system_settings WHERE key='`+queueTimestampFixedWidthMarker+`'`, "v1")
+	if marker != queueTimestampMigrationVersion {
+		t.Fatalf("marker = %q, want %q", marker, queueTimestampMigrationVersion)
+	}
 	// 标记写入后不再全表扫描：之后误写的变宽行留到下一次重建标记时才处理。
 	exec(`UPDATE delivery_events SET occurred_at='2026-12-05T12:00:04.5Z' WHERE id='ev_bad'`)
 	if err := a.migrateQueueTimestampFixedWidth(ctx); err != nil {
-		t.Fatalf("third migration: %v", err)
+		t.Fatalf("second migration: %v", err)
 	}
 	assertColumn(`SELECT occurred_at FROM delivery_events WHERE id='ev_bad'`, "2026-12-05T12:00:04.5Z")
 }
@@ -120,7 +122,7 @@ func TestQueueTimestampMigrationLeavesFixedWidthRowsAlone(t *testing.T) {
 	if err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key=?`, queueTimestampFixedWidthMarker).Scan(&marker); err != nil {
 		t.Fatal(err)
 	}
-	if marker != "v1" {
-		t.Fatalf("marker = %q, want v1", marker)
+	if marker != queueTimestampMigrationVersion {
+		t.Fatalf("marker = %q, want %q", marker, queueTimestampMigrationVersion)
 	}
 }

@@ -18,7 +18,11 @@ import (
 func readBackupPasswordFile(name string) ([]byte, error) {
 	invalid := errors.New("cannot read private backup password file")
 	abs, err := filepath.Abs(name)
-	if err != nil || maintenance.ValidatePlanFile(abs) != nil {
+	if err != nil {
+		return nil, invalid
+	}
+	validated, err := maintenance.ValidatePlanFileInfo(abs)
+	if err != nil {
 		return nil, invalid
 	}
 	before, err := os.Lstat(abs)
@@ -33,7 +37,7 @@ func readBackupPasswordFile(name string) ([]byte, error) {
 	data, readErr := io.ReadAll(io.LimitReader(file, 1027))
 	after, afterErr := file.Stat()
 	closeErr := file.Close()
-	if statErr != nil || readErr != nil || afterErr != nil || closeErr != nil || !os.SameFile(before, opened) || after.Size() != opened.Size() || !after.ModTime().Equal(opened.ModTime()) || int64(len(data)) != before.Size() {
+	if statErr != nil || readErr != nil || afterErr != nil || closeErr != nil || !os.SameFile(validated, opened) || !os.SameFile(before, opened) || after.Size() != opened.Size() || !after.ModTime().Equal(opened.ModTime()) || int64(len(data)) != before.Size() {
 		clear(data)
 		return nil, invalid
 	}

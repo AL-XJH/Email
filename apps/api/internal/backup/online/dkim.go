@@ -42,7 +42,7 @@ func CollectDKIMLimited(ctx context.Context, snapshot string, output *os.Root, m
 			return 0, errors.New("DKIM collection requires a closed standalone database")
 		}
 	}
-	uri, err := sqliteURI(snapshot, "mode=ro&immutable=1&_pragma=trusted_schema(OFF)")
+	uri, err := SQLiteURI(snapshot, "mode=ro&immutable=1&_pragma=trusted_schema(OFF)")
 	if err != nil {
 		return 0, errors.New("cannot resolve DKIM snapshot")
 	}

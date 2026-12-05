@@ -8,6 +8,7 @@ import { formHasUnsavedChanges } from "@/lib/form-dirty"
 import { copyToClipboard } from "@/lib/clipboard"
 import { inlineImageSources } from "@/lib/mail-format"
 import { useDebouncedValue } from "@/lib/use-debounced-value"
+import { DEFAULT_SITE_TITLE } from "@/lib/constants"
 
 import * as React from "react"
 import { useSearchParams } from "react-router-dom"
@@ -34,6 +35,7 @@ import {
 import {
   api,
   AdminDeliveryQueueItem,
+  AdminOverview,
   AdminUser,
   Alias,
   DNSRecord,
@@ -121,6 +123,12 @@ const projectTag = import.meta.env.VITE_APP_VERSION || ""
 const projectReleaseUrl =
   import.meta.env.VITE_RELEASE_URL ||
   (projectTag ? `${projectRepositoryUrl}/releases/tag/${projectTag}` : "")
+const projectRepositorySlug = new URL(projectRepositoryUrl).pathname.replace(/^\/+/, "")
+
+// 队列操作直接跟后端的取消/重试守卫保持一致，桌面端与移动端共用同一条件，
+// 避免视图自己推导 status 后渲染出必然被服务端拒绝的按钮。
+const cancellable = (item: AdminDeliveryQueueItem) => item.cancelable === true
+const retryable = (item: AdminDeliveryQueueItem) => item.retryable === true
 
 export function AdminPage() {
   useUiLanguage()
@@ -221,18 +229,7 @@ export function AdminPage() {
           </h1>
         </div>
 
-        {section === "overview" && canOverview && (
-          <OverviewMetrics
-            users={overview.data?.users || 0}
-            domains={overview.data?.domains || 0}
-            mailboxes={overview.data?.mailboxes || 0}
-            storageBytes={overview.data?.storageBytes || 0}
-            activeUsers={overview.data?.activeUsers || 0}
-            activeMailboxes={overview.data?.activeMailboxes || 0}
-            aliases={overview.data?.aliases || 0}
-            unreadMessages={overview.data?.unreadMessages || 0}
-          />
-        )}
+        {section === "overview" && canOverview && <OverviewMetrics overview={overview.data} />}
 
         {section === "overview" && (
           <OverviewSection
@@ -284,13 +281,7 @@ function OverviewSection({
   visibleSections,
   onSectionChange,
 }: {
-  overview?: {
-    activeUsers: number
-    activeMailboxes: number
-    aliases: number
-    messages: number
-    unreadMessages: number
-  }
+  overview?: AdminOverview
   domains: Domain[]
   settings?: SystemSettings
   visibleSections: Section[]
@@ -372,27 +363,20 @@ function OverviewSection({
   )
 }
 
-function OverviewMetrics({
-  users,
-  domains,
-  mailboxes,
-  storageBytes,
-  activeUsers,
-  activeMailboxes,
-  aliases,
-  unreadMessages,
-}: {
-  users: number
-  domains: number
-  mailboxes: number
-  storageBytes: number
-  activeUsers: number
-  activeMailboxes: number
-  aliases: number
-  unreadMessages: number
-}) {
+function OverviewMetrics({ overview }: { overview?: AdminOverview }) {
   useUiLanguage()
 
+  const values: Partial<AdminOverview> = overview ?? {}
+  const {
+    users = 0,
+    domains = 0,
+    mailboxes = 0,
+    storageBytes = 0,
+    activeUsers = 0,
+    activeMailboxes = 0,
+    aliases = 0,
+    unreadMessages = 0,
+  } = values
   const metrics = [
     { label: "用户", value: users },
     { label: "域名", value: domains },
@@ -430,15 +414,7 @@ function OverviewMetrics({
 }
 
 function setupChecklist(
-  overview:
-    | {
-        activeUsers: number
-        activeMailboxes: number
-        aliases: number
-        messages: number
-        unreadMessages: number
-      }
-    | undefined,
+  overview: AdminOverview | undefined,
   domains: Domain[],
   settings?: SystemSettings
 ) {
@@ -537,19 +513,19 @@ function UsersSection({
   const [pendingConfirm, setPendingConfirm] = React.useState<PendingConfirm | null>(null)
   const canCreate = hasPermission(user, "admin.users.create")
   const canDelete = hasPermission(user, "admin.users.delete")
-  const filteredUsers = users.filter((user) => {
+  const filteredUsers = users.filter((item) => {
     const keyword = query.trim().toLowerCase()
     const matchesKeyword =
       !keyword ||
-      [user.id, user.email, user.displayName, ...(user.mailboxes || [])].some((value) =>
+      [item.id, item.email, item.displayName, ...(item.mailboxes || [])].some((value) =>
         value.toLowerCase().includes(keyword)
       )
-    const matchesRole = roleFilter === "all" || user.role === roleFilter
+    const matchesRole = roleFilter === "all" || item.role === roleFilter
     const matchesStatus =
-      statusFilter === "all" || (statusFilter === "active" ? !user.disabled : user.disabled)
+      statusFilter === "all" || (statusFilter === "active" ? !item.disabled : item.disabled)
     const matchesSecurity =
       securityFilter === "all" ||
-      (securityFilter === "enabled" ? user.twoFactorEnabled : !user.twoFactorEnabled)
+      (securityFilter === "enabled" ? item.twoFactorEnabled : !item.twoFactorEnabled)
     return matchesKeyword && matchesRole && matchesStatus && matchesSecurity
   })
   const remove = useMutation({
@@ -1010,6 +986,7 @@ function PermissionGroupDialog({
     enabled: dialogOpen,
   })
   const defaultLimits = defaultLimitsQuery.data || defaultPermissionLimits
+  const limitsDirty = React.useRef(false)
   const [permissions, setPermissions] = React.useState<PermissionKey[]>(group?.permissions || [])
   const [limits, setLimits] = React.useState<PermissionLimits>(
     group?.limits || defaultPermissionLimits
@@ -1018,8 +995,16 @@ function PermissionGroupDialog({
     if (dialogOpen) {
       setPermissions(group?.permissions || [])
       setLimits(group?.limits || defaultLimits)
+      limitsDirty.current = false
     }
-  }, [defaultLimits, dialogOpen, group])
+    // 异步默认值只用于首次打开时初始化；依赖它会让查询返回时覆盖正在编辑的内容。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dialogOpen, group?.id])
+  React.useEffect(() => {
+    if (!dialogOpen || group || !defaultLimitsQuery.data || limitsDirty.current) return
+    setLimits(defaultLimitsQuery.data)
+  }, [defaultLimitsQuery.data, dialogOpen, group])
+  const waitingForDefaultLimits = !group && defaultLimitsQuery.isPending
   const mutation = useMutation({
     mutationFn: (form: FormData) => {
       const payload = {
@@ -1058,6 +1043,7 @@ function PermissionGroupDialog({
           className="space-y-4"
           onSubmit={(event) => {
             event.preventDefault()
+            if (waitingForDefaultLimits) return
             mutation.mutate(new FormData(event.currentTarget))
           }}
         >
@@ -1075,11 +1061,21 @@ function PermissionGroupDialog({
               required={false}
             />
           </div>
-          <PermissionLimitEditor value={limits} onChange={setLimits} />
+          <PermissionLimitEditor
+            value={limits}
+            onChange={(value) => {
+              limitsDirty.current = true
+              setLimits(value)
+            }}
+          />
           <PermissionPicker catalog={catalog} value={permissions} onChange={setPermissions} />
           <DialogFooter>
-            <Button disabled={mutation.isPending}>
-              {mutation.isPending ? uiText("保存中...") : uiText("保存")}
+            <Button disabled={mutation.isPending || waitingForDefaultLimits}>
+              {mutation.isPending
+                ? uiText("保存中...")
+                : waitingForDefaultLimits
+                  ? uiText("加载中...")
+                  : uiText("保存")}
             </Button>
           </DialogFooter>
         </form>
@@ -1923,45 +1919,50 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
           </div>
         </div>
         <div className="space-y-3 md:hidden">
-          {items.map((message) => (
-            <div key={message.id} className="rounded-lg bg-muted/40 p-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="truncate font-medium">{message.subject}</div>
-                  <div className="mt-1 line-clamp-2 text-xs text-muted-foreground">
-                    {message.snippet}
-                  </div>
-                </div>
-                <Button variant="ghost" size="sm" onClick={() => setSelectedId(message.id)}>
-                  {uiText("查看")}
-                </Button>
-              </div>
-              <div className="mt-3 space-y-1.5 text-xs text-muted-foreground">
-                <div className="truncate">
-                  {uiText("发件人：{0}", [adminSenderDisplayName(message)])}
-                </div>
-                <div className="truncate">
-                  {uiText("邮箱：{0}", [message.mailboxAddress || message.recipientAddress || "-"])}
-                </div>
-                {message.ownerEmail && message.ownerEmail !== message.mailboxAddress && (
-                  <div className="truncate">{uiText("归属：{0}", [message.ownerEmail])}</div>
-                )}
-                {message.mailboxAddress &&
-                  !adminMessageRecipientSummary(message).sameAsMailbox &&
-                  adminMessageRecipientSummary(message).text && (
-                    <div className="truncate" title={adminMessageRecipientSummary(message).text}>
-                      {uiText("收件人：{0}", [adminMessageRecipientSummary(message).text])}
+          {items.map((message) => {
+            const recipientSummary = adminMessageRecipientSummary(message)
+            return (
+              <div key={message.id} className="rounded-lg bg-muted/40 p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="truncate font-medium">{message.subject}</div>
+                    <div className="mt-1 line-clamp-2 text-xs text-muted-foreground">
+                      {message.snippet}
                     </div>
+                  </div>
+                  <Button variant="ghost" size="sm" onClick={() => setSelectedId(message.id)}>
+                    {uiText("查看")}
+                  </Button>
+                </div>
+                <div className="mt-3 space-y-1.5 text-xs text-muted-foreground">
+                  <div className="truncate">
+                    {uiText("发件人：{0}", [adminSenderDisplayName(message)])}
+                  </div>
+                  <div className="truncate">
+                    {uiText("邮箱：{0}", [
+                      message.mailboxAddress || message.recipientAddress || "-",
+                    ])}
+                  </div>
+                  {message.ownerEmail && message.ownerEmail !== message.mailboxAddress && (
+                    <div className="truncate">{uiText("归属：{0}", [message.ownerEmail])}</div>
                   )}
+                  {message.mailboxAddress &&
+                    !recipientSummary.sameAsMailbox &&
+                    recipientSummary.text && (
+                      <div className="truncate" title={recipientSummary.text}>
+                        {uiText("收件人：{0}", [recipientSummary.text])}
+                      </div>
+                    )}
+                </div>
+                <div className="mt-3 flex items-center gap-2">
+                  <Badge variant="secondary">{folderName(message.folder)}</Badge>
+                  <span className="text-xs tabular-nums text-muted-foreground">
+                    {formatDate(message.receivedAt)}
+                  </span>
+                </div>
               </div>
-              <div className="mt-3 flex items-center gap-2">
-                <Badge variant="secondary">{folderName(message.folder)}</Badge>
-                <span className="text-xs tabular-nums text-muted-foreground">
-                  {formatDate(message.receivedAt)}
-                </span>
-              </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
         <div className="hidden md:block">
           <Table>
@@ -1976,48 +1977,53 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {items.map((message) => (
-                <TableRow key={message.id}>
-                  <TableCell className="max-w-[360px]">
-                    <div className="truncate font-medium">{message.subject}</div>
-                    <div className="truncate text-xs text-muted-foreground">{message.snippet}</div>
-                  </TableCell>
-                  <TableCell className="max-w-[260px]">
-                    <div className="truncate font-medium">
-                      {message.mailboxAddress || message.recipientAddress || "-"}
-                    </div>
-                    {message.ownerEmail && message.ownerEmail !== message.mailboxAddress && (
+              {items.map((message) => {
+                const recipientSummary = adminMessageRecipientSummary(message)
+                return (
+                  <TableRow key={message.id}>
+                    <TableCell className="max-w-[360px]">
+                      <div className="truncate font-medium">{message.subject}</div>
                       <div className="truncate text-xs text-muted-foreground">
-                        {uiText("归属：{0}", [message.ownerEmail])}
+                        {message.snippet}
                       </div>
-                    )}
-                    {message.mailboxAddress &&
-                      !adminMessageRecipientSummary(message).sameAsMailbox &&
-                      adminMessageRecipientSummary(message).text && (
-                        <div
-                          className="truncate text-xs text-muted-foreground"
-                          title={adminMessageRecipientSummary(message).text}
-                        >
-                          {uiText("收件人：{0}", [adminMessageRecipientSummary(message).text])}
+                    </TableCell>
+                    <TableCell className="max-w-[260px]">
+                      <div className="truncate font-medium">
+                        {message.mailboxAddress || message.recipientAddress || "-"}
+                      </div>
+                      {message.ownerEmail && message.ownerEmail !== message.mailboxAddress && (
+                        <div className="truncate text-xs text-muted-foreground">
+                          {uiText("归属：{0}", [message.ownerEmail])}
                         </div>
                       )}
-                  </TableCell>
-                  <TableCell className="max-w-[220px] truncate" title={adminSenderTitle(message)}>
-                    {adminSenderDisplayName(message)}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="secondary">{folderName(message.folder)}</Badge>
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap tabular-nums text-muted-foreground">
-                    {formatDate(message.receivedAt)}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <Button variant="ghost" size="sm" onClick={() => setSelectedId(message.id)}>
-                      {uiText("查看")}
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
+                      {message.mailboxAddress &&
+                        !recipientSummary.sameAsMailbox &&
+                        recipientSummary.text && (
+                          <div
+                            className="truncate text-xs text-muted-foreground"
+                            title={recipientSummary.text}
+                          >
+                            {uiText("收件人：{0}", [recipientSummary.text])}
+                          </div>
+                        )}
+                    </TableCell>
+                    <TableCell className="max-w-[220px] truncate" title={adminSenderTitle(message)}>
+                      {adminSenderDisplayName(message)}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="secondary">{folderName(message.folder)}</Badge>
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap tabular-nums text-muted-foreground">
+                      {formatDate(message.receivedAt)}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button variant="ghost" size="sm" onClick={() => setSelectedId(message.id)}>
+                        {uiText("查看")}
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
             </TableBody>
           </Table>
         </div>
@@ -2320,19 +2326,15 @@ function AdminDeliveryQueueSection({
       api.adminDeliveryQueue({ queueType: type, status, page: pageParam, limit: 50 }),
     initialPageParam: 1,
     getNextPageParam: (last) =>
-      last.items.length >= (last.limit || 50) ? (last.page || 1) + 1 : undefined,
+      (last.items || []).length >= (last.limit || 50) ? (last.page || 1) + 1 : undefined,
     enabled,
     refetchInterval: 15000,
   })
-  const items = queue.data?.pages.flatMap((page) => page.items) || []
+  const items = queue.data?.pages.flatMap((page) => page.items || []) || []
   const total = queue.data?.pages[0]?.totalCount ?? items.length
   const [confirmCancel, setConfirmCancel] = React.useState<AdminDeliveryQueueItem | null>(null)
-  // 取消按钮直接跟后端的取消守卫（cancelable）：视图状态把 send 的
-  // status='sending' 归成 pending，单看 status 会渲染出一个点了必然 409 的按钮。
-  const cancellable = (item: import("@/lib/api-types").AdminDeliveryQueueItem) =>
-    item.cancelable === true
   const retry = useMutation({
-    mutationFn: (item: import("@/lib/api-types").AdminDeliveryQueueItem) =>
+    mutationFn: (item: AdminDeliveryQueueItem) =>
       api.retryAdminDeliveryQueue(item.queueType, item.id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["admin", "delivery-queue"] })
@@ -2341,7 +2343,7 @@ function AdminDeliveryQueueSection({
     onError: (e) => toast({ title: "重试失败", description: errorMessage(e) }),
   })
   const cancel = useMutation({
-    mutationFn: (item: import("@/lib/api-types").AdminDeliveryQueueItem) =>
+    mutationFn: (item: AdminDeliveryQueueItem) =>
       api.cancelAdminDeliveryQueue(item.queueType, item.id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["admin", "delivery-queue"] })
@@ -2423,7 +2425,7 @@ function AdminDeliveryQueueSection({
                 )}
               </div>
               <div className="mt-3 flex gap-2">
-                {canUpdate && item.retryable === true && (
+                {canUpdate && retryable(item) && (
                   <Button
                     size="sm"
                     variant="outline"
@@ -2509,18 +2511,16 @@ function AdminDeliveryQueueSection({
                   </TableCell>
                   <TableCell>
                     <div className="flex justify-end gap-1">
-                      {canUpdate &&
-                        item.status === "failed" &&
-                        (item.queueType !== "send" || item.retryable !== false) && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => retry.mutate(item)}
-                            disabled={retry.isPending}
-                          >
-                            {uiText("重试")}
-                          </Button>
-                        )}
+                      {canUpdate && retryable(item) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => retry.mutate(item)}
+                          disabled={retry.isPending}
+                        >
+                          {uiText("重试")}
+                        </Button>
+                      )}
                       {canUpdate && cancellable(item) && (
                         <Button
                           size="sm"
@@ -2539,6 +2539,7 @@ function AdminDeliveryQueueSection({
             </TableBody>
           </Table>
         </div>
+        {queue.isLoading && <Empty text={uiText("加载中...")} />}
         {!queue.isLoading && queue.isError && items.length === 0 && (
           <div role="alert">
             <Empty text={uiText("无法加载队列任务，请刷新重试")} />
@@ -2656,7 +2657,8 @@ function SystemSettingsSection({
   const [mailTranslateEnabled, setMailTranslateEnabled] = React.useState(true)
   const [telegramTranslateEnabled, setTelegramTranslateEnabled] = React.useState(true)
   const [translateProvider, setTranslateProvider] = React.useState("builtin")
-  const [translateAiThinking, setTranslateAiThinking] = React.useState("default")
+  const [translateAiThinking, setTranslateAiThinking] =
+    React.useState<SystemSettings["translateAiThinking"]>("default")
   const faviconInput = React.useRef<HTMLInputElement>(null)
   const refreshFavicon = React.useCallback(() => {
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
@@ -2723,7 +2725,7 @@ function SystemSettingsSection({
       return api.updateSystemSettings({
         publicHostname: fieldValue(form, "publicHostname", base?.publicHostname || ""),
         publicBaseUrl: fieldValue(form, "publicBaseUrl", base?.publicBaseUrl || ""),
-        siteTitle: fieldValue(form, "siteTitle", base?.siteTitle || "LanQin Email"),
+        siteTitle: fieldValue(form, "siteTitle", base?.siteTitle || DEFAULT_SITE_TITLE),
         smtpHost: fieldValue(form, "smtpHost", base?.smtpHost || ""),
         smtpPort: fieldValue(form, "smtpPort", base?.smtpPort || "25"),
         smtpUsername: fieldValue(form, "smtpUsername", base?.smtpUsername || ""),
@@ -2926,7 +2928,7 @@ function SystemSettingsSection({
               <Field
                 name="siteTitle"
                 label={uiText("网站标题")}
-                defaultValue={settings?.siteTitle || "LanQin Email"}
+                defaultValue={settings?.siteTitle || DEFAULT_SITE_TITLE}
                 maxLength={80}
               />
               <Field
@@ -3223,7 +3225,9 @@ function SystemSettingsSection({
                       <SelectField
                         label="思考模式"
                         value={translateAiThinking}
-                        onValueChange={setTranslateAiThinking}
+                        onValueChange={(value) =>
+                          setTranslateAiThinking(value as SystemSettings["translateAiThinking"])
+                        }
                         items={[
                           ["default", "接口默认"],
                           ["on", "开启思考"],
@@ -3973,7 +3977,9 @@ function AboutProjectCard() {
   const latestRelease = useQuery({
     queryKey: ["github", "latest-release"],
     queryFn: async () => {
-      const res = await fetch("https://api.github.com/repos/LanQin996/LanQin-Email/releases/latest")
+      const res = await fetch(
+        `https://api.github.com/repos/${projectRepositorySlug}/releases/latest`
+      )
       if (!res.ok) throw new Error("rate limited or unavailable")
       return res.json() as Promise<{ tag_name: string; html_url: string }>
     },
@@ -4255,7 +4261,9 @@ function MailTemplatesPanel({
     setSubject(selected.subject)
     setBodyText(selected.bodyText)
     setBodyHtml(selected.bodyHtml)
-  }, [selected])
+    // 只在该模板首次选中时填充编辑器；后台刷新返回的新数组不应覆盖未保存修改。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?.key])
   const save = useMutation({
     mutationFn: () => api.updateMailTemplate(selected!.key, { subject, bodyText, bodyHtml }),
     onSuccess: () => {
@@ -4266,7 +4274,13 @@ function MailTemplatesPanel({
   })
   const reset = useMutation({
     mutationFn: () => api.resetMailTemplate(selected!.key),
-    onSuccess: () => {
+    onSuccess: (template) => {
+      // 恢复默认后 key 不变，上面的 key 依赖 effect 不会重跑，需要显式刷新编辑器。
+      if (selected?.key === template.key) {
+        setSubject(template.subject)
+        setBodyText(template.bodyText)
+        setBodyHtml(template.bodyHtml)
+      }
       qc.invalidateQueries({ queryKey: ["admin", "mail-templates"] })
       toast({ title: "模板已恢复" })
     },
@@ -4545,6 +4559,7 @@ function sendAuditTone(event?: string): StatusTone {
 
 function dnsTone(status: string): StatusTone {
   if (status === "ok") return "success"
+  if (status === "unknown") return "warning"
   if (status === "error") return "danger"
   return "muted"
 }
@@ -5534,7 +5549,7 @@ function EditMailboxDialog({
           <SelectField
             label={uiText("状态")}
             value={status}
-            onValueChange={setStatus}
+            onValueChange={(value) => setStatus(value as MailboxType["status"])}
             items={[
               ["active", "启用"],
               ["disabled", "停用"],
@@ -5791,7 +5806,12 @@ function DNSPanel({ domain, embedded = false }: { domain?: Domain; embedded?: bo
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["admin", "domains"] })
       toast({
-        title: res.status === "ok" ? "DNS 检测通过" : "DNS 检测未通过",
+        title:
+          res.status === "ok"
+            ? "DNS 检测通过"
+            : res.status === "unknown"
+              ? "DNS 检测未能判定"
+              : "DNS 检测未通过",
         description: Object.values(res.checks)
           .map((c) => c.message)
           .join("；"),

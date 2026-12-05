@@ -4,9 +4,9 @@ type InputModality = "keyboard" | "pointer"
 
 /**
  * Tracks whether focus came from the keyboard or a pointer.
- * Pressing Shift alone must not toggle the keyboard modality: Chromium would
+ * Only navigation keys may switch to the keyboard modality: Chromium would
  * otherwise make the already-focused mail row match :focus-visible and paint
- * a blue ring just because the user tapped Shift.
+ * a blue ring just because the user pressed a character key or shortcut.
  */
 export function InputModalitySync() {
   React.useEffect(() => {
@@ -15,9 +15,18 @@ export function InputModalitySync() {
       if (root.dataset.input !== value) root.dataset.input = value
     }
     const onPointerDown = () => setModality("pointer")
-    const modifierKeys = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "OS", "Fn"])
+    const navigationKeys = new Set([
+      "Tab",
+      "ArrowUp",
+      "ArrowDown",
+      "ArrowLeft",
+      "ArrowRight",
+      "Enter",
+      " ",
+      "Escape",
+    ])
     const onKeyDown = (event: KeyboardEvent) => {
-      if (modifierKeys.has(event.key)) return
+      if (!navigationKeys.has(event.key)) return
       setModality("keyboard")
     }
 

@@ -182,7 +182,7 @@ func (a *App) handleBackupDriveClient(w http.ResponseWriter, r *http.Request) {
 		ClientSecret string `json:"clientSecret"`
 	}
 	if err := decodeBackupRequest(r, &request); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	err := a.saveBackupDriveClient(r.Context(), request.Revision, request.ClientID, request.ClientSecret)

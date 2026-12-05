@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode"
 
+	"lanqin-email-api/internal/backup"
 	"lanqin-email-api/internal/backup/online"
 )
 
@@ -127,7 +128,7 @@ func prepareOnlineBackup(ctx context.Context, cfg Config, workspace string, opts
 		return nil, err
 	}
 	workspace, err = resolvedBackupDirectory(workspace)
-	if err != nil || backupPathWithin(dataDirectory, workspace) || backupPathWithin(mailDirectory, workspace) {
+	if err != nil || workspace == dataDirectory || workspace == mailDirectory || backupPathWithin(dataDirectory, workspace) || backupPathWithin(mailDirectory, workspace) {
 		return nil, errors.New("online backup workspace must exist outside source directories")
 	}
 	info, err := os.Stat(workspace)
@@ -203,7 +204,7 @@ func prepareOnlineBackup(ctx context.Context, cfg Config, workspace string, opts
 			return &PreparedOnlineBackup{Path: directory, Report: report, close: cleanup}, nil
 		}
 		if err := cleanup(); err != nil {
-			return nil, errors.New("cannot clean private failed backup workspace")
+			return nil, errors.Join(errors.New("cannot clean private failed backup workspace"), collectErr)
 		}
 		if !errors.Is(collectErr, online.ErrSourceMissing) && !errors.Is(collectErr, online.ErrSourceChanged) {
 			return nil, collectErr
@@ -494,7 +495,7 @@ func collectOnlineBackup(ctx context.Context, cfg Config, directory string, data
 		return report, online.ErrFileLimit
 	}
 	// The report does not recursively include a hash of itself.
-	if err := budget.write(ctx, root, "report", "", "data/backup-online.json", "", metadata); err != nil {
+	if err := budget.write(ctx, root, "report", "", "data/"+backup.RestoreOnlineReportName, "", metadata); err != nil {
 		return report, err
 	}
 	report.Files = report.Files[:len(report.Files)-1]

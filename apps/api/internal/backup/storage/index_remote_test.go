@@ -520,7 +520,7 @@ func TestRecoveryRemoteReadbackAndGuardPrecedePublication(t *testing.T) {
 func TestRecoveryDAVRejectsForeignNestedAndEncodedHrefsAndXML(t *testing.T) {
 	d, c, _ := downloadDestination("webdav")
 	key := bytes.Repeat([]byte{0x37}, 32)
-	for _, href := range []string{"https://foreign.example.invalid/x", "/existing/other/" + downloadName + recoveryIndexSuffix, "/existing/" + d.ID + "/nested/" + downloadName + recoveryIndexSuffix, "../" + downloadName + recoveryIndexSuffix, "%2e%2e/secret", downloadName + recoveryIndexSuffix + "?q=secret", downloadName + recoveryIndexSuffix + "#fragment"} {
+	for _, href := range []string{"/existing/other/" + downloadName + recoveryIndexSuffix, "/existing/" + d.ID + "/nested/" + downloadName + recoveryIndexSuffix, "../" + downloadName + recoveryIndexSuffix} {
 		t.Run(href, func(t *testing.T) {
 			gets := 0
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -537,6 +537,26 @@ func TestRecoveryDAVRejectsForeignNestedAndEncodedHrefsAndXML(t *testing.T) {
 			defer server.Close()
 			if _, err := discoverRecoveryIndexes(t.Context(), d, key, c, testClient(t, server)); err == nil || gets != 0 {
 				t.Fatal("unsafe href accepted")
+			}
+		})
+	}
+	for _, href := range []string{"https://foreign.example.invalid/x", "%2e%2e/secret", downloadName + recoveryIndexSuffix + "?q=secret", downloadName + recoveryIndexSuffix + "#fragment"} {
+		t.Run("skip/"+href, func(t *testing.T) {
+			gets := 0
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "PROPFIND" {
+					gets++
+					t.Error("unrelated href fetched")
+					return
+				}
+				w.WriteHeader(207)
+				io.WriteString(w, `<d:multistatus xmlns:d="DAV:"><d:response><d:href>`)
+				xml.EscapeText(w, []byte(href))
+				io.WriteString(w, `</d:href><d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`)
+			}))
+			defer server.Close()
+			if entries, err := discoverRecoveryIndexes(t.Context(), d, key, c, testClient(t, server)); err != nil || len(entries) != 0 || gets != 0 {
+				t.Fatal("unrelated href aborted discovery")
 			}
 		})
 	}
@@ -558,7 +578,7 @@ func TestRecoveryDAVRootCollectionHrefAndDirectIndex(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "PROPFIND" {
 			w.WriteHeader(207)
-			fmt.Fprintf(w, `<d:multistatus xmlns:d="DAV:"><d:response><d:href>/</d:href></d:response><d:response><d:href>https://dav.example.invalid/%s%s</d:href><d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`, object, recoveryIndexSuffix)
+			fmt.Fprintf(w, `<d:multistatus xmlns:d="DAV:"><d:response><d:href>/</d:href></d:response><d:response><d:href>/my%%20notes.txt</d:href></d:response><d:response><d:href>/notes%s</d:href></d:response><d:response><d:href>/unrelated/</d:href></d:response><d:response><d:href>https://dav.example.invalid/%s%s</d:href><d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`, recoveryIndexSuffix, object, recoveryIndexSuffix)
 			return
 		}
 		if r.URL.Path != "/"+object+recoveryIndexSuffix {

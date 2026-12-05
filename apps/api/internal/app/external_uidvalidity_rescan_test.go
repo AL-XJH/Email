@@ -130,7 +130,10 @@ func TestPrimaryMappingIgnoresStaleUIDValidity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	primary := a.externalIMAPPrimaryMapping(ctx, &MailMessage{ID: messageID, FolderID: folderID}, mappings)
+	primary, err := a.externalIMAPPrimaryMapping(ctx, &MailMessage{ID: messageID, FolderID: folderID}, mappings)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if primary == nil {
 		t.Fatal("primary mapping is nil, want the current UID space row")
 	}
@@ -147,7 +150,11 @@ func TestPrimaryMappingIgnoresStaleUIDValidity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if primary := a.externalIMAPPrimaryMapping(ctx, &MailMessage{ID: messageID, FolderID: folderID}, mappings); primary != nil {
+	primary, err = a.externalIMAPPrimaryMapping(ctx, &MailMessage{ID: messageID, FolderID: folderID}, mappings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if primary != nil {
 		t.Fatalf("primary mapping=%+v for a stale-only message, want nil", *primary)
 	}
 }

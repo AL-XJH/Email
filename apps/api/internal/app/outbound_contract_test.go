@@ -364,6 +364,37 @@ func TestDraftSaveRejectsUnsendableAttachments(t *testing.T) {
 	}
 }
 
+// Content-Type 会原样进入附件部件头部，客户端可以把它写得比附件本身还长。
+// 草稿预检必须把这部分计入，否则会先存下一封发送时才 413 的草稿。
+func TestDraftSaveCountsAttachmentContentTypeInSizeEstimate(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	a.updateConfig(func(c *Config) { c.SubmissionMaxMessageMB = 1; c.MaildirRoot = t.TempDir() })
+	client := audit118Client(t, a)
+	_, mb := defaultAdminUserAndMailbox(t, a)
+	before := 0
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE folder_id IN (SELECT id FROM folders WHERE name='Drafts')`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	input := map[string]any{"mailboxId": mb.ID, "subject": "draft with long content type", "text": "body",
+		"attachments": []map[string]string{{
+			"filename":      "small.bin",
+			"contentType":   strings.Repeat("a", 1<<20) + "/plain",
+			"contentBase64": base64.StdEncoding.EncodeToString(make([]byte, 1024)),
+		}}}
+	var failure map[string]any
+	if code := client.do("POST", "/api/mail/drafts", input, &failure); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("long content type draft=%d want413 response=%v", code, failure)
+	}
+	after := 0
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE folder_id IN (SELECT id FROM folders WHERE name='Drafts')`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Fatalf("rejected draft still stored: drafts %d -> %d", before, after)
+	}
+}
+
 func TestDraftUpdateAllowsNonGrowingSaveOfLegacyOversizedDraft(t *testing.T) {
 	a := newTestApp(t)
 	stopTestWorkers(a)

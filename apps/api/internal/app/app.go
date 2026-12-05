@@ -94,6 +94,8 @@ type App struct {
 	sseConnections                 map[string]int
 	externalIMAP                   externalIMAPClientFactory
 	externalIMAPFolderMu           sync.Mutex
+	externalIMAPSyncLocksMu        sync.Mutex
+	externalIMAPSyncLocks          map[string]*sync.Mutex
 	linuxDoOAuth                   linuxDoOAuthClient
 	telegramAPIBaseURL             string
 	messageSearchFTS               bool
@@ -1018,6 +1020,9 @@ func (a *App) migrate(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := a.migrateSpamInterceptionUniqueness(ctx); err != nil {
+		return err
+	}
 	// 旧库的 attachments 没有 content_id；内嵌图映射依赖它，必须先 ALTER
 	// 再让后面的索引/迁移使用。
 	if err := a.ensureTableColumn(ctx, "attachments", "content_id", `ALTER TABLE attachments ADD COLUMN content_id TEXT NOT NULL DEFAULT ''`); err != nil {
@@ -1058,6 +1063,12 @@ func (a *App) migrate(ctx context.Context) error {
 		return err
 	}
 	if err := a.migrateMessageReceivedAtFixedWidth(ctx); err != nil {
+		return err
+	}
+	// 必须先补 lease 列再跑时间归一化：旧库没有 lease_until 时，
+	// migrateQueueTimestampFixedWidth 的 SELECT lease_until 会直接报
+	// no such column 并中止启动，后面的 ALTER 永远轮不到。
+	if err := a.migrateQueueLeases(ctx); err != nil {
 		return err
 	}
 	if err := a.migrateQueueTimestampFixedWidth(ctx); err != nil {
@@ -1131,9 +1142,6 @@ func (a *App) migrate(ctx context.Context) error {
 	if err := a.migrateSMTPRateRecipients(ctx); err != nil {
 		return err
 	}
-	if err := a.migrateQueueLeases(ctx); err != nil {
-		return err
-	}
 	if err := a.migrateIMAPMetadata(ctx); err != nil {
 		return err
 	}
@@ -1175,59 +1183,85 @@ func (a *App) migrateMessageThreads(ctx context.Context) error {
 		columns[name] = true
 	}
 	rows.Close()
+	addedThreadIDColumn := false
 	if !columns["thread_id"] {
 		if _, err := a.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN thread_id TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
+		addedThreadIDColumn = true
+	}
+	backfillDone, err := a.startupRepairDone(ctx, "messageThreadsBackfilled")
+	if err != nil {
+		return err
+	}
+	if backfillDone && !addedThreadIDColumn {
+		return nil
 	}
 	// Backfill deterministically from Message-ID, falling back to the row ID.
 	// mailbox_id may be NULL for unregistered mail and is not needed here.
-	rows, err = a.db.QueryContext(ctx, `SELECT id,message_id,thread_id FROM messages WHERE thread_id='' ORDER BY received_at,id`)
-	if err != nil {
+	// 老库可能一次留下上百万行待补：分批读取/提交，既不会把整表装进内存，也不会
+	// 长时间占着写事务。部分索引让补完后的启动检查只扫尚未补齐的行。
+	if _, err := a.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_messages_thread_id_pending ON messages(id) WHERE thread_id=''`); err != nil {
 		return err
 	}
 	type threadBackfillItem struct {
 		id, messageID, threadID string
 	}
-	items := make([]threadBackfillItem, 0)
-	for rows.Next() {
-		var item threadBackfillItem
-		if err := rows.Scan(&item.id, &item.messageID, &item.threadID); err != nil {
+	const batchSize = 500
+	lastID := ""
+	for {
+		rows, err := a.db.QueryContext(ctx, `SELECT id,message_id,thread_id FROM messages WHERE thread_id='' AND id>? ORDER BY id LIMIT ?`, lastID, batchSize)
+		if err != nil {
+			return err
+		}
+		items := make([]threadBackfillItem, 0, batchSize)
+		for rows.Next() {
+			var item threadBackfillItem
+			if err := rows.Scan(&item.id, &item.messageID, &item.threadID); err != nil {
+				rows.Close()
+				return err
+			}
+			items = append(items, item)
+		}
+		if err := rows.Err(); err != nil {
 			rows.Close()
 			return err
 		}
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if len(items) == 0 {
-		return nil
-	}
-	// 逐条 autocommit 时，一次百万行的老库要在启动路径上刷百万次 fsync；中途
-	// 出错还会留下「一部分补了一半」的会话归属。整体一个事务。
-	tx, err := a.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	for _, item := range items {
-		threadID := item.threadID
-		if threadID == "" {
-			threadID = normalizeMessageID(item.messageID)
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if len(items) == 0 {
+			break
+		}
+		lastID = items[len(items)-1].id
+		// 逐条 autocommit 时，一次百万行的老库要在启动路径上刷百万次 fsync；中途
+		// 出错还会留下「一部分补了一半」的会话归属。每批一个事务，兼顾原子性与
+		// 启动阶段的写锁时长。
+		tx, err := a.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		for _, item := range items {
+			threadID := item.threadID
 			if threadID == "" {
-				threadID = item.id
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE messages SET thread_id=? WHERE id=?`, threadID, item.id); err != nil {
-				return err
+				threadID = normalizeMessageID(item.messageID)
+				if threadID == "" {
+					threadID = item.id
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE messages SET thread_id=? WHERE id=?`, threadID, item.id); err != nil {
+					_ = tx.Rollback()
+					return err
+				}
 			}
 		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		if len(items) < batchSize {
+			break
+		}
 	}
-	return tx.Commit()
+	return a.markStartupRepairDone(ctx, "messageThreadsBackfilled")
 }
 
 func (a *App) migrateMailboxSharing(ctx context.Context) error {
@@ -2089,6 +2123,17 @@ func (a *App) migrateDraftTokens(ctx context.Context) error {
 	return nil
 }
 
+// migrateSpamInterceptionUniqueness 给 spam_interceptions 补 (message_id, reason)
+// 唯一索引。旧版本先查后插，并发或重试会写入重复行，使统计页计数虚高；
+// 建索引前先按最早的 rowid 保留一行，避免升级库因历史重复行启动失败。
+func (a *App) migrateSpamInterceptionUniqueness(ctx context.Context) error {
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM spam_interceptions WHERE rowid NOT IN (SELECT MIN(rowid) FROM spam_interceptions GROUP BY message_id, reason)`); err != nil {
+		return err
+	}
+	_, err := a.db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_spam_interceptions_message_reason ON spam_interceptions(message_id, reason)`)
+	return err
+}
+
 // migrateHotPathIndexes 补上热路径缺的索引。
 //
 // 这些索引必须等所有表都建好之后再建（external_imap_messages / 各种 outbox 在
@@ -2211,41 +2256,54 @@ func (a *App) migrateMessageReceivedAtUTC(ctx context.Context) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT id,received_at FROM messages WHERE received_at<>'' AND received_at NOT LIKE '%Z'`)
-	if err != nil {
-		return err
-	}
 	type pendingMessage struct {
 		id         string
 		receivedAt string
 	}
-	var pending []pendingMessage
-	for rows.Next() {
-		var item pendingMessage
-		if err := rows.Scan(&item.id, &item.receivedAt); err != nil {
+	const batchSize = 500
+	lastID := ""
+	failed := 0
+	for {
+		rows, err := a.db.QueryContext(ctx, `SELECT id,received_at FROM messages WHERE received_at<>'' AND received_at NOT LIKE '%Z' AND id>? ORDER BY id LIMIT ?`, lastID, batchSize)
+		if err != nil {
+			return err
+		}
+		pending := make([]pendingMessage, 0, batchSize)
+		for rows.Next() {
+			var item pendingMessage
+			if err := rows.Scan(&item.id, &item.receivedAt); err != nil {
+				rows.Close()
+				return err
+			}
+			pending = append(pending, item)
+		}
+		if err := rows.Err(); err != nil {
 			rows.Close()
 			return err
 		}
-		pending = append(pending, item)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-	failed := 0
-	for _, item := range pending {
-		parsed, parseErr := time.Parse(time.RFC3339Nano, item.receivedAt)
-		if parseErr != nil {
-			if a.log != nil {
-				a.log.Warn("skipping unparseable received_at", "message", item.id, "value", item.receivedAt, "error", parseErr)
-			}
-			failed++
-			continue
-		}
-		// SQLite 单连接：先收集再更新，边遍历边 UPDATE 会自锁。
-		if _, err := a.db.ExecContext(ctx, `UPDATE messages SET received_at=? WHERE id=?`, messageTimestamp(parsed), item.id); err != nil {
+		if err := rows.Close(); err != nil {
 			return err
+		}
+		if len(pending) == 0 {
+			break
+		}
+		lastID = pending[len(pending)-1].id
+		for _, item := range pending {
+			parsed, parseErr := time.Parse(time.RFC3339Nano, item.receivedAt)
+			if parseErr != nil {
+				if a.log != nil {
+					a.log.Warn("skipping unparseable received_at", "message", item.id, "value", item.receivedAt, "error", parseErr)
+				}
+				failed++
+				continue
+			}
+			// SQLite 单连接：先收集再更新，边遍历边 UPDATE 会自锁。
+			if _, err := a.db.ExecContext(ctx, `UPDATE messages SET received_at=? WHERE id=?`, messageTimestamp(parsed), item.id); err != nil {
+				return err
+			}
+		}
+		if len(pending) < batchSize {
+			break
 		}
 	}
 	if failed > 0 {
@@ -2276,41 +2334,54 @@ func (a *App) migrateMessageReceivedAtFixedWidth(ctx context.Context) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT id,received_at FROM messages WHERE received_at<>'' AND length(received_at)<>30`)
-	if err != nil {
-		return err
-	}
 	type pendingMessage struct {
 		id         string
 		receivedAt string
 	}
-	var pending []pendingMessage
-	for rows.Next() {
-		var item pendingMessage
-		if err := rows.Scan(&item.id, &item.receivedAt); err != nil {
+	const batchSize = 500
+	lastID := ""
+	failed := 0
+	for {
+		rows, err := a.db.QueryContext(ctx, `SELECT id,received_at FROM messages WHERE received_at<>'' AND length(received_at)<>30 AND id>? ORDER BY id LIMIT ?`, lastID, batchSize)
+		if err != nil {
+			return err
+		}
+		pending := make([]pendingMessage, 0, batchSize)
+		for rows.Next() {
+			var item pendingMessage
+			if err := rows.Scan(&item.id, &item.receivedAt); err != nil {
+				rows.Close()
+				return err
+			}
+			pending = append(pending, item)
+		}
+		if err := rows.Err(); err != nil {
 			rows.Close()
 			return err
 		}
-		pending = append(pending, item)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-	failed := 0
-	for _, item := range pending {
-		parsed, parseErr := time.Parse(time.RFC3339Nano, item.receivedAt)
-		if parseErr != nil || parsed.IsZero() {
-			if a.log != nil {
-				a.log.Warn("skipping unparseable received_at", "message", item.id, "value", item.receivedAt)
-			}
-			failed++
-			continue
-		}
-		// SQLite 单连接：先收集再更新，边遍历边 UPDATE 会自锁。
-		if _, err := a.db.ExecContext(ctx, `UPDATE messages SET received_at=? WHERE id=?`, messageTimestamp(parsed), item.id); err != nil {
+		if err := rows.Close(); err != nil {
 			return err
+		}
+		if len(pending) == 0 {
+			break
+		}
+		lastID = pending[len(pending)-1].id
+		for _, item := range pending {
+			parsed, parseErr := time.Parse(time.RFC3339Nano, item.receivedAt)
+			if parseErr != nil || parsed.IsZero() {
+				if a.log != nil {
+					a.log.Warn("skipping unparseable received_at", "message", item.id, "value", item.receivedAt)
+				}
+				failed++
+				continue
+			}
+			// SQLite 单连接：先收集再更新，边遍历边 UPDATE 会自锁。
+			if _, err := a.db.ExecContext(ctx, `UPDATE messages SET received_at=? WHERE id=?`, messageTimestamp(parsed), item.id); err != nil {
+				return err
+			}
+		}
+		if len(pending) < batchSize {
+			break
 		}
 	}
 	if failed > 0 {
@@ -2463,13 +2534,15 @@ func (a *App) ensureConfiguredAdminSuperAdmin(ctx context.Context) error {
 	return err
 }
 
+var errInvalidDomain = errors.New("invalid domain")
+
 func (a *App) createDomainTx(ctx context.Context, tx *sql.Tx, name string) (string, error) {
 	name = normalizeDomain(name)
 	// 只检查「有没有点」是不够的：`../x`、`a/b.c` 都能过，随后
 	// filepath.Join(MaildirRoot, domain, localPart, "Maildir") 会把邮件目录
 	// 写到预期根之外，甚至别名到别的邮箱目录。
 	if name == "" || !domainRe.MatchString(name) || !strings.Contains(name, ".") {
-		return "", errors.New("invalid domain")
+		return "", errInvalidDomain
 	}
 	selector := "lanqin"
 	publicKey, privateKey, err := generateDKIMMaterial()
@@ -2556,13 +2629,18 @@ const internalCatchAllLocalPart = "__unregistered__"
 // administrative paths that are deliberately allowed to exceed the quota. It is
 // a required parameter so that adding a new creation path forces an explicit
 // decision instead of silently defaulting to "unchecked".
+var (
+	errInvalidMailboxLocalPart  = errors.New("invalid local part")
+	errReservedMailboxLocalPart = errors.New("localPart is reserved")
+)
+
 func (a *App) createMailboxWithPasswordHashTx(ctx context.Context, tx *sql.Tx, userID, domainID, localPart, displayName, passwordHash string, quotaMB int, status string, enforceQuotaFor *User) (string, error) {
 	localPart = normalizeLocalPart(localPart)
 	if localPart == "" {
-		return "", errors.New("invalid local part")
+		return "", errInvalidMailboxLocalPart
 	}
 	if localPart == internalCatchAllLocalPart {
-		return "", errors.New("localPart is reserved")
+		return "", errReservedMailboxLocalPart
 	}
 	if quotaMB < 0 {
 		quotaMB = 1024

@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"golang.org/x/net/html"
 )
@@ -25,8 +26,11 @@ func htmlToPlainText(source string) string {
 	var b strings.Builder
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
+		var anchorHref string
+		var anchorStart int
 		if n.Type == html.ElementNode {
-			switch strings.ToLower(n.Data) {
+			tag := strings.ToLower(n.Data)
+			switch tag {
 			case "script", "style", "head", "title", "noscript", "template", "svg":
 				return
 			case "br":
@@ -43,6 +47,19 @@ func htmlToPlainText(source string) string {
 				"h1", "h2", "h3", "h4", "h5", "h6":
 				b.WriteByte('\n')
 			}
+			if tag == "a" {
+				for _, attr := range n.Attr {
+					if strings.EqualFold(attr.Key, "href") {
+						anchorHref = strings.TrimSpace(attr.Val)
+						lower := strings.ToLower(anchorHref)
+						if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+							anchorHref = ""
+						}
+						break
+					}
+				}
+				anchorStart = b.Len()
+			}
 		}
 		if n.Type == html.TextNode {
 			// html.Parse 建树时已经解过实体；再解一次会把正文里的
@@ -53,7 +70,21 @@ func htmlToPlainText(source string) string {
 			walk(c)
 		}
 		if n.Type == html.ElementNode {
-			switch strings.ToLower(n.Data) {
+			tag := strings.ToLower(n.Data)
+			if tag == "a" && anchorHref != "" {
+				linkText := strings.TrimSpace(b.String()[anchorStart:])
+				switch {
+				case linkText == "":
+					b.WriteString(anchorHref)
+				case !strings.Contains(linkText, anchorHref):
+					// 锚点文字和地址不同（如「点击这里」）时补上目标地址，
+					// 否则纯文本正文里链接目的地会彻底丢失。
+					b.WriteString(" (")
+					b.WriteString(anchorHref)
+					b.WriteByte(')')
+				}
+			}
+			switch tag {
 			case "p", "div", "tr", "blockquote", "section", "article", "table", "li",
 				"h1", "h2", "h3", "h4", "h5", "h6":
 				b.WriteByte('\n')
@@ -101,6 +132,24 @@ func normalizePlainBody(value string) string {
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
+// plainTextLooksDerivedFromRich 判断单行 text/plain 是否只是从 HTML 剥标签得到的。
+// 去掉空白和列表符号后能落在 HTML 文本里，才认为两者是同一份内容；否则宁可
+// 保留发件人提供的 text/plain，避免用无关的 HTML 正文替换验证码等原始文案。
+func plainTextLooksDerivedFromRich(text, rich string) bool {
+	compact := func(value string) string {
+		var b strings.Builder
+		for _, r := range value {
+			if unicode.IsSpace(r) || r == '•' {
+				continue
+			}
+			b.WriteRune(r)
+		}
+		return b.String()
+	}
+	textCompact := compact(text)
+	return textCompact != "" && strings.Contains(compact(rich), textCompact)
+}
+
 // emailPlainBody 取邮件正文的纯文本。
 //
 // 优先 text/plain，但有个例外：只有 HTML 的邮件入库时 body_text 是「剥标签压成一行」
@@ -125,8 +174,8 @@ func emailPlainBody(bodyText, bodyHTML, snippet string) string {
 		return normalizePlainBody(snippet)
 	case text == "":
 		return rich
-	case !strings.Contains(text, "\n") && strings.Count(rich, "\n") >= 2:
-		// 纯文本是一整行、HTML 转出来有段落 → 说明这段文字是从 HTML 剥出来的
+	case !strings.Contains(text, "\n") && strings.Count(rich, "\n") >= 2 && plainTextLooksDerivedFromRich(text, rich):
+		// 纯文本是一整行且与 HTML 正文一致 → 说明这段文字是从 HTML 剥出来的
 		return rich
 	default:
 		return text
@@ -136,8 +185,9 @@ func emailPlainBody(bodyText, bodyHTML, snippet string) string {
 // 超长 URL（追踪链接、带一大堆参数的营销链接）在聊天里就是一大坨蓝色文字，
 // 既占篇幅又没法读。短的保持原样（点了能跳），长的收成可点的两个字「链接」。
 var (
-	plainBracketLongLinkRe    = regexp.MustCompile(`<(https?://\S{60,})>`)
-	plainLongLinkRe           = regexp.MustCompile(`https?://\S{60,}`)
+	plainLongURLPattern       = `https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]{60,}`
+	plainBracketLongLinkRe    = regexp.MustCompile(`<(` + plainLongURLPattern + `)>`)
+	plainLongLinkRe           = regexp.MustCompile(plainLongURLPattern)
 	telegramLinkPlaceholderRe = regexp.MustCompile("\x01L[0-9]+\x01")
 )
 
@@ -153,6 +203,30 @@ func telegramEscapeAttr(value string) string {
 	return strings.ReplaceAll(telegramEscapeText(value), `"`, "&quot;")
 }
 
+// trimLinkTrailingPunctuation 去掉句末标点和不成对的右括号，避免把
+// "https://…)," 里的标点也算进链接。
+func trimLinkTrailingPunctuation(url string) string {
+	for len(url) > 0 {
+		switch url[len(url)-1] {
+		case '.', ',', ';', ':', '!', '?', '\'', '"':
+			url = url[:len(url)-1]
+		case ')':
+			if strings.Count(url, ")") <= strings.Count(url, "(") {
+				return url
+			}
+			url = url[:len(url)-1]
+		case ']':
+			if strings.Count(url, "]") <= strings.Count(url, "[") {
+				return url
+			}
+			url = url[:len(url)-1]
+		default:
+			return url
+		}
+	}
+	return url
+}
+
 // protectLongLinks 把超长链接换成占位符，返回替换后的文本和链接清单。
 //
 // 必须先替换再分段：一条 HubSpot 追踪链接就有四五百字符，不先收起来的话，
@@ -161,8 +235,13 @@ func protectLongLinks(body string) (string, []string) {
 	links := []string{}
 	trimmed := plainBracketLongLinkRe.ReplaceAllString(body, "$1")
 	text := plainLongLinkRe.ReplaceAllStringFunc(trimmed, func(match string) string {
-		links = append(links, match)
-		return fmt.Sprintf("\x01L%d\x01", len(links)-1)
+		url := trimLinkTrailingPunctuation(match)
+		if len(url) < 60 {
+			return match
+		}
+		links = append(links, url)
+		// URL 后面的句号、右括号不是链接的一部分，替换时留给正文。
+		return fmt.Sprintf("\x01L%d\x01", len(links)-1) + match[len(url):]
 	})
 	return text, links
 }

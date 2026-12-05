@@ -9,7 +9,7 @@ import {
 import { ApiError, errorMessage } from "@/lib/ui-errors"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Node, mergeAttributes } from "@tiptap/core"
+import { Node } from "@tiptap/core"
 import { DOMParser as ProseMirrorDOMParser } from "@tiptap/pm/model"
 import { EditorContent, useEditor } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"
@@ -135,7 +135,11 @@ import {
   selectedImageAttributes,
   splitQuotedComposerHtml,
 } from "@/lib/composer-helpers"
-import { draftPayloadKey } from "@/lib/draft-payload-key"
+import {
+  draftPayloadKey,
+  draftPayloadKeyEquals,
+  type DraftPayloadSnapshot,
+} from "@/lib/draft-payload-key"
 import {
   scheduledRecipientPayloads,
   separateRecipientPayloads,
@@ -158,9 +162,9 @@ import {
 import {
   MAX_ATTACHMENT_COUNT,
   MAX_TOTAL_ATTACHMENT_BYTES,
-  MAX_ENCODED_MESSAGE_BYTES,
   attachmentLimitProblem,
   estimatedMIMEBytes,
+  resolveMaxEncodedMessageBytes,
 } from "@/lib/mail-size"
 
 function newDraftClientToken() {
@@ -211,6 +215,7 @@ export function ComposeDialog({
     const addedFileNames = files.filter((file) => !originalFiles.has(file)).map((file) => file.name)
     return resolveMissingAttachments(draft?.missingAttachments || [], addedFileNames)
   }, [draft?.missingAttachments, files, originalFiles])
+  const attachmentsDetailUnavailable = Boolean(draft?.attachmentsDetailUnavailable)
   const [attachmentsTouched, setAttachmentsTouched] = React.useState(
     !draft?.id && Boolean(draft?.files?.length)
   )
@@ -228,7 +233,7 @@ export function ComposeDialog({
   const sendStartedRef = React.useRef(false)
   const preparingRef = React.useRef(false)
   const sentRecipientsRef = React.useRef<Set<string>>(new Set())
-  const lastSavedPayloadRef = React.useRef("")
+  const lastSavedPayloadRef = React.useRef<DraftPayloadSnapshot | null>(null)
   const draftIdRef = React.useRef(draft?.id || "")
   // 草稿 CAS 基线：打开草稿时来自服务端，之后每次保存成功用响应里的
   // imapModseq 更新。另一个标签页先保存过 → 服务端 409，停止自动保存并
@@ -263,6 +268,14 @@ export function ComposeDialog({
     queryFn: () => api.defaultSignature(mailbox?.id),
     enabled: open && !!mailbox?.id && canManageSignatures,
   })
+  // 服务端上限随部署配置变化；公开设置取不到或尚未加载时回退到默认值。
+  const publicSettings = useQuery({
+    queryKey: ["public-settings"],
+    queryFn: api.publicSettings,
+  })
+  const maxEncodedMessageBytes = resolveMaxEncodedMessageBytes(
+    publicSettings.data?.maxOutboundMessageBytes
+  )
   // 联系人联想：没有联系人权限的账号会 403，这里不该重试刷屏，直接空建议。
   const contactsQuery = useQuery({
     queryKey: ["contacts"],
@@ -349,7 +362,7 @@ export function ComposeDialog({
     if (!latest || !latest.hasContent) return Promise.resolve(true)
     const key = draftPayloadKey(latest.payload, draftIdRef.current)
     if (
-      key === lastSavedPayloadRef.current &&
+      draftPayloadKeyEquals(key, lastSavedPayloadRef.current) &&
       (!latest.attachmentFiles || latest.attachmentFiles === lastSavedFilesRef.current)
     )
       return Promise.resolve(true)
@@ -670,7 +683,7 @@ export function ComposeDialog({
       window.clearTimeout(maxWaitTimerRef.current)
       maxWaitTimerRef.current = null
     }
-    lastSavedPayloadRef.current = ""
+    lastSavedPayloadRef.current = null
     userEditedRef.current = false
     setDraftId(draft?.id || "")
     setToValue(draft?.to || "")
@@ -719,8 +732,10 @@ export function ComposeDialog({
       lastSavedPayloadRef.current = payloadKey
       return
     }
-    if (payloadKey === lastSavedPayloadRef.current && attachmentsUnchanged) return
+    if (draftPayloadKeyEquals(payloadKey, lastSavedPayloadRef.current) && attachmentsUnchanged)
+      return
     dirtyRef.current = true
+    setDraftStatus((status) => (status === "saved" ? "idle" : status))
     // 连续打字会不断重置 5 秒防抖，以前可以一整天不落盘；这里加一条
     // 从第一次未保存改动起算的硬上限，最多 15 秒一定存一次。
     if (!maxWaitTimerRef.current) {
@@ -773,6 +788,8 @@ export function ComposeDialog({
       warnings.push(
         `${missingAttachments.length} 个附件无法加载，发送时不会包含：${missingAttachments.join("、")}。`
       )
+    if (attachmentsDetailUnavailable)
+      warnings.push("原邮件有附件，但附件明细尚未加载，发送时不会包含这些附件。")
     return warnings
   }
 
@@ -881,12 +898,12 @@ export function ComposeDialog({
       return false
     }
     const { text, html } = composeMessageBody(body, quotedText, quotedHtml)
-    if (estimatedMIMEBytes(files, text, html) > MAX_ENCODED_MESSAGE_BYTES) {
+    if (estimatedMIMEBytes(files, text, html) > maxEncodedMessageBytes) {
       toast({
         title: "整封邮件大小超限",
         description: uiMessage(
           "正文和附件编码后预计超过 {0}，请删减内容；确切大小以服务器校验为准。",
-          [formatBytes(MAX_ENCODED_MESSAGE_BYTES)]
+          [formatBytes(maxEncodedMessageBytes)]
         ),
       })
       return false
@@ -925,23 +942,8 @@ export function ComposeDialog({
   async function prepareSendPrepared() {
     if (!mailbox) return
     const attachments = await Promise.all(files.map(fileToAttachment))
-    const to = splitEmails(toValue)
-    const cc = splitEmails(ccValue)
-    const bcc = splitEmails(bccValue)
-    const { text, html } = composeMessageBody(body, quotedText, quotedHtml)
-    const payload: SendPayload = {
-      mailboxId: mailbox.id,
-      to,
-      cc,
-      bcc,
-      subject: subjectValue,
-      text,
-      html,
-      inReplyTo: draft?.inReplyTo,
-      references: draft?.references,
-      attachments,
-      clientToken: draftClientTokenRef.current,
-    }
+    // 收件人、主题、正文与幂等键统一取自 composePayload，避免与草稿保存路径漂移。
+    const payload: SendPayload = { ...composePayload, mailboxId: mailbox.id, attachments }
     const payloads = separateRecipientPayloads(payload, sendSeparately, draftClientTokenRef.current)
     confirmOrRun({
       title: "确认发送这封邮件？",
@@ -989,22 +991,8 @@ export function ComposeDialog({
   async function scheduleAtPrepared(sendAt: string) {
     if (!mailbox) return
     const attachments = await Promise.all(files.map(fileToAttachment))
-    const { text, html } = composeMessageBody(body, quotedText, quotedHtml)
-    const payload: SendPayload = {
-      mailboxId: mailbox.id,
-      to: splitEmails(toValue),
-      // 折叠只是隐藏输入框，不是清空收件人。按显示状态决定 payload 会把
-      // 已经填好的抄送/密送静默丢掉（发送、定时、自动保存三条路都一样）。
-      cc: splitEmails(ccValue),
-      bcc: splitEmails(bccValue),
-      subject: subjectValue,
-      text,
-      html,
-      inReplyTo: draft?.inReplyTo,
-      references: draft?.references,
-      attachments,
-      clientToken: draftClientTokenRef.current,
-    }
+    // 收件人、主题、正文与幂等键统一取自 composePayload，避免与草稿保存路径漂移。
+    const payload: SendPayload = { ...composePayload, mailboxId: mailbox.id, attachments }
     // 分别发送 + 定时：每个收件人排一条，整批共享 batchId；draftId 只挂第一
     // 条（第一条发送后会移走草稿），其余排期靠 batchId 与草稿关联。
     const payloads = scheduledRecipientPayloads(
@@ -1206,6 +1194,7 @@ export function ComposeDialog({
               }}
               files={files}
               missingAttachments={missingAttachments}
+              attachmentsDetailUnavailable={attachmentsDetailUnavailable}
               signatureText={signatureText}
               maxAttachmentText={maxAttachmentText}
               onChange={setBody}
@@ -1308,11 +1297,11 @@ const ScheduleCardNode = Node.create({
     ].filter(Boolean) as string[][]
     return [
       "div",
-      mergeAttributes(HTMLAttributes, {
+      {
         "data-schedule-card": "true",
         style:
           "border:1px solid #d4d4d8;border-radius:8px;padding:14px 16px;margin:16px 0;background:#fafafa;",
-      }),
+      },
       [
         "div",
         { style: "font-weight:600;font-size:16px;margin-bottom:10px;" },
@@ -1350,6 +1339,7 @@ function MailBodyComposer({
   onRemoveQuote,
   files,
   missingAttachments,
+  attachmentsDetailUnavailable,
   signatureText,
   maxAttachmentText,
   onChange,
@@ -1364,6 +1354,7 @@ function MailBodyComposer({
   onRemoveQuote?: () => void
   files: File[]
   missingAttachments: string[]
+  attachmentsDetailUnavailable?: boolean
   signatureText: string
   maxAttachmentText: string
   onChange: (value: ComposerValue) => void
@@ -2075,6 +2066,13 @@ function MailBodyComposer({
           </div>
         </div>
       )}
+      {attachmentsDetailUnavailable && (
+        <div className="border-t border-border/70 px-4 py-3 sm:px-6">
+          <div role="alert" className="text-sm text-destructive">
+            原邮件有附件，但附件明细尚未加载，发送时不会包含这些附件。请重新添加后再发送。
+          </div>
+        </div>
+      )}
       {files.length > 0 && (
         <div className="border-t border-border/70 px-4 py-3 sm:px-6">
           <div className="flex flex-wrap gap-2">
@@ -2092,6 +2090,7 @@ function MailBodyComposer({
                   variant="ghost"
                   size="icon"
                   className="h-5 w-5 rounded-lg"
+                  aria-label={uiText("移除附件 {0}", [file.name])}
                   onClick={() => onRemoveFile(index)}
                 >
                   <X className="h-3.5 w-3.5" />

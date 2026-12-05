@@ -27,6 +27,32 @@ import {
 type Collection = { enabled: boolean; targetMailboxId: string }
 type Target = { id: string; address: string }
 
+function deliveryJobStatusLabel(status: string) {
+  switch (status) {
+    case "queued":
+      return uiText("等待投递")
+    case "sending":
+      return uiText("投递中")
+    case "failed":
+      return uiText("投递失败")
+    case "delivered":
+      return uiText("已投递")
+    default:
+      return uiText("未知状态")
+  }
+}
+
+function deliveryJobErrorLabel(code: string) {
+  switch (code) {
+    case "mailbox_quota_exceeded":
+      return uiText("目标邮箱容量不足")
+    case "local_delivery_failed":
+      return uiText("本地投递处理失败")
+    default:
+      return uiText("错误代码：{0}", [code])
+  }
+}
+
 export function DomainCollectionDialog({
   domainId,
   domainName,
@@ -113,6 +139,8 @@ function CollectionForm({
   const [enabled, setEnabled] = useState(initial.enabled)
   const [targetMailboxId, setTargetMailboxId] = useState(initial.targetMailboxId)
   const [search, setSearch] = useState("")
+  // 投递诊断跟随已保存配置；切换下拉但未保存时，不应提前展示另一个邮箱的任务。
+  const savedTargetMailboxId = initial.enabled ? initial.targetMailboxId : ""
   const selected = targets.find((target) => target.id === targetMailboxId)
   const filtered = targets.filter(
     (target) =>
@@ -132,9 +160,13 @@ function CollectionForm({
     },
   })
   const jobs = useQuery({ queryKey: ["local-delivery-jobs"], queryFn: api.localDeliveryJobs })
-  const failedJobs = (jobs.data?.items || []).filter(
-    (job) => job.targetMailboxId === targetMailboxId && job.status !== "delivered"
-  )
+  const deliveryJobs = savedTargetMailboxId
+    ? (jobs.data?.items || []).filter(
+        (job) =>
+          job.targetMailboxId === savedTargetMailboxId &&
+          (job.status === "failed" || job.status === "queued" || job.status === "sending")
+      )
+    : []
   return (
     <form
       className="space-y-5"
@@ -180,7 +212,7 @@ function CollectionForm({
         </Select>
         {filtered.length === 0 && (
           <div role="status" className="text-sm text-muted-foreground">
-            {uiText("没有可用的站内邮箱")}
+            {uiText(targets.length === 0 ? "没有可用的站内邮箱" : "没有匹配的站内邮箱")}
           </div>
         )}
         {enabled && targetMailboxId && !selected && (
@@ -199,13 +231,20 @@ function CollectionForm({
           {uiText("无法加载本地投递状态")}
         </div>
       )}
-      {failedJobs.length > 0 && (
+      {deliveryJobs.length > 0 && (
         <section className="space-y-2 rounded-lg border border-border/70 bg-muted/40 p-3">
           <h3 className="text-sm font-medium">{uiText("本地投递任务")}</h3>
-          {failedJobs.slice(0, 5).map((job) => (
-            <div key={job.id} className="flex flex-wrap justify-between gap-2 text-sm">
-              <span>{job.status === "failed" ? uiText("投递失败") : uiText("等待投递重试")}</span>
-              <span>{uiText("已尝试 {0} 次", [job.attempts])}</span>
+          {deliveryJobs.slice(0, 5).map((job) => (
+            <div key={job.id} className="space-y-1 text-sm">
+              <div className="flex flex-wrap justify-between gap-2">
+                <span>{deliveryJobStatusLabel(job.status)}</span>
+                <span>{uiText("已尝试 {0} 次", [job.attempts])}</span>
+              </div>
+              {job.lastError && (
+                <div className="break-words text-destructive">
+                  {uiText("原因：{0}", [deliveryJobErrorLabel(job.lastError)])}
+                </div>
+              )}
             </div>
           ))}
         </section>

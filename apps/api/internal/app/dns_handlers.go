@@ -106,7 +106,7 @@ func (a *App) checkDNS(ctx context.Context, d *Domain) DNSCheckResult {
 	case err != nil && !dnsNotFound(err):
 		// 解析器超时／SERVFAIL 与「没有记录」是两回事：报成后者会让人去改一条
 		// 本来正确的配置，还把 error 状态写进 dns_status。
-		checks["mx"] = DNSCheckStatus{OK: false, Message: "MX 查询失败，未能判定（" + err.Error() + "），请稍后重试"}
+		checks["mx"] = DNSCheckStatus{OK: false, Uncertain: true, Message: "MX 查询失败，未能判定（" + err.Error() + "），请稍后重试"}
 	case err != nil || len(mx) == 0:
 		checks["mx"] = DNSCheckStatus{OK: false, Message: "未找到 MX 记录"}
 	default:
@@ -125,13 +125,22 @@ func (a *App) checkDNS(ctx context.Context, d *Domain) DNSCheckResult {
 	heloName := strings.TrimSuffix(a.config().PublicHostname, ".")
 	// 本机发信出口：公网主机名解析出的地址。SPF 必须授权它，否则自己发出的
 	// 邮件会在接收方 SPF 校验失败——只判断「有没有 SPF 记录」等于没检查。
-	hostIPs, _ := resolver.LookupIP(ctx, "ip", heloName)
+	hostIPs, hostIPsErr := resolver.LookupIP(ctx, "ip", heloName)
+	hostIPsUncertain := hostIPsErr != nil && !dnsNotFound(hostIPsErr)
+	hostIPsMessage := ""
+	if hostIPsUncertain {
+		// 地址查询失败时不能把空结果交给 SPF 判定：否则瞬时故障会被报成
+		// 「发信主机不可解析」，并同时污染域名 SPF 与 HELO SPF。
+		hostIPsMessage = "发信主机 " + heloName + " 的 A/AAAA 查询失败，未能判定（" + hostIPsErr.Error() + "），请稍后重试"
+	}
 
 	// 域名 SPF 与 HELO SPF 各用一份查询预算：SPF 的 10 次上限是每次求值独立的，
 	// 共用一份会让第二次检查带着第一次的消耗，正确的 HELO 记录被判 unresolved。
 	rootTXT, rootErr := resolver.LookupTXT(ctx, d.Name)
 	if rootErr != nil && !dnsNotFound(rootErr) {
-		checks["spf"] = DNSCheckStatus{OK: false, Message: "域名 SPF 查询失败，未能判定（" + rootErr.Error() + "），请稍后重试"}
+		checks["spf"] = DNSCheckStatus{OK: false, Uncertain: true, Message: "域名 SPF 查询失败，未能判定（" + rootErr.Error() + "），请稍后重试"}
+	} else if hostIPsUncertain && hasSPFRecord(rootTXT) {
+		checks["spf"] = DNSCheckStatus{OK: false, Uncertain: true, Message: hostIPsMessage, Found: append([]string{}, rootTXT...)}
 	} else {
 		checks["spf"] = spfCheckStatus(ctx, resolve(ctx), rootTXT, "域名 SPF", heloName, hostIPs)
 	}
@@ -143,9 +152,11 @@ func (a *App) checkDNS(ctx context.Context, d *Domain) DNSCheckResult {
 	}
 	switch {
 	case heloErr != nil && !dnsNotFound(heloErr):
-		checks["helo_spf"] = DNSCheckStatus{OK: false, Message: "HELO 主机 " + heloName + " 的 SPF 查询失败，未能判定（" + heloErr.Error() + "），请稍后重试"}
+		checks["helo_spf"] = DNSCheckStatus{OK: false, Uncertain: true, Message: "HELO 主机 " + heloName + " 的 SPF 查询失败，未能判定（" + heloErr.Error() + "），请稍后重试"}
 	case heloErr != nil:
 		checks["helo_spf"] = DNSCheckStatus{OK: false, Message: "未找到 HELO 主机 " + heloName + " 的 SPF 记录"}
+	case hostIPsUncertain && hasSPFRecord(heloTXT):
+		checks["helo_spf"] = DNSCheckStatus{OK: false, Uncertain: true, Message: hostIPsMessage, Found: append([]string{}, heloTXT...)}
 	default:
 		checks["helo_spf"] = spfCheckStatus(ctx, resolve(ctx), heloTXT, "HELO 主机 "+heloName+" 的 SPF", heloName, hostIPs)
 	}
@@ -153,24 +164,33 @@ func (a *App) checkDNS(ctx context.Context, d *Domain) DNSCheckResult {
 	dkimName := d.DKIMSelector + "._domainkey." + d.Name
 	dkimTXT, dkimErr := resolver.LookupTXT(ctx, dkimName)
 	if dkimErr != nil && !dnsNotFound(dkimErr) {
-		checks["dkim"] = DNSCheckStatus{OK: false, Message: "DKIM 查询失败，未能判定（" + dkimErr.Error() + "），请稍后重试"}
+		checks["dkim"] = DNSCheckStatus{OK: false, Uncertain: true, Message: "DKIM 查询失败，未能判定（" + dkimErr.Error() + "），请稍后重试"}
 	} else {
 		checks["dkim"] = dkimCheckStatus(dkimTXT, d.DKIMPublicKey)
 	}
 
 	dmarcTXT, dmarcErr := resolver.LookupTXT(ctx, "_dmarc."+d.Name)
 	if dmarcErr != nil && !dnsNotFound(dmarcErr) {
-		checks["dmarc"] = DNSCheckStatus{OK: false, Message: "DMARC 查询失败，未能判定（" + dmarcErr.Error() + "），请稍后重试"}
+		checks["dmarc"] = DNSCheckStatus{OK: false, Uncertain: true, Message: "DMARC 查询失败，未能判定（" + dmarcErr.Error() + "），请稍后重试"}
 	} else {
 		checks["dmarc"] = dmarcCheckStatus(dmarcTXT)
 	}
 
 	status := "ok"
+	uncertain := false
 	for _, c := range checks {
-		if !c.OK {
-			status = "error"
-			break
+		if c.OK {
+			continue
 		}
+		if c.Uncertain {
+			uncertain = true
+			continue
+		}
+		status = "error"
+		break
+	}
+	if status == "ok" && uncertain {
+		status = "unknown"
 	}
 	return DNSCheckResult{Domain: d.Name, Status: status, Checks: checks}
 }
@@ -181,6 +201,15 @@ func dnsNotFound(err error) bool {
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
 		return dnsErr.IsNotFound
+	}
+	return false
+}
+
+func hasSPFRecord(records []string) bool {
+	for _, item := range records {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(item)), "v=spf1") {
+			return true
+		}
 	}
 	return false
 }
@@ -229,7 +258,7 @@ func spfCheckStatus(ctx context.Context, lookups *spfLookup, records []string, l
 		return DNSCheckStatus{OK: true, Message: label + "记录有效，已授权本机发信", Found: found}
 	}
 	if unresolved {
-		return DNSCheckStatus{OK: false, Message: label + "记录未能确认授权本机发信（含无法静态判定的机制，如 ptr/exists/redirect），请人工核对", Found: found}
+		return DNSCheckStatus{OK: false, Uncertain: true, Message: label + "记录未能确认授权本机发信（含无法静态判定的机制或非法掩码，如 ptr/exists/redirect、a/33），请人工核对", Found: found}
 	}
 	return DNSCheckStatus{OK: false, Message: label + "记录没有授权本机发信地址 " + joinIPs(localIPs) + "，发出的邮件会被判为伪造", Found: found}
 }
@@ -287,7 +316,12 @@ func spfAuthorizes(ctx context.Context, lookups *spfLookup, record, domain strin
 				unresolved = unresolved || bad
 			}
 		case strings.HasPrefix(lower, "ip4:") || strings.HasPrefix(lower, "ip6:"):
-			matched = spfIPMatches(qualified[4:], localIPs)
+			var maskUnresolved bool
+			matched, maskUnresolved = spfIPMatches(qualified[4:], strings.HasPrefix(lower, "ip4:"), localIPs)
+			if maskUnresolved {
+				unresolved = true
+				evaluated = false
+			}
 		case lower == "a" || strings.HasPrefix(lower, "a:") || strings.HasPrefix(lower, "a/"):
 			rest := ""
 			if strings.HasPrefix(lower, "a:") {
@@ -314,7 +348,12 @@ func spfAuthorizes(ctx context.Context, lookups *spfLookup, record, domain strin
 				evaluated = false
 				break
 			}
-			matched = spfIPsMatchMask(ips, localIPs, mask)
+			var maskUnresolved bool
+			matched, maskUnresolved = spfIPsMatchMask(ips, localIPs, mask)
+			if maskUnresolved {
+				unresolved = true
+				evaluated = false
+			}
 		case lower == "mx" || strings.HasPrefix(lower, "mx:") || strings.HasPrefix(lower, "mx/"):
 			rest := ""
 			if strings.HasPrefix(lower, "mx:") {
@@ -339,6 +378,7 @@ func spfAuthorizes(ctx context.Context, lookups *spfLookup, record, domain strin
 				evaluated = false
 				break
 			}
+			maskUnresolved := false
 			for _, entry := range mxs {
 				if !lookups.spend() {
 					unresolved = true
@@ -349,10 +389,20 @@ func spfAuthorizes(ctx context.Context, lookups *spfLookup, record, domain strin
 					unresolved = true
 					continue
 				}
-				if spfIPsMatchMask(ips, localIPs, mask) {
+				hit, bad := spfIPsMatchMask(ips, localIPs, mask)
+				if bad {
+					maskUnresolved = true
+					continue
+				}
+				if hit {
 					matched = true
 					break
 				}
+			}
+			if maskUnresolved {
+				matched = false
+				unresolved = true
+				evaluated = false
 			}
 		case strings.HasPrefix(lower, "redirect="):
 			// redirect 没有限定符，命中即等于子记录的结果。
@@ -395,10 +445,11 @@ func spfAuthorizes(ctx context.Context, lookups *spfLookup, record, domain strin
 		}
 		switch qualifier {
 		case '+':
-			return true, false
+			return !unresolved, unresolved
 		case '-':
-			// Fail：明确不授权。继续往后扫只会再把这句话说一遍。
-			return false, false
+			// Fail：明确不授权。但前面若有无法求值的机制（例如查询失败或
+			// 非法掩码），整条记录仍是 permError，不能给出确定结论。
+			return false, unresolved
 		default:
 			// ~ softfail / ? neutral 命中也不是 pass，结论确定：未授权。
 			continue
@@ -407,30 +458,33 @@ func spfAuthorizes(ctx context.Context, lookups *spfLookup, record, domain strin
 	return false, unresolved
 }
 
-func spfIPMatches(entry string, localIPs []net.IP) bool {
+func spfIPMatches(entry string, ipv4 bool, localIPs []net.IP) (bool, bool) {
 	entry = strings.TrimSpace(entry)
 	if strings.Contains(entry, "/") {
-		_, network, err := net.ParseCIDR(entry)
+		ip, network, err := net.ParseCIDR(entry)
 		if err != nil {
-			return false
+			return false, true
+		}
+		if (ip.To4() != nil) != ipv4 {
+			return false, true
 		}
 		for _, ip := range localIPs {
 			if network.Contains(ip) {
-				return true
+				return true, false
 			}
 		}
-		return false
+		return false, false
 	}
 	ip := net.ParseIP(entry)
-	if ip == nil {
-		return false
+	if ip == nil || (ip.To4() != nil) != ipv4 {
+		return false, true
 	}
 	for _, local := range localIPs {
 		if local.Equal(ip) {
-			return true
+			return true, false
 		}
 	}
-	return false
+	return false, false
 }
 
 func spfIPsIntersect(left, right []net.IP) bool {
@@ -479,33 +533,49 @@ func spfParseMask(raw string) (int, bool) {
 }
 
 // spfIPsMatchMask 在两个集合里找「按掩码同网段」的一对。mask<0 表示无掩码，
-// 退化成精确比对。
-func spfIPsMatchMask(ips, localIPs []net.IP, mask int) bool {
+// 退化成精确比对。第二个返回值表示掩码与地址族不符：这是 SPF 的 permError，
+// 只能算「无法判定」，不能当成确定的不匹配。
+func spfIPsMatchMask(ips, localIPs []net.IP, mask int) (bool, bool) {
 	if mask < 0 {
-		return spfIPsIntersect(ips, localIPs)
+		return spfIPsIntersect(ips, localIPs), false
 	}
+	if mask > 32 && len(ips) == 0 {
+		return false, true
+	}
+	unresolved := false
+	matched := false
 	for _, left := range ips {
-		for _, right := range localIPs {
-			left4, right4 := left.To4(), right.To4()
-			switch {
-			case left4 != nil && right4 != nil:
-				if mask > 32 {
+		left4 := left.To4()
+		if left4 != nil {
+			if mask > 32 {
+				unresolved = true
+				continue
+			}
+			for _, right := range localIPs {
+				right4 := right.To4()
+				if right4 == nil {
 					continue
 				}
 				if (&net.IPNet{IP: left4.Mask(net.CIDRMask(mask, 32)), Mask: net.CIDRMask(mask, 32)}).Contains(right4) {
-					return true
+					matched = true
 				}
-			case left4 == nil && right4 == nil:
-				if mask > 128 {
-					continue
-				}
-				if (&net.IPNet{IP: left.Mask(net.CIDRMask(mask, 128)), Mask: net.CIDRMask(mask, 128)}).Contains(right) {
-					return true
-				}
+			}
+			continue
+		}
+		if mask > 128 {
+			unresolved = true
+			continue
+		}
+		for _, right := range localIPs {
+			if right.To4() != nil {
+				continue
+			}
+			if (&net.IPNet{IP: left.Mask(net.CIDRMask(mask, 128)), Mask: net.CIDRMask(mask, 128)}).Contains(right) {
+				matched = true
 			}
 		}
 	}
-	return false
+	return matched && !unresolved, unresolved
 }
 
 func joinIPs(ips []net.IP) string {

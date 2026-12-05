@@ -166,8 +166,8 @@ func TestMaintenanceProjectLockSerializesDifferentOperationDirectories(t *testin
 	}
 }
 
-func TestMaintenanceStateRejectsPartialAndModifiedJournalAndForeignReceipt(t *testing.T) {
-	for _, damage := range []string{"truncated", "changed-config-hash", "foreign-receipt"} {
+func TestMaintenanceStateRejectsCorruptJournalAndForeignReceipt(t *testing.T) {
+	for _, damage := range []string{"missing-separator", "changed-config-hash", "foreign-receipt"} {
 		t.Run(damage, func(t *testing.T) {
 			cfg := faultConfig(t)
 			controller := &faultController{t: t, panicAt: "recreate"}
@@ -199,8 +199,12 @@ func TestMaintenanceStateRejectsPartialAndModifiedJournalAndForeignReceipt(t *te
 				}
 				return
 			}
-			if damage == "truncated" {
-				data = data[:len(data)-1]
+			if damage == "missing-separator" {
+				separator := bytes.IndexByte(data, '\n')
+				if separator < 0 {
+					t.Fatal("fixture journal has no complete record")
+				}
+				data = append(data[:separator], data[separator+1:]...)
 			} else {
 				data = bytes.Replace(data, []byte(`"configSHA256":"`), []byte(`"configSHA256":"bad`), 1)
 			}
@@ -215,6 +219,67 @@ func TestMaintenanceStateRejectsPartialAndModifiedJournalAndForeignReceipt(t *te
 				t.Fatal("damaged state triggered an action")
 			}
 		})
+	}
+}
+
+func TestMaintenanceStateToleratesTornTrailingRecord(t *testing.T) {
+	cfg := faultConfig(t)
+	controller := &faultController{t: t, panicAt: "recreate"}
+	txn := strings.Repeat("7", 32)
+	info := install.JournalInfo{Path: filepath.Join(cfg.StateDir, "restore-"+txn+".journal"), TransactionID: txn, RollbackTargets: cfg.Targets}
+	actions := Actions{Install: func(context.Context) (install.JournalInfo, error) { return info, nil }, Validate: func(context.Context, install.JournalInfo) error { return nil }, Rollback: func(context.Context, install.JournalInfo) error { return nil }}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("fixture did not crash")
+			}
+		}()
+		Run(t.Context(), cfg, controller, actions)
+	}()
+	journal := filepath.Join(cfg.StateDir, stateJournalName)
+	data, err := os.ReadFile(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) < 2 || data[len(data)-1] != '\n' {
+		t.Fatal("fixture journal is not newline terminated")
+	}
+	if err := os.WriteFile(journal, data[:len(data)-1], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := ReadState(cfg)
+	if err != nil || state.Phase != "committed" || !state.Committed {
+		t.Fatal("torn trailing record hid the last complete state", state, err)
+	}
+	opened, state, err := openStateJournal(cfg)
+	if err != nil {
+		t.Fatal("torn trailing record prevented recovery append", err)
+	}
+	defer opened.file.Close()
+	if err := opened.save(&state); err != nil {
+		t.Fatal("torn trailing record prevented recovery append", err)
+	}
+	if _, err := ReadState(cfg); err != nil {
+		t.Fatal("appending after a torn trailing record corrupted the journal", err)
+	}
+}
+
+func TestMaintenanceStateJournalIsNotLimitedTo128Records(t *testing.T) {
+	cfg := faultConfig(t)
+	journal, err := createStateJournal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.file.Close()
+	hash, _ := ConfigHash(cfg)
+	state := State{Version: 1, OperationID: strings.Repeat("7", 32), ConfigSHA256: hash, Phase: "preflight"}
+	for range 200 {
+		if err := journal.save(&state); err != nil {
+			t.Fatal("journal rejected a recovery record before its byte bound", err)
+		}
+	}
+	if state.Sequence != 200 {
+		t.Fatal("journal sequence stopped short of the byte bound", state.Sequence)
 	}
 }
 

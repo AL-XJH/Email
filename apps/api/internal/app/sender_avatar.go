@@ -9,11 +9,13 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 )
 
@@ -383,6 +385,63 @@ func sanitizeSenderLogoSVG(data []byte) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+type senderLogoCacheEntry struct {
+	size        int64
+	modTime     time.Time
+	data        []byte
+	contentType string
+	etag        string
+}
+
+// 品牌图标在两次部署之间是静态文件。按路径缓存清洗后的字节和 ETag，
+// 每次请求只 stat 校验大小和修改时间；304 因而不必重新读盘、解析 SVG 和哈希。
+var senderLogoCache = struct {
+	mu      sync.Mutex
+	entries map[string]senderLogoCacheEntry
+}{entries: map[string]senderLogoCacheEntry{}}
+
+func loadSenderLogoCache(path string, size int64, modTime time.Time) (senderLogoCacheEntry, bool) {
+	senderLogoCache.mu.Lock()
+	defer senderLogoCache.mu.Unlock()
+	entry, ok := senderLogoCache.entries[path]
+	if !ok {
+		return senderLogoCacheEntry{}, false
+	}
+	if entry.size != size || !entry.modTime.Equal(modTime) {
+		delete(senderLogoCache.entries, path)
+		return senderLogoCacheEntry{}, false
+	}
+	return entry, true
+}
+
+func storeSenderLogoCache(path string, entry senderLogoCacheEntry) {
+	senderLogoCache.mu.Lock()
+	senderLogoCache.entries[path] = entry
+	senderLogoCache.mu.Unlock()
+}
+
+func removeSenderLogoCache(path string) {
+	senderLogoCache.mu.Lock()
+	delete(senderLogoCache.entries, path)
+	senderLogoCache.mu.Unlock()
+}
+
+func senderLogoETagMatches(ifNoneMatch []string, etag string) bool {
+	target := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
+	for _, header := range ifNoneMatch {
+		for _, candidate := range strings.Split(header, ",") {
+			candidate = strings.TrimSpace(candidate)
+			if candidate == "*" {
+				return true
+			}
+			if strings.TrimPrefix(candidate, "W/") == target {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (a *App) handleMailSenderAvatar(w http.ResponseWriter, r *http.Request) {
 	domain := r.URL.Query().Get("domain")
 	name := r.URL.Query().Get("name")
@@ -400,43 +459,105 @@ func (a *App) handleMailSenderAvatar(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	var data []byte
-	var ext string
-	for _, candidate := range []string{".svg", ".png", ".ico"} {
-		body, err := os.ReadFile(filepath.Join(dir, slug+candidate))
-		if err != nil {
-			continue
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			if a.log != nil {
+				a.log.Warn("sender logo directory not found", "dir", dir)
+			}
+			http.NotFound(w, r)
+			return
 		}
-		if candidate == ".svg" {
-			clean, err := sanitizeSenderLogoSVG(body)
-			if err != nil {
-				// 畸形 SVG 不能让同名的有效 PNG/ICO 一起失效。
+		if a.log != nil {
+			a.log.Error("failed to stat sender logo directory", "dir", dir, "error", err)
+		}
+		respondError(w, http.StatusInternalServerError, "failed to read sender logo")
+		return
+	}
+	if !dirInfo.IsDir() {
+		if a.log != nil {
+			a.log.Error("sender logo path is not a directory", "dir", dir)
+		}
+		respondError(w, http.StatusInternalServerError, "failed to read sender logo")
+		return
+	}
+	var data []byte
+	var contentType string
+	var etag string
+	for _, candidate := range []string{".svg", ".png", ".ico"} {
+		path := filepath.Join(dir, slug+candidate)
+		info, err := os.Stat(path)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				removeSenderLogoCache(path)
 				continue
 			}
-			body = clean
+			if a.log != nil {
+				a.log.Error("failed to stat sender logo", "path", path, "error", err)
+			}
+			respondError(w, http.StatusInternalServerError, "failed to read sender logo")
+			return
 		}
-		data, ext = body, candidate
+		if !info.Mode().IsRegular() {
+			if a.log != nil {
+				a.log.Error("sender logo is not a regular file", "path", path)
+			}
+			respondError(w, http.StatusInternalServerError, "failed to read sender logo")
+			return
+		}
+		entry, ok := loadSenderLogoCache(path, info.Size(), info.ModTime())
+		if !ok {
+			body, err := os.ReadFile(path)
+			if err != nil {
+				if errors.Is(err, fs.ErrNotExist) {
+					removeSenderLogoCache(path)
+					continue
+				}
+				if a.log != nil {
+					a.log.Error("failed to read sender logo", "path", path, "error", err)
+				}
+				respondError(w, http.StatusInternalServerError, "failed to read sender logo")
+				return
+			}
+			if candidate == ".svg" {
+				clean, err := sanitizeSenderLogoSVG(body)
+				if err != nil {
+					// 畸形 SVG 不能让同名的有效 PNG/ICO 一起失效。
+					continue
+				}
+				body = clean
+			}
+			entry = senderLogoCacheEntry{
+				size:        info.Size(),
+				modTime:     info.ModTime(),
+				data:        body,
+				contentType: "image/svg+xml",
+			}
+			if candidate == ".png" {
+				entry.contentType = "image/png"
+			} else if candidate == ".ico" {
+				entry.contentType = "image/x-icon"
+			}
+			sum := sha256.Sum256(body)
+			entry.etag = `"` + hex.EncodeToString(sum[:]) + `"`
+			storeSenderLogoCache(path, entry)
+		}
+		data, contentType, etag = entry.data, entry.contentType, entry.etag
 		break
 	}
 	if data == nil {
 		http.NotFound(w, r)
 		return
 	}
-	contentType := "image/svg+xml"
-	if ext == ".png" {
-		contentType = "image/png"
-	} else if ext == ".ico" {
-		contentType = "image/x-icon"
-	}
-	sum := sha256.Sum256(data)
-	etag := `"` + hex.EncodeToString(sum[:]) + `"`
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	w.Header().Set("Cache-Control", "public, max-age=2592000, immutable")
+	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("ETag", etag)
-	if r.Header.Get("If-None-Match") == etag {
+	// If-None-Match 可能带 W/ 前缀、逗号分隔的多个值或 *；按弱比较解析，
+	// 否则代理或客户端发弱校验器时会错过 304，白白重传图标。
+	if senderLogoETagMatches(r.Header.Values("If-None-Match"), etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}

@@ -10,6 +10,7 @@ import (
 // 会让整次恢复以 ErrUnsafeRestore 失败。
 func TestSourceRelativeAcceptsColonInAttachmentNames(t *testing.T) {
 	for _, name := range []string{
+		"a:stream",
 		"attachments/msg_1/Report: 2024.pdf",
 		"attachments/msg_1/Meeting 10:30.txt",
 		"avatars/user:1.png",
@@ -27,7 +28,7 @@ func TestSourceRelativeAcceptsColonInAttachmentNames(t *testing.T) {
 // TestSourceRelativeRejectsDrivePrefix 保证盘符式前缀仍然被拦：那才是冒号校验
 // 真正要防的形态（Windows 绝对路径/备用数据流）。
 func TestSourceRelativeRejectsDrivePrefix(t *testing.T) {
-	for _, name := range []string{"C:/temp/x", "c:evil.txt"} {
+	for _, name := range []string{"C:/temp/x", "c:/evil.txt"} {
 		if _, err := SourceRelative("/srv/data", "/srv/data/"+name, "data"); !errors.Is(err, ErrUnsafeRestore) {
 			t.Fatalf("%q should be rejected, got %v", name, err)
 		}

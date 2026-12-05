@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -94,8 +95,17 @@ func verifyInstalledPayload(ctx context.Context, journal string, targets Targets
 		expected[databaseName] = online.CollectedFile{Destination: databaseName, Bytes: stat.Size(), SHA256: databaseSHA256}
 	}
 	expected[sourceReportName] = online.CollectedFile{Destination: sourceReportName, Bytes: int64(len(content)), SHA256: reportSHA256}
-	plan, err := dataRoot.ReadFile("restore-install-plan.json")
-	if err != nil || len(plan) > 32<<10 {
+	planInfo, err := dataRoot.Lstat("restore-install-plan.json")
+	if err != nil || !planInfo.Mode().IsRegular() || planInfo.Size() > 32<<10 {
+		return JournalInfo{}, ErrSwitchUnsafe
+	}
+	planFile, err := dataRoot.Open("restore-install-plan.json")
+	if err != nil {
+		return JournalInfo{}, ErrSwitchUnsafe
+	}
+	plan, readErr := io.ReadAll(io.LimitReader(planFile, (32<<10)+1))
+	closeErr := planFile.Close()
+	if readErr != nil || closeErr != nil || len(plan) > 32<<10 {
 		return JournalInfo{}, ErrSwitchUnsafe
 	}
 	expected["data/restore-install-plan.json"] = online.CollectedFile{Destination: "data/restore-install-plan.json", Bytes: int64(len(plan)), SHA256: planSHA256}
@@ -113,12 +123,12 @@ func verifyInstalledPayload(ctx context.Context, journal string, targets Targets
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			if name == "." {
+				return nil
+			}
 			entries++
 			if entries > limits.MaxEntries {
 				return ErrSwitchUnsafe
-			}
-			if name == "." {
-				return nil
 			}
 			stat, err := root.Lstat(name)
 			if err != nil || stat.Mode()&os.ModeSymlink != 0 {

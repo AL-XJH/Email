@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowRight, KeyRound, Link2, LockKeyhole } from "lucide-react"
 import { api } from "@/lib/api"
 import { startAuthSession } from "@/lib/auth-session"
+import { DEFAULT_SITE_TITLE } from "@/lib/constants"
 import { useMe } from "@/hooks/use-me"
 import { AuthShell } from "@/components/auth-shell"
 import { TurnstileBox } from "@/components/turnstile-box"
@@ -83,7 +84,8 @@ export function LoginPage() {
       lookup: "无法查询 Linux.do 绑定，请稍后重试",
       registration: "无法开始账号注册，请稍后重试",
     }
-    toast({ title: "Linux.do 登录失败", description: messages[result] || "Linux.do 登录未完成" })
+    const message = Object.prototype.hasOwnProperty.call(messages, result) ? messages[result] : ""
+    toast({ title: "Linux.do 登录失败", description: message || "Linux.do 登录未完成" })
     setParams({}, { replace: true })
   }, [params, setParams, toast])
   const requestedPath =
@@ -99,7 +101,7 @@ export function LoginPage() {
   const verifying = !!challengeToken || linuxDoTwoFactorRequired
   return (
     <AuthShell
-      siteTitle={publicSettings.data?.siteTitle || "LanQin Email"}
+      siteTitle={publicSettings.data?.siteTitle || DEFAULT_SITE_TITLE}
       icon={verifying ? <KeyRound className="h-4 w-4" /> : <LockKeyhole className="h-4 w-4" />}
       heading={verifying ? uiText("双因素验证") : uiText("账号登录")}
       footer={

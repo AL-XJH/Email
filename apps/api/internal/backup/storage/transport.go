@@ -16,6 +16,11 @@ var errEndpointBlocked = errors.New("destination connection blocked by network p
 
 var globalUnicastIPv6 = netip.MustParsePrefix("2000::/3")
 
+const (
+	dialPhaseTimeout   = 10 * time.Second
+	dialAddressTimeout = 2 * time.Second
+)
+
 // Additional special-use ranges are denied even when Go calls them global
 // unicast: CGNAT, documentation, benchmarking, IPv6 translation/tunneling, etc.
 var specialNetworks = []netip.Prefix{
@@ -84,12 +89,22 @@ func policyDial(ctx context.Context, network, address string, policy *NetworkPol
 			return nil, errEndpointBlocked
 		}
 	}
+	dialCtx, cancel := context.WithTimeout(ctx, dialPhaseTimeout)
+	defer cancel()
 	var dialErrs []error
 	for _, ip := range ips {
-		conn, err := dial(ctx, network, net.JoinHostPort(ip.String(), port))
+		if dialCtx.Err() != nil {
+			break
+		}
+		addressCtx, cancelAddress := context.WithTimeout(dialCtx, dialAddressTimeout)
+		conn, err := dial(addressCtx, network, net.JoinHostPort(ip.String(), port))
+		cancelAddress()
 		if err == nil {
 			return conn, nil
 		}
+		dialErrs = append(dialErrs, err)
+	}
+	if err := dialCtx.Err(); err != nil {
 		dialErrs = append(dialErrs, err)
 	}
 	return nil, fmt.Errorf("destination connection failed: %w", errors.Join(dialErrs...))
@@ -115,7 +130,7 @@ func (t *restrictedTransport) RoundTrip(r *http.Request) (*http.Response, error)
 // Fixed provider origins only; never accepts an operator-supplied OAuth endpoint.
 func GoogleDriveHTTPClient() (*http.Client, func()) {
 	client, close := secureClient("www.googleapis.com", "oauth2.googleapis.com")
-	client.Transport.(*restrictedTransport).methods = map[string]bool{http.MethodGet: true, http.MethodPost: true, http.MethodPut: true}
+	client.Transport.(*restrictedTransport).methods = map[string]bool{http.MethodGet: true, http.MethodPost: true, http.MethodPut: true, http.MethodDelete: true}
 	return client, close
 }
 

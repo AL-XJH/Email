@@ -63,6 +63,9 @@ func publishDAVRecoveryIndex(ctx context.Context, d Destination, object string, 
 	if err != nil {
 		return nil, errRecoveryRemote
 	}
+	// Drain a bounded prefix so a response body that fits in the transport
+	// buffer lets the verification GET reuse this connection.
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 	response.Body.Close()
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusCreated && response.StatusCode != http.StatusNoContent && response.StatusCode != http.StatusPreconditionFailed {
 		return nil, errRecoveryRemote
@@ -136,6 +139,16 @@ func strictRecoveryDAVXML(data []byte) ([]recoveryDAVResponse, error) {
 	return value.Responses, nil
 }
 
+// Recovery index names are ASCII-only, so unrelated sibling objects, including
+// percent-encoded names, can be skipped before href validation. Otherwise one
+// ordinary file would abort discovery of every valid index in the collection.
+func recoveryDAVIndexHref(href string) bool {
+	if !strings.HasSuffix(href, recoveryIndexSuffix) {
+		return false
+	}
+	return backupObjectName.MatchString(strings.TrimSuffix(path.Base(href), recoveryIndexSuffix))
+}
+
 // Interpret only the selected collection and direct children. Encoded, nested,
 // foreign-origin and dot-segment hrefs never become authenticated GET targets.
 func recoveryDAVChild(base *url.URL, href string) (string, bool, error) {
@@ -198,6 +211,9 @@ func discoverDAVRecoveryIndexes(ctx context.Context, d Destination, key []byte, 
 	for _, item := range responses {
 		if len(item.Hrefs) != 1 {
 			return nil, errRecoveryRemote
+		}
+		if !recoveryDAVIndexHref(item.Hrefs[0]) {
+			continue
 		}
 		name, self, err := recoveryDAVChild(base, item.Hrefs[0])
 		if err != nil {

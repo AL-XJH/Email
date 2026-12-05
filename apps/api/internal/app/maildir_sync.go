@@ -164,6 +164,7 @@ func (a *App) syncMaildirOnceDetailed(ctx context.Context) (maildirSyncCounts, e
 		signature maildirDirectorySignature
 	}
 	pending := make([]pendingDirectory, 0, len(targets))
+	unscannedDirs := make(map[string]struct{})
 	counts := maildirSyncCounts{}
 	for _, target := range targets {
 		select {
@@ -177,6 +178,9 @@ func (a *App) syncMaildirOnceDetailed(ctx context.Context) (maildirSyncCounts, e
 			// 单个目录 stat 失败（用户被删、权限、NFS 抖动）不应该让整轮同步失败：
 			// 以前这里直接 return，一个坏目录会让所有邮箱此后每 5 秒都同步不了。
 			a.log.Warn("maildir directory stat failed", "dir", target.Directory, "error", err)
+			// 目录 stat 失败时也不能让本轮的 cleanup 动它：文件 stat 可能报
+			// ErrNotExist 而父目录仍可见，那样会把活邮件当成已删除。
+			unscannedDirs[target.Directory] = struct{}{}
 			delete(a.maildirDirs, target.Directory)
 			continue
 		}
@@ -254,7 +258,6 @@ func (a *App) syncMaildirOnceDetailed(ctx context.Context) (maildirSyncCounts, e
 	}
 	seenFiles := make(map[string]struct{}, len(knownFiles))
 	scannedDirs := make(map[string]struct{}, len(pending))
-	unscannedDirs := make(map[string]struct{})
 	for _, item := range pending {
 		target := item.target
 		dir := target.Directory
@@ -369,15 +372,17 @@ func (a *App) syncMaildirOnceDetailed(ctx context.Context) (maildirSyncCounts, e
 		counts.fileErrorDetails = append(counts.fileErrorDetails, detail)
 	}
 	cleaned, cleanedMailboxIDs, err := a.cleanupMissingMaildirMessages(ctx, seenFiles, scannedDirs, unscannedDirs, fullScan)
+	// cleanup 可能已经提交了部分 DELETE 才报错，这些删除同样要计数并通知
+	// 客户端，否则界面会一直显示已经不存在的邮件。
+	counts.Cleaned += cleaned
+	for _, mailboxID := range cleanedMailboxIDs {
+		counts.markMailbox(mailboxID)
+	}
 	if err != nil {
 		return counts, err
 	}
 	if backfillErr != nil {
 		return counts, backfillErr
-	}
-	counts.Cleaned += cleaned
-	for _, mailboxID := range cleanedMailboxIDs {
-		counts.markMailbox(mailboxID)
 	}
 	return counts, nil
 }
@@ -665,6 +670,15 @@ func (a *App) maildirScanTargets(ctx context.Context, root string, mailboxes []m
 		}
 		for _, folder := range folders {
 			folderBase := maildirFolderPath(base, folder.Name)
+			// folder.Name 来自数据库，外部镜像名还可能带远端 IMAP 的 `/` 和
+			// `..`；Join 会把这类名字清洗到 Maildir 之外，随后 ReadDir/Stat
+			// 就会扫到别的邮箱的文件。只有收件箱可以等于 base 本身。
+			if !strings.EqualFold(strings.TrimSpace(folder.Name), "Inbox") {
+				if ok, err := pathIsUnderRoot(base, folderBase); err != nil || !ok {
+					a.log.Warn("skipping maildir folder path outside mailbox root", "mailbox", mb.ID, "folder", folder.Name)
+					continue
+				}
+			}
 			for _, sub := range []string{"new", "cur"} {
 				targets = append(targets, maildirScanTarget{Mailbox: mb, Folder: folder, Directory: filepath.Clean(filepath.Join(folderBase, sub))})
 			}
@@ -1401,6 +1415,10 @@ func (a *App) cleanupMissingMaildirMessages(ctx context.Context, seenFiles, scan
 		if changed, _ := res.RowsAffected(); changed == 0 {
 			continue
 		}
+		// DELETE 已经提交：后面即使 bumpModSeq 失败，这封邮件也必须计入本轮
+		// 清理结果，否则调用方拿不到它的 mailboxID，客户端收不到删除事件。
+		mailboxIDs = append(mailboxIDs, it.MailboxID)
+		deleted++
 		// 外部导入件：文件消失等价于用户在这台机器上的 IMAP 客户端里删掉了它。
 		// 这里必须同时写远端 UID 墓碑并摘掉映射，否则下一轮 prune 会把该文件夹
 		// 的 last_uid 归零重扫，同一封信被当成「没导入过」又拉回来（删掉的信
@@ -1413,8 +1431,6 @@ func (a *App) cleanupMissingMaildirMessages(ctx context.Context, seenFiles, scan
 				return deleted, mailboxIDs, err
 			}
 		}
-		mailboxIDs = append(mailboxIDs, it.MailboxID)
-		deleted++
 	}
 	return deleted, mailboxIDs, nil
 }

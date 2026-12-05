@@ -2,14 +2,18 @@ package app
 
 import "strings"
 
-// SQL 生成只面向 SQLite。
-//
-// 这些函数的第一参数曾经是数据库方言，用来在 SQLite / MySQL / PostgreSQL 之间
-// 切换（MySQL 的 INSERT IGNORE、Postgres 的 ON CONFLICT 等）。PostgreSQL/MySQL
-// 支持已删除，参数保留只是为了不动几十个调用点；生成的永远是 SQLite 语法。
+// SQL 生成默认面向 SQLite；native 备份恢复等入口仍会传入 MySQL / PostgreSQL，
+// 因此 INSERT IGNORE 与保留字列名需要按方言分别生成。
 
-func insertIgnoreSQL(_, insert, _ string) string {
-	return strings.Replace(insert, "INSERT INTO", "INSERT OR IGNORE INTO", 1)
+func insertIgnoreSQL(driver, insert, conflictTarget string) string {
+	switch driver {
+	case databaseDriverMySQL:
+		return strings.Replace(insert, "INSERT INTO", "INSERT IGNORE INTO", 1)
+	case databaseDriverPostgres:
+		return insert + " ON CONFLICT " + conflictTarget + " DO NOTHING"
+	default:
+		return strings.Replace(insert, "INSERT INTO", "INSERT OR IGNORE INTO", 1)
+	}
 }
 
 func upsertSQL(_, insert, conflictTarget, update, _ string) string {
@@ -25,12 +29,26 @@ func permissionGroupRenameSQL(_ string) string {
 	return `UPDATE permission_groups SET name=name || ' (' || id || ')' WHERE name=? AND id<>?`
 }
 
-func permissionGroupSystemColumnSQL(_ string) string {
-	return "system"
+func permissionGroupSystemColumnSQL(driver string) string {
+	switch driver {
+	case databaseDriverMySQL:
+		return "`system`"
+	case databaseDriverPostgres:
+		return `"system"`
+	default:
+		return "system"
+	}
 }
 
-func keyColumnSQL(_ string) string {
-	return "key"
+func keyColumnSQL(driver string) string {
+	switch driver {
+	case databaseDriverMySQL:
+		return "`key`"
+	case databaseDriverPostgres:
+		return `"key"`
+	default:
+		return "key"
+	}
 }
 
 func apiTokenLastUsedUpdateSQL(_ string) string {

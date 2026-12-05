@@ -5,6 +5,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"html"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,32 +24,40 @@ type legacyInlineImageRow struct {
 
 var contentIDHeaderName = []byte("content-id:")
 
-// containsFoldBytes 只做 ASCII 大小写不敏感查找，避免为找头部名把整封
-// 原始 MIME（含全部 base64 附件）复制成一份小写副本。
-func containsFoldBytes(data, needle []byte) bool {
+func foldASCII(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		b += 'a' - 'A'
+	}
+	return b
+}
+
+// indexFoldBytes 只做 ASCII 大小写不敏感查找，避免为找头部名把整封
+// 原始 MIME（含全部 base64 附件）复制成一份小写副本。needle 本身的大小写
+// 也参与折叠，调用方不必保证传入小写常量。
+func indexFoldBytes(data, needle []byte) int {
 	if len(needle) == 0 {
-		return true
+		return 0
 	}
 	for i := 0; i+len(needle) <= len(data); i++ {
-		if data[i] != 'c' && data[i] != 'C' {
+		if foldASCII(data[i]) != foldASCII(needle[0]) {
 			continue
 		}
 		matched := true
-		for j := range needle {
-			b := data[i+j]
-			if b >= 'A' && b <= 'Z' {
-				b += 'a' - 'A'
-			}
-			if b != needle[j] {
+		for j := 1; j < len(needle); j++ {
+			if foldASCII(data[i+j]) != foldASCII(needle[j]) {
 				matched = false
 				break
 			}
 		}
 		if matched {
-			return true
+			return i
 		}
 	}
-	return false
+	return -1
+}
+
+func containsFoldBytes(data, needle []byte) bool {
+	return indexFoldBytes(data, needle) >= 0
 }
 
 type legacyAttachmentRow struct {
@@ -56,6 +66,83 @@ type legacyAttachmentRow struct {
 	size        int64
 	storagePath string
 	used        bool
+}
+
+// cidReferencesInHTML 提取正文里的 cid: 目标。正文已经过 HTML 消毒，这里只做
+// 保守的 URL 片段扫描：协议大小写不敏感，目标在空白、引号、括号或分隔符处结束。
+func cidReferencesInHTML(bodyHTML string) []string {
+	body := []byte(bodyHTML)
+	scheme := []byte("cid:")
+	var refs []string
+	for offset := 0; offset+len(scheme) <= len(body); {
+		rel := indexFoldBytes(body[offset:], scheme)
+		if rel < 0 {
+			break
+		}
+		start := offset + rel
+		offset = start + len(scheme)
+		if start > 0 && isCIDTokenByte(body[start-1]) {
+			continue
+		}
+		end := offset
+		for end < len(body) && !isCIDTerminator(body[end]) {
+			end++
+		}
+		if ref := strings.TrimSpace(string(body[offset:end])); ref != "" {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
+}
+
+func isCIDTokenByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '.' || b == '+' || b == '-' || b == '_'
+}
+
+func isCIDTerminator(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n', '"', '\'', '<', '>', '(', ')', ',', ';':
+		return true
+	}
+	return false
+}
+
+func addContentID(contentIDs map[string]struct{}, contentID string) {
+	contentID = strings.TrimSpace(contentID)
+	if contentID == "" {
+		return
+	}
+	contentIDs[contentID] = struct{}{}
+	contentIDs[strings.ToLower(contentID)] = struct{}{}
+}
+
+// cidReferenceResolved 按阅读器的查找顺序匹配 Content-ID：原值、HTML 实体
+// 解码后的值，以及百分号解码后的值，并额外接受不区分大小写的别名。
+func cidReferenceResolved(ref string, contentIDs map[string]struct{}) bool {
+	ref = strings.TrimSpace(ref)
+	unescaped := html.UnescapeString(ref)
+	candidates := []string{ref, unescaped}
+	if decoded, err := url.PathUnescape(unescaped); err == nil && decoded != unescaped {
+		candidates = append(candidates, decoded)
+	}
+	for _, candidate := range candidates {
+		if _, ok := contentIDs[candidate]; ok {
+			return true
+		}
+		if _, ok := contentIDs[strings.ToLower(candidate)]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func unresolvedCIDReferences(bodyHTML string, contentIDs map[string]struct{}) bool {
+	for _, ref := range cidReferencesInHTML(bodyHTML) {
+		if !cidReferenceResolved(ref, contentIDs) {
+			return true
+		}
+	}
+	return false
 }
 
 // attachmentFileMatchesBytes 比对磁盘上的附件与刚从原文解出的字节。
@@ -118,9 +205,18 @@ func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	for _, item := range candidates {
 		if ok, err := a.pathIsUnderMaildirRoot(item.rawPath); err != nil || !ok {
-			// 路径暂时不可判定（根目录挂载未就绪/配置不一致）时不能写 marker，
-			// 否则这批邮件的内嵌图引用永久修不回来。
-			deferred++
+			// 这里只做字符串判断，不访问磁盘：判不进去说明 raw_path 已经永久
+			// 落在当前 MaildirRoot 之外（管理员改过根目录、邮件由别的根导入或
+			// 脏行），重试不会变好。和 raw 文件永久缺失一样按单封跳过，不能因此
+			// 永远不写 marker；真正的挂载未就绪由下面的 os.Stat(MaildirRoot) 处理。
+			skipped++
+			if a.log != nil {
+				if err != nil {
+					a.log.Warn("inline image migration skipped message outside maildir root", "message", item.id, "path", item.rawPath, "error", err)
+				} else {
+					a.log.Warn("inline image migration skipped message outside maildir root", "message", item.id, "path", item.rawPath)
+				}
+			}
 			continue
 		}
 		raw, err := os.ReadFile(item.rawPath)
@@ -158,7 +254,7 @@ func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
 			return err
 		}
 		var existing []legacyAttachmentRow
-		hasContentID := false
+		contentIDs := make(map[string]struct{})
 		for attRows.Next() {
 			var row legacyAttachmentRow
 			var contentID string
@@ -166,9 +262,8 @@ func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
 				attRows.Close()
 				return err
 			}
-			if contentID != "" {
-				hasContentID = true
-			} else {
+			addContentID(contentIDs, contentID)
+			if contentID == "" {
 				existing = append(existing, row)
 			}
 		}
@@ -213,20 +308,23 @@ func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
 					return err
 				}
 				existing[i].used = true
+				addContentID(contentIDs, contentID)
 				updatedAttachments++
 				matched++
 				break
 			}
 		}
-		if !hasContentID && matched == 0 {
-			// 正文里的 cid: 还没有任何附件行可映射。此时改写 body_html 只会
-			// 留下永久悬空的引用（阅读器查不到就保留 src），所以保留旧正文。
-			if strings.Contains(strings.ToLower(parsed.BodyHTML), "cid:") {
-				skipped++
-				if a.log != nil {
-					a.log.Warn("inline image migration skipped unmatched message", "message", item.id)
-				}
+		if unresolvedCIDReferences(parsed.BodyHTML, contentIDs) {
+			// 只要正文里还有一个 cid: 找不到附件行，就不能改写 body_html：
+			// 新正文会留下永久悬空的引用，而且 marker 写入后不会再重试。
+			skipped++
+			if a.log != nil {
+				a.log.Warn("inline image migration skipped unmatched message", "message", item.id)
 			}
+			continue
+		}
+		if matched == 0 && len(contentIDs) == 0 {
+			// 正文没有 cid: 引用，也没有任何附件行可映射：保持旧正文。
 			continue
 		}
 		if parsed.BodyHTML == "" {

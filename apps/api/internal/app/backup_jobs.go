@@ -22,7 +22,7 @@ import (
 const backupRegistryKey = "backup.queue.v1"
 const backupJobPrefix = "backup.job.v1."
 const backupSQLTime = "2006-01-02T15:04:05.000000000Z"
-const backupMaxBytes int64 = 1 << 30
+const backupMaxBytes int64 = catalog.MaxArtifactBytes
 const backupLeaseTTL = 30 * time.Second
 
 var backupJobIDPattern = regexp.MustCompile(`^bkj_[a-f0-9]{32}$`)
@@ -477,7 +477,21 @@ func (a *App) enqueueBackupJobGuarded(ctx context.Context, actorID, requestID, a
 		return empty, err
 	}
 	defer tx.Rollback()
+	// 幂等预读在事务外；并发同 requestId 时 CAS 失败方应复用已提交的任务，
+	// 而不是把重试判成冲突。
+	replayConflict := func() (backupJob, error) {
+		// SQLite 只有一条连接，必须先释放当前事务再读，否则复核会等待自己。
+		tx.Rollback()
+		existing, _, err := a.backupReadJob(ctx, id)
+		if err == nil && existing.RequestFingerprint == requestFingerprint {
+			return existing, nil
+		}
+		return empty, errBackupConflict
+	}
 	if err := a.backupCAS(ctx, tx, backupRegistryKey, registryRaw, registry); err != nil {
+		if errors.Is(err, errBackupConflict) {
+			return replayConflict()
+		}
 		return empty, err
 	}
 	if guard != nil {
@@ -486,6 +500,9 @@ func (a *App) enqueueBackupJobGuarded(ctx context.Context, actorID, requestID, a
 		}
 	}
 	if err := a.backupCAS(ctx, tx, backupJobPrefix+job.ID, "", job); err != nil {
+		if errors.Is(err, errBackupConflict) {
+			return replayConflict()
+		}
 		return empty, err
 	}
 	if err := tx.Commit(); err != nil {

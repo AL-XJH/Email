@@ -81,26 +81,12 @@ func (a *App) migrateFolderSortOrder(ctx context.Context) error {
 }
 
 func (a *App) ensureTableColumn(ctx context.Context, table, column, alterSQL string) error {
-	rows, err := a.db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	columns, err := sqliteTableColumns(ctx, a.db, table)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var cid int
-		var name, typ string
-		var notNull int
-		var dflt any
-		var pk int
-		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
-			return err
-		}
-		if name == column {
-			return nil
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
+	if columns[column] {
+		return nil
 	}
 	_, err = a.db.ExecContext(ctx, alterSQL)
 	return err
@@ -155,6 +141,9 @@ func (a *App) backfillFolderIMAPUIDs(ctx context.Context, folderID string) error
 	}
 	if err := rows.Close(); err != nil {
 		return err
+	}
+	if len(messageIDs) == 0 {
+		return nil
 	}
 	// 整批回填补在一个事务里：以前每封邮件两条独立语句（各自一次 fsync），
 	// 十万封能把启动期拖到几十分钟，中途失败还会留下「已发号、uid_next 已推进」
@@ -262,6 +251,9 @@ func (a *App) bumpFolderModSeqWithDB(ctx context.Context, db dbExecutor, folderI
 		}
 		return 0, err
 	}
+	if next <= 0 {
+		return 0, fmt.Errorf("imap modseq: folder %s returned invalid modseq", folderID)
+	}
 	return next, nil
 }
 
@@ -273,15 +265,29 @@ func (a *App) touchMessageIMAPModSeq(ctx context.Context, messageID string) erro
 	if !folderID.Valid || folderID.String == "" {
 		return nil
 	}
-	modSeq, err := a.bumpFolderModSeq(ctx, folderID.String)
+	// 发号与回写必须落在同一个事务里，且回写要带文件夹条件：并发移动后
+	// 消息已经不在原文件夹，不能再把原文件夹的 MODSEQ 盖到它身上。
+	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if modSeq == 0 {
-		return nil
+	defer tx.Rollback()
+	modSeq, err := a.bumpFolderModSeqWithDB(ctx, tx, folderID.String)
+	if err != nil {
+		return err
 	}
-	_, err = a.db.ExecContext(ctx, `UPDATE messages SET imap_modseq=? WHERE id=?`, modSeq, messageID)
-	return err
+	res, err := tx.ExecContext(ctx, `UPDATE messages SET imap_modseq=? WHERE id=? AND folder_id=?`, modSeq, messageID, folderID.String)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return fmt.Errorf("imap modseq: message %s is no longer in folder %s", messageID, folderID.String)
+	}
+	return tx.Commit()
 }
 
 func (a *App) updateMessageModSeq(ctx context.Context, messageID string, folderID string) (int64, error) {
@@ -295,13 +301,28 @@ func (a *App) updateMessageModSeq(ctx context.Context, messageID string, folderI
 		}
 		folderID = dbFolderID.String
 	}
-	modSeq, err := a.bumpFolderModSeq(ctx, folderID)
+	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
-	if modSeq == 0 {
-		return 0, nil
+	defer tx.Rollback()
+	modSeq, err := a.bumpFolderModSeqWithDB(ctx, tx, folderID)
+	if err != nil {
+		return 0, err
 	}
-	_, err = a.db.ExecContext(ctx, `UPDATE messages SET imap_modseq=? WHERE id=?`, modSeq, messageID)
-	return modSeq, err
+	res, err := tx.ExecContext(ctx, `UPDATE messages SET imap_modseq=? WHERE id=? AND folder_id=?`, modSeq, messageID, folderID)
+	if err != nil {
+		return 0, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if affected == 0 {
+		return 0, fmt.Errorf("imap modseq: message %s is no longer in folder %s", messageID, folderID)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return modSeq, nil
 }

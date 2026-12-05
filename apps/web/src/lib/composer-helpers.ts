@@ -15,18 +15,18 @@ export const composerFontOptions = [
   "Courier New",
   "Microsoft YaHei",
 ]
-export const composerFontSizeOptions = [
-  ["2", "小号"],
-  ["3", "正文"],
-  ["4", "中号"],
-  ["5", "大号"],
+export const composerFontSizes = [
+  { key: "2", label: "小号", px: 13 },
+  { key: "3", label: "正文", px: 16 },
+  { key: "4", label: "中号", px: 20 },
+  { key: "5", label: "大号", px: 24 },
 ] as const
-export const composerFontSizeValueByKey: Record<string, string> = {
-  "2": "13px",
-  "3": "16px",
-  "4": "20px",
-  "5": "24px",
-}
+export const composerFontSizeOptions = composerFontSizes.map(
+  ({ key, label }) => [key, label] as const
+)
+export const composerFontSizeValueByKey: Record<string, string> = Object.fromEntries(
+  composerFontSizes.map(({ key, px }) => [key, `${px}px`] as const)
+)
 export const composerTextColors = [
   ["#111827", "默认"],
   ["#dc2626", "红色"],
@@ -92,17 +92,35 @@ export function normalizeFontSize(value: string) {
   const cleaned = value.trim().toLowerCase()
   if (!cleaned) return ""
   if (composerFontSizeOptions.some(([size]) => size === cleaned)) return cleaned
-  const px = Number(cleaned.replace("px", ""))
-  if (Number.isFinite(px)) {
-    if (px <= 13) return "2"
-    if (px <= 17) return "3"
-    if (px <= 22) return "4"
-    return "5"
+  const px = fontSizeInPx(cleaned)
+  if (px !== null) {
+    // 归并到最接近的字号档位，避免下拉表、插入值和解析阈值各自维护。
+    return composerFontSizes.reduce((closest, size) =>
+      Math.abs(size.px - px) < Math.abs(closest.px - px) ? size : closest
+    ).key
   }
   if (cleaned.includes("small")) return "2"
   if (cleaned.includes("large") || cleaned.includes("x-large")) return "5"
   if (cleaned.includes("medium") || cleaned.includes("normal")) return "3"
   return ""
+}
+
+const fontSizeUnitsInPx: Record<string, number> = {
+  px: 1,
+  pt: 96 / 72,
+  em: 16,
+  rem: 16,
+  "%": 0.16,
+}
+
+/** 只解析「数字 + 可选单位」的完整值，避免裸 "px" 被 Number("") 当成 0。 */
+function fontSizeInPx(value: string) {
+  const match = /^(\d+(?:\.\d+)?|\.\d+)\s*(px|pt|em|rem|%)?$/.exec(value)
+  if (!match) return null
+  const amount = Number(match[1])
+  const factor = fontSizeUnitsInPx[match[2] || "px"]
+  if (!Number.isFinite(amount) || amount <= 0) return null
+  return amount * factor
 }
 
 export function fontLabel(value: string) {
@@ -156,6 +174,10 @@ function isQuotedMailHeader(text: string | null | undefined) {
   return QUOTED_MAIL_HEADER_RE.test(text || "")
 }
 
+// 抬头最多向前合并几个同级节点，以及单个节点可视为抬头的最大文本长度。
+const QUOTED_HEADER_MAX_SIBLINGS = 4
+const QUOTED_HEADER_MAX_TEXT_LENGTH = 200
+
 /**
  * Outlook 等客户端把「原始邮件」抬头放在 blockquote 前面的同级节点里，
  * 这里向前找抬头，找到后把抬头到引用块之间的节点一并算作引用。
@@ -163,14 +185,14 @@ function isQuotedMailHeader(text: string | null | undefined) {
 function quotedHeaderSiblings(quote: Element) {
   const siblings: Element[] = []
   let sibling = quote.previousElementSibling
-  for (let depth = 0; sibling && depth < 4; depth += 1) {
+  for (let depth = 0; sibling && depth < QUOTED_HEADER_MAX_SIBLINGS; depth += 1) {
     // 前一个引用块说明这里已经是另一段引用，不能再往前吞并。
     if (sibling.tagName === "BLOCKQUOTE") return []
     siblings.unshift(sibling)
     const text = sibling.textContent || ""
     if (isQuotedMailHeader(text)) return siblings
     // 抬头通常只有几行 From/Sent 信息，大段文字视为正常正文。
-    if (text.trim().length > 200) return []
+    if (text.trim().length > QUOTED_HEADER_MAX_TEXT_LENGTH) return []
     sibling = sibling.previousElementSibling
   }
   return []
@@ -215,8 +237,8 @@ export function splitQuotedComposerHtml(html: string): {
       return
     }
     const headerSiblings = quotedHeaderSiblings(quote)
-    if (!headerSiblings.length) return
     headerSiblings.forEach(addQuotedNode)
+    // 找不到可确认的抬头时仍单独拆出引用块，避免它进入 tiptap 被静默降级。
     addQuotedNode(quote)
   })
   if (!quotedNodes.length) return { html: raw, quotedHtml: "", quotedText: "" }

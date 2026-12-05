@@ -87,7 +87,10 @@ func TestExternalIMAPPrimaryMappingPrefersCurrentFolder(t *testing.T) {
 		{AccountID: "ximap_primary_test", RemoteFolder: "INBOX", UID: 22},
 	}
 	msg := &MailMessage{ID: "mail_primary_test", FolderID: "fld_primary_test"}
-	got := a.externalIMAPPrimaryMapping(ctx, msg, mappings)
+	got, err := a.externalIMAPPrimaryMapping(ctx, msg, mappings)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got == nil || got.RemoteFolder != "INBOX" {
 		t.Fatalf("primary mapping=%+v, want INBOX", got)
 	}

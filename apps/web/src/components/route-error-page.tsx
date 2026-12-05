@@ -49,20 +49,20 @@ export function RouteErrorPage() {
   return <ErrorPanel error={error} />
 }
 
-type RootErrorBoundaryState = { error: unknown }
+type RootErrorBoundaryState = { error: unknown; hasError: boolean }
 
 export class RootErrorBoundary extends React.Component<
   { children: React.ReactNode },
   RootErrorBoundaryState
 > {
-  state: RootErrorBoundaryState = { error: null }
+  state: RootErrorBoundaryState = { error: null, hasError: false }
 
   static getDerivedStateFromError(error: unknown): RootErrorBoundaryState {
-    return { error }
+    return { error, hasError: true }
   }
 
   render() {
-    if (this.state.error) return <ErrorPanel error={this.state.error} />
+    if (this.state.hasError) return <ErrorPanel error={this.state.error} />
     return this.props.children
   }
 }

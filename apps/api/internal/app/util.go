@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -188,12 +189,30 @@ func inlineImageDetectedType(header []byte) string {
 		return "image/webp"
 	case len(header) >= 2 && header[0] == 'B' && header[1] == 'M':
 		return "image/bmp"
-	case len(header) >= 12 && string(header[4:8]) == "ftyp" &&
-		(bytes.Contains(header[8:], []byte("avif")) || bytes.Contains(header[8:], []byte("avis"))):
-		// ftyp box carrying an avif/avis brand (major or compatible).
-		return "image/avif"
+	case len(header) >= 12 && string(header[4:8]) == "ftyp":
+		// ftyp box 的兼容 brand 列表从 offset 16 开始，每项 4 字节；只看
+		// box size 覆盖到的完整项，避免把随机正文里的 avif/avis 当成格式证明。
+		boxSize := int64(binary.BigEndian.Uint32(header[0:4]))
+		if boxSize < 12 {
+			return ""
+		}
+		if boxSize > int64(len(header)) {
+			boxSize = int64(len(header))
+		}
+		if isAVIFBrand(header[8:12]) {
+			return "image/avif"
+		}
+		for offset := int64(16); offset+4 <= boxSize; offset += 4 {
+			if isAVIFBrand(header[offset : offset+4]) {
+				return "image/avif"
+			}
+		}
 	}
 	return ""
+}
+
+func isAVIFBrand(brand []byte) bool {
+	return len(brand) == 4 && (string(brand) == "avif" || string(brand) == "avis")
 }
 
 // inlineImageFileType proves an attachment is really an image before it is
@@ -449,11 +468,24 @@ func normalizeRecipientAddress(s string) string {
 // keeping external local parts intact. Duplicates are detected case-insensitively
 // because every real MTA treats the pair as the same mailbox.
 func dedupeRecipientAddresses(items []string) []string {
+	out, _ := dedupeRecipientAddressesWithDropped(items)
+	return out
+}
+
+// dedupeRecipientAddressesWithDropped is the strict form for callers that must
+// not silently lose recipients: the second return value lists the entries that
+// failed validation.
+func dedupeRecipientAddressesWithDropped(items []string) ([]string, []string) {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(items))
+	var dropped []string
 	for _, item := range items {
+		if strings.TrimSpace(item) == "" {
+			continue
+		}
 		email := normalizeRecipientAddress(recipientAddress(item))
 		if !validRecipientAddress(email) {
+			dropped = append(dropped, strings.TrimSpace(item))
 			continue
 		}
 		key := strings.ToLower(email)
@@ -463,7 +495,20 @@ func dedupeRecipientAddresses(items []string) []string {
 		seen[key] = true
 		out = append(out, email)
 	}
-	return out
+	return out, dropped
+}
+
+var errInvalidRecipient = errors.New("invalid recipient address")
+
+// dedupeRecipientAddressesStrict rejects the whole request when any supplied
+// address is invalid. The handler can then tell the sender exactly which entry
+// was refused instead of delivering the message to the remaining recipients.
+func dedupeRecipientAddressesStrict(items []string) ([]string, error) {
+	out, dropped := dedupeRecipientAddressesWithDropped(items)
+	if len(dropped) > 0 {
+		return nil, fmt.Errorf("%w: %s", errInvalidRecipient, strings.Join(dropped, ", "))
+	}
+	return out, nil
 }
 
 // recipientAddress turns a header-style recipient ("Support" <support@example.com>)
@@ -634,12 +679,20 @@ func stripTags(s string) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
+// badRequest 只用于请求内容导致的校验错误。数据库、网络等内部错误不能交给
+// 它，否则会被错误地报成 400 并把内部错误文本原样返回给调用方；内部错误
+// 应使用 respondInternalError。
 func badRequest(w http.ResponseWriter, err error) {
 	msg := "bad request"
 	if err != nil {
 		msg = err.Error()
 	}
 	respondError(w, http.StatusBadRequest, msg)
+}
+
+func (a *App) respondInternalError(w http.ResponseWriter, err error) {
+	a.log.Error("request failed", "error", err)
+	respondError(w, http.StatusInternalServerError, "internal server error")
 }
 
 func requireString(name, value string) error {

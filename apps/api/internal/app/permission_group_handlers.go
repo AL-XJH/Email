@@ -171,9 +171,9 @@ func (a *App) handleCreatePermissionGroup(w http.ResponseWriter, r *http.Request
 func (a *App) handleUpdatePermissionGroup(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var existingSystem int
-	var existingPermissionsRaw string
+	var existingPermissionsRaw, existingLimitsRaw string
 	systemColumn := permissionGroupSystemColumnSQL(databaseDriverSQLite)
-	if err := a.db.QueryRowContext(r.Context(), `SELECT `+systemColumn+`,permissions_json FROM permission_groups WHERE id=?`, id).Scan(&existingSystem, &existingPermissionsRaw); err != nil {
+	if err := a.db.QueryRowContext(r.Context(), `SELECT `+systemColumn+`,permissions_json,limits_json FROM permission_groups WHERE id=?`, id).Scan(&existingSystem, &existingPermissionsRaw, &existingLimitsRaw); err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			a.log.Warn("failed to load permission group", "id", id, "error", err)
 			respondError(w, http.StatusInternalServerError, "failed to load permission group")
@@ -260,12 +260,7 @@ func (a *App) handleUpdatePermissionGroup(w http.ResponseWriter, r *http.Request
 			return
 		}
 	} else {
-		var rawLimits string
-		if err := a.db.QueryRowContext(r.Context(), `SELECT limits_json FROM permission_groups WHERE id=?`, id).Scan(&rawLimits); err != nil {
-			respondError(w, http.StatusNotFound, "permission group not found")
-			return
-		}
-		limits = decodeStoredLimits(rawLimits)
+		limits = decodeStoredLimits(existingLimitsRaw)
 	}
 	if !actorCanGrantLimits(currentUser(r), limits) {
 		respondError(w, http.StatusForbidden, "cannot grant limits above your own")
@@ -273,10 +268,16 @@ func (a *App) handleUpdatePermissionGroup(w http.ResponseWriter, r *http.Request
 	}
 	// 上面的「操作者是否在别处也持有」是按旧快照判断的，写回时必须以同一份
 	// permissions_json 作为条件，否则并发更新会用旧集合覆盖对方刚加的权限。
-	res, err := a.db.ExecContext(r.Context(), `UPDATE permission_groups SET name=?,description=?,permissions_json=?,limits_json=?,updated_at=? WHERE id=? AND permissions_json=?`,
-		name, strings.TrimSpace(req.Description), encodePermissions(permissions), encodePermissionLimits(limits), a.now().UTC().Format(time.RFC3339Nano), id, existingPermissionsRaw)
+	// limits_json 同理：未显式传入 limits 时会把旧值写回，必须一并做 CAS。
+	res, err := a.db.ExecContext(r.Context(), `UPDATE permission_groups SET name=?,description=?,permissions_json=?,limits_json=?,updated_at=? WHERE id=? AND permissions_json=? AND limits_json=?`,
+		name, strings.TrimSpace(req.Description), encodePermissions(permissions), encodePermissionLimits(limits), a.now().UTC().Format(time.RFC3339Nano), id, existingPermissionsRaw, existingLimitsRaw)
 	if err != nil {
-		badRequest(w, err)
+		if isUniqueViolation(err) {
+			respondError(w, http.StatusConflict, "同名权限组已存在")
+			return
+		}
+		a.log.Warn("failed to update permission group", "id", id, "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to update permission group")
 		return
 	}
 	affected, err := res.RowsAffected()
@@ -285,8 +286,8 @@ func (a *App) handleUpdatePermissionGroup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if affected == 0 {
-		var currentPermissions string
-		err := a.db.QueryRowContext(r.Context(), `SELECT permissions_json FROM permission_groups WHERE id=?`, id).Scan(&currentPermissions)
+		var currentPermissions, currentLimits string
+		err := a.db.QueryRowContext(r.Context(), `SELECT permissions_json,limits_json FROM permission_groups WHERE id=?`, id).Scan(&currentPermissions, &currentLimits)
 		if errors.Is(err, sql.ErrNoRows) {
 			respondError(w, http.StatusNotFound, "permission group not found")
 			return
@@ -295,7 +296,7 @@ func (a *App) handleUpdatePermissionGroup(w http.ResponseWriter, r *http.Request
 			respondError(w, http.StatusInternalServerError, "failed to update permission group")
 			return
 		}
-		if currentPermissions != existingPermissionsRaw {
+		if currentPermissions != existingPermissionsRaw || currentLimits != existingLimitsRaw {
 			respondError(w, http.StatusConflict, "permission group was modified by another request; reload and retry")
 			return
 		}
@@ -314,6 +315,11 @@ func (a *App) handleDeletePermissionGroup(w http.ResponseWriter, r *http.Request
 	var permissionsRaw string
 	systemColumn := permissionGroupSystemColumnSQL(databaseDriverSQLite)
 	if err := a.db.QueryRowContext(r.Context(), `SELECT `+systemColumn+`,permissions_json FROM permission_groups WHERE id=?`, id).Scan(&system, &permissionsRaw); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			a.log.Warn("failed to load permission group", "id", id, "error", err)
+			respondError(w, http.StatusInternalServerError, "failed to load permission group")
+			return
+		}
 		respondError(w, http.StatusNotFound, "permission group not found")
 		return
 	}

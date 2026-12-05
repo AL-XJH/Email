@@ -120,7 +120,7 @@ export type AdminOverview = {
 export type Domain = {
   id: string
   name: string
-  status: string
+  status: "active" | "disabled"
   dkimSelector: string
   dkimPublicKey?: string
   dnsStatus: string
@@ -136,7 +136,7 @@ export type Mailbox = {
   address: string
   displayName: string
   quotaMb: number
-  status: string
+  status: "active" | "disabled"
   createdAt: string
   access?: "owner" | "read"
   sharedBy?: string
@@ -308,7 +308,7 @@ export type DNSRecord = { type: string; name: string; value: string; ttl: number
 export type DNSCheckResult = {
   domain: string
   status: string
-  checks: Record<string, { ok: boolean; message: string; found?: string[] }>
+  checks: Record<string, { ok: boolean; uncertain?: boolean; message: string; found?: string[] }>
 }
 export type ListResponse<T> = { items: T[]; nextCursor?: string; totalCount?: number }
 export type MailTranslation = {
@@ -320,6 +320,7 @@ export type MailTranslation = {
 }
 export type SendPayload = {
   mailboxId?: string
+  // 客户端生成的幂等键：超时重试/双击不会在草稿箱里出现两份。
   clientToken?: string
   to: string[]
   cc: string[]
@@ -333,8 +334,6 @@ export type SendPayload = {
 }
 export type DraftPayload = Omit<SendPayload, "attachments"> & {
   attachments?: SendPayload["attachments"]
-  // 客户端生成的幂等键：超时重试/双击不会在草稿箱里出现两份。
-  clientToken?: string
   // 打开/上次保存草稿时的 imapModseq。带上它时服务端按 CAS 更新，
   // 另一个标签页先保存过会返回 409，避免后写整封覆盖先写。
   baseModseq?: number
@@ -478,8 +477,12 @@ export type MailRule = {
   actions: MailRuleAction[]
   applyToExisting: boolean
   stopProcessing: boolean
+  // 旧版扁平字段仅为兼容旧规则保留；conditions/actions 存在时以它们为准。
+  /** @deprecated 使用 conditions；此字段由服务端派生，仅保留兼容。 */
   fromContains: string
+  /** @deprecated 使用 conditions；此字段由服务端派生，仅保留兼容。 */
   subjectContains: string
+  /** @deprecated 使用 actions[].type；此字段由服务端派生，仅保留兼容。 */
   action: MailRuleAction["type"]
   enabled: boolean
   createdAt: string
@@ -522,14 +525,15 @@ export type AllowedSender = {
   // 添加时顺手删掉了同作用域的黑名单条目
   removedOpposite?: boolean
 }
-export type MailStatsSummary = {
-  totalMessages: number
-  unreadMessages: number
-  starredMessages: number
-  storageBytes: number
-  quotaBytes: number
-  quotaUsedPct: number
-}
+export type MailStatsSummary = Pick<
+  MailStats,
+  | "totalMessages"
+  | "unreadMessages"
+  | "starredMessages"
+  | "storageBytes"
+  | "quotaBytes"
+  | "quotaUsedPct"
+>
 export type MailStats = {
   totalMessages: number
   unreadMessages: number
@@ -589,11 +593,23 @@ export type ExternalImapOAuthStartPayload = {
   syncReadState: boolean
   enabled: boolean
 }
+// 标准角色之外，后端也会把自定义文件夹名原样作为 role 返回；
+// 交集类型保留任意字符串的扩展入口，标准角色仍参与字面量补全。
+type ExternalImapFolderCustomRole = string & Record<never, never>
 export type ExternalImapFolder = {
   name: string
   displayName?: string
   hidden?: boolean
-  role: string
+  role:
+    | "Inbox"
+    | "Sent"
+    | "Drafts"
+    | "Archive"
+    | "Spam"
+    | "Trash"
+    | "All"
+    | "Imported"
+    | ExternalImapFolderCustomRole
   unreadCount: number
   totalCount: number
 }
@@ -700,7 +716,7 @@ export type SystemSettings = {
   translateAiKeyHint: string
   translateAiModel: string
   translateAiPrompt: string
-  translateAiThinking: "default" | "on" | "off" | string
+  translateAiThinking: "default" | "on" | "off"
 }
 // 测试发送时针对「设置页尚未保存」的 SMTP 参数覆盖项。只有超级管理员能用。
 export type SmtpTestOverrides = {
@@ -742,6 +758,7 @@ export type PublicSettings = {
   siteTitle: string
   mailAutoRefresh: boolean
   mailRefreshMs: number
+  maxOutboundMessageBytes?: number
   externalImapEnabled: boolean
   externalImapGmailOAuth: boolean
   externalImapOutlookOAuth: boolean
@@ -985,6 +1002,7 @@ export type BackupDiscoveryPage = {
 }
 export type BackupDestinationList = {
   encryptionConfigured: boolean
+  maxKeepLast: number
   revision: string
   items: BackupDestination[]
 }

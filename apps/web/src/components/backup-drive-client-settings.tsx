@@ -93,12 +93,18 @@ export function BackupDriveClientSettings({ userId }: { userId: string }) {
       // 409 = 别人在这期间改过配置，我们手里的 revision 已经过期。重新取一次
       // 并把编辑器刷到新快照，这样用户再点保存不会拿着旧 revision 反复撞。
       if (cause instanceof ApiError && cause.status === 409) {
-        const fresh = await configuration.refetch()
-        if (fresh.data?.editable) {
-          setEditor(fresh.data)
-          setClientId(fresh.data.clientId)
-          setClientSecret("")
+        try {
+          const fresh = await configuration.refetch()
+          if (!fresh.isError && fresh.data) {
+            setEditor(fresh.data)
+            setClientId(fresh.data.clientId)
+          } else {
+            setEditor(null)
+          }
+        } catch {
+          setEditor(null)
         }
+        setClientSecret("")
       }
     } finally {
       payload.clientSecret = ""
@@ -272,7 +278,10 @@ export function BackupDriveClientSettings({ userId }: { userId: string }) {
               >
                 {uiText("取消")}
               </Button>
-              <Button type="submit" disabled={pending || !clientId.trim() || !editor?.revision}>
+              <Button
+                type="submit"
+                disabled={pending || !editor?.editable || !clientId.trim() || !editor.revision}
+              >
                 {uiText(pending ? "处理中..." : "保存 OAuth 客户端")}
               </Button>
             </DialogFooter>

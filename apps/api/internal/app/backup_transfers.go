@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -223,7 +224,15 @@ func (a *App) resumeBackupUpload(ctx context.Context, id, actor, revision string
 		if _, known := job.Transfers[target.ID]; known {
 			var checkpoint storage.Checkpoint
 			_, err := a.backupRead(ctx, backupTransferPrefix+job.ID+"."+target.ID, &checkpoint)
-			if err != nil || checkpoint.Version != 1 || checkpoint.Type != target.Config.Type || checkpoint.SHA256 != job.Artifact.SHA256 || checkpoint.Bytes != job.Artifact.Bytes || checkpoint.Phase == "aborted" {
+			if errors.Is(err, sql.ErrNoRows) {
+				return empty, errBackupResume
+			}
+			if err != nil {
+				// 读取或解码失败要按真实错误上抛；折叠成 errBackupResume 会让
+				// 调用方误以为只是断点不可用，掩盖存储或数据损坏故障。
+				return empty, err
+			}
+			if checkpoint.Version != 1 || checkpoint.Type != target.Config.Type || checkpoint.SHA256 != job.Artifact.SHA256 || checkpoint.Bytes != job.Artifact.Bytes || checkpoint.Phase == "aborted" {
 				return empty, errBackupResume
 			}
 		}
@@ -234,7 +243,9 @@ func (a *App) resumeBackupUpload(ctx context.Context, id, actor, revision string
 	}
 	file, entry, err := catalog.Open(a.config().BackupArtifactDir, job.Artifact.ID, master, backupMaxBytes)
 	if err != nil {
-		return empty, errBackupExecution
+		// 保留底层原因（缺件、权限、密钥解密失败等），同时让调用方仍能用
+		// errors.Is 匹配 errBackupExecution。
+		return empty, fmt.Errorf("%w: %w", errBackupExecution, err)
 	}
 	file.Close()
 	if entry.SHA256 != job.Artifact.SHA256 || entry.Bytes != job.Artifact.Bytes {
@@ -281,12 +292,12 @@ func (a *App) handleResumeBackupUpload(w http.ResponseWriter, r *http.Request) {
 		DestinationsRevision string `json:"destinationsRevision"`
 	}
 	if err := decodeBackupRequest(r, &req); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	job, err := a.resumeBackupUpload(r.Context(), chi.URLParam(r, "id"), currentUser(r).ID, req.DestinationsRevision)
 	if err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	respondJSON(w, http.StatusAccepted, backupJobResponse(job))

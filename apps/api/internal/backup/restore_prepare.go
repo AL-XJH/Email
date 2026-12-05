@@ -55,7 +55,8 @@ func SourceRelative(root, name, scope string) (string, error) {
 		if index := strings.IndexByte(rel, '/'); index >= 0 {
 			first = rel[:index]
 		}
-		if strings.Contains(first, ":") || runtime.GOOS == "windows" || (scope == "mail" && !online.ValidMaildirPath(rel)) {
+		drivePrefix := len(first) == 2 && first[1] == ':' && ((first[0] >= 'A' && first[0] <= 'Z') || (first[0] >= 'a' && first[0] <= 'z'))
+		if drivePrefix || runtime.GOOS == "windows" || (scope == "mail" && !online.ValidMaildirPath(rel)) {
 			return "", ErrUnsafeRestore
 		}
 	}
@@ -182,14 +183,18 @@ func MapRestoreReferences(ctx context.Context, tx *sql.Tx, files []ReferenceFile
 	for rows.Next() {
 		var id, old string
 		var external int
-		count++
-		if rows.Scan(&id, &old, &external) != nil || count > limit {
+		if rows.Scan(&id, &old, &external) != nil {
 			rows.Close()
 			return 0, ErrUnsafeRestore
 		}
 		item, ok := messages[id]
 		if old == "" && !ok && external != 0 {
 			continue
+		}
+		count++
+		if count > limit {
+			rows.Close()
+			return 0, ErrUnsafeRestore
 		}
 		target := mailRoot + "/" + strings.TrimPrefix(item.Destination, "mail/")
 		valid := prepared && old == target

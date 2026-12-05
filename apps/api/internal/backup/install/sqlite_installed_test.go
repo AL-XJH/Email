@@ -17,7 +17,7 @@ func TestOfflineSQLiteInstalledValidationBindsPlanAndActualDatabase(t *testing.T
 	for _, damage := range []string{"database", "mail", "attachment", "dkim", "extra", "date", "committed-data"} {
 		t.Run(damage, func(t *testing.T) {
 			f := newMaterializeFixture(t)
-			p, err := Prepare(t.Context(), f.container, f.workspace, "/data", "/var/mail/vhosts", backup.DefaultLimits())
+			p, err := Prepare(t.Context(), f.container, f.workspace, "/data", "/var/mail/vhosts", backup.DefaultLimits(), f.digest(t))
 			if err != nil {
 				t.Fatal(err)
 			}

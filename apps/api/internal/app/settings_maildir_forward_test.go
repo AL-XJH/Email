@@ -132,7 +132,7 @@ func TestRuleForwardSkipsBackfilledOldMail(t *testing.T) {
 	}
 	target := "destination@example.test"
 	now := a.now().UTC().Format(time.RFC3339Nano)
-	if err := a.saveForwardAddressState(ctx, mb.UserID, forwardAddressState{
+	if _, err := a.saveForwardAddressState(ctx, mb.UserID, "", forwardAddressState{
 		ID: forwardAddressID(target), Email: target, VerifiedAt: now, CreatedAt: now,
 	}); err != nil {
 		t.Fatal(err)

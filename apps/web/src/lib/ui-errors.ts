@@ -121,10 +121,12 @@ export class ApiError extends Error {
   }
 }
 
+export const REQUEST_TIMEOUT_MESSAGE = "请求超时，请检查后端服务是否正常"
+
 // 超时是请求层面的状态，不是文案：调用方按类型判断，避免改文案/I18N 后静默失效，
 // 也避免服务端返回恰好含「超时」字样的业务错误被误判成后端不可达。
 export class TimeoutError extends Error {
-  constructor(message = "请求超时，请检查后端服务是否正常", options?: ErrorOptions) {
+  constructor(message = REQUEST_TIMEOUT_MESSAGE, options?: ErrorOptions) {
     super(message, options)
     this.name = "TimeoutError"
   }

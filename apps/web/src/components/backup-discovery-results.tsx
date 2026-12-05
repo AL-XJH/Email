@@ -1,5 +1,5 @@
 import * as React from "react"
-import { useQuery } from "@tanstack/react-query"
+import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { api, type BackupDestination, type BackupUploadJob } from "@/lib/api"
 import { uiText, useLanguage } from "@/lib/language"
 import { errorMessage } from "@/lib/ui-errors"
@@ -32,6 +32,7 @@ export function BackupDiscoveryResults({
   const entries = useQuery({
     queryKey: ["admin", "backup-discovery-entries", userId, source.id, cursor],
     queryFn: ({ signal }) => api.backupDiscoveryEntries(source.id, cursor, signal),
+    placeholderData: keepPreviousData,
     enabled: ready,
     retry: false,
   })
@@ -131,6 +132,11 @@ export function BackupDiscoveryResults({
           >
             {uiText("下一页")}
           </Button>
+          {entries.isFetching && !entries.isPending && (
+            <span role="status" className="self-center text-sm text-muted-foreground">
+              {uiText("正在加载...")}
+            </span>
+          )}
         </div>
       )}
     </section>

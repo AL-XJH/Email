@@ -1,6 +1,6 @@
 import * as React from "react"
 import { type BackupDestination, api } from "@/lib/api"
-import { uiText, useLanguage } from "@/lib/language"
+import { type UiText, uiMessage, uiText, useLanguage } from "@/lib/language"
 import { errorMessage } from "@/lib/ui-errors"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -15,10 +15,8 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 
-const MAX_KEEP_LAST = 100
-
-function isValidKeepLast(value: string) {
-  return /^\d+$/.test(value) && Number(value) <= MAX_KEEP_LAST
+function isValidKeepLast(value: string, maxKeepLast: number) {
+  return /^\d+$/.test(value) && Number(value) <= maxKeepLast
 }
 
 function requiresConfirmation(value: string | number | undefined) {
@@ -28,28 +26,36 @@ function requiresConfirmation(value: string | number | undefined) {
 export function BackupRetentionPanel({
   destination,
   revision,
+  maxKeepLast,
   editable,
   onSaved,
 }: {
   destination: BackupDestination
   revision: string
+  maxKeepLast: number
   editable: boolean
   onSaved: () => Promise<unknown>
 }) {
   useLanguage()
-  const [editor, setEditor] = React.useState<{ revision: string; count: string } | null>(null)
+  const [editor, setEditor] = React.useState<{ count: string } | null>(null)
   const [confirmed, setConfirmed] = React.useState(false)
   const [pending, setPending] = React.useState(false)
-  const [error, setError] = React.useState("")
+  const [error, setError] = React.useState<UiText>("")
   const busy = React.useRef(false)
+  const latestRevision = React.useRef(revision)
   const id = React.useId()
+  latestRevision.current = revision
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!editor || busy.current) return
     const value = String(new FormData(event.currentTarget).get("keepLast") || "")
-    if (!isValidKeepLast(value) || (requiresConfirmation(value) && !confirmed)) {
-      setError(`请填写 0 至 ${MAX_KEEP_LAST}，并确认远端清理`)
+    if (!isValidKeepLast(value, maxKeepLast)) {
+      setError(uiMessage("请填写 0 至 {0} 的整数", [maxKeepLast]))
+      return
+    }
+    if (requiresConfirmation(value) && !confirmed) {
+      setError(uiMessage("请确认自动清理远端旧备份"))
       return
     }
     busy.current = true
@@ -57,16 +63,15 @@ export function BackupRetentionPanel({
     setError("")
     try {
       await api.updateBackupRetention(destination.id, {
-        revision: editor.revision,
+        revision: latestRevision.current,
         keepLast: Number(value),
         confirm: confirmed,
       })
       setEditor(null)
-      await onSaved().catch(() => undefined)
     } catch (e) {
       setError(errorMessage(e))
-      await onSaved().catch(() => undefined)
     } finally {
+      await onSaved().catch(() => undefined)
       busy.current = false
       setPending(false)
     }
@@ -91,7 +96,7 @@ export function BackupRetentionPanel({
             size="sm"
             disabled={!editable || pending}
             onClick={() => {
-              setEditor({ revision, count: String(destination.keepLast || 0) })
+              setEditor({ count: String(destination.keepLast || 0) })
               setConfirmed(false)
               setError("")
             }}
@@ -117,13 +122,13 @@ export function BackupRetentionPanel({
             </DialogHeader>
             <div className="break-words text-sm font-medium">{destination.name}</div>
             <div className="space-y-2">
-              <Label htmlFor={id}>{uiText("保留份数（0 关闭，1 至 {0}）", [MAX_KEEP_LAST])}</Label>
+              <Label htmlFor={id}>{uiText("保留份数（0 关闭，1 至 {0}）", [maxKeepLast])}</Label>
               <Input
                 id={id}
                 name="keepLast"
                 type="number"
                 min={0}
-                max={MAX_KEEP_LAST}
+                max={maxKeepLast}
                 step={1}
                 required
                 disabled={pending}

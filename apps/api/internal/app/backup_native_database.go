@@ -153,6 +153,7 @@ func nativeSchemaHeaderForFamily(ctx context.Context, query backupSnapshotQuery,
 	}
 	err = rows.Err()
 	rows.Close()
+	sort.Strings(tables)
 	expected := append([]string{}, externalSchemaTables...)
 	sort.Strings(expected)
 	if err != nil || strings.Join(tables, "\x00") != strings.Join(expected, "\x00") {
@@ -184,7 +185,7 @@ func nativeSchemaHeaderForFamily(ctx context.Context, query backupSnapshotQuery,
 	if driver == databaseDriverMySQL {
 		generated = "CASE WHEN generation_expression<>'' THEN 'ALWAYS' ELSE 'NEVER' END"
 	}
-	rows, err = query.QueryContext(ctx, "SELECT table_name,column_name,data_type,is_nullable,"+generated+",COALESCE(character_maximum_length,0),COALESCE(numeric_precision,0),COALESCE(numeric_scale,0),COALESCE(collation_name,''),COALESCE(datetime_precision,0) FROM information_schema.columns WHERE "+where+" ORDER BY table_name,column_name")
+	rows, err = query.QueryContext(ctx, "SELECT table_name,column_name,data_type,is_nullable,"+generated+",COALESCE(character_maximum_length,0),COALESCE(numeric_precision,0),COALESCE(numeric_scale,0),COALESCE(collation_name,''),COALESCE(datetime_precision,0) FROM information_schema.columns WHERE "+where+" AND table_name IN (SELECT table_name FROM information_schema.tables WHERE "+where+" AND table_type='BASE TABLE') ORDER BY table_name,column_name")
 	if err != nil {
 		return header, errNativeDatabaseBackup
 	}
@@ -207,6 +208,9 @@ func nativeSchemaHeaderForFamily(ctx context.Context, query backupSnapshotQuery,
 		column.Nullable = nullable == "YES"
 		column.Generated = generation != "NEVER"
 		header.Tables[i].Columns = append(header.Tables[i].Columns, column)
+	}
+	for i := range header.Tables {
+		sort.Slice(header.Tables[i].Columns, func(a, b int) bool { return header.Tables[i].Columns[a].Name < header.Tables[i].Columns[b].Name })
 	}
 	if rows.Err() != nil || header.Validate() != nil {
 		return header, errNativeDatabaseBackup

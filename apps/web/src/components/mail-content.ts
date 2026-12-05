@@ -14,15 +14,21 @@ export function withPrefix(subject: string, prefix: "Re:" | "Fwd:") {
 }
 
 export function quotedComposerValue(headers: string, body: string): ComposerValue {
-  const quote = body
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .map((line) => `> ${line}`)
-    .join("\n")
+  const quote = quotePlainText(body)
   return {
     text: `\n\n${headers}\n\n${quote}`,
     html: `<p><br></p><blockquote>${plainTextToHtml(headers)}${plainTextToHtml(body)}</blockquote>`,
   }
+}
+
+// 引用正文的纯文本格式只在这里定义，quotedComposerValue 与
+// quotedHtmlComposerValue 共用，避免两处改引用标记时只改到一份。
+function quotePlainText(body: string) {
+  return body
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n")
 }
 
 // 转发/回复时保留原邮件的 HTML：图片、链接、加粗、段落都留在引用块里，
@@ -69,16 +75,34 @@ function stripInlineCIDImages(html: string) {
     }
   })
   // srcset（img 与 <picture><source>）里的 cid 候选同样不该出站：
-  // 收件人那边没有对应 Content-ID，只会请求失败。
-  doc.querySelectorAll("img[srcset],source[srcset]").forEach((node) => {
-    if (/cid:/i.test(node.getAttribute("srcset") || "")) node.removeAttribute("srcset")
-  })
+  // 收件人那边没有对应 Content-ID，只会请求失败。只过滤 cid 候选，
+  // 同一属性里的 http/data 候选要保留，不能整条删掉。
+  rewriteSrcsetCIDCandidates(doc, (url) => (/^cid:/i.test(url) ? null : url))
   // <a href="cid:…"> 保留链接文字、去掉地址：留着一个打不开的链接
   // 比纯文本更让人困惑。
   doc.querySelectorAll("a[href],area[href]").forEach((node) => {
     if (/^cid:/i.test((node.getAttribute("href") || "").trim())) node.removeAttribute("href")
   })
   return doc.body.innerHTML
+}
+
+// srcset 的 cid 候选处理供「出站引用」和「阅读器内嵌图改写」共用：
+// rewriter 返回 null 表示该候选要丢弃，返回字符串表示保留（可替换地址）。
+function rewriteSrcsetCIDCandidates(doc: Document, rewriter: (url: string) => string | null) {
+  doc.querySelectorAll("img[srcset],source[srcset]").forEach((node) => {
+    const srcset = node.getAttribute("srcset") || ""
+    if (!/cid:/i.test(srcset)) return
+    const next = parseSrcset(srcset)
+      .map(({ url, descriptor }) => {
+        const target = rewriter(url)
+        if (!target) return ""
+        return descriptor ? `${target} ${descriptor}` : target
+      })
+      .filter(Boolean)
+      .join(", ")
+    if (next) node.setAttribute("srcset", next)
+    else node.removeAttribute("srcset")
+  })
 }
 
 export function quotedHtmlComposerValue(
@@ -88,11 +112,7 @@ export function quotedHtmlComposerValue(
 ): ComposerValue {
   const safe = sanitizeQuotedMailHtml(linkifyBareURLsInHtml(bodyHtml || ""))
   const text = bodyText.trim() ? bodyText : stripHtml(safe)
-  const quotedText = text
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .map((line) => `> ${line}`)
-    .join("\n")
+  const quotedText = quotePlainText(text)
   return {
     text: `\n\n${headers}\n\n${quotedText}`,
     html: `<p><br></p><blockquote>${plainTextToHtml(headers)}${safe || plainTextToHtml(text)}</blockquote>`,
@@ -150,7 +170,14 @@ export function linkifyBareURLsInHtml(value: string): string {
   const wholeDocument = /<html[\s>]/i.test(value)
   const doc = new DOMParser().parseFromString(value, "text/html")
   linkifyBareURLsInDocument(doc)
-  return wholeDocument ? doc.documentElement.outerHTML : doc.body.innerHTML
+  if (wholeDocument) return doc.documentElement.outerHTML
+  // 片段开头的 <style>/<meta>/<title> 会被解析器放进 head，只取
+  // body.innerHTML 会把它们静默丢掉（营销模板常以 <style> 开头）。
+  // 把这些节点按原有先后顺序拼回正文开头。
+  const container = doc.createElement("div")
+  if (doc.head) container.append(...Array.from(doc.head.childNodes))
+  container.append(...Array.from(doc.body.childNodes))
+  return container.innerHTML
 }
 
 export function plainTextComposerValue(value: string): ComposerValue {
@@ -293,6 +320,45 @@ function ensureMailFrameHead(doc: Document) {
   return head
 }
 
+// 折叠引用只需要纯文本做分隔行判断，不必对每个节点都跑一遍
+// DOMPurify + DOMParser。这里直接在已解析的文档上取文本，换行规则与
+// stripHtml 对齐（<br> 和块级元素后补换行），并跳过消毒器会移除的脚本/样式。
+const plainTextBlockTags = new Set([
+  "P",
+  "DIV",
+  "BLOCKQUOTE",
+  "PRE",
+  "LI",
+  "TR",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+])
+
+function elementPlainText(root: Element) {
+  const parts: string[] = []
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      parts.push(node.nodeValue || "")
+      return
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return
+    const element = node as Element
+    if (element.tagName === "BR") {
+      parts.push("\n")
+      return
+    }
+    if (element.tagName === "SCRIPT" || element.tagName === "STYLE") return
+    element.childNodes.forEach(walk)
+    if (plainTextBlockTags.has(element.tagName)) parts.push("\n")
+  }
+  walk(root)
+  return parts.join("").trim()
+}
+
 // Only fold our own recognizable reply header, not arbitrary blockquotes (which
 // may be the actual message). Legacy replies used plain paragraphs with `>`.
 function foldMailQuotes(doc: Document, language: Language) {
@@ -329,13 +395,13 @@ function foldMailQuotes(doc: Document, language: Language) {
     return false
   }
   for (const quote of Array.from(doc.body.querySelectorAll("blockquote"))) {
-    if (!quote.parentElement?.closest("blockquote") && header.test(stripHtml(quote.innerHTML))) {
+    if (!quote.parentElement?.closest("blockquote") && header.test(elementPlainText(quote))) {
       if (hasContentBefore(quote)) fold(quote)
     }
   }
   for (const element of Array.from(doc.body.children)) {
     if (!["P", "PRE"].includes(element.tagName)) continue
-    const text = stripHtml(element.innerHTML)
+    const text = elementPlainText(element)
     const markerMatch = markerPattern.exec(text)
     const marker = markerMatch?.index ?? -1
     if (marker < 0 || (marker > 0 && text[marker - 1] !== "\n")) continue
@@ -343,17 +409,17 @@ function foldMailQuotes(doc: Document, language: Language) {
     if (!header.test(tail)) continue
     // Only recognize the old plain-text format, never discard rich HTML.
     const siblings: Element[] = []
+    const siblingTexts: string[] = []
     let next = element.nextElementSibling
-    while (
-      next &&
-      next.tagName === "P" &&
-      /^(?:>[^\n]*(?:\n|$))+$/.test(stripHtml(next.innerHTML))
-    ) {
+    while (next && next.tagName === "P") {
+      const nextText = elementPlainText(next)
+      if (!/^(?:>[^\n]*(?:\n|$))+$/.test(nextText)) break
       siblings.push(next)
+      siblingTexts.push(nextText)
       next = next.nextElementSibling
     }
     if ([element, ...siblings].some((node) => node.querySelector(":not(br)"))) continue
-    const history = [tail, ...siblings.map((node) => stripHtml(node.innerHTML))].join("\n\n")
+    const history = [tail, ...siblingTexts].join("\n\n")
     const quote = doc.createElement("blockquote")
     quote.innerHTML = plainTextToHtml(history.replace(/^> ?/gm, ""))
     if (marker > 0) {
@@ -394,21 +460,8 @@ function rewriteCIDImages(doc: Document, sources: Record<string, string>) {
     if (typeof target === "string" && target !== src) img.setAttribute("src", target)
   })
   // 浏览器可能优先用 srcset，只改 src 时 cid 候选仍会裂图；同 stripInlineCIDImages
-  // 一样覆盖 img/source，这里把能映射的候选换成内嵌图地址，映射不到的整条丢弃。
-  doc.querySelectorAll("img[srcset],source[srcset]").forEach((node) => {
-    const srcset = node.getAttribute("srcset") || ""
-    if (!/cid:/i.test(srcset)) return
-    const next = parseSrcset(srcset)
-      .map(({ url, descriptor }) => {
-        const target = resolve(url)
-        if (!target) return ""
-        return descriptor ? `${target} ${descriptor}` : target
-      })
-      .filter(Boolean)
-      .join(", ")
-    if (next) node.setAttribute("srcset", next)
-    else node.removeAttribute("srcset")
-  })
+  // 一样覆盖 img/source，这里把能映射的候选换成内嵌图地址，映射不到的候选丢弃。
+  rewriteSrcsetCIDCandidates(doc, resolve)
 }
 
 function mailFrameBaseStyle() {

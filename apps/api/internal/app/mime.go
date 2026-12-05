@@ -67,7 +67,7 @@ func BuildMIME(m MIMEMessage) ([]byte, error) {
 		// header value that still carries CR or LF would split into extra headers.
 		// Folding whitespace is not produced here, so any such byte is an injection.
 		v = strings.NewReplacer("\r", " ", "\n", " ").Replace(v)
-		fmt.Fprintf(&buf, "%s: %s\r\n", k, v)
+		writeFoldedMIMEHeader(&buf, k, v)
 	}
 	writeHeader("From", formatAddressHeader(m.FromName, m.From))
 	writeHeader("Reply-To", m.ReplyTo)
@@ -174,6 +174,59 @@ func BuildMIME(m MIMEMessage) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// writeFoldedMIMEHeader wraps long header values at existing whitespace. To/Cc
+// lists and References can exceed RFC 5322's 998-octet line limit, and strict
+// relays may reject or split such a line. Continuations start with one space so
+// unfolding restores the original header value.
+func writeFoldedMIMEHeader(buf *bytes.Buffer, name, value string) {
+	const (
+		softLimit = 78
+		hardLimit = 998
+	)
+	prefix := name + ": "
+	for {
+		if len(prefix)+len(value) <= softLimit {
+			buf.WriteString(prefix)
+			buf.WriteString(value)
+			buf.WriteString("\r\n")
+			return
+		}
+		available := max(1, softLimit-len(prefix))
+		foldAt := -1
+		for i := min(available, len(value)); i > 0; i-- {
+			if value[i-1] == ' ' || value[i-1] == '\t' {
+				foldAt = i - 1
+				break
+			}
+		}
+		if foldAt == 0 {
+			foldAt = -1
+		}
+		if foldAt < 0 {
+			limit := min(len(value), hardLimit-len(prefix))
+			for i := min(available, len(value)); i < limit; i++ {
+				if value[i] == ' ' || value[i] == '\t' {
+					foldAt = i
+					break
+				}
+			}
+		}
+		// A single token longer than the hard limit cannot be folded without
+		// changing its meaning; keep it intact rather than corrupting the header.
+		if foldAt <= 0 {
+			buf.WriteString(prefix)
+			buf.WriteString(value)
+			buf.WriteString("\r\n")
+			return
+		}
+		buf.WriteString(prefix)
+		buf.WriteString(strings.TrimRight(value[:foldAt], " \t"))
+		buf.WriteString("\r\n")
+		value = value[foldAt+1:]
+		prefix = " "
+	}
+}
+
 // safeOutboundAttachmentContentType 把客户端传来的 Content-Type 收敛成可以
 // 安全写进 MIME 头的值：它是请求体里的普通字段，带 CR/LF 就能在附件部件里
 // 插出额外头部。参数部分（charset/name 等）一律丢弃，只保留 type/subtype。
@@ -207,25 +260,47 @@ func writeMIMEAttachmentPart(w *multipart.Writer, att *AttachmentInput, inline b
 		return err
 	}
 	contentType := safeOutboundAttachmentContentType(att.ContentType)
-	filename := mime.QEncoding.Encode("utf-8", att.Filename)
-	// QEncoding leaves printable ASCII unchanged. Escape quoted-string
-	// delimiters so a legitimate quote/backslash remains part of the name.
-	filename = strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(filename)
+	filename := strings.TrimSpace(att.Filename)
+	if filename == "" {
+		filename = "attachment"
+	}
 	disposition := "attachment"
 	headers := map[string]string{
-		"Content-Type":              contentType + `; name="` + filename + `"`,
+		"Content-Type":              contentType + "; " + mimeFilenameParameter("name", filename),
 		"Content-Transfer-Encoding": "base64",
 	}
 	if inline {
 		disposition = "inline"
 		headers["Content-ID"] = "<" + contentIDHeaderValue(att.ContentID) + ">"
 	}
-	headers["Content-Disposition"] = disposition + `; filename="` + filename + `"`
+	headers["Content-Disposition"] = disposition + "; " + mimeFilenameParameter("filename", filename)
 	part, err := w.CreatePart(textprotoMIMEHeader(headers))
 	if err != nil {
 		return err
 	}
 	return writeBase64(part, bytes.NewReader(data))
+}
+
+// mimeFilenameParameter emits an RFC 2231 extended parameter with an ASCII
+// quoted-string fallback. RFC 2047 encoded-words are not valid inside MIME
+// parameters, so strict clients would show =?utf-8?q?...?= literally.
+func mimeFilenameParameter(name, filename string) string {
+	var fallback strings.Builder
+	for _, r := range filename {
+		switch {
+		case r < 0x20 || r == 0x7f:
+			// Drop control characters, including CR and LF.
+		case r > 0x7e || r == '"' || r == '\\':
+			fallback.WriteByte('_')
+		default:
+			fallback.WriteRune(r)
+		}
+	}
+	ascii := strings.TrimSpace(fallback.String())
+	if ascii == "" {
+		ascii = "attachment"
+	}
+	return name + `="` + ascii + `"; ` + name + `*=UTF-8''` + rfc5987Escape(filename)
 }
 
 // contentIDHeaderValue 把 Content-ID 规范成可安全写进头部的形式：数据库里

@@ -52,6 +52,13 @@ type forwardAddressState struct {
 	UpdatedAt  string `json:"updatedAt"`
 }
 
+type forwardAddressRecord struct {
+	State forwardAddressState
+	Raw   string
+}
+
+var errForwardAddressLimit = errors.New("forward address limit reached")
+
 func normalizeRuleForwardAddress(value string) string {
 	address, err := netmail.ParseAddress(strings.TrimSpace(value))
 	if err != nil {
@@ -112,21 +119,23 @@ func (a *App) handleRequestForwardAddressVerification(w http.ResponseWriter, r *
 		badRequest(w, errors.New("invalid forward address"))
 		return
 	}
-	items, err := a.forwardAddressStatesForUser(r.Context(), user.ID)
+	records, err := a.forwardAddressRecordsForUser(r.Context(), user.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load forward addresses")
 		return
 	}
 	id := forwardAddressID(email)
 	var previous *forwardAddressState
-	for index := range items {
-		if items[index].ID == id {
-			copy := items[index]
+	var previousRaw string
+	for index := range records {
+		if records[index].State.ID == id {
+			copy := records[index].State
 			previous = &copy
+			previousRaw = records[index].Raw
 			break
 		}
 	}
-	if previous == nil && len(items) >= maxForwardAddresses {
+	if previous == nil && len(records) >= maxForwardAddresses {
 		badRequest(w, fmt.Errorf("at most %d forward addresses are allowed", maxForwardAddresses))
 		return
 	}
@@ -150,8 +159,17 @@ func (a *App) handleRequestForwardAddressVerification(w http.ResponseWriter, r *
 		if previous != nil {
 			state.CreatedAt = previous.CreatedAt
 		}
-		if err := a.saveForwardAddressState(r.Context(), user.ID, state); err != nil {
+		saved, err := a.saveForwardAddressState(r.Context(), user.ID, previousRaw, state)
+		if errors.Is(err, errForwardAddressLimit) {
+			badRequest(w, fmt.Errorf("at most %d forward addresses are allowed", maxForwardAddresses))
+			return
+		}
+		if err != nil {
 			respondError(w, http.StatusInternalServerError, "failed to save forward address")
+			return
+		}
+		if !saved {
+			respondError(w, http.StatusConflict, "forward address changed concurrently; retry")
 			return
 		}
 		respondJSON(w, http.StatusOK, forwardAddressFromState(state))
@@ -184,8 +202,17 @@ func (a *App) handleRequestForwardAddressVerification(w http.ResponseWriter, r *
 		ID: id, Email: email, CodeHash: string(codeHash), ExpiresAt: now.Add(forwardVerificationTTL).Format(time.RFC3339Nano),
 		LastSentAt: now.Format(time.RFC3339Nano), CreatedAt: createdAt, UpdatedAt: now.Format(time.RFC3339Nano),
 	}
-	if err := a.saveForwardAddressState(r.Context(), user.ID, state); err != nil {
+	saved, err := a.saveForwardAddressState(r.Context(), user.ID, previousRaw, state)
+	if errors.Is(err, errForwardAddressLimit) {
+		badRequest(w, fmt.Errorf("at most %d forward addresses are allowed", maxForwardAddresses))
+		return
+	}
+	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to save forward address")
+		return
+	}
+	if !saved {
+		respondError(w, http.StatusConflict, "forward address changed concurrently; retry")
 		return
 	}
 	if err := a.enqueueForwardVerification(r.Context(), user, mb, email, code); err != nil {
@@ -223,7 +250,11 @@ func (a *App) handleVerifyForwardAddress(w http.ResponseWriter, r *http.Request)
 	for attempt := 0; attempt < 8; attempt++ {
 		state, raw, err := a.forwardAddressStateByIDWithRaw(r.Context(), user.ID, id)
 		if err != nil {
-			respondError(w, http.StatusNotFound, "forward address not found")
+			if errors.Is(err, sql.ErrNoRows) {
+				respondError(w, http.StatusNotFound, "forward address not found")
+			} else {
+				respondError(w, http.StatusInternalServerError, "failed to load forward address")
+			}
 			return
 		}
 		if state.VerifiedAt != "" {
@@ -273,7 +304,11 @@ func (a *App) handleDeleteForwardAddress(w http.ResponseWriter, r *http.Request)
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	state, err := a.forwardAddressStateByID(r.Context(), user.ID, id)
 	if err != nil {
-		respondError(w, http.StatusNotFound, "forward address not found")
+		if errors.Is(err, sql.ErrNoRows) {
+			respondError(w, http.StatusNotFound, "forward address not found")
+		} else {
+			respondError(w, http.StatusInternalServerError, "failed to load forward address")
+		}
 		return
 	}
 	// 删掉仍被规则引用的转发地址，等于让那些规则悄悄失效：enqueueRuleForward
@@ -313,7 +348,7 @@ func (a *App) forwardAddressReferencedRules(ctx context.Context, userID, email s
 	for rows.Next() {
 		var name, actionsJSON, legacyAction string
 		if err := rows.Scan(&name, &actionsJSON, &legacyAction); err != nil {
-			continue
+			return nil, err
 		}
 		for _, recipient := range ruleForwardRecipients(decodeRuleActions(actionsJSON, legacyAction)) {
 			if strings.EqualFold(recipient, target) {
@@ -348,16 +383,23 @@ func (a *App) enqueueForwardVerification(ctx context.Context, user *User, mb *Ma
 		return err
 	}
 	mimeBytes = append([]byte("Auto-Submitted: auto-generated\r\n"), mimeBytes...)
-	a.recordSendAudit(ctx, sendAuditAccepted, sendQueueStatusQueued, sendAuditInput{
-		UserID: user.ID, MailboxID: mb.ID, Source: sendSourceForwardVerification, MailFrom: mb.Address, HeaderFrom: mb.Address, Recipients: []string{email},
-	})
-	if _, err = a.enqueueSend(ctx, sendQueueInput{
+	queueID, err := a.enqueueSend(ctx, sendQueueInput{
 		UserID: user.ID, MailboxID: mb.ID, MessageID: messageID, Source: sendSourceForwardVerification,
 		MailFrom: mb.Address, HeaderFrom: mb.Address, Recipients: []string{email}, MIMEBytes: mimeBytes, Now: now,
-	}); err != nil {
+	})
+	if err != nil {
 		refund()
 		return err
 	}
+	if queueID == "" {
+		// SMTP 未配置时 enqueueSend 直接返回空 ID、什么都没入队：不能留下
+		// accepted/queued 的假审计，已扣额度也要退回让调用方回滚状态。
+		refund()
+		return errors.New("failed to queue verification email")
+	}
+	a.recordSendAudit(ctx, sendAuditAccepted, sendQueueStatusQueued, sendAuditInput{
+		QueueID: queueID, UserID: user.ID, MailboxID: mb.ID, Source: sendSourceForwardVerification, MailFrom: mb.Address, HeaderFrom: mb.Address, Recipients: []string{email},
+	})
 	return nil
 }
 
@@ -369,14 +411,14 @@ func randomForwardVerificationCode() (string, error) {
 	return fmt.Sprintf("%06d", n.Int64()), nil
 }
 
-func (a *App) forwardAddressStatesForUser(ctx context.Context, userID string) ([]forwardAddressState, error) {
+func (a *App) forwardAddressRecordsForUser(ctx context.Context, userID string) ([]forwardAddressRecord, error) {
 	keyColumn := keyColumnSQL(databaseDriverSQLite)
 	rows, err := a.db.QueryContext(ctx, `SELECT value FROM system_settings WHERE `+keyColumn+` LIKE ?`, forwardAddressSettingPrefix+strings.TrimSpace(userID)+":%")
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []forwardAddressState{}
+	items := []forwardAddressRecord{}
 	for rows.Next() {
 		var raw string
 		if err := rows.Scan(&raw); err != nil {
@@ -384,11 +426,23 @@ func (a *App) forwardAddressStatesForUser(ctx context.Context, userID string) ([
 		}
 		var item forwardAddressState
 		if json.Unmarshal([]byte(raw), &item) == nil && item.ID != "" && item.Email != "" {
-			items = append(items, item)
+			items = append(items, forwardAddressRecord{State: item, Raw: raw})
 		}
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt < items[j].CreatedAt })
+	sort.Slice(items, func(i, j int) bool { return items[i].State.CreatedAt < items[j].State.CreatedAt })
 	return items, rows.Err()
+}
+
+func (a *App) forwardAddressStatesForUser(ctx context.Context, userID string) ([]forwardAddressState, error) {
+	records, err := a.forwardAddressRecordsForUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]forwardAddressState, 0, len(records))
+	for _, record := range records {
+		items = append(items, record.State)
+	}
+	return items, nil
 }
 
 func (a *App) forwardAddressesForUser(ctx context.Context, userID string) ([]ForwardAddress, error) {
@@ -421,13 +475,48 @@ func (a *App) forwardAddressStateByIDWithRaw(ctx context.Context, userID, id str
 	return state, raw, nil
 }
 
-func (a *App) saveForwardAddressState(ctx context.Context, userID string, state forwardAddressState) error {
+// saveForwardAddressState 在 previous 非空时按旧值做 CAS，空值时条件插入：
+// 插入与地址数量上限在同一个 SQLite 语句里完成，避免并发请求越过上限或覆盖
+// 并发写入的验证状态。返回 false 表示本次未写入：并发改动（err 为 nil）或
+// 已达上限（errForwardAddressLimit）。
+func (a *App) saveForwardAddressState(ctx context.Context, userID, previous string, state forwardAddressState) (bool, error) {
 	keyColumn := keyColumnSQL(databaseDriverSQLite)
 	now := a.now().UTC().Format(time.RFC3339Nano)
-	query := upsertSQL(databaseDriverSQLite, `INSERT INTO system_settings(`+keyColumn+`,value,updated_at) VALUES(?,?,?)`, `(`+keyColumn+`)`,
-		`value=excluded.value,updated_at=excluded.updated_at`, `value=VALUES(value),updated_at=VALUES(updated_at)`)
-	_, err := a.db.ExecContext(ctx, query, forwardAddressSettingKey(userID, state.ID), jsonEncode(state), now)
-	return err
+	key := forwardAddressSettingKey(userID, state.ID)
+	if previous != "" {
+		return a.compareAndSwapForwardAddressState(ctx, userID, previous, state)
+	}
+	prefix := forwardAddressSettingPrefix + strings.TrimSpace(userID) + ":"
+	result, err := a.db.ExecContext(ctx, `INSERT INTO system_settings(`+keyColumn+`,value,updated_at)
+		SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM system_settings WHERE `+keyColumn+`=?)
+		AND (SELECT COUNT(1) FROM system_settings WHERE `+keyColumn+` LIKE ?) < ?`,
+		key, jsonEncode(state), now, key, prefix, maxForwardAddresses)
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if count == 1 {
+		return true, nil
+	}
+	var exists int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM system_settings WHERE `+keyColumn+`=?`, key).Scan(&exists); err != nil {
+		return false, err
+	}
+	if exists > 0 {
+		// 同一地址已被并发请求写入：不覆盖它，交给调用方重试读取最新状态。
+		return false, nil
+	}
+	var total int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM system_settings WHERE `+keyColumn+` LIKE ?`, prefix).Scan(&total); err != nil {
+		return false, err
+	}
+	if total >= maxForwardAddresses {
+		return false, errForwardAddressLimit
+	}
+	return false, nil
 }
 
 func (a *App) compareAndSwapForwardAddressState(ctx context.Context, userID, previous string, state forwardAddressState) (bool, error) {

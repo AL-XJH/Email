@@ -516,11 +516,18 @@ func ConfigHash(cfg Config) (string, error) {
 // users must not be able to replace the plan, its parent path or its ownership.
 // The caller should also compare the opened handle's identity while reading.
 func ValidatePlanFile(name string) error {
+	_, err := ValidatePlanFileInfo(name)
+	return err
+}
+
+// ValidatePlanFileInfo validates a selected plan and returns the identity the
+// checks ran against, so callers can bind it to the handle they actually read.
+func ValidatePlanFileInfo(name string) (os.FileInfo, error) {
 	info, err := checkedPath(name, false)
 	if err != nil || info.Size() < 1 || info.Size() > 64<<10 || !privateInfo(info) || !trustedParents(name) {
-		return ErrConfig
+		return nil, ErrConfig
 	}
-	return nil
+	return info, nil
 }
 func validDigest(s string) bool {
 	data, err := hex.DecodeString(s)

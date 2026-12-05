@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -145,5 +146,41 @@ func TestStatusWebhookAndSendQueueLeaseOwnership(t *testing.T) {
 	}
 	if status != sendQueueStatusSending || token != secondSend.LeaseToken || token == reclaimedWebhook.leaseToken {
 		t.Fatalf("stale send update changed current lease: status=%q token=%q", status, token)
+	}
+}
+
+// 旧库没有 lease 列时，如果时间归一化先跑，SELECT lease_until 会直接报
+// no such column 并中止 migrate，补列的 ALTER 永远轮不到。这里按真实启动顺序
+// 跑一遍 migrate，断言三张表的 lease 列都能补上。
+func TestQueueLeaseMigrationRunsBeforeTimestampNormalization(t *testing.T) {
+	a := newTestApp(t)
+	ctx := context.Background()
+	tables := []string{"send_queue", "status_webhook_outbox", "telegram_notification_outbox"}
+	columns := []string{"lease_owner", "lease_token", "lease_until"}
+	for _, table := range tables {
+		for _, column := range columns {
+			if _, err := a.db.ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s", table, column)); err != nil {
+				t.Fatalf("drop %s.%s: %v", table, column, err)
+			}
+		}
+	}
+	// 留着标记会让时间归一化提前返回，复现不出缺列的顺序问题。
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM system_settings WHERE key=?`, queueTimestampFixedWidthMarker); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.migrate(ctx); err != nil {
+		t.Fatalf("migrate legacy database: %v", err)
+	}
+	for _, table := range tables {
+		for _, column := range columns {
+			var found int
+			query := fmt.Sprintf(`SELECT COUNT(*) FROM pragma_table_info('%s') WHERE name=?`, table)
+			if err := a.db.QueryRowContext(ctx, query, column).Scan(&found); err != nil {
+				t.Fatalf("inspect %s.%s: %v", table, column, err)
+			}
+			if found != 1 {
+				t.Fatalf("%s.%s missing after migrate", table, column)
+			}
+		}
 	}
 }

@@ -20,7 +20,7 @@ import (
 
 // runCreateOnline invokes only the read-only collectors. In particular, it must
 // never call app.New/LoadConfig, start workers, or expose service-control hooks.
-func runCreateOnline(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+func runCreateOnline(ctx context.Context, args []string, stdout, stderr io.Writer) (retErr error) {
 	flags := flag.NewFlagSet("create-online", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	driver := flags.String("driver", "sqlite", "database driver: sqlite, postgres or mysql (native format is experimental)")
@@ -42,7 +42,7 @@ func runCreateOnline(ctx context.Context, args []string, stdout, stderr io.Write
 	}
 	databaseDriver := strings.ToLower(strings.TrimSpace(*driver))
 	if flags.NArg() != 0 || *dataDir == "" || *maildir == "" || *workspace == "" || (*recipient == "") == (*passwordFile == "") || *output == "" {
-		return errors.New("create-online requires --database, --data-dir, --maildir-root, --workspace, exactly one --recipient or --password-file, and --out")
+		return errors.New("create-online requires --data-dir, --maildir-root, --workspace, exactly one --recipient or --password-file, and --out")
 	}
 	if databaseDriver != "sqlite" && databaseDriver != "postgres" && databaseDriver != "mysql" {
 		return errors.New("unsupported create-online database driver")
@@ -90,7 +90,13 @@ func runCreateOnline(ctx context.Context, args []string, stdout, stderr io.Write
 	if err != nil {
 		return err
 	}
-	defer prepared.Close()
+	defer func() {
+		// Report a cleanup failure instead of dropping it: the primary error must
+		// survive, but a leftover plaintext snapshot cannot go undiagnosed.
+		if err := prepared.Close(); err != nil {
+			retErr = fmt.Errorf("cannot clean private plaintext backup workspace: %w", errors.Join(retErr, err))
+		}
+	}()
 	// The randomly-created collection root was not known at initial preflight.
 	// Recheck it before publish creates even a temporary ciphertext output.
 	canonicalOutput, err = onlineOutputPath(canonicalOutput, prepared.Path)

@@ -22,8 +22,11 @@ func Resolve(ctx context.Context, cfg Config, id string) (Status, error) {
 		return Status{}, ErrUnavailable
 	}
 	defer lock.Close()
-	if !trustedPath(lock.Name(), false, true) || lockFile(lock) != nil {
+	if !trustedPath(lock.Name(), false, true) {
 		return Status{}, ErrConflict
+	}
+	if err := lockFile(lock); err != nil {
+		return Status{}, err
 	}
 	defer unlockFile(lock)
 	name := filepath.Join(cfg.StateDir, id+".json")
@@ -57,13 +60,7 @@ func Resolve(ctx context.Context, cfg Config, id string) (Status, error) {
 		if _, err := os.Lstat(filepath.Join(operation, "state", "state.journal")); !os.IsNotExist(err) {
 			return Status{}, ErrUnavailable
 		}
-		rec.Status.State, rec.Status.Phase, rec.Status.ErrorCode = "failed", "completed", "interrupted"
-		rec.Status.UpdatedAt = time.Now().UTC()
-		s := service{cfg: cfg}
-		if s.persist(rec) != nil {
-			return Status{}, ErrUnavailable
-		}
-		return rec.Status, nil
+		return finishResolution(cfg, rec, operation, "failed", "interrupted")
 	}
 	data, err = readTrusted(filepath.Join(operation, "maintenance-plan.json"), 64<<10)
 	if err != nil {
@@ -92,10 +89,22 @@ func Resolve(ctx context.Context, cfg Config, id string) (Status, error) {
 	} else {
 		return Status{}, ErrUnavailable
 	}
-	rec.Status.Phase, rec.Status.UpdatedAt = "completed", time.Now().UTC()
+	return finishResolution(cfg, rec, operation, rec.Status.State, rec.Status.ErrorCode)
+}
+
+func finishResolution(cfg Config, rec record, operation, state, code string) (Status, error) {
+	now := time.Now().UTC()
+	rec.Status.State, rec.Status.Phase, rec.Status.ErrorCode = state, "completed", code
+	rec.Status.UpdatedAt = now
+	if rec.Status.Progress == nil || rec.Status.Progress.Step != "completed" {
+		rec.Status.Progress = &Progress{Step: "completed", StartedAt: now}
+	}
 	s := service{cfg: cfg}
 	if s.persist(rec) != nil {
 		return Status{}, ErrUnavailable
 	}
+	// 终态记录不会再被 Resolve 读取，且预生效分支已证明没有状态日志；
+	// 清理 executor 失联留下的 operation，避免暂存副本和目录项永久占用。
+	_ = os.RemoveAll(operation)
 	return rec.Status, nil
 }

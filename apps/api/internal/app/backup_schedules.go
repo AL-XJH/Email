@@ -55,7 +55,7 @@ type backupScheduleView struct {
 }
 
 func parseBackupSchedule(clock, zone string) (int, *time.Location, error) {
-	if len(clock) != 5 || clock[2] != ':' || clock[0] < '0' || clock[0] > '9' || clock[1] < '0' || clock[1] > '9' || clock[3] < '0' || clock[3] > '9' || clock[4] < '0' || clock[4] > '9' || zone == "Local" || len(zone) > 128 {
+	if len(clock) != 5 || clock[2] != ':' || clock[0] < '0' || clock[0] > '9' || clock[1] < '0' || clock[1] > '9' || clock[3] < '0' || clock[3] > '9' || clock[4] < '0' || clock[4] > '9' || zone == "" || zone == "Local" || len(zone) > 128 {
 		return 0, nil, errBackupInvalid
 	}
 	hour, e1 := strconv.Atoi(clock[:2])

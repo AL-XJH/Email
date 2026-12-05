@@ -4,7 +4,6 @@ package storage
 
 import (
 	"os"
-	"path/filepath"
 
 	"golang.org/x/sys/windows"
 )
@@ -26,13 +25,5 @@ func checkpointReplace(root *os.Root, from, to string) error {
 	if err != nil || !current.IsDir() || !os.SameFile(pinned, current) {
 		return errCheckpointFile
 	}
-	source, err := windows.UTF16PtrFromString(filepath.Join(root.Name(), from))
-	if err != nil {
-		return err
-	}
-	target, err := windows.UTF16PtrFromString(filepath.Join(root.Name(), to))
-	if err != nil {
-		return err
-	}
-	return windows.MoveFileEx(source, target, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+	return root.Rename(from, to)
 }

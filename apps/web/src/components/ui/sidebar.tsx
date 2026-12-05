@@ -34,7 +34,7 @@ function getSidebarCookieOpen(): boolean | undefined {
 type SidebarContextProps = {
   state: "expanded" | "collapsed"
   open: boolean
-  setOpen: (open: boolean) => void
+  setOpen: React.Dispatch<React.SetStateAction<boolean>>
   openMobile: boolean
   setOpenMobile: (open: boolean) => void
   isMobile: boolean
@@ -210,8 +210,10 @@ const Sidebar = React.forwardRef<
 
     if (isMobile) {
       return (
-        <Sheet open={openMobile} onOpenChange={setOpenMobile} {...props}>
+        <Sheet open={openMobile} onOpenChange={setOpenMobile}>
           <SheetContent
+            ref={ref}
+            {...props}
             data-sidebar="sidebar"
             data-mobile="true"
             className={cn(
@@ -221,6 +223,7 @@ const Sidebar = React.forwardRef<
             style={
               {
                 "--sidebar-width": SIDEBAR_WIDTH_MOBILE,
+                ...props.style,
               } as React.CSSProperties
             }
             side={side}
@@ -340,7 +343,6 @@ SidebarRail.displayName = "SidebarRail"
 
 const SidebarInset = React.forwardRef<HTMLDivElement, React.ComponentProps<"main">>(
   ({ className, ...props }, ref) => {
-    useUiLanguage()
     return (
       <main
         ref={ref}
@@ -360,7 +362,6 @@ const SidebarInput = React.forwardRef<
   React.ElementRef<typeof Input>,
   React.ComponentProps<typeof Input>
 >(({ className, ...props }, ref) => {
-  useUiLanguage()
   return (
     <Input
       ref={ref}
@@ -377,7 +378,6 @@ SidebarInput.displayName = "SidebarInput"
 
 const SidebarHeader = React.forwardRef<HTMLDivElement, React.ComponentProps<"div">>(
   ({ className, ...props }, ref) => {
-    useUiLanguage()
     return (
       <div
         ref={ref}
@@ -392,7 +392,6 @@ SidebarHeader.displayName = "SidebarHeader"
 
 const SidebarFooter = React.forwardRef<HTMLDivElement, React.ComponentProps<"div">>(
   ({ className, ...props }, ref) => {
-    useUiLanguage()
     return (
       <div
         ref={ref}
@@ -409,7 +408,6 @@ const SidebarSeparator = React.forwardRef<
   React.ElementRef<typeof Separator>,
   React.ComponentProps<typeof Separator>
 >(({ className, ...props }, ref) => {
-  useUiLanguage()
   return (
     <Separator
       ref={ref}
@@ -423,7 +421,6 @@ SidebarSeparator.displayName = "SidebarSeparator"
 
 const SidebarContent = React.forwardRef<HTMLDivElement, React.ComponentProps<"div">>(
   ({ className, ...props }, ref) => {
-    useUiLanguage()
     return (
       <div
         ref={ref}
@@ -441,7 +438,6 @@ SidebarContent.displayName = "SidebarContent"
 
 const SidebarGroup = React.forwardRef<HTMLDivElement, React.ComponentProps<"div">>(
   ({ className, ...props }, ref) => {
-    useUiLanguage()
     return (
       <div
         ref={ref}
@@ -458,7 +454,6 @@ const SidebarGroupLabel = React.forwardRef<
   HTMLDivElement,
   React.ComponentProps<"div"> & { asChild?: boolean }
 >(({ className, asChild = false, ...props }, ref) => {
-  useUiLanguage()
   const Comp = asChild ? Slot : "div"
 
   return (
@@ -480,7 +475,6 @@ const SidebarGroupAction = React.forwardRef<
   HTMLButtonElement,
   React.ComponentProps<"button"> & { asChild?: boolean }
 >(({ className, asChild = false, ...props }, ref) => {
-  useUiLanguage()
   const Comp = asChild ? Slot : "button"
 
   return (
@@ -624,7 +618,6 @@ const SidebarMenuAction = React.forwardRef<
     showOnHover?: boolean
   }
 >(({ className, asChild = false, showOnHover = false, ...props }, ref) => {
-  useUiLanguage()
   const Comp = asChild ? Slot : "button"
 
   return (
@@ -675,7 +668,6 @@ const SidebarMenuSkeleton = React.forwardRef<
     showIcon?: boolean
   }
 >(({ className, showIcon = false, ...props }, ref) => {
-  useUiLanguage()
   // Random width between 50 to 90%.
   const width = React.useMemo(() => {
     return `${Math.floor(Math.random() * 40) + 50}%`
@@ -732,7 +724,6 @@ const SidebarMenuSubButton = React.forwardRef<
     isActive?: boolean
   }
 >(({ asChild = false, size = "md", isActive, className, ...props }, ref) => {
-  useUiLanguage()
   const Comp = asChild ? Slot : "a"
 
   return (

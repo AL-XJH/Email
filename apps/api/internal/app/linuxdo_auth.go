@@ -26,7 +26,10 @@ const (
 	linuxDoMaxResponseBodySize = 64 << 10
 )
 
-var errLinuxDoIneligible = errors.New("linux.do account is not eligible")
+var (
+	errLinuxDoIneligible         = errors.New("linux.do account is not eligible")
+	errLinuxDoInvalidCredentials = errors.New("invalid linux.do reauthentication credentials")
+)
 
 type linuxDoOAuthClient interface {
 	AuthorizationURL(clientID, redirectURI, state string) string
@@ -70,7 +73,12 @@ type linuxDoIdentity struct {
 }
 
 func newLinuxDoHTTPClient() linuxDoOAuthClient {
-	return &linuxDoHTTPClient{client: &http.Client{Timeout: 15 * time.Second}}
+	return &linuxDoHTTPClient{client: &http.Client{
+		Timeout: 15 * time.Second,
+		// 令牌请求体里有 client_secret。默认客户端会在 307/308 时把表单
+		// 重放到 Location 指定的主机，Go 只会剥离 Authorization/Cookie。
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
 }
 
 func (c *linuxDoHTTPClient) AuthorizationURL(clientID, redirectURI, state string) string {
@@ -186,7 +194,13 @@ func linuxDoSubject(raw json.RawMessage) (string, error) {
 }
 
 func (a *App) linuxDoCallbackURL() string {
-	return strings.TrimRight(strings.TrimSpace(a.config().PublicBaseURL), "/") + "/api/auth/linuxdo/callback"
+	return linuxDoCallbackURLForConfig(*a.config())
+}
+
+// linuxDoCallbackURLForConfig 让调用方基于同一份配置快照算回调地址，
+// 避免与同一响应里的其它字段来自不同的 a.config() 取值。
+func linuxDoCallbackURLForConfig(cfg Config) string {
+	return strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/") + "/api/auth/linuxdo/callback"
 }
 
 func (a *App) linuxDoEnabled() bool {
@@ -239,15 +253,15 @@ func (a *App) handleLinuxDoLinkStart(w http.ResponseWriter, r *http.Request) {
 	}
 	user := currentUser(r)
 	if err := a.verifyLinuxDoReauthentication(r.Context(), user.ID, req.CurrentPassword, req.TwoFactorCode, r.RemoteAddr); err != nil {
-		if errors.Is(err, errReauthRateLimited) {
+		switch {
+		case errors.Is(err, errReauthRateLimited):
 			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
-			return
+		case errors.Is(err, errLinuxDoInvalidCredentials):
+			respondError(w, http.StatusUnauthorized, "密码或双因素验证码错误")
+		default:
+			a.log.Warn("failed to verify linux.do reauthentication", "stage", "link", "error", err)
+			respondError(w, http.StatusInternalServerError, "验证失败，请稍后重试")
 		}
-		if recordErr := a.recordReauthFailure(r.Context(), user.Email, r.RemoteAddr); errors.Is(recordErr, errReauthRateLimited) {
-			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
-			return
-		}
-		respondError(w, http.StatusUnauthorized, "密码或双因素验证码错误")
 		return
 	}
 	state, err := a.createLinuxDoState(r.Context(), "link", user.ID)
@@ -523,14 +537,23 @@ func (a *App) handleLinuxDoRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) respondLinuxDoRegistrationDBError(w http.ResponseWriter, err error) {
-	if isUniqueViolation(err) {
+	switch {
+	case isUniqueViolation(err):
 		respondError(w, http.StatusConflict, "邮箱地址或 Linux.do 账号已被使用")
-		return
+	case errors.Is(err, errInactiveDomain):
+		respondError(w, http.StatusBadRequest, "邮箱域名不可用")
+	case errors.Is(err, errReservedMailboxLocalPart), errors.Is(err, errInvalidMailboxLocalPart):
+		respondError(w, http.StatusBadRequest, "邮箱前缀不可用，请使用其他前缀")
+	default:
+		respondError(w, http.StatusInternalServerError, "注册失败，请稍后重试")
 	}
-	respondError(w, http.StatusInternalServerError, "注册失败，请稍后重试")
 }
 
 func (a *App) handleLinuxDoTwoFactor(w http.ResponseWriter, r *http.Request) {
+	if !a.linuxDoEnabled() {
+		respondError(w, http.StatusNotFound, "Linux.do SSO 未启用")
+		return
+	}
 	var req struct {
 		Code string `json:"code"`
 	}
@@ -625,15 +648,15 @@ func (a *App) handleLinuxDoUnlink(w http.ResponseWriter, r *http.Request) {
 	}
 	user := currentUser(r)
 	if err := a.verifyLinuxDoReauthentication(r.Context(), user.ID, req.CurrentPassword, req.TwoFactorCode, r.RemoteAddr); err != nil {
-		if errors.Is(err, errReauthRateLimited) {
+		switch {
+		case errors.Is(err, errReauthRateLimited):
 			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
-			return
+		case errors.Is(err, errLinuxDoInvalidCredentials):
+			respondError(w, http.StatusUnauthorized, "密码或双因素验证码错误")
+		default:
+			a.log.Warn("failed to verify linux.do reauthentication", "stage", "unlink", "error", err)
+			respondError(w, http.StatusInternalServerError, "验证失败，请稍后重试")
 		}
-		if recordErr := a.recordReauthFailure(r.Context(), user.Email, r.RemoteAddr); errors.Is(recordErr, errReauthRateLimited) {
-			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
-			return
-		}
-		respondError(w, http.StatusUnauthorized, "密码或双因素验证码错误")
 		return
 	}
 	result, err := a.db.ExecContext(r.Context(), `DELETE FROM oauth_identities WHERE provider=? AND user_id=?`, linuxDoProvider, user.ID)
@@ -694,30 +717,43 @@ func (a *App) verifyLinuxDoReauthentication(ctx context.Context, userID, passwor
 	if err := a.beginReauth(ctx, email, clientIP); err != nil {
 		return err
 	}
-	// 失败计数由调用方在 verify 返回后记录；这里不能用 defer 在返回时就归还
-	// 名额，否则「释放名额」会早于「失败落库」，并发请求仍能钻这个空档。
-	// 交给请求上下文在 handler 结束时释放。
-	context.AfterFunc(ctx, func() { a.releaseReauthAttempt(email, clientIP) })
-	if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(password)) != nil {
-		return errors.New("invalid password")
+	defer a.releaseReauthAttempt(email, clientIP)
+	// 失败计数属于安全状态：客户端中途断连时 r.Context() 会被取消，
+	// 但凭证失败仍必须落库，否则「打一发就断」可以无限试密码。
+	stateCtx := context.WithoutCancel(ctx)
+	if err := bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(password)); err != nil {
+		if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) || errors.Is(err, bcrypt.ErrPasswordTooLong) {
+			return a.recordLinuxDoReauthFailure(stateCtx, email, clientIP)
+		}
+		return fmt.Errorf("verify password: %w", err)
 	}
 	plainSecret, err := a.decryptTOTPSecret(secret)
 	if err != nil {
 		return err
 	}
 	if intBool(enabled) {
-		ok, err := a.consumeTOTP(ctx, userID, plainSecret, code)
+		ok, err := a.consumeTOTP(stateCtx, userID, plainSecret, code)
 		if err != nil {
 			return fmt.Errorf("verify two-factor code: %w", err)
 		}
 		if !ok {
-			return errors.New("invalid two-factor code")
+			return a.recordLinuxDoReauthFailure(stateCtx, email, clientIP)
 		}
 	}
-	if err := a.clearLoginAccountFailures(ctx, email); err != nil {
+	if err := a.clearLoginAccountFailures(stateCtx, email); err != nil {
 		a.log.Warn("failed to clear reauthentication failures", "error", err)
 	}
 	return nil
+}
+
+func (a *App) recordLinuxDoReauthFailure(ctx context.Context, email, clientIP string) error {
+	if err := a.recordReauthFailure(ctx, email, clientIP); err != nil {
+		if errors.Is(err, errReauthRateLimited) {
+			return err
+		}
+		return fmt.Errorf("record reauthentication failure: %w", err)
+	}
+	return errLinuxDoInvalidCredentials
 }
 
 func (a *App) createLinuxDoState(ctx context.Context, purpose, userID string) (string, error) {
@@ -725,9 +761,9 @@ func (a *App) createLinuxDoState(ctx context.Context, purpose, userID string) (s
 		return "", errors.New("invalid oauth purpose")
 	}
 	now := a.now().UTC()
-	_, _ = a.db.ExecContext(ctx, `DELETE FROM oauth_login_states WHERE expires_at<=?`, now.Format(time.RFC3339Nano))
+	_, _ = a.db.ExecContext(ctx, `DELETE FROM oauth_login_states WHERE expires_at<=?`, queueTimestamp(now))
 	token := randomToken()
-	_, err := a.db.ExecContext(ctx, `INSERT INTO oauth_login_states(token_hash,purpose,user_id,expires_at,created_at) VALUES(?,?,?,?,?)`, hashToken(token), purpose, nullableString(userID), now.Add(linuxDoOAuthStateTTL).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	_, err := a.db.ExecContext(ctx, `INSERT INTO oauth_login_states(token_hash,purpose,user_id,expires_at,created_at) VALUES(?,?,?,?,?)`, hashToken(token), purpose, nullableString(userID), queueTimestamp(now.Add(linuxDoOAuthStateTTL)), queueTimestamp(now))
 	return token, err
 }
 
@@ -756,9 +792,9 @@ func (a *App) consumeLinuxDoState(ctx context.Context, token string) (linuxDoLog
 
 func (a *App) createLinuxDoRegistrationChallenge(ctx context.Context, profile linuxDoProfile) (string, error) {
 	now := a.now().UTC()
-	_, _ = a.db.ExecContext(ctx, `DELETE FROM oauth_registration_challenges WHERE expires_at<=?`, now.Format(time.RFC3339Nano))
+	_, _ = a.db.ExecContext(ctx, `DELETE FROM oauth_registration_challenges WHERE expires_at<=?`, queueTimestamp(now))
 	token := randomToken()
-	_, err := a.db.ExecContext(ctx, `INSERT INTO oauth_registration_challenges(token_hash,provider,subject,username,display_name,expires_at,created_at) VALUES(?,?,?,?,?,?,?)`, hashToken(token), linuxDoProvider, profile.Subject, profile.Username, profile.DisplayName, now.Add(linuxDoRegistrationTTL).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	_, err := a.db.ExecContext(ctx, `INSERT INTO oauth_registration_challenges(token_hash,provider,subject,username,display_name,expires_at,created_at) VALUES(?,?,?,?,?,?,?)`, hashToken(token), linuxDoProvider, profile.Subject, profile.Username, profile.DisplayName, queueTimestamp(now.Add(linuxDoRegistrationTTL)), queueTimestamp(now))
 	return token, err
 }
 

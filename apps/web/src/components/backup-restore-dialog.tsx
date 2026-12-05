@@ -7,7 +7,7 @@ import {
 } from "@/lib/api"
 import { backupRecipientMode } from "@/lib/backup-targets"
 import { uiText, useLanguage } from "@/lib/language"
-import { errorMessage } from "@/lib/ui-errors"
+import { ApiError, errorMessage } from "@/lib/ui-errors"
 import { formatBytes, formatDateTime } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -68,32 +68,53 @@ export function BackupRestoreDialog({
             isRecoverableDestination(result.destination_id)
         )
   // 恢复大小预检对所有入口生效：发现结果看索引记录，普通任务看归档本身。
-  const restoreBytes = discoveryEntry?.bytes || source.artifact.bytes
-  const exceedsLimit = !!maxBytes && maxBytes > 0 && restoreBytes > maxBytes
-  const unknownLimit = restoreBytes > 0 && (!maxBytes || maxBytes <= 0)
+  // 非正数视为未知并按失败关闭处理，避免 0 字节同时绕过上下限判断。
+  const reportedBytes = discoveryEntry?.bytes ?? source.artifact.bytes
+  const effectiveBytes =
+    typeof reportedBytes === "number" && Number.isFinite(reportedBytes) && reportedBytes > 0
+      ? reportedBytes
+      : 0
+  const effectiveSha256 = discoveryEntry?.sha256 || source.artifact.sha256
+  const restoreLimitBytes =
+    typeof maxBytes === "number" && Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : undefined
+  const sizeUnknown = effectiveBytes <= 0
+  const exceedsLimit = restoreLimitBytes !== undefined && effectiveBytes > restoreLimitBytes
+  const unknownLimit = effectiveBytes > 0 && restoreLimitBytes === undefined
+  const limitLabel = restoreLimitBytes === undefined ? "" : formatBytes(restoreLimitBytes)
+  const blockedMessage = !available
+    ? uiText("服务器尚未配置私有恢复工作区")
+    : sizeUnknown
+      ? uiText("无法确认此备份的大小，请刷新后重试")
+      : exceedsLimit
+        ? uiText("此备份超过本实例恢复上限 {0}；请使用独立 CLI", [limitLabel])
+        : unknownLimit
+          ? uiText("无法确认本实例恢复大小上限，请刷新后重试")
+          : ""
   const [editor, setEditor] = React.useState<{
     revision: string
     destinationId: string
     requestId: string
     step: number
-    encryptionMode: "password" | "key"
+    encryptionMode?: "password" | "key"
   } | null>(null)
   const [pending, setPending] = React.useState(false)
   const [confirmed, setConfirmed] = React.useState(false)
   const [error, setError] = React.useState("")
+  const [canRestartRequest, setCanRestartRequest] = React.useState(false)
   const busy = React.useRef(false)
   const id = React.useId()
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!editor || busy.current || !confirmed || !available || exceedsLimit || unknownLimit) return
+    if (!editor || !editor.encryptionMode || busy.current || !confirmed || blockedMessage !== "")
+      return
     const form = event.currentTarget
     const fields = new FormData(form)
     const payload = {
       sourceJobId: source.id,
       ...(discoveryEntry && { discoveryEntryId: discoveryEntry.id }),
       destinationId: editor.destinationId,
-      expectedSHA256: discoveryEntry?.sha256 || source.artifact.sha256,
+      expectedSHA256: effectiveSha256,
       destinationsRevision: editor.revision,
       requestId: editor.requestId,
       encryptionMode: editor.encryptionMode,
@@ -130,6 +151,9 @@ export function BackupRestoreDialog({
       onCreated(job)
     } catch (e) {
       setError(errorMessage(e))
+      // 同一个 requestId 只用于「上次结果不确定」时的幂等重放。服务端任务已落终态后
+      // 会拒绝复用，因此 409 时提供显式的重新发起入口并生成新编号。
+      setCanRestartRequest(e instanceof ApiError && e.status === 409)
     } finally {
       clearSecrets()
       busy.current = false
@@ -149,34 +173,26 @@ export function BackupRestoreDialog({
     <div className="space-y-3">
       <Button
         variant="outline"
-        disabled={!available || exceedsLimit || unknownLimit || pending}
+        disabled={blockedMessage !== "" || pending}
         onClick={() => {
+          const encryptionMode = backupRecipientMode(source.recipient)
           setEditor({
             revision,
             destinationId: choices[0].destination_id,
             requestId: createRequestId(),
             step: 1,
-            encryptionMode: backupRecipientMode(source.recipient),
+            encryptionMode: encryptionMode === "unknown" ? undefined : encryptionMode,
           })
           setError("")
+          setCanRestartRequest(false)
           setConfirmed(false)
         }}
       >
         {uiText("恢复此备份")}
       </Button>
-      {exceedsLimit && (
+      {blockedMessage !== "" && (
         <div role="status" className="text-sm text-muted-foreground">
-          {uiText("此备份超过本实例恢复上限 {0}；请使用独立 CLI", [formatBytes(maxBytes!)])}
-        </div>
-      )}
-      {unknownLimit && (
-        <div role="status" className="text-sm text-muted-foreground">
-          {uiText("无法确认本实例恢复大小上限，请刷新后重试")}
-        </div>
-      )}
-      {!available && !exceedsLimit && !unknownLimit && (
-        <div role="status" className="text-sm text-muted-foreground">
-          {uiText("服务器尚未配置私有恢复工作区")}
+          {blockedMessage}
         </div>
       )}
       <Dialog
@@ -185,6 +201,7 @@ export function BackupRestoreDialog({
           if (!open && !pending) {
             setEditor(null)
             setError("")
+            setCanRestartRequest(false)
             setConfirmed(false)
           }
         }}
@@ -208,6 +225,7 @@ export function BackupRestoreDialog({
                   onValueChange={(destinationId) => {
                     const requestId = createRequestId()
                     setEditor((current) => current && { ...current, destinationId, requestId })
+                    setCanRestartRequest(false)
                   }}
                 >
                   <SelectTrigger id={`${id}-destination`}>
@@ -232,13 +250,11 @@ export function BackupRestoreDialog({
                 </div>
                 <div>
                   <dt>{uiText("加密文件大小")}</dt>
-                  <dd>{formatBytes(discoveryEntry?.bytes || source.artifact.bytes)}</dd>
+                  <dd>{sizeUnknown ? uiText("未知") : formatBytes(effectiveBytes)}</dd>
                 </div>
                 <div className="min-w-0 sm:col-span-2">
                   <dt>{uiText("归档 SHA-256")}</dt>
-                  <dd className="break-all font-mono text-xs">
-                    {discoveryEntry?.sha256 || source.artifact.sha256}
-                  </dd>
+                  <dd className="break-all font-mono text-xs">{effectiveSha256}</dd>
                 </div>
               </dl>
               <div role="note" className="rounded-md bg-muted/60 p-3 text-sm">
@@ -265,9 +281,11 @@ export function BackupRestoreDialog({
               autoComplete="off"
             >
               <div className="space-y-2">
-                <Label htmlFor={`${id}-encryption-mode`}>{uiText("备份的加密方式")}</Label>
+                <Label htmlFor={`${id}-encryption-mode`}>
+                  {uiText(editor?.encryptionMode ? "备份的加密方式" : "请选择备份的加密方式")}
+                </Label>
                 <Select
-                  value={editor?.encryptionMode || "password"}
+                  value={editor?.encryptionMode}
                   disabled={pending}
                   onValueChange={(value) => {
                     const requestId = createRequestId()
@@ -279,12 +297,13 @@ export function BackupRestoreDialog({
                           requestId,
                         }
                     )
+                    setCanRestartRequest(false)
                     setConfirmed(false)
                     setError("")
                   }}
                 >
                   <SelectTrigger id={`${id}-encryption-mode`}>
-                    <SelectValue />
+                    <SelectValue placeholder={uiText("请选择")} />
                   </SelectTrigger>
                   <SelectContent data-lanqin-i18n-ignore>
                     <SelectItem value="password">{uiText("管理员自设备份密码")}</SelectItem>
@@ -297,17 +316,25 @@ export function BackupRestoreDialog({
                   {uiText(
                     editor?.encryptionMode === "password"
                       ? "创建此备份时的备份密码"
-                      : "历史备份的 age 恢复私钥"
+                      : editor?.encryptionMode === "key"
+                        ? "历史备份的 age 恢复私钥"
+                        : "备份的解密凭据"
                   )}
                 </Label>
                 <PasswordInput
                   id={`${id}-decryption`}
-                  name={editor?.encryptionMode === "password" ? "backupPassword" : "identity"}
+                  name={
+                    editor?.encryptionMode === "password"
+                      ? "backupPassword"
+                      : editor?.encryptionMode === "key"
+                        ? "identity"
+                        : undefined
+                  }
                   required
                   maxLength={editor?.encryptionMode === "password" ? 1024 : 256}
                   autoComplete="off"
                   spellCheck={false}
-                  disabled={pending}
+                  disabled={pending || !editor?.encryptionMode}
                 />
               </div>
               <div className="space-y-2">
@@ -338,6 +365,11 @@ export function BackupRestoreDialog({
                   "备份密码或私钥仅在此次恢复任务的内存中使用，不写入配置或任务记录，也不提交给云存储。隔离暂存成功不等于生产覆盖恢复，切换仍需维护窗口"
                 )}
               </div>
+              {blockedMessage !== "" && (
+                <div role="alert" className="text-sm text-destructive">
+                  {blockedMessage}
+                </div>
+              )}
               <div className="flex items-start gap-3">
                 <Checkbox
                   id={`${id}-confirm`}
@@ -353,7 +385,25 @@ export function BackupRestoreDialog({
               </div>
               {error && (
                 <div role="alert" className="text-sm text-destructive">
-                  {uiText(error)}
+                  <p>{uiText(error)}</p>
+                  {canRestartRequest && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="mt-2"
+                      onClick={() => {
+                        setEditor(
+                          (current) => current && { ...current, requestId: createRequestId() }
+                        )
+                        setCanRestartRequest(false)
+                        setError("")
+                        setConfirmed(false)
+                      }}
+                    >
+                      {uiText("重新发起恢复")}
+                    </Button>
+                  )}
                 </div>
               )}
               <DialogFooter>
@@ -363,12 +413,18 @@ export function BackupRestoreDialog({
                   disabled={pending}
                   onClick={() => {
                     setEditor((current) => current && { ...current, step: 1 })
+                    setCanRestartRequest(false)
                     setError("")
                   }}
                 >
                   {uiText("上一步")}
                 </Button>
-                <Button type="submit" disabled={pending || !confirmed}>
+                <Button
+                  type="submit"
+                  disabled={
+                    pending || !editor?.encryptionMode || !confirmed || blockedMessage !== ""
+                  }
+                >
                   {uiText(pending ? "处理中..." : "开始恢复验证")}
                 </Button>
               </DialogFooter>

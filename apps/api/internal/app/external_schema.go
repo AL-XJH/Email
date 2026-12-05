@@ -112,6 +112,21 @@ func initializeExternalSchemaOnConn(ctx context.Context, conn *sql.Conn, driver 
 	if requireEmpty && len(tables) != 0 {
 		return errNativeDatabaseBackup
 	}
+	if driver == databaseDriverMySQL && len(tables) != 0 {
+		partial, checkErr := incompleteMySQLFreshSchema(ctx, conn, tables)
+		if checkErr != nil {
+			return checkErr
+		}
+		if partial {
+			// A previous fresh installation was interrupted after MySQL had
+			// committed some DDL but before schema_migrations existed or got
+			// any rows. Drop only that partial state and retry from scratch.
+			if cleanupErr := cleanupIncompleteMySQLFreshSchema(ctx, conn); cleanupErr != nil {
+				return fmt.Errorf("external schema: cleanup incomplete MySQL fresh schema: %w", cleanupErr)
+			}
+			tables = nil
+		}
+	}
 	if len(tables) == 0 && driver == databaseDriverMySQL {
 		// MySQL cannot roll back DDL. The database was empty immediately above,
 		// so every table now present belongs to this failed fresh installation.
@@ -258,6 +273,65 @@ func externalSchemaStatementAlreadyApplied(driver string, err error) bool {
 		(strings.Contains(message, "table") && strings.Contains(message, "already exists"))
 }
 
+// externalSchemaTablesMatch accepts the pre-migration table set plus any tables
+// the pending migration already created. MySQL commits each DDL statement, so a
+// crash between creating those tables and writing the version marker must be
+// treated as replayable instead of an unknown schema.
+func externalSchemaTablesMatch(actual, expected []string, pending ...string) bool {
+	pendingSet := make(map[string]bool, len(pending))
+	for _, table := range pending {
+		pendingSet[table] = true
+	}
+	got := make([]string, 0, len(actual))
+	for _, table := range actual {
+		if !pendingSet[table] {
+			got = append(got, table)
+		}
+	}
+	sort.Strings(got)
+	want := append([]string(nil), expected...)
+	sort.Strings(want)
+	return strings.Join(got, "\x00") == strings.Join(want, "\x00")
+}
+
+// externalSchemaColumnExists reports whether table already has column. The
+// historical migration DDL is derived from the current schema, so a later
+// ALTER must be skipped when the column arrived early; PostgreSQL rejects
+// duplicate columns instead of ignoring them.
+func externalSchemaColumnExists(ctx context.Context, conn *sql.Conn, driver, table, column string) (bool, error) {
+	query := `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?`
+	if driver == databaseDriverPostgres {
+		query = `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=? AND column_name=?`
+	}
+	var count int
+	if err := conn.QueryRowContext(ctx, query, table, column).Scan(&count); err != nil {
+		return false, fmt.Errorf("external schema: inspect column %s.%s: %w", table, column, err)
+	}
+	return count > 0, nil
+}
+
+// skipExternalSchemaAppliedColumns removes "ALTER TABLE ... ADD COLUMN ..."
+// statements whose column is already present.
+func skipExternalSchemaAppliedColumns(ctx context.Context, conn *sql.Conn, driver string, statements []string) ([]string, error) {
+	out := make([]string, 0, len(statements))
+	for _, statement := range statements {
+		fields := strings.Fields(statement)
+		if len(fields) >= 6 && strings.EqualFold(fields[0], "ALTER") && strings.EqualFold(fields[1], "TABLE") && strings.EqualFold(fields[3], "ADD") && strings.EqualFold(fields[4], "COLUMN") {
+			table := strings.Trim(fields[2], "`\"")
+			column := strings.Trim(fields[5], "`\"")
+			exists, err := externalSchemaColumnExists(ctx, conn, driver, table, column)
+			if err != nil {
+				return nil, err
+			}
+			if exists {
+				continue
+			}
+		}
+		out = append(out, statement)
+	}
+	return out, nil
+}
+
 // Keep one column per line and the closing parenthesis on its own line:
 // postgresTableToMySQL extracts inline references into table-level foreign keys.
 func mailboxPushExternalTable(driver string) string {
@@ -352,6 +426,37 @@ func cleanupIncompleteMySQLFreshSchema(ctx context.Context, conn *sql.Conn) erro
 		}
 	}
 	return nil
+}
+
+// incompleteMySQLFreshSchema reports whether the database holds only LanQin
+// tables but no recorded migration. MySQL commits DDL immediately, so a crash
+// during a fresh installation leaves those tables behind without a marker; the
+// next startup must recognize and clean them instead of rejecting the database.
+func incompleteMySQLFreshSchema(ctx context.Context, conn *sql.Conn, tables []string) (bool, error) {
+	known := make(map[string]bool, len(externalSchemaTables)+1)
+	for _, table := range externalSchemaTables {
+		known[table] = true
+	}
+	// mailbox_push_requests is created via mailboxPushExternalTable and is
+	// not part of the versioned table set.
+	known["mailbox_push_requests"] = true
+	for _, table := range tables {
+		if !known[table] {
+			return false, nil
+		}
+	}
+	var tableCount int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='schema_migrations'`).Scan(&tableCount); err != nil {
+		return false, fmt.Errorf("external schema: inspect migration table: %w", err)
+	}
+	if tableCount == 0 {
+		return true, nil
+	}
+	var count int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
+		return false, fmt.Errorf("external schema: read migration version: %w", err)
+	}
+	return count == 0, nil
 }
 
 func listExternalSchemaTables(ctx context.Context, conn *sql.Conn, driver string) ([]string, error) {
@@ -470,8 +575,11 @@ func validateExternalSchema(ctx context.Context, conn dbQueryer, actual []string
 	if name != "external_schema_v11_smtp_rate_recipients" {
 		return fmt.Errorf("external schema: unexpected v11 migration %q", name)
 	}
-	if err := conn.QueryRowContext(ctx, "SELECT name FROM schema_migrations WHERE version=12").Scan(&name); err != nil || name != "external_schema_v12_domain_collection" {
-		return fmt.Errorf("external schema: invalid v12 migration marker")
+	if err := conn.QueryRowContext(ctx, "SELECT name FROM schema_migrations WHERE version=12").Scan(&name); err != nil {
+		return fmt.Errorf("external schema: read v12 migration marker: %w", err)
+	}
+	if name != "external_schema_v12_domain_collection" {
+		return fmt.Errorf("external schema: unexpected v12 migration %q", name)
 	}
 	return nil
 }
@@ -499,7 +607,7 @@ func migrateExternalSchemaV2(ctx context.Context, conn *sql.Conn, driver string,
 	sort.Strings(legacy)
 	got := append([]string(nil), actual...)
 	sort.Strings(got)
-	if strings.Join(got, "\x00") != strings.Join(legacy, "\x00") {
+	if !externalSchemaTablesMatch(got, legacy, "oauth_identities", "oauth_login_states", "oauth_registration_challenges") {
 		return fmt.Errorf("external schema: database does not match LanQin schema v1 (found tables: %s)", strings.Join(got, ", "))
 	}
 	var name string
@@ -564,7 +672,7 @@ func migrateExternalSchemaV3(ctx context.Context, conn *sql.Conn, driver string,
 	sort.Strings(legacy)
 	got := append([]string(nil), actual...)
 	sort.Strings(got)
-	if strings.Join(got, "\x00") != strings.Join(legacy, "\x00") {
+	if !externalSchemaTablesMatch(got, legacy, "registration_invites") {
 		return fmt.Errorf("external schema: database does not match LanQin schema v2 (found tables: %s)", strings.Join(got, ", "))
 	}
 	statements := registrationInviteExternalSchemaStatements()
@@ -658,7 +766,7 @@ func migrateExternalSchemaV4(ctx context.Context, conn *sql.Conn, driver string,
 	sort.Strings(legacy)
 	got := append([]string(nil), actual...)
 	sort.Strings(got)
-	if strings.Join(got, "\x00") != strings.Join(legacy, "\x00") {
+	if !externalSchemaTablesMatch(got, legacy, "telegram_notification_settings", "telegram_notification_outbox") {
 		return fmt.Errorf("external schema: database does not match LanQin schema v3 (found tables: %s)", strings.Join(got, ", "))
 	}
 	statements := telegramNotificationExternalSchemaStatements()
@@ -736,7 +844,7 @@ func migrateExternalSchemaV5(ctx context.Context, conn *sql.Conn, driver string,
 	sort.Strings(legacy)
 	got := append([]string(nil), actual...)
 	sort.Strings(got)
-	if strings.Join(got, "\x00") != strings.Join(legacy, "\x00") {
+	if !externalSchemaTablesMatch(got, legacy, "login_rate_limits") {
 		return fmt.Errorf("external schema: database does not match LanQin schema v4 (found tables: %s)", strings.Join(got, ", "))
 	}
 	statements := loginRateLimitExternalSchemaStatements()
@@ -802,10 +910,13 @@ func migrateExternalSchemaV6(ctx context.Context, conn *sql.Conn, driver string)
 		return fmt.Errorf("external schema: unsupported migration history before v6 (count=%d, version=%d)", count, version)
 	}
 	statements := queueLeaseExternalSchemaStatements()
+	statements, err := skipExternalSchemaAppliedColumns(ctx, conn, driver, statements)
+	if err != nil {
+		return err
+	}
 	var executor externalSchemaExecutor = conn
 	var tx *sql.Tx
 	if driver == databaseDriverPostgres {
-		var err error
 		tx, err = conn.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("external schema: begin v6 PostgreSQL migration: %w", err)
@@ -932,6 +1043,11 @@ func migrateExternalSchemaV9(ctx context.Context, conn *sql.Conn, driver string,
 			}
 		}
 	}
+	filtered, filterErr := skipExternalSchemaAppliedColumns(ctx, conn, driver, statements)
+	if filterErr != nil {
+		return filterErr
+	}
+	statements = filtered
 	var executor externalSchemaExecutor = conn
 	var tx *sql.Tx
 	if driver == databaseDriverPostgres {

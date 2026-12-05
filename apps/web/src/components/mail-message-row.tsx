@@ -25,8 +25,8 @@ type MessageRowProps = {
   onLongPress?: (x: number, y: number) => void
 }
 
-// 行组件只在「这封信本身」或选中态变化时重渲染：父级每次渲染都会新建
-// onClick/onStar 闭包，默认的浅比较会让 memo 完全失效。
+// 长按菜单：计时器到点后置 fired，由随后的合成 click 消费，避免长按松手
+// 同时触发「打开邮件」。
 function useLongPressMenu(onLongPress?: (x: number, y: number) => void) {
   const timer = React.useRef<number | undefined>(undefined)
   const origin = React.useRef({ x: 0, y: 0 })
@@ -73,7 +73,9 @@ function useLongPressMenu(onLongPress?: (x: number, y: number) => void) {
         clear()
         if (fired.current) {
           event.preventDefault()
-          fired.current = false
+          // 这里不能清 fired：合成 click 在 touchend 之后才派发，提前清零会让
+          // consumeClick() 永远返回 false，长按松手仍会打开邮件。交给
+          // consumeClick() 或下一次 onTouchStart 清除。
         }
       },
       onTouchCancel: () => {
@@ -89,17 +91,53 @@ function useLongPressMenu(onLongPress?: (x: number, y: number) => void) {
   }
 }
 
-function messageRowPropsEqual(prev: MessageRowProps, next: MessageRowProps) {
-  return (
-    prev.message === next.message &&
-    prev.active === next.active &&
-    prev.checked === next.checked &&
-    Boolean(prev.scheduled) === Boolean(next.scheduled) &&
-    prev.canOrganize === next.canOrganize
-  )
+// 行组件的派生展示值，桌面 MessageRow 与手机 CompactMessageRow 共用。
+function useRowDerived(message: MailMessage) {
+  useUiLanguage()
+  const visibleLabels = (message.labels || []).slice(0, 2)
+  const hiddenLabelCount = Math.max((message.labels?.length || 0) - visibleLabels.length, 0)
+  const senderName = senderDisplayName(message)
+  const readStateLabel = message.isRead ? uiText("已读") : uiText("未读")
+  const verificationCode =
+    message.verificationCode || extractVerificationCode(message.subject, message.snippet)
+  return { visibleLabels, hiddenLabelCount, senderName, readStateLabel, verificationCode }
 }
 
-export const CompactMessageRow = React.memo(function CompactMessageRow({
+// 行交互（长按菜单、键盘打开）桌面与手机共用，避免两处守卫逻辑漂移。
+function useRowInteraction({
+  ariaLabel,
+  onClick,
+  onContextMenu,
+  onLongPress,
+}: {
+  ariaLabel: string
+  onClick: () => void
+  onContextMenu: (event: React.MouseEvent) => void
+  onLongPress?: (x: number, y: number) => void
+}) {
+  const longPress = useLongPressMenu(onLongPress)
+  return {
+    role: "button" as const,
+    tabIndex: 0,
+    "aria-label": ariaLabel,
+    ...longPress.handlers,
+    onClick: () => {
+      if (longPress.consumeClick()) return
+      onClick()
+    },
+    onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => {
+      // 事件从星标/验证码按钮冒泡上来时不能抢 Enter/Space，否则按钮点了没反应。
+      if (event.target !== event.currentTarget) return
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault()
+        onClick()
+      }
+    },
+    onContextMenu,
+  }
+}
+
+export function CompactMessageRow({
   message,
   active,
   checked,
@@ -111,33 +149,17 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
   canOrganize,
   onLongPress,
 }: MessageRowProps) {
-  useUiLanguage()
-  const longPress = useLongPressMenu(onLongPress)
-
-  const visibleLabels = (message.labels || []).slice(0, 2)
-  const hiddenLabelCount = Math.max((message.labels?.length || 0) - visibleLabels.length, 0)
-  const senderName = senderDisplayName(message)
-  const readStateLabel = message.isRead ? uiText("已读") : uiText("未读")
-  const verificationCode =
-    message.verificationCode || extractVerificationCode(message.subject, message.snippet)
+  const { visibleLabels, hiddenLabelCount, senderName, readStateLabel, verificationCode } =
+    useRowDerived(message)
+  const rowInteraction = useRowInteraction({
+    ariaLabel: `${senderName} ${message.subject} ${readStateLabel}`.trim(),
+    onClick,
+    onContextMenu,
+    onLongPress,
+  })
   return (
     <div
-      role="button"
-      tabIndex={0}
-      aria-label={`${senderName} ${message.subject} ${readStateLabel}`.trim()}
-      {...longPress.handlers}
-      onClick={() => {
-        if (longPress.consumeClick()) return
-        onClick()
-      }}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault()
-          onClick()
-        }
-      }}
-      onContextMenu={onContextMenu}
+      {...rowInteraction}
       className={cn(
         "cursor-pointer select-none border-b border-border/60 px-2 py-3 text-sm transition-colors mail-focus-row [-webkit-touch-callout:none] focus-visible:outline-none sm:grid sm:items-center sm:gap-2 sm:px-4 sm:py-2",
         canOrganize
@@ -280,7 +302,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
       )}
     </div>
   )
-}, messageRowPropsEqual)
+}
 
 // 验证码徽标：列表行（桌面 MessageRow / 手机 CompactMessageRow）共用同一份复制逻辑。
 // 手机端走 CompactMessageRow，之前压根没渲染这个徽标，所以「电脑能看到、手机看不到」。
@@ -335,7 +357,7 @@ function VerificationCodeChip({ code }: { code: string }) {
   )
 }
 
-export const MessageRow = React.memo(function MessageRow({
+export function MessageRow({
   message,
   active,
   checked,
@@ -347,34 +369,17 @@ export const MessageRow = React.memo(function MessageRow({
   canOrganize,
   onLongPress,
 }: MessageRowProps) {
-  useUiLanguage()
-  const longPress = useLongPressMenu(onLongPress)
-
-  const visibleLabels = (message.labels || []).slice(0, 2)
-  const hiddenLabelCount = Math.max((message.labels?.length || 0) - visibleLabels.length, 0)
-  const senderName = senderDisplayName(message)
-  const readStateLabel = message.isRead ? uiText("已读") : uiText("未读")
-  const verificationCode =
-    message.verificationCode || extractVerificationCode(message.subject, message.snippet)
+  const { visibleLabels, hiddenLabelCount, senderName, readStateLabel, verificationCode } =
+    useRowDerived(message)
+  const rowInteraction = useRowInteraction({
+    ariaLabel: `${senderName} ${message.subject} ${readStateLabel}`.trim(),
+    onClick,
+    onContextMenu,
+    onLongPress,
+  })
   return (
     <div
-      role="button"
-      tabIndex={0}
-      aria-label={`${senderName} ${message.subject} ${readStateLabel}`.trim()}
-      {...longPress.handlers}
-      onClick={() => {
-        if (longPress.consumeClick()) return
-        onClick()
-      }}
-      onKeyDown={(event) => {
-        // 事件从星标/验证码按钮冒泡上来时不能抢 Enter/Space，否则按钮点了没反应。
-        if (event.target !== event.currentTarget) return
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault()
-          onClick()
-        }
-      }}
-      onContextMenu={onContextMenu}
+      {...rowInteraction}
       data-active={active ? "true" : undefined}
       className={cn(
         "mail-list-row group relative w-full cursor-pointer select-none border-b border-border/60 px-3 py-1.5 transition-colors mail-focus-row [-webkit-touch-callout:none] focus-visible:outline-none sm:px-4",
@@ -495,7 +500,7 @@ export const MessageRow = React.memo(function MessageRow({
       </div>
     </div>
   )
-}, messageRowPropsEqual)
+}
 
 function MailLabelBadge({ label }: { label: MailLabel }) {
   useUiLanguage()

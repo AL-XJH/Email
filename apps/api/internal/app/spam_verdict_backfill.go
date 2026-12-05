@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/mail"
 	"os"
 	"strings"
@@ -61,6 +62,7 @@ func (a *App) backfillSpamVerdicts(ctx context.Context) error {
 	}
 	rows.Close()
 	recorded := 0
+	var recordErr error
 	for _, item := range pending {
 		raw, readErr := os.ReadFile(item.rawPath)
 		if readErr != nil {
@@ -73,11 +75,18 @@ func (a *App) backfillSpamVerdicts(ctx context.Context) error {
 		if !messageJudgedSpamHeader(msg.Header.Get("X-Spam-Status")) {
 			continue
 		}
-		a.recordSpamInterception(ctx, item.id, item.mailboxID, spamReasonRspamd)
+		if err := a.recordSpamInterception(ctx, item.id, item.mailboxID, spamReasonRspamd); err != nil {
+			recordErr = err
+			continue
+		}
 		recorded++
 	}
 	if a.log != nil && recorded > 0 {
 		a.log.Info("recorded historical spam verdicts", "messages", recorded)
+	}
+	if recordErr != nil {
+		// 不写标记：下次启动会重试失败的行，已成功的行由唯一索引去重。
+		return fmt.Errorf("record historical spam verdicts: %w", recordErr)
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	_, err = a.db.ExecContext(ctx, `INSERT INTO system_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,

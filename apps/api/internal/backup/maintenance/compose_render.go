@@ -123,7 +123,7 @@ func (c *ComposeController) verifyComposeRenderPin(ctx context.Context, cfg Conf
 		return ErrConfig
 	}
 	data, err := json.Marshal(composeRenderPin{Version: 1, ConfigSHA256: hash, EnvironmentSHA256: environment, RenderSHA256: digest})
-	if err != nil || len(data) > 4096 {
+	if err != nil || len(data)+1 > 4096 {
 		return ErrConfig
 	}
 	root, err := os.OpenRoot(cfg.StateDir)
@@ -131,13 +131,19 @@ func (c *ComposeController) verifyComposeRenderPin(ctx context.Context, cfg Conf
 		return ErrConfig
 	}
 	defer root.Close()
-	file, err := root.OpenFile(composeRenderPinName(environment), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	name := composeRenderPinName(environment)
+	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return ErrConfig
 	}
 	_, writeErr := file.Write(append(data, '\n'))
 	syncErr, closeErr := file.Sync(), file.Close()
-	if writeErr != nil || syncErr != nil || closeErr != nil || syncStateDirectory(cfg.StateDir) != nil {
+	if writeErr != nil || syncErr != nil || closeErr != nil {
+		_ = root.Remove(name)
+		return ErrConfig
+	}
+	if syncStateDirectory(cfg.StateDir) != nil {
+		_ = root.Remove(name)
 		return ErrConfig
 	}
 	return nil

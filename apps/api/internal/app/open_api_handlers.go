@@ -63,7 +63,7 @@ func (a *App) handleOpenAPICreateDomain(w http.ResponseWriter, r *http.Request) 
 	}
 	id, err := a.createDomainTx(r.Context(), nil, req.Name)
 	if err != nil {
-		badRequest(w, err)
+		a.respondOpenAPICreateDomainError(w, err)
 		return
 	}
 	domain, err := a.domainByID(r.Context(), id)
@@ -77,6 +77,11 @@ func (a *App) handleOpenAPICreateDomain(w http.ResponseWriter, r *http.Request) 
 func (a *App) handleOpenAPIGetDomain(w http.ResponseWriter, r *http.Request) {
 	domain, err := a.domainByID(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			a.log.Warn("failed to load domain", "error", err)
+			respondError(w, http.StatusInternalServerError, "failed to load domain")
+			return
+		}
 		respondError(w, http.StatusNotFound, "domain not found")
 		return
 	}
@@ -126,8 +131,14 @@ func (a *App) handleOpenAPIDeleteDomain(w http.ResponseWriter, r *http.Request) 
 		respondCollectionGuardError(w, err)
 		return
 	}
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to delete domain")
+		return
+	}
+	defer tx.Rollback()
 	var count int
-	if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM mailboxes WHERE domain_id=?`, id).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM mailboxes WHERE domain_id=?`, id).Scan(&count); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to check domain")
 		return
 	}
@@ -135,13 +146,17 @@ func (a *App) handleOpenAPIDeleteDomain(w http.ResponseWriter, r *http.Request) 
 		badRequest(w, errors.New("domain still has mailboxes"))
 		return
 	}
-	res, err := a.db.ExecContext(r.Context(), `DELETE FROM domains WHERE id=?`, id)
+	res, err := tx.ExecContext(r.Context(), `DELETE FROM domains WHERE id=?`, id)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to delete domain")
 		return
 	}
 	if affected, _ := res.RowsAffected(); affected == 0 {
 		respondError(w, http.StatusNotFound, "domain not found")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to delete domain")
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -212,6 +227,11 @@ func (a *App) handleOpenAPICreateMailbox(w http.ResponseWriter, r *http.Request)
 	}
 	domain, err := a.domainByID(r.Context(), req.DomainID)
 	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			a.log.Warn("failed to load domain for mailbox creation", "error", err)
+			respondError(w, http.StatusInternalServerError, "failed to load domain")
+			return
+		}
 		respondError(w, http.StatusNotFound, "domain not found")
 		return
 	}
@@ -278,6 +298,9 @@ func (a *App) handleOpenAPICreateMailbox(w http.ResponseWriter, r *http.Request)
 		respondError(w, http.StatusInternalServerError, "failed to hash password")
 		return
 	}
+	// 与删除域共用 collectionMu，避免在「域无邮箱」检查与删除之间插入邮箱。
+	a.collectionMu.Lock()
+	defer a.collectionMu.Unlock()
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to start transaction")
@@ -302,7 +325,7 @@ func (a *App) handleOpenAPICreateMailbox(w http.ResponseWriter, r *http.Request)
 	// trusted to exceed a user's quota, but the creation is still counted.
 	mailboxID, err := a.createMailboxWithPasswordHashTx(r.Context(), tx, userID, req.DomainID, localPart, displayName, string(passwordHash), quotaMB, "active", nil)
 	if err != nil {
-		badRequest(w, err)
+		a.respondOpenAPICreateMailboxError(w, err)
 		return
 	}
 	if err := tx.Commit(); err != nil {
@@ -317,9 +340,44 @@ func (a *App) handleOpenAPICreateMailbox(w http.ResponseWriter, r *http.Request)
 	respondJSON(w, http.StatusCreated, mailbox)
 }
 
+func (a *App) respondOpenAPICreateDomainError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errInvalidDomain):
+		badRequest(w, err)
+	case isUniqueViolation(err):
+		respondError(w, http.StatusConflict, "domain already exists")
+	default:
+		a.log.Warn("failed to create domain", "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to create domain")
+	}
+}
+
+func (a *App) respondOpenAPICreateMailboxError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errInvalidMailboxLocalPart),
+		errors.Is(err, errReservedMailboxLocalPart),
+		errors.Is(err, errInactiveDomain):
+		badRequest(w, err)
+	case errors.Is(err, errMailboxAddressIsLogin),
+		errors.Is(err, errMailboxCountLimitReached),
+		errors.Is(err, errMailboxDailyLimitReached):
+		respondError(w, http.StatusConflict, err.Error())
+	case isUniqueViolation(err):
+		respondError(w, http.StatusConflict, "mailbox address already exists")
+	default:
+		a.log.Warn("failed to create mailbox", "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to create mailbox")
+	}
+}
+
 func (a *App) handleOpenAPIGetMailbox(w http.ResponseWriter, r *http.Request) {
 	mailbox, err := a.mailboxByID(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			a.log.Warn("failed to load mailbox", "error", err)
+			respondError(w, http.StatusInternalServerError, "failed to load mailbox")
+			return
+		}
 		respondError(w, http.StatusNotFound, "mailbox not found")
 		return
 	}
@@ -337,6 +395,11 @@ func (a *App) handleOpenAPIUpdateMailbox(w http.ResponseWriter, r *http.Request)
 	}()
 	current, err := a.mailboxByID(r.Context(), id)
 	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			a.log.Warn("failed to load mailbox for update", "error", err)
+			respondError(w, http.StatusInternalServerError, "failed to load mailbox")
+			return
+		}
 		respondError(w, http.StatusNotFound, "mailbox not found")
 		return
 	}
@@ -379,27 +442,22 @@ func (a *App) handleOpenAPIUpdateMailbox(w http.ResponseWriter, r *http.Request)
 		respondMailboxOwnerError(w, err)
 		return
 	}
-	existingMailbox, checkErr := a.mailboxByID(r.Context(), id)
-	if checkErr != nil {
-		respondError(w, 404, "mailbox not found")
+	if !a.adminTargetGuard(w, r, current.UserID) {
 		return
 	}
-	if !a.adminTargetGuard(w, r, existingMailbox.UserID) {
-		return
-	}
-	if userID != existingMailbox.UserID && !a.canAdministerTarget(r, userID) {
+	if userID != current.UserID && !a.canAdministerTarget(r, userID) {
 		respondError(w, http.StatusForbidden, "cannot manage an account with permissions you do not hold")
 		return
 	}
-	if status != "active" || userID != existingMailbox.UserID {
+	if status != "active" || userID != current.UserID {
 		if err := a.collectionTargetInUse(r.Context(), "mailbox", id); err != nil {
 			respondCollectionGuardError(w, err)
 			return
 		}
 	}
 	stamp := a.now().UTC().Format(time.RFC3339Nano)
-	ownerChanged := userID != existingMailbox.UserID
-	if ownerChanged && !a.mailboxReassignAllowed(r, existingMailbox.UserID, userID) {
+	ownerChanged := userID != current.UserID
+	if ownerChanged && !a.mailboxReassignAllowed(r, current.UserID, userID) {
 		respondError(w, http.StatusForbidden, "cannot reassign this mailbox")
 		return
 	}
@@ -462,7 +520,12 @@ func (a *App) handleOpenAPIUpdateMailbox(w http.ResponseWriter, r *http.Request)
 	}
 	mailbox, err := a.mailboxByID(r.Context(), id)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "failed to load mailbox")
+		if !errors.Is(err, sql.ErrNoRows) {
+			a.log.Warn("failed to load mailbox after update", "error", err)
+			respondError(w, http.StatusInternalServerError, "failed to load mailbox")
+			return
+		}
+		respondError(w, http.StatusNotFound, "mailbox not found")
 		return
 	}
 	a.collectionMu.Unlock()
@@ -607,7 +670,12 @@ func (a *App) handleOpenAPISendMail(w http.ResponseWriter, r *http.Request) {
 		}
 		status, replayed, err := a.reserveOpenAPISendIdempotency(r.Context(), currentUser(r).ID, idempotencyKey, requestHash)
 		if err != nil {
-			respondError(w, http.StatusConflict, err.Error())
+			if errors.Is(err, errIdempotencyKeyReused) || errors.Is(err, errIdempotencyKeyInProgress) {
+				respondError(w, http.StatusConflict, err.Error())
+				return
+			}
+			a.log.Warn("failed to reserve send idempotency key", "error", err)
+			respondError(w, http.StatusInternalServerError, "failed to reserve idempotency key")
 			return
 		}
 		if replayed {
@@ -621,7 +689,7 @@ func (a *App) handleOpenAPISendMail(w http.ResponseWriter, r *http.Request) {
 		if idempotencyKey != "" {
 			_, _ = a.db.ExecContext(r.Context(), `DELETE FROM send_idempotency_keys WHERE user_id=? AND idempotency_key=? AND sent_message_id=''`, currentUser(r).ID, idempotencyKey)
 		}
-		respondSendError(w, err)
+		a.respondSendError(w, err)
 		return
 	}
 	status := openAPISendStatusFromMessage(msg, mb.Address)
@@ -651,10 +719,17 @@ func (a *App) handleOpenAPISendMail(w http.ResponseWriter, r *http.Request) {
 // 客户端用同一个 Idempotency-Key 重试只会拿到 409，而邮件其实已经发出去了
 // （该行要到 24 小时后才被清理语句删掉）。此时唯一能救场的线索是日志。
 func (a *App) finalizeOpenAPISendIdempotency(ctx context.Context, userID, key, messageID, queueID string) {
+	// 发送本身可能已让客户端断开；回写必须脱离请求取消，否则三次重试都会
+	// 立即失败，把幂等行卡在「已预留、sent_message_id 为空」直到 24 小时清理。
+	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
-		if _, err = a.db.ExecContext(ctx, `UPDATE send_idempotency_keys SET sent_message_id=?,queue_id=? WHERE user_id=? AND idempotency_key=?`, messageID, queueID, userID, key); err == nil {
+		if _, err = a.db.ExecContext(finalizeCtx, `UPDATE send_idempotency_keys SET sent_message_id=?,queue_id=? WHERE user_id=? AND idempotency_key=?`, messageID, queueID, userID, key); err == nil {
 			return
+		}
+		if attempt < 2 {
+			time.Sleep(time.Duration(attempt+1) * 100 * time.Millisecond)
 		}
 	}
 	a.log.Warn("failed to finalize send idempotency key",
@@ -889,14 +964,40 @@ func (a *App) reserveOpenAPISendIdempotency(ctx context.Context, userID, key, re
 		return openAPISendStatus{}, false, errIdempotencyKeyInProgress
 	}
 	if queueID == "" {
-		// 本地投递/已在测试里完成的发送可能没有队列行；幂等重放只需要消息 id。
-		return openAPISendStatus{ID: sentMessageID, MessageID: sentMessageID, Status: sendQueueStatusDelivered}, true, nil
+		// 本地投递或发送时队列查询失败可能没有存量 queue_id；与首次响应一样，
+		// 优先按消息 id 找回队列和收件状态，避免重放返回另一套状态契约。
+		item, err := a.loadLatestSendQueueForMessage(ctx, sentMessageID, userID)
+		if err == nil {
+			status := openAPISendStatusFromQueue(item, sendQueueMailboxAddress(item))
+			if err := a.applyDeliveryStatus(ctx, &status); err != nil {
+				a.log.Warn("failed to load delivery status for idempotent replay", "message", status.MessageID, "error", err)
+			}
+			return status, true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			a.log.Warn("failed to load send queue for idempotent replay", "message", sentMessageID, "error", err)
+		}
+		status := openAPISendStatus{ID: sentMessageID, MessageID: sentMessageID, Status: sendAuditAccepted}
+		msg, msgErr := a.loadOpenAPISentMessageForUser(ctx, sentMessageID, userID)
+		if msgErr == nil {
+			mailboxAddress := ""
+			if mb, mbErr := a.mailboxByID(ctx, msg.MailboxID); mbErr == nil {
+				mailboxAddress = mb.Address
+			}
+			status = openAPISendStatusFromMessage(msg, mailboxAddress)
+			if err := a.applyDeliveryStatus(ctx, &status); err != nil {
+				a.log.Warn("failed to load delivery status for idempotent replay", "message", status.MessageID, "error", err)
+			}
+		} else if !errors.Is(msgErr, sql.ErrNoRows) {
+			a.log.Warn("failed to load sent message for idempotent replay", "message", sentMessageID, "error", msgErr)
+		}
+		return status, true, nil
 	}
 	item, err := a.loadSendQueueEntryForUser(ctx, queueID, userID)
 	if err != nil {
 		return openAPISendStatus{}, false, err
 	}
-	status := openAPISendStatusFromQueue(item, item.MailFrom)
+	status := openAPISendStatusFromQueue(item, sendQueueMailboxAddress(item))
 	if err := a.applyDeliveryStatus(ctx, &status); err != nil {
 		a.log.Warn("failed to load delivery status for idempotent replay", "message", status.MessageID, "error", err)
 	}
@@ -905,13 +1006,22 @@ func (a *App) reserveOpenAPISendIdempotency(ctx context.Context, userID, key, re
 
 func (a *App) applyDeliveryStatus(ctx context.Context, status *openAPISendStatus) error {
 	// 规则转发/转发验证入队的行没有本地 Sent 副本，sent_message_id 是空串。
-	// 用空串去查 delivery_events 会把库里所有同类行的收件地址和拒收原因一起
-	// 混进这条状态里（跨账号泄漏），所以没有 Sent ID 就直接不查。
-	if strings.TrimSpace(status.MessageID) == "" {
+	// 这类行按 queue_id 查回执；两个标识都为空时才不查，否则空串会把库里
+	// 所有同类行的收件地址和拒收原因一起混进这条状态（跨账号泄漏）。
+	sentMessageID := strings.TrimSpace(status.MessageID)
+	queueID := strings.TrimSpace(status.QueueID)
+	if sentMessageID == "" && queueID == "" {
 		return nil
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT recipient,status,reason,provider,occurred_at FROM delivery_events
-		WHERE sent_message_id=? ORDER BY occurred_at DESC,id DESC`, status.MessageID)
+	query := `SELECT recipient,status,reason,provider,occurred_at FROM delivery_events
+		WHERE sent_message_id=? ORDER BY occurred_at DESC,id DESC`
+	arg := sentMessageID
+	if sentMessageID == "" {
+		query = `SELECT recipient,status,reason,provider,occurred_at FROM delivery_events
+			WHERE queue_id=? ORDER BY occurred_at DESC,id DESC`
+		arg = queueID
+	}
+	rows, err := a.db.QueryContext(ctx, query, arg)
 	if err != nil {
 		return err
 	}
@@ -1083,9 +1193,9 @@ func respondMailboxOwnerError(w http.ResponseWriter, err error) {
 	}
 }
 
-func respondSendError(w http.ResponseWriter, err error) {
+func (a *App) respondSendError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, errNoRecipients), errors.Is(err, errTooManyRecipients), errors.Is(err, errInvalidMIME), errors.Is(err, errAttachmentTooLarge), errors.Is(err, errTooManyAttachments):
+	case errors.Is(err, errNoRecipients), errors.Is(err, errTooManyRecipients), errors.Is(err, errInvalidRecipient), errors.Is(err, errInvalidMIME), errors.Is(err, errAttachmentTooLarge), errors.Is(err, errTooManyAttachments):
 		badRequest(w, err)
 	case errors.Is(err, errSMTPRateLimited):
 		respondError(w, http.StatusTooManyRequests, err.Error())
@@ -1100,7 +1210,8 @@ func respondSendError(w http.ResponseWriter, err error) {
 	case errors.Is(err, errSendQueueInFlight):
 		respondError(w, http.StatusConflict, "同一封邮件正在投递中，请稍后重发")
 	default:
-		respondError(w, http.StatusInternalServerError, err.Error())
+		a.log.Warn("failed to send message", "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to send message")
 	}
 }
 
@@ -1143,16 +1254,4 @@ func parseOpenAPILimit(r *http.Request, defaultLimit, maxLimit int) int {
 		return maxLimit
 	}
 	return limit
-}
-
-func parseOpenAPIOffset(r *http.Request) int {
-	cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
-	if cursor == "" {
-		return 0
-	}
-	offset, err := strconv.Atoi(cursor)
-	if err != nil || offset < 0 {
-		return 0
-	}
-	return offset
 }

@@ -4,11 +4,12 @@
 //
 // 分词规则（对齐 HTML 规范的实用子集）：
 // - 候选 URL 读到空白为止；URL 末尾的逗号属于分隔符，要剥掉；
-// - 只有形如 `2x` / `100w`（可多个）的串才算 descriptor，否则逗号后的内容
-//   是新候选。这样 `url, url2`（逗号后带空格）不会被整体读成一个 descriptor。
+// - 只有单个合法的 `2x` / `.5x` / `100w` descriptor 才算数；否则空白后的
+//   尾串是无效内容，跳过而不是当作新候选。这样 `a.png auto` 不会产出
+//   `auto` 候选，`url, url2`（逗号后带空格）也不会被整体读成 descriptor。
 export type SrcsetCandidate = { url: string; descriptor: string }
 
-const DESCRIPTOR = /^(?:\d+(?:\.\d+)?[wx])(?:\s+\d+(?:\.\d+)?[wx])*$/
+const DESCRIPTOR = /^(?:\d+w|(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?x)$/
 
 export function parseSrcset(value: string): SrcsetCandidate[] {
   const out: SrcsetCandidate[] = []
@@ -28,8 +29,8 @@ export function parseSrcset(value: string): SrcsetCandidate[] {
       const candidate = value.slice(i, end).trim()
       if (candidate !== "" && DESCRIPTOR.test(candidate)) {
         descriptor = candidate
-        i = end
       }
+      i = end
     }
     if (url) out.push({ url, descriptor })
     if (i < value.length && value[i] === ",") i++

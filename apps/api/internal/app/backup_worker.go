@@ -93,7 +93,19 @@ func (a *App) monitorBackupUpload(ctx context.Context, lease backupLease, cancel
 			continue
 		}
 		registry, raw, err := a.backupRegistry(ctx)
-		if err != nil || registry.Active == nil || registry.Active.Token != lease.Token || !registry.Active.Until.After(a.now()) {
+		if err != nil {
+			// registry 读取失败不等于租约丢失：租约仍有效时下个 tick 重试，
+			// 避免一次普通 DB 抖动让长上传被标记为 lease_lost。
+			if ctx.Err() == nil && a.now().Before(lease.Until) {
+				continue
+			}
+			if ctx.Err() == nil {
+				a.log.Warn("backup heartbeat registry read failed", "job", lease.ID, "error", err)
+				fail("heartbeat_failed")
+			}
+			return
+		}
+		if registry.Active == nil || registry.Active.Token != lease.Token || !registry.Active.Until.After(a.now()) {
 			if ctx.Err() == nil {
 				fail("lease_lost")
 			}
@@ -104,7 +116,11 @@ func (a *App) monitorBackupUpload(ctx context.Context, lease backupLease, cancel
 			if errors.Is(err, errBackupConflict) {
 				continue
 			}
+			if ctx.Err() == nil && a.now().Before(lease.Until) {
+				continue
+			}
 			if ctx.Err() == nil {
+				a.log.Warn("backup heartbeat renewal failed", "job", lease.ID, "error", err)
 				fail("heartbeat_failed")
 			}
 			return
@@ -318,7 +334,10 @@ func (a *App) guardBackupRecoveryIndex(ctx context.Context, lease backupLease, t
 }
 
 func (a *App) finishBackupUpload(ctx context.Context, lease backupLease, results []storage.Result, code string, retention ...[]backupRetentionResult) error {
+	var retryErr error
+retryFinish:
 	for range 5 {
+		retryErr = nil
 		job, raw, err := a.backupReadJob(ctx, lease.ID)
 		if err != nil {
 			return err
@@ -362,8 +381,7 @@ func (a *App) finishBackupUpload(ctx context.Context, lease backupLease, results
 		if job.CancelRequested || code == "user_cancelled" {
 			job.Status = "cancelled"
 			job.ErrorCode = "user_cancelled"
-		}
-		if code == "server_shutdown" || code == "lease_lost" || code == "heartbeat_failed" {
+		} else if code == "server_shutdown" || code == "lease_lost" || code == "heartbeat_failed" {
 			job.Status = "interrupted"
 		}
 		job.WorkerToken = ""
@@ -392,7 +410,9 @@ func (a *App) finishBackupUpload(ctx context.Context, lease backupLease, results
 							if created.IsZero() {
 								previousJob, _, err := a.backupReadJob(ctx, previous.JobID)
 								if err != nil {
-									continue
+									a.log.Warn("backup previous success job unavailable; retrying result persistence", "job", job.ID, "previous_job", previous.JobID, "error", err)
+									retryErr = err
+									continue retryFinish
 								}
 								created = previousJob.CreatedAt
 							}
@@ -424,6 +444,9 @@ func (a *App) finishBackupUpload(ctx context.Context, lease backupLease, results
 		if !errors.Is(err, errBackupConflict) {
 			return err
 		}
+	}
+	if retryErr != nil {
+		return retryErr
 	}
 	return errBackupConflict
 }

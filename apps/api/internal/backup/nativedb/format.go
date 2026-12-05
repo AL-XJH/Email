@@ -148,7 +148,7 @@ func EncodeCell(value any, textual bool, limit int) (Cell, error) {
 			cell.Data = "0"
 		}
 	case time.Time:
-		if value.IsZero() {
+		if value.IsZero() || value.Year() < 0 || value.Year() > 9999 {
 			return cell, ErrInvalid
 		}
 		cell.Kind, cell.Data = "time", value.Format(time.RFC3339Nano)
@@ -159,7 +159,7 @@ func EncodeCell(value any, textual bool, limit int) (Cell, error) {
 }
 
 func (c Cell) Value(limit int) (any, error) {
-	if len(c.Data) > limit*2 || !utf8.ValidString(c.Data) {
+	if !utf8.ValidString(c.Data) {
 		return nil, ErrInvalid
 	}
 	switch c.Kind {
@@ -174,30 +174,45 @@ func (c Cell) Value(limit int) (any, error) {
 		}
 		return c.Data, nil
 	case "binary":
+		if len(c.Data) > base64.StdEncoding.EncodedLen(limit) {
+			return nil, ErrInvalid
+		}
 		data, err := base64.StdEncoding.Strict().DecodeString(c.Data)
 		if err != nil || len(data) > limit {
 			return nil, ErrInvalid
 		}
 		return data, nil
 	case "utf8":
+		if len(c.Data) > base64.StdEncoding.EncodedLen(limit) {
+			return nil, ErrInvalid
+		}
 		data, err := base64.StdEncoding.Strict().DecodeString(c.Data)
 		if err != nil || len(data) > limit || !utf8.Valid(data) {
 			return nil, ErrInvalid
 		}
 		return string(data), nil
 	case "int":
+		if len(c.Data) > 20 {
+			return nil, ErrInvalid
+		}
 		n, err := strconv.ParseInt(c.Data, 10, 64)
 		if err != nil || strconv.FormatInt(n, 10) != c.Data {
 			return nil, ErrInvalid
 		}
 		return n, nil
 	case "float":
+		if len(c.Data) > 24 {
+			return nil, ErrInvalid
+		}
 		n, err := strconv.ParseFloat(c.Data, 64)
 		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
 			return nil, ErrInvalid
 		}
 		return n, nil
 	case "bool":
+		if len(c.Data) > 1 {
+			return nil, ErrInvalid
+		}
 		if c.Data == "1" {
 			return true, nil
 		}
@@ -206,6 +221,9 @@ func (c Cell) Value(limit int) (any, error) {
 		}
 		return nil, ErrInvalid
 	case "time":
+		if len(c.Data) > len("2006-01-02T15:04:05.999999999Z07:00") {
+			return nil, ErrInvalid
+		}
 		value, err := time.Parse(time.RFC3339Nano, c.Data)
 		if err != nil || value.IsZero() {
 			return nil, ErrInvalid

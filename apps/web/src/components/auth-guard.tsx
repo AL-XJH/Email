@@ -1,11 +1,9 @@
-import { errorMessage } from "@/lib/ui-errors"
+import { REQUEST_TIMEOUT_MESSAGE, errorMessage } from "@/lib/ui-errors"
 import React from "react"
 import { Navigate, useLocation } from "react-router-dom"
 import { useMe } from "@/hooks/use-me"
 import { AuthLoading, AuthError } from "@/components/auth-states"
-
-// 与 api.ts 的单次请求超时保持一致，用于查询未真正发出（例如离线暂停）时的兜底。
-const AUTH_WAIT_TIMEOUT_MS = 15_000
+import { REQUEST_TIMEOUT_MS } from "@/lib/api"
 
 export function AuthGuard({ children }: { children: React.ReactNode }) {
   const me = useMe()
@@ -17,7 +15,7 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
 
   React.useEffect(() => {
     if (!waitingForMe || waitTimedOut) return
-    const timer = window.setTimeout(() => setWaitTimedOut(true), AUTH_WAIT_TIMEOUT_MS)
+    const timer = window.setTimeout(() => setWaitTimedOut(true), REQUEST_TIMEOUT_MS)
     return () => window.clearTimeout(timer)
   }, [waitingForMe, waitTimedOut])
 
@@ -26,35 +24,27 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
     void me.refetch()
   }
 
+  const redirectToLogin = (
+    <Navigate
+      to="/login"
+      replace
+      state={{ from: `${location.pathname}${location.search}${location.hash}` }}
+    />
+  )
+
   // 持久化缓存里的 ["me"] 会让 isLoading=false；必须等本次挂载后的
   // /api/me 返回，否则上一个账号的邮箱/邮件会在鉴权前先渲染出来。
   if (waitingForMe && !waitTimedOut) return <AuthLoading />
-  if (me.isUnauthorized) {
-    return (
-      <Navigate
-        to="/login"
-        replace
-        state={{ from: `${location.pathname}${location.search}${location.hash}` }}
-      />
-    )
-  }
+  if (me.isUnauthorized) return redirectToLogin
   // 5xx、网络中断、JSON 解析失败等临时故障不能当成登出，给用户重试入口。
   if (me.isError || (waitTimedOut && !me.data))
     return (
       <AuthError
-        message={me.isError ? errorMessage(me.error) : "请求超时，请检查后端服务是否正常"}
+        message={me.isError ? errorMessage(me.error) : REQUEST_TIMEOUT_MESSAGE}
         onRetry={retry}
       />
     )
-  if (!me.data?.user) {
-    return (
-      <Navigate
-        to="/login"
-        replace
-        state={{ from: `${location.pathname}${location.search}${location.hash}` }}
-      />
-    )
-  }
+  if (!me.data?.user) return redirectToLogin
 
   return <>{children}</>
 }

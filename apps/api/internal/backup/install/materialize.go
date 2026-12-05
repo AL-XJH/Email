@@ -29,9 +29,9 @@ import (
 
 var errInvalid = errors.New("restore staging is unsafe, incomplete, changed, or unsupported")
 
-const reportName = "data/backup-online.json"
+const reportName = "data/" + backup.RestoreOnlineReportName
 const sourceReportName = "data/restore-source-report.json"
-const preparedMarkerName = "data/.lanqin-restore-not-activated"
+const preparedMarkerName = "data/" + backup.RestoreActivationMarkerName
 const preparedMarkerContent = "prepared-online-restore-v1\n"
 
 // Prepared owns a new private tree. Path is not an active deployment location.
@@ -92,15 +92,12 @@ type recoveryPlan struct {
 // and must not be guessed. runtime roots are Linux/container paths, NEVER host
 // deployment paths. The caller must provide an existing private workspace;
 // Windows inherits its operator-configured ACL (0700 alone does not set a DACL).
-func Prepare(ctx context.Context, restoredContainer, workspace, runtimeDataRoot, runtimeMailRoot string, limits backup.Limits, expectedReportSHA256 ...string) (_ *Prepared, result error) {
-	if len(expectedReportSHA256) > 1 {
+// expectedReportSHA256 must be the trusted receipt printed by restore, not a
+// digest recomputed from the untrusted container.
+func Prepare(ctx context.Context, restoredContainer, workspace, runtimeDataRoot, runtimeMailRoot string, limits backup.Limits, expectedReportSHA256 string) (_ *Prepared, result error) {
+	decoded, err := hex.DecodeString(expectedReportSHA256)
+	if err != nil || len(decoded) != sha256.Size {
 		return nil, errInvalid
-	}
-	if len(expectedReportSHA256) == 1 {
-		decoded, err := hex.DecodeString(expectedReportSHA256[0])
-		if err != nil || len(decoded) != sha256.Size {
-			return nil, errInvalid
-		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -242,11 +239,9 @@ func Prepare(ctx context.Context, restoredContainer, workspace, runtimeDataRoot,
 	if err != nil {
 		return nil, errInvalid
 	}
-	if len(expectedReportSHA256) == 1 {
-		digest := sha256.Sum256(content)
-		if !strings.EqualFold(hex.EncodeToString(digest[:]), expectedReportSHA256[0]) {
-			return nil, errInvalid
-		}
+	digest := sha256.Sum256(content)
+	if !strings.EqualFold(hex.EncodeToString(digest[:]), expectedReportSHA256) {
+		return nil, errInvalid
 	}
 	report, _, err := validateReport(content, copied)
 	if err != nil {
@@ -742,6 +737,12 @@ func checkDatabase(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&result); err != nil || result != "ok" {
 		return errInvalid
 	}
+	return checkForeignKeys(ctx, db)
+}
+
+// checkForeignKeys 只校验外键引用。需要同时执行 integrity_check 的调用方
+// 应使用本函数，避免 quick_check 与 integrity_check 对同一文件重复全量扫描。
+func checkForeignKeys(ctx context.Context, db *sql.DB) error {
 	rows, err := db.QueryContext(ctx, "PRAGMA foreign_key_check")
 	if err != nil {
 		return errInvalid

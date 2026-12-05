@@ -90,7 +90,10 @@ func validateNativeForeignKeys(ctx context.Context, db backupSnapshotQuery, driv
 		}
 		query := "SELECT COUNT(*) FROM " + table + " c WHERE " + strings.Join(nonnull, " AND ") + " AND NOT EXISTS (SELECT 1 FROM " + parent + " p WHERE " + strings.Join(equalities, " AND ") + ")"
 		var invalid int64
-		if err := db.QueryRowContext(ctx, query).Scan(&invalid); err != nil || invalid != 0 {
+		if err := db.QueryRowContext(ctx, query).Scan(&invalid); err != nil {
+			return nativeTargetDatabaseError(ctx, err)
+		}
+		if invalid != 0 {
 			return errNativeDatabaseBackup
 		}
 	}
@@ -120,7 +123,10 @@ func restoreNativeDatabaseRows(ctx context.Context, cfg Config, input string, ma
 	limits.MaxBytes = maxBytes
 	firstDigest := sha256.New()
 	header, expectedRows, err := nativedb.Read(ctx, io.TeeReader(file, firstDigest), limits, nil, nil)
-	if err != nil || header.Driver != cfg.DBDriver || header.SchemaVersion != externalSchemaVersion {
+	if err != nil {
+		return empty, 0, nativeImportFailure(ctx, err, errNativeDatabaseBackup)
+	}
+	if header.Driver != cfg.DBDriver || header.SchemaVersion != externalSchemaVersion {
 		return empty, 0, errNativeDatabaseBackup
 	}
 	if len(expectedDatabaseSHA256) > 1 {
@@ -136,37 +142,43 @@ func restoreNativeDatabaseRows(ctx context.Context, cfg Config, input string, ma
 	}
 	db, err := openNativeBackupDatabase(ctx, cfg)
 	if err != nil {
-		return empty, 0, err
+		return empty, 0, nativeTargetDatabaseError(ctx, err)
 	}
 	defer db.Close()
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return empty, 0, errNativeDatabaseBackup
+		return empty, 0, nativeTargetDatabaseError(ctx, err)
 	}
 	defer conn.Close()
 	unlock, err := lockExternalSchema(ctx, conn, cfg.DBDriver)
 	if err != nil {
-		return empty, 0, errNativeDatabaseBackup
+		return empty, 0, nativeTargetDatabaseError(ctx, err)
 	}
 	defer unlock()
 	family, err := nativeDatabaseFamily(ctx, conn, cfg.DBDriver)
-	if err != nil || family != header.Family {
-		return empty, 0, errNativeDatabaseBackup
+	if err != nil {
+		return empty, 0, nativeTargetDatabaseError(ctx, err)
 	}
-	if initializeExternalSchemaOnConn(ctx, conn, cfg.DBDriver, true) != nil {
-		return empty, 0, errNativeDatabaseBackup
+	if family != header.Family {
+		return empty, 0, errNativeTargetDatabase
+	}
+	if err := initializeExternalSchemaOnConn(ctx, conn, cfg.DBDriver, true); err != nil {
+		return empty, 0, nativeTargetDatabaseError(ctx, err)
 	}
 	actual, err := nativeSchemaHeader(ctx, conn, cfg.DBDriver)
-	if err != nil || jsonEncode(actual) != jsonEncode(header) {
-		return empty, 0, errNativeDatabaseBackup
+	if err != nil {
+		return empty, 0, nativeTargetDatabaseError(ctx, err)
+	}
+	if jsonEncode(actual) != jsonEncode(header) {
+		return empty, 0, errNativeTargetDatabase
 	}
 	keys, err := readNativeForeignKeys(ctx, conn, cfg.DBDriver)
 	if err != nil {
-		return empty, 0, err
+		return empty, 0, nativeTargetDatabaseError(ctx, err)
 	}
 	if cfg.DBDriver == databaseDriverMySQL {
 		if _, err := conn.ExecContext(ctx, "SET SESSION FOREIGN_KEY_CHECKS=0"); err != nil {
-			return empty, 0, errNativeDatabaseBackup
+			return empty, 0, nativeTargetDatabaseError(ctx, err)
 		}
 		defer func() {
 			cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
@@ -176,7 +188,7 @@ func restoreNativeDatabaseRows(ctx context.Context, cfg Config, input string, ma
 	}
 	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
-		return empty, 0, errNativeDatabaseBackup
+		return empty, 0, nativeTargetDatabaseError(ctx, err)
 	}
 	defer tx.Rollback()
 	for _, table := range header.Tables {
@@ -185,19 +197,22 @@ func restoreNativeDatabaseRows(ctx context.Context, cfg Config, input string, ma
 		}
 		name, _ := nativeIdentifier(cfg.DBDriver, table.Name)
 		var count int64
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+name).Scan(&count); err != nil || count != 0 {
-			return empty, 0, errNativeDatabaseBackup
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+name).Scan(&count); err != nil {
+			return empty, 0, nativeTargetDatabaseError(ctx, err)
+		}
+		if count != 0 {
+			return empty, 0, errNativeTargetDatabase
 		}
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM schema_migrations"); err != nil {
-		return empty, 0, errNativeDatabaseBackup
+		return empty, 0, nativeTargetDatabaseError(ctx, err)
 	}
 	if cfg.DBDriver == databaseDriverPostgres {
 		for _, key := range keys {
 			table, _ := nativeIdentifier(cfg.DBDriver, key.Table)
 			name, _ := nativeIdentifier(cfg.DBDriver, key.Name)
 			if _, err := tx.ExecContext(ctx, "ALTER TABLE "+table+" DROP CONSTRAINT "+name); err != nil {
-				return empty, 0, errNativeDatabaseBackup
+				return empty, 0, nativeTargetDatabaseError(ctx, err)
 			}
 		}
 	}
@@ -219,7 +234,7 @@ func restoreNativeDatabaseRows(ctx context.Context, cfg Config, input string, ma
 		}
 		statement, err := tx.PrepareContext(ctx, "INSERT INTO "+name+"("+strings.Join(columns, ",")+") VALUES("+strings.Join(placeholders, ",")+")")
 		if err != nil {
-			return empty, 0, errNativeDatabaseBackup
+			return empty, 0, nativeTargetDatabaseError(ctx, err)
 		}
 		statements[table.Name] = statement
 	}
@@ -239,29 +254,35 @@ func restoreNativeDatabaseRows(ctx context.Context, cfg Config, input string, ma
 			values[i] = value
 		}
 		if _, err := statements[table].ExecContext(ctx, values...); err != nil {
-			return errNativeDatabaseBackup
+			return nativeTargetDatabaseError(ctx, err)
 		}
 		return nil
 	})
-	if err != nil || rows != expectedRows || hex.EncodeToString(firstDigest.Sum(nil)) != hex.EncodeToString(secondDigest.Sum(nil)) {
+	if err != nil {
+		return empty, 0, nativeImportFailure(ctx, err, errNativeDatabaseBackup)
+	}
+	if rows != expectedRows || hex.EncodeToString(firstDigest.Sum(nil)) != hex.EncodeToString(secondDigest.Sum(nil)) {
 		return empty, 0, errNativeDatabaseBackup
 	}
-	if validateNativeForeignKeys(ctx, tx, cfg.DBDriver, keys) != nil {
-		return empty, 0, errNativeDatabaseBackup
+	if err := validateNativeForeignKeys(ctx, tx, cfg.DBDriver, keys); err != nil {
+		return empty, 0, err
 	}
 	var count, maxVersion int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(MAX(version),0) FROM schema_migrations").Scan(&count, &maxVersion); err != nil || count != externalSchemaVersion || maxVersion != externalSchemaVersion {
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(MAX(version),0) FROM schema_migrations").Scan(&count, &maxVersion); err != nil {
+		return empty, 0, nativeTargetDatabaseError(ctx, err)
+	}
+	if count != externalSchemaVersion || maxVersion != externalSchemaVersion {
 		return empty, 0, errNativeDatabaseBackup
 	}
-	if validateExternalSchema(ctx, tx, externalSchemaTables, "external_schema_v1_"+cfg.DBDriver) != nil {
-		return empty, 0, errNativeDatabaseBackup
+	if err := validateExternalSchema(ctx, tx, externalSchemaTables, "external_schema_v1_"+cfg.DBDriver); err != nil {
+		return empty, 0, nativeTargetDatabaseError(ctx, err)
 	}
 	if cfg.DBDriver == databaseDriverPostgres {
 		for _, key := range keys {
 			table, _ := nativeIdentifier(cfg.DBDriver, key.Table)
 			name, _ := nativeIdentifier(cfg.DBDriver, key.Name)
 			if _, err := tx.ExecContext(ctx, "ALTER TABLE "+table+" ADD CONSTRAINT "+name+" "+key.Definition); err != nil {
-				return empty, 0, errNativeDatabaseBackup
+				return empty, 0, nativeTargetDatabaseError(ctx, err)
 			}
 		}
 	}
@@ -279,10 +300,10 @@ func restoreNativeDatabaseRows(ctx context.Context, cfg Config, input string, ma
 	}
 	key, _ := nativeIdentifier(cfg.DBDriver, "key")
 	if _, err := tx.ExecContext(ctx, "INSERT INTO system_settings("+key+",value,updated_at) VALUES(?,?,?)", nativeRestorePendingKey, string(marker), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-		return empty, 0, errNativeDatabaseBackup
+		return empty, 0, nativeTargetDatabaseError(ctx, err)
 	}
-	if tx.Commit() != nil {
-		return empty, 0, errNativeDatabaseBackup
+	if err := tx.Commit(); err != nil {
+		return empty, 0, nativeTargetDatabaseError(ctx, err)
 	}
 	return header, rows, nil
 }

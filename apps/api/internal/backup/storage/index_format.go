@@ -204,9 +204,16 @@ func uniqueRecoveryIndexJSON(document []byte) bool {
 			if delimiter == '{' {
 				key, err := decoder.Token()
 				name, ok := key.(string)
-				name = strings.ToLower(name)
-				if err != nil || !ok || seen[name] {
+				if err != nil || !ok {
 					return false
+				}
+				// Match the decoder's fold equivalence, not just ASCII case:
+				// strings.ToLower does not fold every rune EqualFold considers
+				// equal (for example U+017F and "s").
+				for existing := range seen {
+					if strings.EqualFold(existing, name) {
+						return false
+					}
 				}
 				seen[name] = true
 			}

@@ -111,7 +111,20 @@ func saveTransfer(ctx context.Context, store CheckpointStore, id string, state C
 		return classify(ctx.Err())
 	}
 	if err := store.Save(ctx, id, state); err != nil {
-		return &uploadError{code: "checkpoint_unavailable"}
+		// Save 可能在原子替换前后观测到本次尝试的超时，与 Load 一样保留真实的
+		// cancelled/timeout 语义，避免重试循环把一次可重试的超时永久判失败。
+		if ctx.Err() != nil {
+			return classify(ctx.Err())
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return classify(err)
+		}
+		// 检查点损坏、丢失租约或并发占用是确定性错误，重试不会改变结果；
+		// 其余存储错误（SQLite BUSY、临时文件写入/fsync/rename 失败等）视为瞬时故障。
+		if errors.Is(err, errCheckpointFile) {
+			return &uploadError{code: "checkpoint_unavailable"}
+		}
+		return &uploadError{code: "checkpoint_unavailable", retry: true}
 	}
 	return nil
 }

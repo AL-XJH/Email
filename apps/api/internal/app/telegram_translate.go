@@ -22,7 +22,7 @@ var (
 	telegramAnglePattern = regexp.MustCompile(`<[^>\s]*>`)
 )
 
-// telegramProseCounts 数正文里的字母和汉字。
+// telegramProseCounts 数正文里的外文字母和汉字。
 // 链接、邮箱、<...> 占位先剔掉，否则一封中文邮件里几条追踪链接就能把字母数撑到上千，
 // 中文邮件也会被误判成外文（网页端的翻译按钮就踩过这个坑）。
 func telegramProseCounts(text string) (latin, cjk int) {
@@ -31,10 +31,12 @@ func telegramProseCounts(text string) (latin, cjk int) {
 	cleaned = telegramEmailPattern.ReplaceAllString(cleaned, " ")
 	for _, r := range cleaned {
 		switch {
-		case unicode.Is(unicode.Latin, r):
-			latin++
 		case unicode.Is(unicode.Han, r):
 			cjk++
+		case unicode.IsLetter(r):
+			// 韩文、西里尔、希腊、阿拉伯、泰文、假名等同样算外文，
+			// 不能只认拉丁字母，否则这些邮件永远不会触发翻译。
+			latin++
 		}
 	}
 	return latin, cjk
@@ -69,17 +71,19 @@ func (a *App) translateTelegramPayload(ctx context.Context, payload telegramNoti
 	if body == "" {
 		return payload
 	}
-	needBody := telegramNeedsTranslation(body, 40)
-	needSubject := telegramNeedsTranslation(payload.Subject, 8)
-	if !needBody && !needSubject {
-		return payload
-	}
 	bodyRunes := []rune(body)
 	translationTail := ""
 	if len(bodyRunes) > telegramTranslateMaxRunes {
 		body = string(bodyRunes[:telegramTranslateMaxRunes])
 		// 超出翻译上限的部分保留原文，后面照样分段发出去，不能因为翻译丢正文。
 		translationTail = string(bodyRunes[telegramTranslateMaxRunes:])
+	}
+	// 判定必须和实际上送、渲染的前缀一致：完整正文里的长引用会掩盖
+	// 用户真正看到的开头部分，导致该翻的不翻或白送引擎。
+	needBody := telegramNeedsTranslation(body, 40)
+	needSubject := telegramNeedsTranslation(payload.Subject, 8)
+	if !needBody && !needSubject {
+		return payload
 	}
 	// 只把确实需要翻译的部分交给上游：主题不需要翻时不能塞空串占位，
 	// 否则正文仍会被一起送出去，白等超时、白耗配额。
@@ -96,6 +100,11 @@ func (a *App) translateTelegramPayload(ctx context.Context, payload telegramNoti
 	tctx, cancel := context.WithTimeout(ctx, telegramTranslateTimeout)
 	defer cancel()
 	out, _, err := a.translateTexts(tctx, texts, "zh-CN")
+	if err != nil {
+		// translateTexts 失败时可能已填入部分译文（例如主题命中缓存），
+		// 不能只改一半；按契约整体原样发原文。
+		return payload
+	}
 	changed := false
 	if subjectIndex >= 0 && len(out) > subjectIndex && strings.TrimSpace(out[subjectIndex]) != "" && out[subjectIndex] != payload.Subject {
 		payload.Subject = out[subjectIndex]
@@ -105,7 +114,7 @@ func (a *App) translateTelegramPayload(ctx context.Context, payload telegramNoti
 		payload.Body = out[bodyIndex] + translationTail
 		changed = true
 	}
-	if err != nil || !changed {
+	if !changed {
 		// 一个字都没翻出来（或翻译结果和原文一样）就按原文发。
 		return payload
 	}

@@ -61,7 +61,8 @@ func verifySQLiteCurrent(ctx context.Context, journal string, targets Targets, p
 		return ErrSwitchUnsafe
 	}
 	db.SetMaxOpenConns(1)
-	checkErr := checkDatabase(ctx, db)
+	// integrity_check 是 quick_check 的严格超集，这里只需额外校验外键，避免重复全扫。
+	checkErr := checkForeignKeys(ctx, db)
 	var ftsTables []string
 	if checkErr == nil {
 		checkErr = checkIntegrity(ctx, db)

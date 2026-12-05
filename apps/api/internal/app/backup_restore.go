@@ -122,25 +122,26 @@ func (a *App) handleCreateBackupRestore(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Cache-Control", "no-store")
 	var req backupRestoreRequest
 	if err := decodeBackupRequest(r, &req); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	user := currentUser(r)
 	if retry, err := a.checkLoginRateLimit(r.Context(), user.Email, r.RemoteAddr); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	} else if retry > 0 {
 		respondLoginRateLimited(w, retry)
 		return
 	}
-	if len(req.Password) > maxPasswordBytes || len(req.TwoFactorCode) > 6 || a.verifyLinuxDoReauthentication(r.Context(), user.ID, req.Password, req.TwoFactorCode, r.RemoteAddr) != nil {
-		retry, err := a.recordLoginFailure(r.Context(), user.Email, r.RemoteAddr)
-		if err != nil {
-			backupError(w, err)
-		} else if retry > 0 {
-			respondLoginRateLimited(w, retry)
-		} else {
+	if err := a.verifyLinuxDoReauthentication(r.Context(), user.ID, req.Password, req.TwoFactorCode, r.RemoteAddr); err != nil {
+		switch {
+		case errors.Is(err, errReauthRateLimited):
+			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+		case errors.Is(err, errLinuxDoInvalidCredentials):
 			respondError(w, http.StatusForbidden, "backup_restore_reauthentication_failed")
+		default:
+			a.log.Warn("failed to verify backup restore reauthentication", "error", err)
+			a.backupError(w, err)
 		}
 		return
 	}
@@ -148,7 +149,7 @@ func (a *App) handleCreateBackupRestore(w http.ResponseWriter, r *http.Request) 
 	job, execution, err := a.admitBackupRestore(r.Context(), user.ID, req)
 	req.Identity, req.BackupPassword = "", ""
 	if err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	if execution != nil {
@@ -384,7 +385,14 @@ func (a *App) runBackupRestore(parent context.Context, execution backupRestoreEx
 	defer stop()
 	results := []storage.Result{}
 	job, _, err := a.backupReadJob(finishCtx, lease.ID)
-	if err == nil && code == "" && job.Restore != nil && job.Restore.Ready {
+	if err != nil {
+		// 读不到 job 时不能按空结果收尾：finishBackupUpload 会依据并发来的
+		// results 把刚校验成功的恢复判成 failed，却保留 Restore.Ready，
+		// 留下自相矛盾的状态。这里直接放弃收尾，让租约过期后由 claim 处理。
+		a.log.Warn("backup restore result read failed", "job", lease.ID)
+		return
+	}
+	if code == "" && job.Restore != nil && job.Restore.Ready {
 		now := a.now().UTC()
 		results = append(results, storage.Result{DestinationID: job.Restore.DestinationID, State: "succeeded", CompletedAt: &now})
 	}
@@ -455,6 +463,11 @@ func (a *App) executeBackupRestore(ctx context.Context, execution backupRestoreE
 	name := filepath.Base(path)
 	created, err := os.Stat(path)
 	if err != nil {
+		// 此时 cleanup defer 还没注册，必须在这里显式清掉刚创建的工作区，
+		// 否则残留的 bkj_* 目录会占满准入名额。
+		if removeErr := parent.RemoveAll(name); removeErr != nil {
+			a.log.Warn("backup restore workspace cleanup failed", "job", job.ID, "errorCode", "restore_workspace_unavailable")
+		}
 		return "restore_workspace_unavailable"
 	}
 	defer func() {

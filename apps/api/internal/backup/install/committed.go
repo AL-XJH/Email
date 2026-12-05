@@ -1,12 +1,15 @@
 package install
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
 	"os"
 	"path/filepath"
+
+	"lanqin-email-api/internal/backup"
 )
 
 func CheckTargets(targets Targets) (Targets, error) {
@@ -68,7 +71,7 @@ func VerifyPlanTransaction(ctx context.Context, journal string, targets Targets,
 		hash := sha256.New()
 		n, copyErr := io.Copy(hash, io.LimitReader(handle, (32<<10)+1))
 		closeErr := handle.Close()
-		if statErr != nil || copyErr != nil || closeErr != nil || !os.SameFile(info, opened) || n != info.Size() || hex.EncodeToString(hash.Sum(nil)) != expectedPlanSHA256 {
+		if statErr != nil || copyErr != nil || closeErr != nil || !os.SameFile(info, opened) || n != info.Size() || !bytes.Equal(hash.Sum(nil), want) {
 			return JournalInfo{}, ErrSwitchUnsafe
 		}
 	}
@@ -113,7 +116,7 @@ func VerifyCommitted(ctx context.Context, journal string, targets Targets) (Jour
 			return JournalInfo{}, err
 		}
 	}
-	for _, name := range []string{switchActivationName, ".lanqin-restore-incomplete", "backup-online.json"} {
+	for _, name := range backup.RestoreActivationGuardNames() {
 		if requireAbsent(filepath.Join(roots[0], name)) != nil {
 			return JournalInfo{}, ErrSwitchUnsafe
 		}

@@ -56,7 +56,11 @@ type domainCollection struct {
 func (a *App) handleGetDomainCollection(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if _, err := a.domainByID(r.Context(), id); err != nil {
-		respondError(w, 404, "domain not found")
+		if errors.Is(err, sql.ErrNoRows) {
+			respondError(w, 404, "domain not found")
+		} else {
+			respondError(w, 500, "failed to load domain")
+		}
 		return
 	}
 	result := domainCollection{}
@@ -69,11 +73,16 @@ func (a *App) handleGetDomainCollection(w http.ResponseWriter, r *http.Request) 
 	respondJSON(w, 200, result)
 }
 
+// 统一收件选择器当前一次加载候选项，限制单次响应规模，避免大型实例把所有
+// 有效邮箱读入内存并一次性序列化。
+const collectionTargetsLimit = 1000
+
 func (a *App) handleCollectionTargets(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.db.QueryContext(r.Context(), `SELECT m.id,m.address FROM mailboxes m
  JOIN domains d ON d.id=m.domain_id JOIN users u ON u.id=m.user_id
  WHERE m.status='active' AND d.status='active' AND u.disabled=0
- AND NOT EXISTS (SELECT 1 FROM aliases al WHERE LOWER(al.source)=LOWER(m.address) AND al.enabled=1 AND LOWER(al.destination)<>LOWER(m.address)) ORDER BY m.address`)
+ AND NOT EXISTS (SELECT 1 FROM aliases al WHERE al.source=m.address AND al.enabled=1 AND al.destination<>m.address)
+ ORDER BY m.address LIMIT ?`, collectionTargetsLimit)
 	if err != nil {
 		respondError(w, 500, "failed to load collection targets")
 		return
@@ -160,7 +169,7 @@ func (a *App) handleSetDomainCollection(w http.ResponseWriter, r *http.Request) 
 		}
 		var aliasCount int
 		if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM aliases
-    WHERE LOWER(source)=LOWER(?) AND enabled=1 AND LOWER(destination)<>LOWER(?)`, targetAddress, targetAddress).Scan(&aliasCount); err != nil {
+    WHERE source=? AND enabled=1 AND destination<>?`, targetAddress, targetAddress).Scan(&aliasCount); err != nil {
 			respondError(w, 500, "failed to validate collection target")
 			return
 		}
@@ -227,7 +236,7 @@ func (a *App) collectionAliasAllowed(ctx context.Context, source, destination st
 		return nil
 	}
 	var n int
-	if err := a.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM domain_collections c JOIN mailboxes m ON m.id=c.target_mailbox_id WHERE LOWER(m.address)=?", normalizeEmail(source)).Scan(&n); err != nil {
+	if err := a.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM domain_collections c JOIN mailboxes m ON m.id=c.target_mailbox_id WHERE m.address=?", normalizeEmail(source)).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {

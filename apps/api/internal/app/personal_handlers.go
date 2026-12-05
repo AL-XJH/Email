@@ -100,6 +100,14 @@ func (a *App) handleApplyMailbox(w http.ResponseWriter, r *http.Request) {
 	}
 	mailboxID, err := a.createMailboxWithPasswordHash(r.Context(), user.ID, domainID, localPart, displayName, passwordHash, 1024, "active", user)
 	if err != nil {
+		if errors.Is(err, errInactiveDomain) || errors.Is(err, errInvalidMailboxLocalPart) || errors.Is(err, errReservedMailboxLocalPart) {
+			badRequest(w, err)
+			return
+		}
+		if errors.Is(err, errMailboxAddressIsLogin) {
+			respondError(w, http.StatusConflict, err.Error())
+			return
+		}
 		if errors.Is(err, errMailboxCountLimitReached) {
 			respondError(w, http.StatusConflict, mailboxCountLimitMessage())
 			return
@@ -112,7 +120,8 @@ func (a *App) handleApplyMailbox(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusConflict, "该邮箱地址已被占用")
 			return
 		}
-		badRequest(w, err)
+		a.log.Error("failed to create applied mailbox", "user", user.ID, "domain", domainID, "local_part", localPart, "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to create mailbox")
 		return
 	}
 	mailbox, err := a.mailboxByID(r.Context(), mailboxID)
@@ -516,12 +525,20 @@ func (a *App) handleCreateRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	matchMode := normalizeRuleMatchMode(rawMatchMode)
-	conditions := normalizeRuleConditions(req.Conditions, req.FromContains, req.SubjectContains)
+	conditions, droppedConditions := normalizeRuleConditionsCount(req.Conditions, req.FromContains, req.SubjectContains)
+	if droppedConditions > 0 {
+		badRequest(w, errors.New("rule condition contains an unsupported field, operator, or empty value"))
+		return
+	}
 	if len(conditions) == 0 {
 		badRequest(w, errors.New("rule condition is required"))
 		return
 	}
-	actions := normalizeRuleActions(req.Actions, req.Action)
+	actions, droppedActions := normalizeRuleActionsCount(req.Actions, req.Action)
+	if droppedActions > 0 {
+		badRequest(w, errors.New("rule action is invalid"))
+		return
+	}
 	if len(actions) == 0 {
 		badRequest(w, errors.New("rule action is required"))
 		return
@@ -530,10 +547,17 @@ func (a *App) handleCreateRule(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
-	if err := a.validateRuleLabelTargets(r.Context(), user.ID, mailboxID, actions); err != nil {
-		badRequest(w, err)
+	resolved, err := a.resolveRuleLabelTargets(r.Context(), user.ID, mailboxID, actions)
+	if err != nil {
+		if errors.Is(err, errRuleLabelNotFound) {
+			badRequest(w, err)
+			return
+		}
+		a.log.Error("failed to validate rule label target", "user", user.ID, "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to validate rule label")
 		return
 	}
+	actions = resolved
 	if ruleHasAction(actions, "telegram") {
 		if !userHasPermission(user, PermissionMailAccess) || !userHasPermission(user, PermissionMailRead) {
 			respondError(w, http.StatusForbidden, "Telegram 通知规则需要邮箱访问和读取邮件权限")
@@ -878,12 +902,15 @@ func (a *App) handleMailStatsSummary(w http.ResponseWriter, r *http.Request) {
 			out.QuotaUsedPct = float64(out.StorageBytes) / float64(out.QuotaBytes) * 100
 		}
 	} else {
-		err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(m.id),
-			COALESCE(SUM(CASE WHEN m.is_read=0 THEN 1 ELSE 0 END),0),
-			COALESCE(SUM(CASE WHEN m.is_starred=1 THEN 1 ELSE 0 END),0),
-			COALESCE(SUM(m.size_bytes),0)
-			FROM mailboxes mb LEFT JOIN messages m ON m.mailbox_id=mb.id`+externalLocalMessageJoin+`
-			WHERE mb.user_id=? AND ex.local_message_id IS NULL`, user.ID).
+		// 多邮箱视图按用户范围逐行判断外部导入件：相关 EXISTS 只走
+		// idx_external_imap_messages_local，不会物化全表的去重结果。
+		err := a.db.QueryRowContext(r.Context(), `SELECT
+			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM external_imap_messages em WHERE em.local_message_id=m.id AND em.local_message_id<>'') THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_read=0 AND NOT EXISTS (SELECT 1 FROM external_imap_messages em WHERE em.local_message_id=m.id AND em.local_message_id<>'') THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_starred=1 AND NOT EXISTS (SELECT 1 FROM external_imap_messages em WHERE em.local_message_id=m.id AND em.local_message_id<>'') THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM external_imap_messages em WHERE em.local_message_id=m.id AND em.local_message_id<>'') THEN m.size_bytes ELSE 0 END),0)
+			FROM mailboxes mb LEFT JOIN messages m ON m.mailbox_id=mb.id
+			WHERE mb.user_id=?`, user.ID).
 			Scan(&out.TotalMessages, &out.UnreadMessages, &out.StarredMessages, &out.StorageBytes)
 		if err != nil {
 			respondError(w, http.StatusInternalServerError, "failed to load stats")
@@ -1290,16 +1317,28 @@ func (a *App) applyInboundControls(ctx context.Context, messageID, mailboxID, fr
 	}
 	rows, err := a.db.QueryContext(ctx, `SELECT id,user_id,mailbox_id,name,match_mode,conditions_json,actions_json,from_contains,subject_contains,action,apply_to_existing,stop_processing,enabled,created_at FROM mail_rules WHERE user_id=? AND (mailbox_id='' OR mailbox_id=?) AND enabled=1 ORDER BY created_at, id`, userID, mailboxID)
 	if err != nil {
+		a.log.Warn("failed to load inbound mail rules", "mailbox", mailboxID, "error", err)
 		return
 	}
 	rules := []MailRule{}
+	loadFailed := false
 	for rows.Next() {
 		rule, err := scanRule(rows)
 		if err == nil {
 			rules = append(rules, rule)
+		} else {
+			a.log.Warn("failed to scan inbound mail rule", "mailbox", mailboxID, "error", err)
+			loadFailed = true
 		}
 	}
+	if err := rows.Err(); err != nil {
+		a.log.Warn("failed to iterate inbound mail rules", "mailbox", mailboxID, "error", err)
+		loadFailed = true
+	}
 	rows.Close()
+	if loadFailed {
+		return
+	}
 	msg, ok := a.ruleMessageByID(ctx, messageID)
 	if !ok {
 		// 读不到完整邮件（含附件列表）时不评估规则：临时构造的对象缺
@@ -1320,9 +1359,6 @@ func (a *App) applyInboundControls(ctx context.Context, messageID, mailboxID, fr
 	}
 	if allowed {
 		return
-	}
-	if a.senderBlocked(ctx, userID, mailboxID, from) {
-		a.moveBlockedMessageToSpam(ctx, messageID, mailboxID)
 	}
 }
 
@@ -1363,9 +1399,14 @@ func (a *App) moveAllowedMessageToInbox(ctx context.Context, messageID, mailboxI
 	}
 	inboxID, err := a.ensureFolder(ctx, mailboxID, target)
 	if err != nil {
+		if a.log != nil {
+			a.log.Warn("failed to ensure inbox folder for allowlisted message", "message", messageID, "mailbox", mailboxID, "error", err)
+		}
 		return
 	}
-	_ = a.moveMessageMaildir(ctx, messageID, inboxID)
+	if err := a.moveMessageMaildir(ctx, messageID, inboxID); err != nil && a.log != nil {
+		a.log.Warn("failed to move allowlisted message to inbox", "message", messageID, "mailbox", mailboxID, "error", err)
+	}
 }
 
 func (a *App) moveBlockedMessageToSpam(ctx context.Context, messageID, mailboxID string) {
@@ -1381,9 +1422,15 @@ func (a *App) moveBlockedMessageToSpam(ctx context.Context, messageID, mailboxID
 	}
 	spamID, err := a.ensureFolder(ctx, mailboxID, target)
 	if err != nil {
+		if a.log != nil {
+			a.log.Warn("failed to ensure spam folder for blocked message", "message", messageID, "mailbox", mailboxID, "error", err)
+		}
 		return
 	}
 	if err := a.moveMessageMaildir(ctx, messageID, spamID); err != nil {
+		if a.log != nil {
+			a.log.Warn("failed to move blocked message to spam", "message", messageID, "mailbox", mailboxID, "error", err)
+		}
 		return
 	}
 	a.recordSpamInterception(ctx, messageID, mailboxID, spamReasonBlockedSender)
@@ -1398,26 +1445,26 @@ const spamReasonRspamd = "rspamd"
 // recordSpamInterception 记一次「被自动收入垃圾邮件」，供数据统计页计数。
 // 用明细表而不是计数器：邮件后来被清空/删除，次数仍然留得住，也方便按原因拆开。
 // 只在邮件真的被搬进垃圾邮件之后调用——没有垃圾文件夹的账号不算拦下。
-func (a *App) recordSpamInterception(ctx context.Context, messageID, mailboxID, reason string) {
+func (a *App) recordSpamInterception(ctx context.Context, messageID, mailboxID, reason string) error {
 	var userID, fromAddr string
 	err := a.db.QueryRowContext(ctx, `SELECT mb.user_id, COALESCE(m.from_addr,'') FROM mailboxes mb LEFT JOIN messages m ON m.id=? WHERE mb.id=?`, messageID, mailboxID).Scan(&userID, &fromAddr)
 	if err != nil {
 		if a.log != nil {
 			a.log.Warn("failed to record spam interception", "message", messageID, "mailbox", mailboxID, "error", err)
 		}
-		return
+		return err
 	}
 	// 同一封邮件的同一原因只记一次：重启回填、重复扫描都会再走到这里。
-	var existing int
-	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM spam_interceptions WHERE message_id=? AND reason=?`, messageID, reason).Scan(&existing); err == nil && existing > 0 {
-		return
-	}
-	if _, err := a.db.ExecContext(ctx, `INSERT INTO spam_interceptions(id,user_id,mailbox_id,message_id,from_addr,reason,created_at) VALUES(?,?,?,?,?,?,?)`,
-		newID("spam"), userID, mailboxID, messageID, fromAddr, reason, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+	// 由 (message_id, reason) 唯一索引兜底，避免先查后插的并发重复计数。
+	query := insertIgnoreSQL(databaseDriverSQLite, `INSERT INTO spam_interceptions(id,user_id,mailbox_id,message_id,from_addr,reason,created_at) VALUES(?,?,?,?,?,?,?)`, `(message_id,reason)`)
+	if _, err := a.db.ExecContext(ctx, query,
+		newID("spam"), userID, mailboxID, messageID, fromAddr, reason, a.now().UTC().Format(time.RFC3339Nano)); err != nil {
 		if a.log != nil {
 			a.log.Warn("failed to record spam interception", "message", messageID, "mailbox", mailboxID, "error", err)
 		}
+		return err
 	}
+	return nil
 }
 
 type ruleMessage struct {
@@ -1544,6 +1591,11 @@ func (a *App) ruleAttachmentValues(ctx context.Context, messageID string) ([]str
 }
 
 func normalizeRuleConditions(items []MailRuleCondition, legacyFrom, legacySubject string) []MailRuleCondition {
+	conditions, _ := normalizeRuleConditionsCount(items, legacyFrom, legacySubject)
+	return conditions
+}
+
+func normalizeRuleConditionsCount(items []MailRuleCondition, legacyFrom, legacySubject string) ([]MailRuleCondition, int) {
 	if len(items) == 0 {
 		if strings.TrimSpace(legacyFrom) != "" {
 			items = append(items, MailRuleCondition{Field: "from", Operator: "contains", Value: legacyFrom})
@@ -1553,36 +1605,46 @@ func normalizeRuleConditions(items []MailRuleCondition, legacyFrom, legacySubjec
 		}
 	}
 	out := []MailRuleCondition{}
+	dropped := 0
 	for _, item := range items {
-		if normalized, ok := normalizeRuleCondition(item); ok {
+		normalized, ok, childDropped := normalizeRuleConditionCount(item)
+		dropped += childDropped
+		if ok {
 			out = append(out, normalized)
+		} else {
+			dropped++
 		}
 	}
-	return out
+	return out, dropped
 }
 
 func normalizeRuleCondition(item MailRuleCondition) (MailRuleCondition, bool) {
+	normalized, ok, _ := normalizeRuleConditionCount(item)
+	return normalized, ok
+}
+
+func normalizeRuleConditionCount(item MailRuleCondition) (MailRuleCondition, bool, int) {
 	matchMode := normalizeRuleMatchMode(item.MatchMode)
 	if len(item.Conditions) > 0 {
-		children := normalizeRuleConditions(item.Conditions, "", "")
+		children, dropped := normalizeRuleConditionsCount(item.Conditions, "", "")
 		if len(children) == 0 {
-			return MailRuleCondition{}, false
+			return MailRuleCondition{}, false, dropped
 		}
-		return MailRuleCondition{MatchMode: matchMode, Conditions: children}, true
+		return MailRuleCondition{MatchMode: matchMode, Conditions: children}, true, dropped
 	}
 	field := strings.ToLower(strings.TrimSpace(item.Field))
 	operator := strings.ToLower(strings.TrimSpace(item.Operator))
 	value := strings.TrimSpace(item.Value)
 	if field == "all" {
-		return MailRuleCondition{Field: "all", Operator: "equals", Value: "true"}, true
+		return MailRuleCondition{Field: "all", Operator: "equals", Value: "true"}, true, 0
 	}
 	if value == "" {
-		return MailRuleCondition{}, false
+		return MailRuleCondition{}, false, 0
 	}
 	switch field {
 	case "from", "to", "cc", "subject", "body", "attachment", "size", "date":
 	default:
-		return MailRuleCondition{}, false
+		return MailRuleCondition{}, false, 0
 	}
 	if operator == "" {
 		operator = "contains"
@@ -1591,9 +1653,9 @@ func normalizeRuleCondition(item MailRuleCondition) (MailRuleCondition, bool) {
 	case "contains", "not-contains", "equals", "not-equals", "starts-with", "ends-with":
 	case "gt", "gte", "lt", "lte", "before", "after", "on":
 	default:
-		return MailRuleCondition{}, false
+		return MailRuleCondition{}, false, 0
 	}
-	return MailRuleCondition{Field: field, Operator: operator, Value: value}, true
+	return MailRuleCondition{Field: field, Operator: operator, Value: value}, true, 0
 }
 
 func normalizeRuleMatchMode(matchMode string) string {
@@ -1608,32 +1670,42 @@ func normalizeRuleMatchMode(matchMode string) string {
 }
 
 func normalizeRuleActions(items []MailRuleAction, legacyAction string) []MailRuleAction {
+	actions, _ := normalizeRuleActionsCount(items, legacyAction)
+	return actions
+}
+
+func normalizeRuleActionsCount(items []MailRuleAction, legacyAction string) ([]MailRuleAction, int) {
 	if len(items) == 0 && strings.TrimSpace(legacyAction) != "" {
 		items = append(items, MailRuleAction{Type: strings.TrimSpace(legacyAction)})
 	}
 	out := []MailRuleAction{}
+	dropped := 0
 	for _, item := range items {
 		typ := strings.TrimSpace(item.Type)
 		value := strings.TrimSpace(item.Value)
 		labelID := strings.TrimSpace(item.LabelID)
 		if typ != "archive" && typ != "trash" && typ != "star" && typ != "mark-read" && typ != "label" && typ != "move" && typ != "forward" && typ != "telegram" {
+			dropped++
 			continue
 		}
 		if typ == "label" && value == "" && labelID == "" {
+			dropped++
 			continue
 		}
 		if typ == "move" && value == "" {
+			dropped++
 			continue
 		}
 		if typ == "forward" {
 			value = normalizeRuleForwardAddress(value)
 			if value == "" {
+				dropped++
 				continue
 			}
 		}
 		out = append(out, MailRuleAction{Type: typ, Value: value, LabelID: labelID})
 	}
-	return out
+	return out, dropped
 }
 
 func ruleHasAction(actions []MailRuleAction, actionType string) bool {
@@ -2044,6 +2116,7 @@ func (a *App) applyRuleLabel(ctx context.Context, mailboxID, messageID string, a
 			// 规则引用的标签已被删除（或不属于这个邮箱）：什么都不做。
 			// 以前这里会按 action.Value 的名字 ensureLabel，等于规则在下一封
 			// 命中的邮件上把用户刚删掉的标签重新建出来。
+			a.log.Warn("rule label does not belong to message mailbox; skipping", "message", messageID, "mailbox", mailboxID, "label", action.LabelID)
 			return nil
 		}
 		label.ID = action.LabelID
@@ -2064,30 +2137,45 @@ func (a *App) applyRuleLabel(ctx context.Context, mailboxID, messageID string, a
 	return err
 }
 
-// validateRuleLabelTargets 在建规则时校验 label 动作指向的标签真实存在于
+// resolveRuleLabelTargets 在建规则时校验 label 动作指向的标签真实存在于
 // 操作者名下。以前任意 labelId（打错、别的邮箱的、已删的）都能写进规则，
 // 执行时才静默退化成「按名字建标签」，用户看到的是「规则建好了但标签不对」。
-func (a *App) validateRuleLabelTargets(ctx context.Context, userID, mailboxID string, actions []MailRuleAction) error {
-	for _, action := range actions {
+//
+// 账号级规则的 label 动作只保留名称：labelId 绑定在某个邮箱上，存下来后
+// 在其它邮箱里永远查不到，规则会 201 保存却一封都不打标签。按名称匹配
+// 才能让规则在每个命中的邮箱里落到各自的同名标签上。
+func (a *App) resolveRuleLabelTargets(ctx context.Context, userID, mailboxID string, actions []MailRuleAction) ([]MailRuleAction, error) {
+	for i := range actions {
+		action := &actions[i]
 		if action.Type != "label" || action.LabelID == "" {
 			continue
 		}
-		query := `SELECT COUNT(1) FROM mail_labels l JOIN mailboxes mb ON mb.id=l.mailbox_id WHERE l.id=? AND mb.user_id=?`
+		query := `SELECT l.name FROM mail_labels l JOIN mailboxes mb ON mb.id=l.mailbox_id WHERE l.id=? AND mb.user_id=?`
 		args := []any{action.LabelID, userID}
 		if mailboxID != "" {
 			query += ` AND l.mailbox_id=?`
 			args = append(args, mailboxID)
 		}
-		var count int
-		if err := a.db.QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
-			return err
+		var name string
+		if err := a.db.QueryRowContext(ctx, query, args...).Scan(&name); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, fmt.Errorf("%w: label %q does not belong to this mailbox", errRuleLabelNotFound, action.LabelID)
+			}
+			return nil, err
 		}
-		if count == 0 {
-			return fmt.Errorf("label %q does not belong to this mailbox", action.LabelID)
+		if mailboxID == "" {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				return nil, fmt.Errorf("%w: label %q has no name", errRuleLabelNotFound, action.LabelID)
+			}
+			action.Value = name
+			action.LabelID = ""
 		}
 	}
-	return nil
+	return actions, nil
 }
+
+var errRuleLabelNotFound = errors.New("rule label not found")
 
 func ruleTargetFolder(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -124,6 +125,9 @@ func Run(ctx context.Context, cfg Config, controller Controller, actions Actions
 	// may have received new mail, failure never authorizes automatic rollback.
 	c.state.Committed = true
 	if err := c.save("committed", ""); err != nil {
+		// The last durable record still says validated. Do not publish a
+		// commit flag that maintenance status and recovery decisions cannot see.
+		c.state.Committed = false
 		return c.state, err
 	}
 	return c.startCommitted(ctx)
@@ -231,6 +235,9 @@ func Recover(ctx context.Context, cfg Config, controller Controller, actions Act
 		}
 		c.state.Committed = true
 		if err := c.save("committed", ""); err != nil {
+			// The last durable record still says validated. Do not publish a
+			// commit flag that maintenance status and recovery decisions cannot see.
+			c.state.Committed = false
 			return c.state, err
 		}
 		return c.startCommitted(ctx)
@@ -375,7 +382,7 @@ func (c *coordinator) failBeforeCommit(code string, stopAttempted, installAttemp
 	if !installAttempted {
 		c.state.OriginalDataUnchanged = true
 	}
-	cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	cleanup, cancel := context.WithTimeout(context.Background(), cleanupTimeout(c.cfg))
 	defer cancel()
 	if err := c.save("failed", "stop"); err != nil {
 		return c.state, err
@@ -402,14 +409,18 @@ func (c *coordinator) failBeforeCommit(code string, stopAttempted, installAttemp
 	if err != nil {
 		return state, err
 	}
-	return state, errors.New("maintenance failed before commit; original services restored after verified rollback")
+	message := "maintenance failed before commit; original services restored without rollback"
+	if state.RollbackCompleted {
+		message = "maintenance failed before commit; original services restored after verified rollback"
+	}
+	return state, errors.New(message)
 }
 
 func (c *coordinator) failAfterCommit(code string) (State, error) { return c.halt(code) }
 func (c *coordinator) halt(code string) (State, error) {
 	c.state.LastErrorCode = code
 	c.state.NeedsRecovery = true
-	cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	cleanup, cancel := context.WithTimeout(context.Background(), cleanupTimeout(c.cfg))
 	defer cancel()
 	if err := c.save("failed", "stop"); err != nil {
 		return c.state, err
@@ -437,6 +448,15 @@ func safeTransaction(cfg Config, info install.JournalInfo) bool {
 	return info.Path != "" && filepath.IsAbs(info.Path) && filepath.Dir(info.Path) == cfg.StateDir && validOperationID(info.TransactionID) && filepath.Base(info.Path) == "restore-"+info.TransactionID+".journal" && info.RollbackTargets == cfg.Targets
 }
 
+// A pre-commit failure can run stop (Stop and VerifyStopped), rollback, then
+// VerifyStopped, start and health. Bound the detached cleanup by the same
+// per-step limits instead of a fixed deadline that a valid configuration can
+// exceed after only the stop sequence. One extra step leaves margin for those
+// operations.
+func cleanupTimeout(cfg Config) time.Duration {
+	return 6*stepTimeout(cfg) + healthTimeout(cfg)
+}
+
 func lockProject(cfg Config) (func(), error) {
 	root, err := os.OpenRoot(cfg.ProjectDirectory)
 	if err != nil {
@@ -446,13 +466,21 @@ func lockProject(cfg Config) (func(), error) {
 	const name = ".lanqin-maintenance.lock"
 	file, err := root.OpenFile(name, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, ErrLocked
+		return nil, fmt.Errorf("%w: cannot open project maintenance lock: %w", ErrState, err)
 	}
 	before, err := root.Lstat(name)
 	opened, statErr := file.Stat()
-	if err != nil || statErr != nil || !before.Mode().IsRegular() || before.Mode()&os.ModeSymlink != 0 || !privateInfo(before) || !os.SameFile(before, opened) {
+	if err != nil {
 		file.Close()
-		return nil, ErrLocked
+		return nil, fmt.Errorf("%w: cannot inspect project maintenance lock: %w", ErrState, err)
+	}
+	if statErr != nil {
+		file.Close()
+		return nil, fmt.Errorf("%w: cannot stat project maintenance lock: %w", ErrState, statErr)
+	}
+	if !before.Mode().IsRegular() || before.Mode()&os.ModeSymlink != 0 || !privateInfo(before) || !os.SameFile(before, opened) {
+		file.Close()
+		return nil, fmt.Errorf("%w: project maintenance lock is not a private regular file", ErrState)
 	}
 	if err := lockStateFile(file); err != nil {
 		file.Close()

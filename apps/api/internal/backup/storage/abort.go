@@ -52,6 +52,11 @@ func (s *s3Uploader) abort(ctx context.Context, state Checkpoint) error {
 		var classified *uploadError
 		err = classify(err)
 		if errors.As(err, &classified) && classified.code == "object_missing" {
+			// completing 阶段在 CompleteMultipartUpload 之前落盘。若上传实际已完成，
+			// AbortMultipartUpload 也会返回 NoSuchUpload，不能据此认定对象不存在。
+			if state.Phase == "completing" {
+				return &uploadError{code: "upload_completion_uncertain", retry: true}
+			}
 			return nil
 		}
 		return err

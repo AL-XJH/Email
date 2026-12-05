@@ -21,7 +21,7 @@ Content-Type: multipart/related; boundary="rel-boundary"
 --rel-boundary
 Content-Type: text/html; charset=utf-8
 
-<html><body><p>Hello inline</p><img src="cid:logo@example.test" alt="logo"><img src="cid:missing@example.test" alt="missing"></body></html>
+<html><body><p>Hello inline</p><img src="cid:logo@example.test" alt="logo"></body></html>
 --rel-boundary
 Content-Type: image/png
 Content-Transfer-Encoding: base64

@@ -439,8 +439,17 @@ func readEnvironmentJournal(paths environmentPaths, cfg Config) (environmentJour
 		return result, ErrEnvironment
 	}
 	data, err := io.ReadAll(io.LimitReader(file, (64<<10)+1))
-	if err != nil || int64(len(data)) != info.Size() || len(data) == 0 || data[len(data)-1] != '\n' {
+	if err != nil || int64(len(data)) != info.Size() || len(data) == 0 {
 		return result, ErrEnvironment
+	}
+	if data[len(data)-1] != '\n' {
+		// 未以换行结束的尾行视为未落盘的半条事件：只解析最后一个完整行之前的
+		// 记录，追加时会先截断这段尾巴，避免一次短写让 journal 永久不可读。
+		index := bytes.LastIndexByte(data, '\n')
+		if index < 0 {
+			return result, ErrEnvironment
+		}
+		data = data[:index+1]
 	}
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 4096), 16384)
@@ -463,9 +472,6 @@ func readEnvironmentJournal(paths environmentPaths, cfg Config) (environmentJour
 			return environmentJournal{}, ErrEnvironment
 		}
 		result.Events = append(result.Events, event)
-		if len(result.Events) > 128 {
-			return environmentJournal{}, ErrEnvironment
-		}
 	}
 	if scanner.Err() != nil || len(result.Events) == 0 || result.Events[0] != "intent" {
 		return environmentJournal{}, ErrEnvironment
@@ -474,14 +480,16 @@ func readEnvironmentJournal(paths environmentPaths, cfg Config) (environmentJour
 }
 
 func appendEnvironmentEvent(paths environmentPaths, cfg Config, event string) error {
-	if _, err := readEnvironmentJournal(paths, cfg); err != nil {
+	journal, err := readEnvironmentJournal(paths, cfg)
+	if err != nil {
 		return ErrEnvironment
 	}
+	duplicate := len(journal.Events) > 0 && journal.Events[len(journal.Events)-1] == event
 	before, err := os.Lstat(paths.journal)
 	if err != nil {
 		return ErrEnvironment
 	}
-	file, err := os.OpenFile(paths.journal, os.O_WRONLY|os.O_APPEND, 0)
+	file, err := os.OpenFile(paths.journal, os.O_RDWR|os.O_APPEND, 0)
 	if err != nil {
 		return ErrEnvironment
 	}
@@ -490,10 +498,44 @@ func appendEnvironmentEvent(paths environmentPaths, cfg Config, event string) er
 		file.Close()
 		return ErrEnvironment
 	}
+	size := opened.Size()
+	current, err := io.ReadAll(io.LimitReader(file, size+1))
+	if err != nil || int64(len(current)) != size || len(current) == 0 {
+		file.Close()
+		return ErrEnvironment
+	}
+	if current[len(current)-1] != '\n' {
+		index := bytes.LastIndexByte(current, '\n')
+		if index < 0 {
+			file.Close()
+			return ErrEnvironment
+		}
+		size = int64(index + 1)
+		if err := file.Truncate(size); err != nil || file.Sync() != nil {
+			file.Close()
+			return ErrEnvironment
+		}
+	}
+	if duplicate {
+		// 重试产生的同一事件不重复落盘：持续的 rename/hash 失败会在每次重试时
+		// 追加相同事件，最终把 journal 推过读取上限，反而让恢复流程永久失效。
+		file.Close()
+		return nil
+	}
 	data, _ := json.Marshal(event)
-	_, writeErr := file.Write(append(data, '\n'))
-	syncErr, closeErr := file.Sync(), file.Close()
-	if writeErr != nil || syncErr != nil || closeErr != nil {
+	data = append(data, '\n')
+	n, writeErr := file.Write(data)
+	if writeErr == nil && n != len(data) {
+		writeErr = io.ErrShortWrite
+	}
+	if writeErr != nil || file.Sync() != nil {
+		// 不留下半条记录：回滚到追加前的长度，下一轮仍可继续恢复。
+		_ = file.Truncate(size)
+		_ = file.Sync()
+		file.Close()
+		return ErrEnvironment
+	}
+	if err := file.Close(); err != nil {
 		return ErrEnvironment
 	}
 	return nil

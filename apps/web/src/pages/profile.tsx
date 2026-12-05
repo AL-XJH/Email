@@ -6,11 +6,12 @@ import {
   useLanguage as useUiLanguage,
 } from "@/lib/language"
 import { errorMessage } from "@/lib/ui-errors"
+import { SELECTED_MAILBOX_STORAGE_KEY } from "@/lib/mail-storage"
 import { copyToClipboard } from "@/lib/clipboard"
 import { MailStatistics } from "@/components/mail-statistics"
 
 import * as React from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
 import type { PanelImperativeHandle } from "react-resizable-panels"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import {
@@ -68,6 +69,7 @@ import {
   MailboxShareAuditEvent,
   MailboxSharePayload,
   MailboxShareUpdatePayload,
+  MailFolder,
   MailLabel,
   MailRule,
   MailRuleAction,
@@ -94,11 +96,10 @@ import {
 } from "@/lib/sidebar-width"
 import { useShowSenderAvatars } from "@/lib/sender-avatars"
 import { useMe } from "@/hooks/use-me"
-import { hasAdminAccess } from "@/lib/permissions"
+import { hasAdminAccess, hasPermission } from "@/lib/permissions"
 import { useLogout } from "@/hooks/use-logout"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { validatePasswordConfirm } from "@/lib/validation"
-import { hasPermission } from "@/lib/permissions"
 import { Button } from "@/components/ui/button"
 import { PasswordInput } from "@/components/ui/password-input"
 import { Input } from "@/components/ui/input"
@@ -203,7 +204,7 @@ const tabKeys = Object.keys(tabs) as Tab[]
 
 function readSelectedMailboxId() {
   try {
-    return window.localStorage.getItem("lanqin:selected-mailbox") || ""
+    return window.localStorage.getItem(SELECTED_MAILBOX_STORAGE_KEY) || ""
   } catch {
     // Safari 无痕模式或站点存储被禁用时访问 localStorage 会抛 SecurityError。
     return ""
@@ -212,11 +213,26 @@ function readSelectedMailboxId() {
 
 function saveSelectedMailboxId(id: string) {
   try {
-    if (id) window.localStorage.setItem("lanqin:selected-mailbox", id)
-    else window.localStorage.removeItem("lanqin:selected-mailbox")
+    if (id) window.localStorage.setItem(SELECTED_MAILBOX_STORAGE_KEY, id)
+    else window.localStorage.removeItem(SELECTED_MAILBOX_STORAGE_KEY)
   } catch {
     // 存储不可用时只保留内存中的选择，不能让整个页面挂载失败。
   }
+}
+
+// 外部 IMAP 账号同时被账号页和邮箱页使用，两个缓存键必须一起失效，
+// 抽出来避免新增调用点时漏掉其中一个。
+function invalidateExternalImapAccounts(qc: QueryClient) {
+  qc.invalidateQueries({ queryKey: ["external-imap-accounts"] })
+  qc.invalidateQueries({ queryKey: ["mail-external-accounts"] })
+}
+
+function ruleSavedTitle(applied: number, failed: number): UiText {
+  if (failed) {
+    return uiMessage("收件规则已保存，已应用 {0} 封邮件，{1} 封处理失败", [applied, failed])
+  }
+  if (applied) return uiMessage("收件规则已保存，已应用 {0} 封邮件", [applied])
+  return "收件规则已保存"
 }
 
 export function ProfilePage() {
@@ -241,8 +257,7 @@ export function ProfilePage() {
         "",
         `${window.location.pathname}${query ? `?${query}` : ""}`
       )
-      qc.invalidateQueries({ queryKey: ["external-imap-accounts"] })
-      qc.invalidateQueries({ queryKey: ["mail-external-accounts"] })
+      invalidateExternalImapAccounts(qc)
       // 新建账号与「重新授权」走同一个回调参数；文案必须两边都对，
       // 不能对重授权说「已添加」——用户会以为多了一条重复账号。
       toast({ title: "外部邮箱授权成功" })
@@ -250,8 +265,7 @@ export function ProfilePage() {
     refreshAfterOAuth()
     function onPageShow(event: PageTransitionEvent) {
       if (event.persisted) {
-        qc.invalidateQueries({ queryKey: ["external-imap-accounts"] })
-        qc.invalidateQueries({ queryKey: ["mail-external-accounts"] })
+        invalidateExternalImapAccounts(qc)
       }
     }
     window.addEventListener("pageshow", onPageShow)
@@ -260,6 +274,9 @@ export function ProfilePage() {
   const passwordFormRef = React.useRef<HTMLFormElement>(null)
   const twoFactorFormRef = React.useRef<HTMLFormElement>(null)
   const sidebarPanelRef = React.useRef<PanelImperativeHandle>(null)
+  const sidebarWidthRef = React.useRef(0)
+  const sidebarSaveTimerRef = React.useRef<number | null>(null)
+  const [sidebarDefaultWidth] = React.useState(getSidebarWidth)
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false)
   const [mailboxId, setMailboxId] = React.useState(readSelectedMailboxId)
   const [darkMode, setDarkMode] = React.useState(getInitialTheme)
@@ -280,11 +297,21 @@ export function ProfilePage() {
     const frame = window.requestAnimationFrame(() => {
       const panel = sidebarPanelRef.current
       if (!panel || panel.isCollapsed()) return
-      const width = getSidebarWidth()
+      const width = sidebarDefaultWidth
       if (Math.abs(panel.getSize().inPixels - width) > 1) panel.resize(width)
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [isMobile])
+  }, [isMobile, sidebarDefaultWidth])
+  // 拖动时 onResize 每帧都会触发，localStorage 同步写入不适合逐帧执行；
+  // 拖完再落盘，卸载时把待写入的宽度补上。
+  React.useEffect(() => {
+    return () => {
+      if (sidebarSaveTimerRef.current === null) return
+      window.clearTimeout(sidebarSaveTimerRef.current)
+      sidebarSaveTimerRef.current = null
+      if (sidebarWidthRef.current) saveSidebarWidth(sidebarWidthRef.current)
+    }
+  }, [])
   const themeMountedRef = React.useRef(false)
 
   const rawTab = params.get("tab") as Tab | null
@@ -607,13 +634,7 @@ export function ProfilePage() {
       setRuleDialogOpen(false)
       const applied = rule.appliedExistingCount ?? 0
       const failed = rule.appliedExistingFailed ?? 0
-      toast({
-        title: failed
-          ? uiMessage("收件规则已保存，已应用 {0} 封邮件，{1} 封处理失败", [applied, failed])
-          : applied
-            ? uiMessage("收件规则已保存，已应用 {0} 封邮件", [applied])
-            : "收件规则已保存",
-      })
+      toast({ title: ruleSavedTitle(applied, failed) })
     },
     onError: (error) => toast({ title: "保存失败", description: errorMessage(error) }),
   })
@@ -761,8 +782,7 @@ export function ProfilePage() {
   const createExternalImap = useMutation({
     mutationFn: api.createExternalImapAccount,
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["external-imap-accounts"] })
-      qc.invalidateQueries({ queryKey: ["mail-external-accounts"] })
+      invalidateExternalImapAccounts(qc)
       toast({ title: "外部 IMAP 已保存" })
     },
     onError: (error) => toast({ title: "保存失败", description: errorMessage(error) }),
@@ -771,8 +791,7 @@ export function ProfilePage() {
     mutationFn: ({ id, payload }: { id: string; payload: ExternalImapAccountPayload }) =>
       api.updateExternalImapAccount(id, payload),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["external-imap-accounts"] })
-      qc.invalidateQueries({ queryKey: ["mail-external-accounts"] })
+      invalidateExternalImapAccounts(qc)
       toast({ title: "外部 IMAP 已更新" })
     },
     onError: (error) => toast({ title: "更新失败", description: errorMessage(error) }),
@@ -780,8 +799,7 @@ export function ProfilePage() {
   const deleteExternalImap = useMutation({
     mutationFn: api.deleteExternalImapAccount,
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["external-imap-accounts"] })
-      qc.invalidateQueries({ queryKey: ["mail-external-accounts"] })
+      invalidateExternalImapAccounts(qc)
       toast({ title: "外部 IMAP 已删除" })
     },
     onError: (error) => toast({ title: "删除失败", description: errorMessage(error) }),
@@ -1014,7 +1032,7 @@ export function ProfilePage() {
                 <ArrowLeft className="h-4 w-4" />
               </Button>
             </header>
-            <ScrollArea className="min-h-0 min-w-0 flex-1 [&>[data-radix-scroll-area-viewport]>div]:!block">
+            <ScrollArea className="min-h-0 min-w-0 flex-1">
               <main className="w-full min-w-0 max-w-full overflow-x-hidden p-4">{renderTab()}</main>
             </ScrollArea>
           </div>
@@ -1024,14 +1042,22 @@ export function ProfilePage() {
               panelRef={sidebarPanelRef}
               collapsible
               collapsedSize="4%"
-              defaultSize={getSidebarWidth()}
+              defaultSize={sidebarDefaultWidth}
               minSize={SIDEBAR_MIN_WIDTH}
               maxSize={SIDEBAR_MAX_WIDTH}
               groupResizeBehavior="preserve-pixel-size"
               onResize={({ asPercentage }) => {
                 setSidebarCollapsed(asPercentage <= 5)
                 const width = sidebarPanelRef.current?.getSize().inPixels
-                if (width) saveSidebarWidth(width)
+                if (!width) return
+                sidebarWidthRef.current = width
+                if (sidebarSaveTimerRef.current !== null) {
+                  window.clearTimeout(sidebarSaveTimerRef.current)
+                }
+                sidebarSaveTimerRef.current = window.setTimeout(() => {
+                  sidebarSaveTimerRef.current = null
+                  saveSidebarWidth(width)
+                }, 250)
               }}
             >
               {sidebarContent}
@@ -1172,7 +1198,7 @@ export function ProfilePage() {
               return false
             }
           }}
-          onUpdate={(id, form) => updateSignature.mutate({ id, form })}
+          onUpdate={(id, form) => updateSignature.mutateAsync({ id, form })}
           onSetDefault={(id) => setDefaultSignature.mutate(id)}
           onDelete={(id) => deleteSignature.mutate(id)}
         />
@@ -1465,7 +1491,7 @@ function ProfileOverview({
         <CardContent>
           <div className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-5 lg:gap-x-0">
             <LimitBadge label={uiText("附件上限")} value={user.limits?.maxAttachmentMb} unit="MB" />
-            <LimitBadge label={uiText("SMTP 每日")} value={user.limits?.smtpDailyLimit} unit="人" />
+            <LimitBadge label={uiText("SMTP 每日")} value={user.limits?.smtpDailyLimit} unit="封" />
             <LimitBadge
               label={uiText("SMTP 每分钟")}
               value={user.limits?.smtpMinuteLimit}
@@ -2225,14 +2251,15 @@ function ApplyMailboxDialog({
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const form = new FormData(event.currentTarget)
+    const formElement = event.currentTarget
+    const form = new FormData(formElement)
     try {
       await onApply({
         domainId,
         localPart: String(form.get("localPart") || ""),
         displayName: String(form.get("displayName") || ""),
       })
-      event.currentTarget.reset()
+      formElement.reset()
       setOpen(false)
     } catch {
       // The mutation reports the failure to the user.
@@ -2406,9 +2433,13 @@ function ExternalImapDialog({
   onSubmit: (payload: ExternalImapAccountPayload) => Promise<boolean>
 }) {
   useUiLanguage()
+  const { toast } = useToast()
 
   const [open, setOpen] = React.useState(false)
   const [tlsMode, setTlsMode] = React.useState<ExternalImapTlsMode>(account?.tlsMode || "tls")
+  const [port, setPort] = React.useState(
+    String(account?.port || defaultExternalPort(account?.tlsMode || "tls"))
+  )
   const [storageMode, setStorageMode] = React.useState<ExternalImapStorageMode>(
     account?.storageMode || "local"
   )
@@ -2419,7 +2450,9 @@ function ExternalImapDialog({
   const [enabled, setEnabled] = React.useState(account?.enabled ?? true)
   React.useEffect(() => {
     if (!open) return
-    setTlsMode(account?.tlsMode || "tls")
+    const nextTlsMode = account?.tlsMode || "tls"
+    setTlsMode(nextTlsMode)
+    setPort(String(account?.port || defaultExternalPort(nextTlsMode)))
     setStorageMode(account?.storageMode || "local")
     setSyncReadState(account?.syncReadState ?? true)
     setEnabled(account?.enabled ?? true)
@@ -2434,12 +2467,16 @@ function ExternalImapDialog({
     // 这里对这三个字段回退到账号已存值；非 OAuth 账号行为不变。
     const hostValue = form.get("host")
     const usernameValue = form.get("username")
-    const portValue = form.get("port")
+    const portNumber = Number(port.trim())
+    if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535) {
+      toast({ title: uiText("端口必须是 1-65535 之间的整数"), variant: "destructive" })
+      return
+    }
     const payload: ExternalImapAccountPayload = {
       mailboxId,
       name: String(form.get("name") || ""),
       host: String(hostValue ?? account?.host ?? ""),
-      port: Number(portValue || account?.port || (tlsMode === "tls" ? 993 : 143)),
+      port: portNumber,
       tlsMode,
       username: String(usernameValue ?? account?.username ?? ""),
       password: String(form.get("password") || ""),
@@ -2521,15 +2558,25 @@ function ExternalImapDialog({
                 type="number"
                 min={1}
                 max={65535}
+                required
                 disabled={oauthAccount}
-                defaultValue={account?.port || (tlsMode === "tls" ? 993 : 143)}
+                value={port}
+                onChange={(event) => setPort(event.target.value)}
               />
             </Field>
             <Field label={uiText("加密方式")}>
               <Select
                 value={tlsMode}
                 disabled={oauthAccount}
-                onValueChange={(value) => setTlsMode(value as ExternalImapTlsMode)}
+                onValueChange={(value) => {
+                  const next = value as ExternalImapTlsMode
+                  setPort((current) =>
+                    Number(current) === defaultExternalPort(tlsMode)
+                      ? String(defaultExternalPort(next))
+                      : current
+                  )
+                  setTlsMode(next)
+                }}
               >
                 <SelectTrigger>
                   <SelectValue />
@@ -2610,6 +2657,10 @@ function externalPayloadFromAccount(account: ExternalImapAccount): ExternalImapA
   }
 }
 
+function defaultExternalPort(tlsMode: ExternalImapTlsMode): number {
+  return tlsMode === "tls" ? 993 : 143
+}
+
 function externalStatusLabel(status: string) {
   return (
     (
@@ -2658,6 +2709,10 @@ function ExternalFolderVisibilityDialog({
     enabled: !!account,
     staleTime: 60_000,
   })
+  const applyFolderSettings = React.useCallback((items: ExternalImapFolder[]) => {
+    setHidden(items.filter((item) => item.hidden).map((item) => item.name))
+    setOrder(items.map((item) => item.name))
+  }, [])
   React.useEffect(() => {
     if (!account) {
       setLoadedFor("")
@@ -2666,11 +2721,9 @@ function ExternalFolderVisibilityDialog({
       return
     }
     if (loadedFor === account.id || !folders.data) return
-    const list = folders.data.items || []
-    setHidden(list.filter((item) => item.hidden).map((item) => item.name))
-    setOrder(list.map((item) => item.name))
+    applyFolderSettings(folders.data.items || [])
     setLoadedFor(account.id)
-  }, [account, folders.data, loadedFor])
+  }, [account, applyFolderSettings, folders.data, loadedFor])
   const save = useMutation({
     mutationFn: async () => {
       const names = order.length > 0 ? order : (folders.data?.items || []).map((item) => item.name)
@@ -2678,8 +2731,7 @@ function ExternalFolderVisibilityDialog({
       await api.setExternalHiddenFolders(account!.id, hidden)
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["external-imap-accounts"] })
-      qc.invalidateQueries({ queryKey: ["mail-external-accounts"] })
+      invalidateExternalImapAccounts(qc)
       qc.invalidateQueries({ queryKey: ["mail-external-folders"] })
       qc.invalidateQueries({ queryKey: ["mail-folders"] })
       qc.invalidateQueries({ queryKey: ["external-imap-run-folders"] })
@@ -2687,8 +2739,16 @@ function ExternalFolderVisibilityDialog({
       toast({ title: uiText("文件夹显示设置已保存") })
       onClose()
     },
-    onError: (err: Error) =>
-      toast({ title: errorMessage(err.message) || err.message, variant: "destructive" }),
+    onError: (err: Error) => {
+      // 顺序和隐藏标记分两次请求保存，第二个请求失败时服务端可能只落库了顺序；
+      // 重新拉取一次，让弹窗显示服务端实际保存的配置，而不是停留在旧状态。
+      void folders.refetch().then((result) => {
+        if (!result.data) return
+        applyFolderSettings(result.data.items || [])
+        setLoadedFor(account?.id || "")
+      })
+      toast({ title: errorMessage(err.message) || err.message, variant: "destructive" })
+    },
   })
   const allItems = React.useMemo(() => folders.data?.items || [], [folders.data])
   // 顺序以本地 order 为准，没排过的接在后面。
@@ -2782,7 +2842,12 @@ function ExternalFolderVisibilityDialog({
             // 文件夹列表没加载成功（网络错误/账号停用）时不能保存：此时 order 为空，
             // 保存等于把用户已有的隐藏设置和排序清空。列表为空也不允许保存。
             disabled={
-              save.isPending || folders.isLoading || !folders.isSuccess || allItems.length === 0
+              save.isPending ||
+              folders.isLoading ||
+              !folders.isSuccess ||
+              !account ||
+              loadedFor !== account.id ||
+              allItems.length === 0
             }
             onClick={() => save.mutate()}
           >
@@ -3387,6 +3452,7 @@ function ApiTokensSection({
           if (!open) {
             setEnablingToken(null)
             setEnablePassword("")
+            setEnableCode("")
           }
         }}
       >
@@ -3476,7 +3542,7 @@ function SignaturesSection({
   loading: boolean
   pending: boolean
   onCreate: (form: FormData) => Promise<boolean>
-  onUpdate: (id: string, form: FormData) => void
+  onUpdate: (id: string, form: FormData) => Promise<unknown>
   onSetDefault: (id: string) => void
   onDelete: (id: string) => void
 }) {
@@ -3492,6 +3558,15 @@ function SignaturesSection({
     form.reset()
     setMailboxId("all")
     setIsDefault(false)
+  }
+  async function updateEditing(form: FormData) {
+    if (!editing) return
+    try {
+      await onUpdate(editing.id, form)
+      setEditing(null)
+    } catch {
+      // Mutation-level error handling already shows the toast; keep the dialog open for retry.
+    }
   }
   return (
     <div className="space-y-6">
@@ -3639,8 +3714,7 @@ function SignaturesSection({
                 const form = new FormData(e.currentTarget)
                 form.set("mailboxId", editingMailboxId === "all" ? "" : editingMailboxId)
                 form.set("isDefault", editingIsDefault ? "on" : "")
-                onUpdate(editing.id, form)
-                setEditing(null)
+                void updateEditing(form)
               }}
             >
               <div className="grid gap-4 md:grid-cols-2">
@@ -4186,7 +4260,9 @@ function RuleDialog({
   // 标签查询加载中/失败/重新拉取都会给出新数组；放进依赖数组会把用户正在填的
   // 规则名、条件、动作全部重置回默认。
   const labelsRef = React.useRef(labels)
-  labelsRef.current = labels
+  React.useEffect(() => {
+    labelsRef.current = labels
+  }, [labels])
   React.useEffect(() => {
     if (!open) return
     setName("我的规则")
@@ -4863,6 +4939,176 @@ function BlockedSection({
   )
 }
 
+type ShareScope = "all" | "custom"
+
+type ShareScopeSelection = {
+  scope: ShareScope
+  folderIds: string[]
+  labelIds: string[]
+  includeStarred: boolean
+}
+
+function toggleShareScopeId(current: string[], id: string, selected: boolean) {
+  return selected ? Array.from(new Set([...current, id])) : current.filter((item) => item !== id)
+}
+
+function shareScopeSelectedCount(folderIds: string[], labelIds: string[], includeStarred: boolean) {
+  return folderIds.length + labelIds.length + (includeStarred ? 1 : 0)
+}
+
+function shareScopeValid(scope: ShareScope, selectedCount: number) {
+  return scope === "all" || selectedCount > 0
+}
+
+function shareExpirationValid(expiration: string, customExpiresAt: string) {
+  return (
+    expiration !== "custom" ||
+    (!!customExpiresAt && new Date(customExpiresAt).getTime() > Date.now())
+  )
+}
+
+function useShareScopeSelection() {
+  const [scope, setScope] = React.useState<ShareScope>("all")
+  const [folderIds, setFolderIds] = React.useState<string[]>([])
+  const [labelIds, setLabelIds] = React.useState<string[]>([])
+  const [includeStarred, setIncludeStarred] = React.useState(false)
+  const selectedCount = shareScopeSelectedCount(folderIds, labelIds, includeStarred)
+  const resetSelection = React.useCallback(() => {
+    setScope("all")
+    setFolderIds([])
+    setLabelIds([])
+    setIncludeStarred(false)
+  }, [])
+  const setSelection = React.useCallback((selection: ShareScopeSelection) => {
+    setScope(selection.scope)
+    setFolderIds(selection.folderIds)
+    setLabelIds(selection.labelIds)
+    setIncludeStarred(selection.includeStarred)
+  }, [])
+  const toggleFolder = React.useCallback((id: string, selected: boolean) => {
+    setFolderIds((current) => toggleShareScopeId(current, id, selected))
+  }, [])
+  const toggleLabel = React.useCallback((id: string, selected: boolean) => {
+    setLabelIds((current) => toggleShareScopeId(current, id, selected))
+  }, [])
+  return {
+    scope,
+    setScope,
+    folderIds,
+    labelIds,
+    includeStarred,
+    setIncludeStarred,
+    selectedCount,
+    resetSelection,
+    setSelection,
+    toggleFolder,
+    toggleLabel,
+  }
+}
+
+function ShareScopePicker({
+  scope,
+  onScopeChange,
+  folders,
+  labels,
+  folderIds,
+  labelIds,
+  includeStarred,
+  onFolderToggle,
+  onLabelToggle,
+  onIncludeStarredChange,
+}: {
+  scope: ShareScope
+  onScopeChange: (scope: ShareScope) => void
+  folders: MailFolder[]
+  labels: MailLabel[]
+  folderIds: string[]
+  labelIds: string[]
+  includeStarred: boolean
+  onFolderToggle: (id: string, selected: boolean) => void
+  onLabelToggle: (id: string, selected: boolean) => void
+  onIncludeStarredChange: (selected: boolean) => void
+}) {
+  useUiLanguage()
+
+  const selectedCount = shareScopeSelectedCount(folderIds, labelIds, includeStarred)
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="text-sm font-medium">{uiText("共享范围")}</div>
+        <div className="grid w-full grid-cols-2 rounded-xl border bg-muted/40 p-1 sm:w-auto">
+          <Button
+            type="button"
+            size="sm"
+            variant={scope === "all" ? "default" : "ghost"}
+            className="h-8"
+            onClick={() => onScopeChange("all")}
+          >
+            {uiText("全部内容")}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={scope === "custom" ? "default" : "ghost"}
+            className="h-8"
+            onClick={() => onScopeChange("custom")}
+          >
+            {uiText("自定义范围")}
+          </Button>
+        </div>
+      </div>
+      {scope === "custom" && (
+        <div className="grid gap-5 border-l-2 border-brand/25 pl-4 lg:grid-cols-2">
+          <div className="space-y-2">
+            <div className="text-xs font-medium uppercase text-muted-foreground">
+              {uiText("文件夹")}
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {folders.map((folder) => (
+                <ScopeCheckbox
+                  key={folder.id}
+                  label={folderLabel(folder.name)}
+                  checked={folderIds.includes(folder.id)}
+                  onCheckedChange={(checked) => onFolderToggle(folder.id, checked)}
+                />
+              ))}
+              <ScopeCheckbox
+                label={uiText("星标邮件")}
+                checked={includeStarred}
+                onCheckedChange={onIncludeStarredChange}
+              />
+            </div>
+          </div>
+          <div className="space-y-2">
+            <div className="text-xs font-medium uppercase text-muted-foreground">
+              {uiText("标签")}
+            </div>
+            {labels.length === 0 ? (
+              <div className="text-sm text-muted-foreground">{uiText("暂无自定义标签")}</div>
+            ) : (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {labels.map((label) => (
+                  <ScopeCheckbox
+                    key={label.id}
+                    label={label.name}
+                    checked={labelIds.includes(label.id)}
+                    onCheckedChange={(checked) => onLabelToggle(label.id, checked)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      {scope === "custom" && selectedCount === 0 && (
+        <div className="text-sm text-destructive">
+          {uiText("请至少选择一个文件夹、标签或星标邮件")}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function MailboxSharingSection({ mailboxes }: { mailboxes: Mailbox[] }) {
   useUiLanguage()
 
@@ -4872,10 +5118,18 @@ function MailboxSharingSection({ mailboxes }: { mailboxes: Mailbox[] }) {
   const [userQuery, setUserQuery] = React.useState("")
   const [debouncedQuery, setDebouncedQuery] = React.useState("")
   const [selectedUser, setSelectedUser] = React.useState<ShareUser | null>(null)
-  const [scope, setScope] = React.useState<"all" | "custom">("all")
-  const [folderIds, setFolderIds] = React.useState<string[]>([])
-  const [labelIds, setLabelIds] = React.useState<string[]>([])
-  const [includeStarred, setIncludeStarred] = React.useState(false)
+  const {
+    scope,
+    setScope,
+    folderIds,
+    labelIds,
+    includeStarred,
+    setIncludeStarred,
+    selectedCount,
+    resetSelection,
+    toggleFolder,
+    toggleLabel,
+  } = useShareScopeSelection()
   const [allowAttachments, setAllowAttachments] = React.useState(true)
   const [expiration, setExpiration] = React.useState<"0" | "7" | "30" | "90" | "custom">("0")
   const [customExpiresAt, setCustomExpiresAt] = React.useState("")
@@ -4894,10 +5148,8 @@ function MailboxSharingSection({ mailboxes }: { mailboxes: Mailbox[] }) {
     return () => window.clearTimeout(timer)
   }, [userQuery])
   React.useEffect(() => {
-    setFolderIds([])
-    setLabelIds([])
-    setIncludeStarred(false)
-  }, [mailboxId])
+    resetSelection()
+  }, [mailboxId, resetSelection])
 
   const shares = useQuery({ queryKey: ["mailbox-shares"], queryFn: () => api.mailboxShares() })
   const receivedShares = useQuery({
@@ -4920,22 +5172,16 @@ function MailboxSharingSection({ mailboxes }: { mailboxes: Mailbox[] }) {
     queryFn: () => api.shareUsers(debouncedQuery),
     enabled: debouncedQuery.length >= 2 && !selectedUser,
   })
-  const selectedCount = folderIds.length + labelIds.length + (includeStarred ? 1 : 0)
-  const customExpirationValid =
-    expiration !== "custom" ||
-    (!!customExpiresAt && new Date(customExpiresAt).getTime() > Date.now())
+  const customExpirationValid = shareExpirationValid(expiration, customExpiresAt)
   const canSubmit =
-    !!mailboxId && !!selectedUser && (scope === "all" || selectedCount > 0) && customExpirationValid
+    !!mailboxId && !!selectedUser && shareScopeValid(scope, selectedCount) && customExpirationValid
   const create = useMutation({
     mutationFn: (payload: MailboxSharePayload) => api.createMailboxShare(payload),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["mailbox-shares"] })
       setSelectedUser(null)
       setUserQuery("")
-      setScope("all")
-      setFolderIds([])
-      setLabelIds([])
-      setIncludeStarred(false)
+      resetSelection()
       setAllowAttachments(true)
       setExpiration("0")
       setCustomExpiresAt("")
@@ -4978,6 +5224,7 @@ function MailboxSharingSection({ mailboxes }: { mailboxes: Mailbox[] }) {
   const readNotification = useMutation({
     mutationFn: api.readNotification,
     onSuccess: () => qc.invalidateQueries({ queryKey: ["notifications"] }),
+    onError: (error) => toast({ title: uiText("操作失败"), description: errorMessage(error) }),
   })
   function submit() {
     if (!canSubmit || !selectedUser) return
@@ -4995,15 +5242,6 @@ function MailboxSharingSection({ mailboxes }: { mailboxes: Mailbox[] }) {
       allowAttachments,
       ...expiry,
     })
-  }
-  function toggleID(
-    id: string,
-    selected: boolean,
-    setter: React.Dispatch<React.SetStateAction<string[]>>
-  ) {
-    setter((current) =>
-      selected ? Array.from(new Set([...current, id])) : current.filter((item) => item !== id)
-    )
   }
   const displayedShares =
     view === "sent" ? shares.data?.items || [] : receivedShares.data?.items || []
@@ -5127,79 +5365,18 @@ function MailboxSharingSection({ mailboxes }: { mailboxes: Mailbox[] }) {
           )}
 
           <Separator />
-          <div className="space-y-4">
-            <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="text-sm font-medium">{uiText("共享范围")}</div>
-              <div className="grid w-full grid-cols-2 rounded-xl border bg-muted/40 p-1 sm:w-auto">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={scope === "all" ? "default" : "ghost"}
-                  className="h-8"
-                  onClick={() => setScope("all")}
-                >
-                  {uiText("全部内容")}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={scope === "custom" ? "default" : "ghost"}
-                  className="h-8"
-                  onClick={() => setScope("custom")}
-                >
-                  {uiText("自定义范围")}
-                </Button>
-              </div>
-            </div>
-            {scope === "custom" && (
-              <div className="grid gap-5 border-l-2 border-brand/25 pl-4 lg:grid-cols-2">
-                <div className="space-y-2">
-                  <div className="text-xs font-medium uppercase text-muted-foreground">
-                    {uiText("文件夹")}
-                  </div>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    {(folders.data?.items || []).map((folder) => (
-                      <ScopeCheckbox
-                        key={folder.id}
-                        label={folderLabel(folder.name)}
-                        checked={folderIds.includes(folder.id)}
-                        onCheckedChange={(checked) => toggleID(folder.id, checked, setFolderIds)}
-                      />
-                    ))}
-                    <ScopeCheckbox
-                      label={uiText("星标邮件")}
-                      checked={includeStarred}
-                      onCheckedChange={setIncludeStarred}
-                    />
-                  </div>
-                </div>
-                <div className="space-y-2">
-                  <div className="text-xs font-medium uppercase text-muted-foreground">
-                    {uiText("标签")}
-                  </div>
-                  {(labels.data?.items || []).length === 0 ? (
-                    <div className="text-sm text-muted-foreground">{uiText("暂无自定义标签")}</div>
-                  ) : (
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      {(labels.data?.items || []).map((label) => (
-                        <ScopeCheckbox
-                          key={label.id}
-                          label={label.name}
-                          checked={labelIds.includes(label.id)}
-                          onCheckedChange={(checked) => toggleID(label.id, checked, setLabelIds)}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-            {scope === "custom" && selectedCount === 0 && (
-              <div className="text-sm text-destructive">
-                {uiText("请至少选择一个文件夹、标签或星标邮件")}
-              </div>
-            )}
-          </div>
+          <ShareScopePicker
+            scope={scope}
+            onScopeChange={setScope}
+            folders={folders.data?.items || []}
+            labels={labels.data?.items || []}
+            folderIds={folderIds}
+            labelIds={labelIds}
+            includeStarred={includeStarred}
+            onFolderToggle={toggleFolder}
+            onLabelToggle={toggleLabel}
+            onIncludeStarredChange={setIncludeStarred}
+          />
           <div className="flex items-center justify-between gap-4 border-t pt-4">
             <div>
               <div className="text-sm font-medium">{uiText("允许下载附件")}</div>
@@ -5479,10 +5656,18 @@ function MailboxShareEditDialog({
 }) {
   useUiLanguage()
 
-  const [scope, setScope] = React.useState<"all" | "custom">("all")
-  const [folderIds, setFolderIds] = React.useState<string[]>([])
-  const [labelIds, setLabelIds] = React.useState<string[]>([])
-  const [includeStarred, setIncludeStarred] = React.useState(false)
+  const {
+    scope,
+    setScope,
+    folderIds,
+    labelIds,
+    includeStarred,
+    setIncludeStarred,
+    selectedCount,
+    setSelection,
+    toggleFolder,
+    toggleLabel,
+  } = useShareScopeSelection()
   const [allowAttachments, setAllowAttachments] = React.useState(true)
   const [expiration, setExpiration] = React.useState<"keep" | "0" | "7" | "30" | "90" | "custom">(
     "0"
@@ -5501,10 +5686,7 @@ function MailboxShareEditDialog({
 
   React.useEffect(() => {
     if (!share) return
-    setScope(share.scope)
-    setFolderIds(share.folderIds)
-    setLabelIds(share.labelIds)
-    setIncludeStarred(share.includeStarred)
+    setSelection(share)
     setAllowAttachments(share.allowAttachments)
     // 已过期 / 已撤销 / 已退出的共享不能默认「保持当前」：后端会拒绝这个组合，
     // 默认给一个明确的重新有效期，避免用户点了保存才发现没续上。
@@ -5517,22 +5699,10 @@ function MailboxShareEditDialog({
           : "0"
     )
     setCustomExpiresAt(share.expiresAt ? dateTimeLocalValue(new Date(share.expiresAt)) : "")
-  }, [share])
+  }, [share, setSelection])
 
-  const selectedCount = folderIds.length + labelIds.length + (includeStarred ? 1 : 0)
-  const customExpirationValid =
-    expiration !== "custom" ||
-    (!!customExpiresAt && new Date(customExpiresAt).getTime() > Date.now())
-  const canSave = !!share && (scope === "all" || selectedCount > 0) && customExpirationValid
-  function toggleID(
-    id: string,
-    selected: boolean,
-    setter: React.Dispatch<React.SetStateAction<string[]>>
-  ) {
-    setter((current) =>
-      selected ? Array.from(new Set([...current, id])) : current.filter((item) => item !== id)
-    )
-  }
+  const customExpirationValid = shareExpirationValid(expiration, customExpiresAt)
+  const canSave = !!share && shareScopeValid(scope, selectedCount) && customExpirationValid
   function save() {
     if (!canSave) return
     const payload: MailboxShareUpdatePayload = {
@@ -5623,81 +5793,18 @@ function MailboxShareEditDialog({
                 )}
               </Field>
             )}
-            <div className="space-y-4">
-              <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="text-sm font-medium">{uiText("共享范围")}</div>
-                <div className="grid w-full grid-cols-2 rounded-xl border bg-muted/40 p-1 sm:w-auto">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={scope === "all" ? "default" : "ghost"}
-                    className="h-8"
-                    onClick={() => setScope("all")}
-                  >
-                    {uiText("全部内容")}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={scope === "custom" ? "default" : "ghost"}
-                    className="h-8"
-                    onClick={() => setScope("custom")}
-                  >
-                    {uiText("自定义范围")}
-                  </Button>
-                </div>
-              </div>
-              {scope === "custom" && (
-                <div className="grid gap-5 border-l-2 border-brand/25 pl-4 sm:grid-cols-2">
-                  <div className="space-y-2">
-                    <div className="text-xs font-medium uppercase text-muted-foreground">
-                      {uiText("文件夹")}
-                    </div>
-                    <div className="grid gap-2">
-                      {(folders.data?.items || []).map((folder) => (
-                        <ScopeCheckbox
-                          key={folder.id}
-                          label={folderLabel(folder.name)}
-                          checked={folderIds.includes(folder.id)}
-                          onCheckedChange={(checked) => toggleID(folder.id, checked, setFolderIds)}
-                        />
-                      ))}
-                      <ScopeCheckbox
-                        label={uiText("星标邮件")}
-                        checked={includeStarred}
-                        onCheckedChange={setIncludeStarred}
-                      />
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <div className="text-xs font-medium uppercase text-muted-foreground">
-                      {uiText("标签")}
-                    </div>
-                    {(labels.data?.items || []).length === 0 ? (
-                      <div className="text-sm text-muted-foreground">
-                        {uiText("暂无自定义标签")}
-                      </div>
-                    ) : (
-                      <div className="grid gap-2">
-                        {(labels.data?.items || []).map((label) => (
-                          <ScopeCheckbox
-                            key={label.id}
-                            label={label.name}
-                            checked={labelIds.includes(label.id)}
-                            onCheckedChange={(checked) => toggleID(label.id, checked, setLabelIds)}
-                          />
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-              {scope === "custom" && selectedCount === 0 && (
-                <div className="text-sm text-destructive">
-                  {uiText("请至少选择一个文件夹、标签或星标邮件")}
-                </div>
-              )}
-            </div>
+            <ShareScopePicker
+              scope={scope}
+              onScopeChange={setScope}
+              folders={folders.data?.items || []}
+              labels={labels.data?.items || []}
+              folderIds={folderIds}
+              labelIds={labelIds}
+              includeStarred={includeStarred}
+              onFolderToggle={toggleFolder}
+              onLabelToggle={toggleLabel}
+              onIncludeStarredChange={setIncludeStarred}
+            />
             <div className="flex items-center justify-between gap-4 border-t pt-4">
               <div>
                 <div className="text-sm font-medium">{uiText("允许下载附件")}</div>

@@ -1,13 +1,17 @@
 // 复制到剪贴板。navigator.clipboard 只在 HTTPS / localhost 可用，
 // 局域网 http 部署（以及部分老浏览器）会拿到 undefined，这里回退到 execCommand。
 export async function copyToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
+  // 必须在 await 之前决定走哪条路径：异步调用被拒后用户手势通常已失效，
+  // 此时再执行 execCommand 回退并不可靠。
+  const canUseAsyncClipboard =
+    window.isSecureContext && typeof navigator.clipboard?.writeText === "function"
+  if (canUseAsyncClipboard) {
+    try {
       await navigator.clipboard.writeText(text)
       return true
+    } catch {
+      return false
     }
-  } catch {
-    /* 权限被拒或非安全上下文，走下面的回退 */
   }
   const previousActiveElement =
     document.activeElement instanceof HTMLElement ? document.activeElement : null

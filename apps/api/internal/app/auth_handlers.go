@@ -277,9 +277,16 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	var mailboxDomainID string
 	var mailboxLocalPart string
-	if strings.TrimSpace(req.DomainID) != "" && strings.TrimSpace(req.LocalPart) != "" {
-		mailboxDomainID = strings.TrimSpace(req.DomainID)
-		cleaned, err := requireCleanLocalPart(req.LocalPart)
+	requestedDomainID := strings.TrimSpace(req.DomainID)
+	requestedLocalPart := strings.TrimSpace(req.LocalPart)
+	if requestedDomainID != "" || requestedLocalPart != "" {
+		// 只传其中一项时不能静默退回默认域名，否则会按调用方没要求的邮箱建号。
+		if requestedDomainID == "" || requestedLocalPart == "" {
+			badRequest(w, errors.New("指定邮箱时需同时提供域名和前缀"))
+			return
+		}
+		mailboxDomainID = requestedDomainID
+		cleaned, err := requireCleanLocalPart(requestedLocalPart)
 		if err != nil {
 			badRequest(w, err)
 			return
@@ -297,7 +304,12 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 			mailboxDomainID = ""
 		}
 		if mailboxDomainID != "" {
-			mailboxLocalPart = strings.SplitN(email, "@", 2)[0]
+			cleaned, err := requireCleanLocalPart(strings.SplitN(email, "@", 2)[0])
+			if err != nil {
+				badRequest(w, err)
+				return
+			}
+			mailboxLocalPart = cleaned
 		}
 	}
 	if mailboxDomainID != "" && mailboxLocalPart != "" {
@@ -410,7 +422,7 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if cookie, err := r.Cookie(a.config().CookieName); err == nil {
+	if cookie, err := a.sessionCookieValue(r); err == nil {
 		_, _ = a.db.ExecContext(r.Context(), `DELETE FROM sessions WHERE token_hash=?`, hashToken(cookie.Value))
 	}
 	http.SetCookie(w, &http.Cookie{Name: a.config().CookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode})
@@ -586,7 +598,7 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	// current session is kept alive to avoid logging the user out of the page they
 	// are on.
 	keep := ""
-	if cookie, err := r.Cookie(a.config().CookieName); err == nil {
+	if cookie, err := a.sessionCookieValue(r); err == nil {
 		keep = hashToken(cookie.Value)
 	}
 	if err := revokeUserSessionsTx(r.Context(), tx, user.ID, keep); err != nil {

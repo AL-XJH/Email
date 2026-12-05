@@ -192,7 +192,7 @@ func TestHostProtocolReplayAndRecordCapacity(t *testing.T) {
 	}{
 		{"same-source-new-nonce", 409},
 		{"capacity", 202},
-		{"poisoned", 409},
+		{"poisoned", 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := protocolService(cfg)
@@ -211,7 +211,7 @@ func TestHostProtocolReplayAndRecordCapacity(t *testing.T) {
 				s.poisoned = true
 			}
 			w := hostCall(s, "POST", "/v1/requests", encodedRequest(t, r), &uid)
-			if w.Code != tc.want || tc.want == 409 && len(s.wake) != 0 {
+			if w.Code != tc.want || tc.want != 202 && len(s.wake) != 0 {
 				t.Fatalf("guard failed: code=%d want=%d wake=%d", w.Code, tc.want, len(s.wake))
 			}
 			if tc.want == 202 {

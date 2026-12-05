@@ -3,7 +3,6 @@ import { useNavigate } from "react-router-dom"
 import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "@/hooks/use-toast"
 import { api } from "@/lib/api"
-import { clearQueryCacheSnapshot } from "@/lib/query-cache"
 import { authSessionGeneration, expireAuthSession } from "@/lib/auth-session"
 import { errorMessage } from "@/lib/ui-errors"
 
@@ -26,8 +25,8 @@ export function useLogout() {
       })
       return
     }
+    // expireAuthSession 内部已清持久化快照，这里不要再重复清理。
     expireAuthSession(generation, () => qc.clear())
-    clearQueryCacheSnapshot()
     navigate("/login", { replace: true })
   }, [qc, navigate])
 }

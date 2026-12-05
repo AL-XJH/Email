@@ -43,7 +43,7 @@ func Download(ctx context.Context, destination Destination, objectKey, expectedS
 	return download(ctx, destination, objectKey, expectedSHA256, output, opts, credentials, nil)
 }
 
-func download(ctx context.Context, d Destination, object, expected, output string, opts Options, credentials Credentials, client *http.Client) (DownloadReceipt, error) {
+func download(ctx context.Context, d Destination, object, expected, output string, opts Options, credentials Credentials, client *http.Client) (result DownloadReceipt, err error) {
 	var empty DownloadReceipt
 	if err := ctx.Err(); err != nil {
 		return empty, err
@@ -90,9 +90,20 @@ func download(ctx context.Context, d Destination, object, expected, output strin
 	if err != nil {
 		return empty, errors.New("cannot create private ciphertext download")
 	}
+	closed := false
 	defer func() {
-		file.Close()
-		os.Remove(file.Name()) // Only our own EXCL temporary file, after close on Windows.
+		var cleanupErr error
+		if !closed {
+			if closeErr := file.Close(); closeErr != nil {
+				cleanupErr = errors.New("cannot close private ciphertext download")
+			}
+		}
+		if removeErr := os.Remove(file.Name()); removeErr != nil { // Only our own EXCL temporary file, after close on Windows.
+			cleanupErr = errors.Join(cleanupErr, errors.New("cannot remove private ciphertext download"))
+		}
+		if cleanupErr != nil {
+			err = errors.Join(err, cleanupErr)
+		}
 	}()
 	hash := sha256.New()
 	n, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(contextReader{ctx, body}, opts.MaxBytes+1))
@@ -107,7 +118,9 @@ func download(ctx context.Context, d Destination, object, expected, output strin
 	if err := file.Sync(); err != nil {
 		return empty, errors.New("cannot flush ciphertext download")
 	}
-	if err := file.Close(); err != nil {
+	closeErr := file.Close()
+	closed = true
+	if closeErr != nil {
 		return empty, errors.New("cannot close ciphertext download")
 	}
 	if err := ctx.Err(); err != nil {
@@ -117,7 +130,9 @@ func download(ctx context.Context, d Destination, object, expected, output strin
 		return empty, errors.New("cannot publish download without replacement")
 	}
 	if err := syncDownloadDirectory(filepath.Dir(output)); err != nil {
-		os.Remove(output)
+		if removeErr := os.Remove(output); removeErr != nil {
+			return empty, errors.New("cannot flush download output directory or remove published download")
+		}
 		return empty, errors.New("cannot flush download output directory")
 	}
 	return DownloadReceipt{SHA256: hex.EncodeToString(want), Bytes: n}, nil

@@ -64,6 +64,10 @@ func OpenFileCheckpointStore(directory, namespace string, key []byte) (*FileChec
 		return nil, errCheckpointFile
 	}
 	fail := func() (*FileCheckpointStore, error) { root.Close(); return nil, errCheckpointFile }
+	openedDirectory, err := root.Stat(".")
+	if err != nil || !openedDirectory.IsDir() || !os.SameFile(info, openedDirectory) || !checkpointPrivateDirectory(openedDirectory) {
+		return fail()
+	}
 	name := ".lanqin-" + namespace + ".lock"
 	lockInfo, lockErr := root.Lstat(name)
 	if lockErr == nil && !lockInfo.Mode().IsRegular() || lockErr != nil && !errors.Is(lockErr, os.ErrNotExist) {
@@ -191,7 +195,9 @@ func (s *FileCheckpointStore) Load(ctx context.Context, id string) (*Checkpoint,
 	}
 	defer clear(plain)
 	if !known {
-		return nil, errCheckpointFile
+		// 崩溃可能发生在密文落盘之后、索引提交之前；回滚删除失败也会留下同样的孤儿文件。
+		// 索引没有记录就无法安全恢复这个 id，但把它当成不存在，后续 Save 可以重新登记并复用该目标。
+		return nil, nil
 	}
 	var value Checkpoint
 	decoder := json.NewDecoder(bytes.NewReader(plain))
@@ -277,8 +283,7 @@ func (s *FileCheckpointStore) Save(ctx context.Context, id string, value Checkpo
 		first = false
 	} else if len(s.known) >= 64 {
 		s.mu.Unlock()
-		_ = s.root.Remove(name)
-		return errCheckpointFile
+		return errors.Join(errCheckpointFile, s.root.Remove(name))
 	} else {
 		s.known[id] = true
 	}
@@ -287,17 +292,19 @@ func (s *FileCheckpointStore) Save(ctx context.Context, id string, value Checkpo
 		return nil
 	}
 	if err := s.saveIndex(ctx); err != nil {
-		// 索引没记住就不能留文件：Load 见到「有文件没索引」同样判损坏。
+		// 索引没记住就不能留文件：残留的孤儿文件虽然可以在下次 Save 时重建，
+		// 但仍会占空间，而且清理失败必须和索引错误一起上报。
 		s.mu.Lock()
 		delete(s.known, id)
 		s.mu.Unlock()
-		_ = s.root.Remove(name)
-		return err
+		return errors.Join(err, s.root.Remove(name))
 	}
 	return nil
 }
 
 func (s *FileCheckpointStore) writePlain(ctx context.Context, name string, aad, plain []byte) error {
+	// 临时文件的创建、写入、fsync 和 rename 错误保留原样，让调用方区分可重试的
+	// 瞬时 I/O 故障与确定性的检查点损坏（errCheckpointFile）。
 	nonce := make([]byte, s.cipher.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return errCheckpointFile
@@ -310,27 +317,30 @@ func (s *FileCheckpointStore) writePlain(ctx context.Context, name string, aad, 
 	temporary := ".checkpoint-" + hex.EncodeToString(random[:]) + ".partial"
 	file, err := s.root.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return errCheckpointFile
+		return err
 	}
 	defer s.root.Remove(temporary)
 	defer file.Close()
 	if _, err := file.Write(data); err != nil {
-		return errCheckpointFile
+		return err
 	}
 	if err := file.Sync(); err != nil {
-		return errCheckpointFile
+		return err
 	}
 	if err := file.Close(); err != nil {
-		return errCheckpointFile
+		return err
 	}
 	if info, err := s.root.Lstat(name); err == nil && !info.Mode().IsRegular() || err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return err
+		}
 		return errCheckpointFile
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if err := checkpointReplace(s.root, temporary, name); err != nil {
-		return errCheckpointFile
+		return err
 	}
 	return nil
 }

@@ -85,7 +85,7 @@ func (a *App) beginBackupDriveOAuth(ctx context.Context, actor, id, revision str
 	}
 	var random [32]byte
 	if _, err := rand.Read(random[:]); err != nil {
-		return "", errBackupDriveOAuth
+		return "", errBackupExecution
 	}
 	value := id + "." + hex.EncodeToString(random[:])
 	verifier := oauth2.GenerateVerifier()
@@ -124,7 +124,10 @@ func (a *App) consumeBackupDriveOAuth(ctx context.Context, actor, value string) 
 	var record backupDriveOAuthState
 	raw, err := a.backupRead(ctx, key, &record)
 	if err != nil {
-		return empty, nil, errBackupDriveOAuth
+		if errors.Is(err, sql.ErrNoRows) {
+			return empty, nil, errBackupDriveOAuth
+		}
+		return empty, nil, err
 	}
 	presented := backupDriveHash(value)
 	if record.Version == 1 && record.ActorID == actor && record.DestinationID == parts[1] && record.ExpiresAt.After(a.now()) && record.StateHash != presented {
@@ -143,11 +146,14 @@ func (a *App) consumeBackupDriveOAuth(ctx context.Context, actor, value string) 
 	used.Used = true
 	used.Verifier = ""
 	if err := a.backupCAS(ctx, a.db, key, raw, used); err != nil {
-		return empty, nil, errBackupDriveOAuth
+		if errors.Is(err, errBackupConflict) {
+			return empty, nil, errBackupDriveOAuth
+		}
+		return empty, nil, err
 	}
 	vault, _, err := a.loadBackupDestinationState(ctx)
 	if err != nil {
-		return empty, nil, errBackupDriveOAuth
+		return empty, nil, err
 	}
 	for _, target := range vault.Items {
 		if target.Config.ID == record.DestinationID && target.Config.Type == "drive" && !target.Config.Disabled && backupTargetFingerprint(target) == record.Fingerprint {
@@ -253,12 +259,12 @@ func (a *App) handleBackupDriveAuthorize(w http.ResponseWriter, r *http.Request)
 		Revision string `json:"revision"`
 	}
 	if err := decodeBackupRequest(r, &req); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	value, err := a.beginBackupDriveOAuth(r.Context(), user.ID, chi.URLParam(r, "id"), req.Revision)
 	if err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]string{"authorizationUrl": value})

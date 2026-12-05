@@ -203,7 +203,7 @@ func TestBackupDailyScheduleTimezoneDSTAndValidation(t *testing.T) {
 			t.Fatal("invalid time accepted")
 		}
 	}
-	for _, zone := range []string{"Local", "CST", "not/a-zone", "../../zone"} {
+	for _, zone := range []string{"", "Local", "CST", "not/a-zone", "../../zone"} {
 		if _, _, err := parseBackupSchedule("09:00", zone); err == nil {
 			t.Fatal("invalid zone accepted")
 		}

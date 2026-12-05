@@ -42,6 +42,12 @@ export function BackupDiscoveryPanel({
   const [sourceFolderId, setSourceFolderId] = React.useState("")
   const [pending, setPending] = React.useState(false)
   const [error, setError] = React.useState("")
+  React.useEffect(() => {
+    if (!preferredId) return
+    setDestinationId(preferredId)
+    setSourceFolderId("")
+    setError("")
+  }, [preferredId])
   const busy = React.useRef(false)
   const request = React.useRef<{ fingerprint: string; id: string } | null>(null)
   const choices = destinations.filter((d) => !d.disabled && d.credentialsSet)

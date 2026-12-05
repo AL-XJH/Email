@@ -16,6 +16,12 @@ import (
 
 const stateJournalName = "state.journal"
 
+// Recovery appends to the same journal, so the journal is bounded by total
+// bytes rather than by a record count that would make repeated recoveries
+// permanently unwritable. At this byte bound, operators must inspect the
+// operation rather than retry recovery indefinitely.
+const maxStateJournalBytes = 2 << 20
+
 type State struct {
 	Version                  int                 `json:"version"`
 	OperationID              string              `json:"operationId"`
@@ -60,15 +66,13 @@ func createStateJournal(cfg Config) (*stateJournal, error) {
 	}
 	if syncStateDirectory(cfg.StateDir) != nil {
 		file.Close()
+		_ = root.Remove(stateJournalName)
 		return nil, ErrState
 	}
 	return &stateJournal{file: file, directory: cfg.StateDir}, nil
 }
 
 func (j *stateJournal) save(state *State) error {
-	if j.count >= 128 {
-		return ErrState
-	}
 	state.Sequence = j.count + 1
 	state.UpdatedAt = time.Now().UTC()
 	data, err := json.Marshal(journalRecord{Version: 1, PreviousSHA256: j.previous, State: *state})
@@ -76,7 +80,7 @@ func (j *stateJournal) save(state *State) error {
 		return ErrState
 	}
 	data = append(data, '\n')
-	if int64(len(data)) > (2<<20)-j.bytes {
+	if int64(len(data)) > maxStateJournalBytes-j.bytes {
 		return ErrState
 	}
 	n, err := j.file.Write(data)
@@ -103,74 +107,85 @@ func (j *stateJournal) save(state *State) error {
 	return nil
 }
 
-// ReadState reads only this operation's bounded private journal. Incomplete or
-// modified records are errors, never permission to replay an interrupted step.
+// ReadState reads only this operation's bounded private journal. Corrupt or
+// modified complete records are errors, never permission to replay an
+// interrupted step.
+// An unterminated trailing record is ignored because every complete prefix
+// record has already been hash-chain validated and the torn tail is not durable
+// state. openStateJournal truncates that tail before appending.
 func ReadState(cfg Config) (State, error) {
 	state, _, _, err := readState(cfg)
 	return state, err
 }
 
 func readState(cfg Config) (State, string, int, error) {
+	state, previous, count, _, err := readStatePrefix(cfg)
+	return state, previous, count, err
+}
+
+func readStatePrefix(cfg Config) (State, string, int, int64, error) {
 	var empty State
 	info, err := checkedPath(cfg.StateDir, true)
 	if err != nil || !privateInfo(info) {
-		return empty, "", 0, ErrState
+		return empty, "", 0, 0, ErrState
 	}
 	name := filepath.Join(cfg.StateDir, stateJournalName)
 	info, err = checkedPath(name, false)
-	if err != nil || !privateInfo(info) || info.Size() < 1 || info.Size() > 2<<20 {
-		return empty, "", 0, ErrState
+	if err != nil || !privateInfo(info) || info.Size() < 1 || info.Size() > maxStateJournalBytes {
+		return empty, "", 0, 0, ErrState
 	}
 	file, err := os.Open(name)
 	if err != nil {
-		return empty, "", 0, ErrState
+		return empty, "", 0, 0, ErrState
 	}
 	defer file.Close()
 	opened, err := file.Stat()
 	if err != nil || !os.SameFile(info, opened) {
-		return empty, "", 0, ErrState
+		return empty, "", 0, 0, ErrState
 	}
-	reader := bufio.NewReader(io.LimitReader(file, (2<<20)+1))
+	reader := bufio.NewReader(io.LimitReader(file, maxStateJournalBytes+1))
 	previous, count := "", 0
+	var validBytes int64
 	var current State
 	configHash, err := ConfigHash(cfg)
 	if err != nil {
-		return empty, "", 0, ErrState
+		return empty, "", 0, 0, ErrState
 	}
 	for {
 		line, err := reader.ReadBytes('\n')
-		if err == io.EOF && len(line) == 0 {
+		if err == io.EOF {
 			break
 		}
-		if err != nil || len(line) > 64<<10 || count >= 128 {
-			return empty, "", 0, ErrState
+		if err != nil || len(line) > 64<<10 {
+			return empty, "", 0, 0, ErrState
 		}
 		var record journalRecord
 		decoder := json.NewDecoder(bytes.NewReader(line))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&record) != nil || decoder.Decode(new(any)) != io.EOF || record.Version != 1 || record.PreviousSHA256 != previous || record.State.Sequence != count+1 || record.State.ConfigSHA256 != configHash || record.State.Version != 1 || !validDigest(record.State.ConfigSHA256) || !validOperationID(record.State.OperationID) || record.State.UpdatedAt.IsZero() || !validStatePhase(record.State.Phase) {
-			return empty, "", 0, ErrState
+			return empty, "", 0, 0, ErrState
 		}
 		if count > 0 && (current.OperationID != record.State.OperationID || current.Committed && !record.State.Committed) {
-			return empty, "", 0, ErrState
+			return empty, "", 0, 0, ErrState
 		}
 		current = record.State
 		digest := sha256.Sum256(line)
 		previous = hex.EncodeToString(digest[:])
+		validBytes += int64(len(line))
 		count++
 	}
 	if count == 0 {
-		return empty, "", 0, ErrState
+		return empty, "", 0, 0, ErrState
 	}
 	final, err := file.Stat()
 	if err != nil || final.Size() != info.Size() || !final.ModTime().Equal(info.ModTime()) {
-		return empty, "", 0, ErrState
+		return empty, "", 0, 0, ErrState
 	}
-	return current, previous, count, nil
+	return current, previous, count, validBytes, nil
 }
 
 func openStateJournal(cfg Config) (*stateJournal, State, error) {
-	state, previous, count, err := readState(cfg)
+	state, previous, count, validBytes, err := readStatePrefix(cfg)
 	if err != nil {
 		return nil, state, err
 	}
@@ -184,11 +199,21 @@ func openStateJournal(cfg Config) (*stateJournal, State, error) {
 		return nil, state, ErrState
 	}
 	opened, err := file.Stat()
-	if err != nil || !os.SameFile(before, opened) {
+	if err != nil || !os.SameFile(before, opened) || opened.Size() < validBytes {
 		file.Close()
 		return nil, state, ErrState
 	}
-	return &stateJournal{file: file, directory: cfg.StateDir, previous: previous, count: count, bytes: opened.Size()}, state, nil
+	if opened.Size() != validBytes {
+		if err := file.Truncate(validBytes); err != nil {
+			file.Close()
+			return nil, state, ErrState
+		}
+		if err := file.Sync(); err != nil {
+			file.Close()
+			return nil, state, ErrState
+		}
+	}
+	return &stateJournal{file: file, directory: cfg.StateDir, previous: previous, count: count, bytes: validBytes}, state, nil
 }
 
 func validOperationID(id string) bool {

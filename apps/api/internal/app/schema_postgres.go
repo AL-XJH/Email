@@ -77,7 +77,6 @@ func postgresFreshSchema() []string {
 			PRIMARY KEY(provider,subject),
 			UNIQUE(user_id,provider)
 		)`,
-		`CREATE INDEX idx_oauth_identities_user ON oauth_identities(user_id,provider)`,
 		`CREATE TABLE oauth_login_states (
 			token_hash VARCHAR(255) PRIMARY KEY,
 			purpose VARCHAR(16) NOT NULL CHECK(purpose IN ('login','link')),
@@ -128,7 +127,6 @@ func postgresFreshSchema() []string {
 			updated_at VARCHAR(35) NOT NULL
 		)`,
 		`CREATE INDEX idx_api_tokens_user ON api_tokens(user_id,created_at DESC)`,
-		`CREATE INDEX idx_api_tokens_hash ON api_tokens(token_hash)`,
 		`CREATE TABLE send_idempotency_keys (
 			user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 			idempotency_key VARCHAR(255) NOT NULL,
@@ -201,7 +199,8 @@ func postgresFreshSchema() []string {
 			id VARCHAR(64) PRIMARY KEY,
 			share_id VARCHAR(64) NOT NULL REFERENCES mailbox_shares(id) ON DELETE CASCADE,
 			mailbox_id VARCHAR(64) NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
-			actor_user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			actor_user_id VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL,
+			actor_email VARCHAR(320) NOT NULL DEFAULT '',
 			event VARCHAR(32) NOT NULL,
 			details_json TEXT NOT NULL DEFAULT '{}',
 			created_at VARCHAR(35) NOT NULL
@@ -552,7 +551,6 @@ func postgresFreshSchema() []string {
 			updated_at VARCHAR(35) NOT NULL,
 			UNIQUE(user_id,email)
 		)`,
-		`CREATE INDEX idx_contacts_user ON contacts(user_id,email)`,
 		`CREATE TABLE mail_signatures (
 			id VARCHAR(64) PRIMARY KEY,
 			user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -592,7 +590,6 @@ func postgresFreshSchema() []string {
 			updated_at VARCHAR(35) NOT NULL,
 			UNIQUE(user_id,mailbox_id,email)
 		)`,
-		`CREATE INDEX idx_blocked_senders_user_mailbox ON blocked_senders(user_id,mailbox_id,email)`,
 		`CREATE TABLE mail_labels (
 			id VARCHAR(64) PRIMARY KEY,
 			mailbox_id VARCHAR(64) NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
@@ -607,7 +604,6 @@ func postgresFreshSchema() []string {
 			label_id VARCHAR(64) NOT NULL REFERENCES mail_labels(id) ON DELETE CASCADE,
 			PRIMARY KEY(share_id,label_id)
 		)`,
-		`CREATE INDEX idx_mail_labels_mailbox ON mail_labels(mailbox_id,name)`,
 		`CREATE TABLE message_labels (
 			message_id VARCHAR(64) NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
 			label_id VARCHAR(64) NOT NULL REFERENCES mail_labels(id) ON DELETE CASCADE,

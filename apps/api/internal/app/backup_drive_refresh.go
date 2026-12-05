@@ -29,6 +29,7 @@ func (a *App) backupDriveToken(ctx context.Context, id string, expectedFingerpri
 		client, closeClient = storage.GoogleDriveHTTPClient()
 	}
 	defer closeClient()
+refreshNextGrant:
 	for range 3 {
 		vault, _, err := a.loadBackupDestinationState(ctx)
 		if err != nil {
@@ -76,8 +77,8 @@ func (a *App) backupDriveToken(ctx context.Context, id string, expectedFingerpri
 		// Retry metadata CAS with this SAME successful token. A global vault
 		// conflict can be an unrelated destination edit; making another network
 		// refresh with the old token could lose an already rotated grant.
-		retryCurrentGrant := false
-		for range 5 {
+		rotatedGrant := token.RefreshToken != original.Credentials.DriveRefreshToken
+		for attempt := 1; ; attempt++ {
 			if !a.driveClientGenerationCurrent(ctx, generation) {
 				return "", errBackupDriveOAuth
 			}
@@ -96,15 +97,34 @@ func (a *App) backupDriveToken(ctx context.Context, id string, expectedFingerpri
 				return "", errBackupDriveOAuth
 			}
 			if current.Items[found].Credentials.DriveRefreshToken != original.Credentials.DriveRefreshToken {
-				retryCurrentGrant = true // A demonstrated concurrent refresh won.
-				break
+				continue refreshNextGrant // A demonstrated concurrent refresh won.
 			}
 			current.Items[found].Credentials.DriveAccessToken = token.AccessToken
 			current.Items[found].Credentials.DriveTokenExpiry = token.Expiry
 			current.Items[found].Credentials.DriveRefreshToken = token.RefreshToken
 			if err := a.saveBackupDestinationState(ctx, currentRaw, current); err != nil {
 				if errors.Is(err, errBackupConflict) {
+					if !rotatedGrant && attempt >= 5 {
+						return "", errBackupDriveTransient
+					}
+					if rotatedGrant && attempt >= 5 {
+						// The provider may have invalidated the previous grant when
+						// it rotated this refresh token. Keep retrying the metadata
+						// CAS with the same successful token; returning here would
+						// make the next attempt reuse a dead refresh token.
+						timer := time.NewTimer(25 * time.Millisecond)
+						select {
+						case <-ctx.Done():
+							timer.Stop()
+							a.log.Warn("backup drive rotated refresh token could not be persisted", "destination", id, "error", ctx.Err())
+							return "", errBackupDriveTransient
+						case <-timer.C:
+						}
+					}
 					continue
+				}
+				if rotatedGrant {
+					a.log.Warn("backup drive rotated refresh token could not be persisted", "destination", id, "error", err)
 				}
 				return "", errBackupDriveTransient
 			}
@@ -112,9 +132,6 @@ func (a *App) backupDriveToken(ctx context.Context, id string, expectedFingerpri
 				return "", errBackupDriveOAuth
 			}
 			return token.AccessToken, nil
-		}
-		if !retryCurrentGrant {
-			return "", errBackupDriveTransient
 		}
 	}
 	return "", errBackupDriveTransient

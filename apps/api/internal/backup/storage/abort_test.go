@@ -59,3 +59,21 @@ func TestMultipartAbortRejectsUnboundCheckpointBeforeNetworking(t *testing.T) {
 		}
 	}
 }
+
+func TestMultipartAbortCompletingPhaseReportsUncertainCompletion(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte("<Error><Code>NoSuchUpload</Code></Error>"))
+	}))
+	defer server.Close()
+	d := s3Destination("resume")
+	uploader, err := buildUploader(d, func(string) (string, bool) { return "synthetic-credential", true }, testClient(t, server))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer uploader.close()
+	err = uploader.(*s3Uploader).abort(t.Context(), Checkpoint{Name: "lanqin-0123456789abcdef0123456789abcdef.age", UploadID: "synthetic-multipart-secret", Phase: "completing"})
+	if err == nil || CleanupErrorCode(err) != "upload_completion_uncertain" {
+		t.Fatal("completing phase reported successful cleanup for an uncertain object", err)
+	}
+}

@@ -163,6 +163,7 @@ type PublicSettings struct {
 	SiteTitle                  string `json:"siteTitle"`
 	MailAutoRefresh            bool   `json:"mailAutoRefresh"`
 	MailRefreshMs              int    `json:"mailRefreshMs"`
+	MaxOutboundMessageBytes    int64  `json:"maxOutboundMessageBytes"`
 	ExternalIMAPEnabled        bool   `json:"externalImapEnabled"`
 	ExternalIMAPGmailOAuth     bool   `json:"externalImapGmailOAuth"`
 	ExternalIMAPOutlookOAuth   bool   `json:"externalImapOutlookOAuth"`
@@ -200,20 +201,24 @@ func (a *App) handleGetSystemSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handlePublicSettings(w http.ResponseWriter, r *http.Request) {
-	enabled := a.config().TurnstileEnabled && strings.TrimSpace(a.config().TurnstileSiteKey) != "" && strings.TrimSpace(a.config().TurnstileSecretKey) != ""
-	refreshSeconds := a.config().MailRefreshSeconds
+	// 只读一次快照：GET 不持有 settingsUpdateMu，逐字段调用 a.config() 会在并发
+	// 保存发布新快照时返回新旧混拼的响应（如 enabled 用新值、站点密钥用旧值）。
+	snap := *a.config()
+	enabled := snap.TurnstileEnabled && strings.TrimSpace(snap.TurnstileSiteKey) != "" && strings.TrimSpace(snap.TurnstileSecretKey) != ""
+	refreshSeconds := snap.MailRefreshSeconds
 	if refreshSeconds <= 0 {
 		refreshSeconds = 30
 	}
-	linuxDoEnabled := a.linuxDoEnabled()
+	// 与 linuxDoEnabled 同口径，但基于本请求的快照，避免与其它字段撕裂。
+	linuxDoEnabled := snap.LinuxDoSSOEnabled && validateLinuxDoSettings(snap) == nil
 	// 只暴露「是否已配置」的布尔值：前端据此禁用 OAuth 按钮，避免用户点了才吃 400。
 	// OAuth 未配置时按钮仍应可见，否则管理员看不出还需要配什么。
-	gmailOAuthConfigured := strings.TrimSpace(a.config().ExternalIMAPGmailClientID) != "" && strings.TrimSpace(a.config().ExternalIMAPGmailClientSecret) != ""
-	outlookOAuthConfigured := strings.TrimSpace(a.config().ExternalIMAPOutlookClientID) != "" && strings.TrimSpace(a.config().ExternalIMAPOutlookClientSecret) != ""
-	settings := PublicSettings{OpenRegistration: a.config().OpenRegistration, InviteRegistrationEnabled: a.config().InviteRegistrationEnabled, TurnstileEnabled: enabled, TurnstileSiteKey: a.config().TurnstileSiteKey, PublicHostname: a.config().PublicHostname, SiteTitle: a.config().SiteTitle, MailAutoRefresh: a.config().MailAutoRefresh, MailRefreshMs: refreshSeconds * 1000, ExternalIMAPEnabled: a.config().ExternalIMAPEnabled, ExternalIMAPGmailOAuth: gmailOAuthConfigured, ExternalIMAPOutlookOAuth: outlookOAuthConfigured, LinuxDoSSOEnabled: linuxDoEnabled, LinuxDoRegistrationEnabled: linuxDoEnabled && a.config().LinuxDoRegistrationEnabled, TwoFactorEnabled: a.config().TwoFactorEnabled}
+	gmailOAuthConfigured := strings.TrimSpace(snap.ExternalIMAPGmailClientID) != "" && strings.TrimSpace(snap.ExternalIMAPGmailClientSecret) != ""
+	outlookOAuthConfigured := strings.TrimSpace(snap.ExternalIMAPOutlookClientID) != "" && strings.TrimSpace(snap.ExternalIMAPOutlookClientSecret) != ""
+	settings := PublicSettings{OpenRegistration: snap.OpenRegistration, InviteRegistrationEnabled: snap.InviteRegistrationEnabled, TurnstileEnabled: enabled, TurnstileSiteKey: snap.TurnstileSiteKey, PublicHostname: snap.PublicHostname, SiteTitle: snap.SiteTitle, MailAutoRefresh: snap.MailAutoRefresh, MailRefreshMs: refreshSeconds * 1000, MaxOutboundMessageBytes: outboundMessageSizeLimit(snap), ExternalIMAPEnabled: snap.ExternalIMAPEnabled, ExternalIMAPGmailOAuth: gmailOAuthConfigured, ExternalIMAPOutlookOAuth: outlookOAuthConfigured, LinuxDoSSOEnabled: linuxDoEnabled, LinuxDoRegistrationEnabled: linuxDoEnabled && snap.LinuxDoRegistrationEnabled, TwoFactorEnabled: snap.TwoFactorEnabled}
 
 	// Include available domains for mailbox creation during registration
-	if a.config().OpenRegistration || a.config().InviteRegistrationEnabled || (linuxDoEnabled && a.config().LinuxDoRegistrationEnabled) {
+	if snap.OpenRegistration || snap.InviteRegistrationEnabled || (linuxDoEnabled && snap.LinuxDoRegistrationEnabled) {
 		rows, err := a.db.QueryContext(r.Context(), `SELECT id, name FROM domains WHERE status='active' ORDER BY name`)
 		if err == nil {
 			defer rows.Close()
@@ -473,7 +478,15 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 				badRequest(w, err)
 				return
 			}
-			if ok, checked, err := a.maildirRootMatchesDeliveryTree(r.Context(), next.MaildirRoot); err == nil && checked > 0 && !ok {
+			// 校验失败不能放行：查不到邮箱或 Scan 失败时（锁库、磁盘故障），
+			// 以前 err != nil 会让整个条件为假而直接保存，等于没校验。
+			ok, checked, verifyErr := a.maildirRootMatchesDeliveryTree(r.Context(), next.MaildirRoot)
+			if verifyErr != nil {
+				a.log.Error("failed to verify maildirRoot against delivery tree", "error", verifyErr)
+				respondError(w, http.StatusInternalServerError, "failed to verify maildirRoot")
+				return
+			}
+			if checked > 0 && !ok {
 				badRequest(w, errors.New("该目录下找不到任何邮箱的 Maildir，看起来不是邮件实际落盘的根目录"))
 				return
 			}
@@ -552,7 +565,10 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	// permissions they lack and then register a Linux.do account into it. The same
 	// reasoning already restricts invite codes to super administrators.
 	requestedLinuxDoGroups := strings.Join(cleanIDList(req.LinuxDoRegistrationGroupIDs), ",")
-	if requestedLinuxDoGroups != next.LinuxDoRegistrationGroupIDs {
+	// 比较对象也要归一化：库里/env 的原始值可能带空格（" a , b "），
+	// 直接比对会让只改其它字段的部分保存被误判成「修改注册用户组」而 403。
+	currentLinuxDoGroups := strings.Join(cleanIDList(strings.Split(next.LinuxDoRegistrationGroupIDs, ",")), ",")
+	if requestedLinuxDoGroups != currentLinuxDoGroups {
 		actor := currentUser(r)
 		if actor == nil || actor.Role != "admin" {
 			respondError(w, http.StatusForbidden, "只有超级管理员可以修改 Linux.do 注册用户组")
@@ -623,6 +639,36 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	// 以下几组字段同样属于实例级安全边界，委派管理员不能改：
+	//  1) Turnstile 站点密钥/密钥成对替换后，handlePublicSettings 会公开新的站点
+	//     密钥，换成操作者自己的 widget 即可让全站人机验证形同虚设；
+	//  2) Linux.do SSO/注册开关打开就是新增登录与注册入口，与上面注册入口同口径；
+	//  3) 外部邮箱 OAuth 客户端凭据接收用户授权码，和 translateAiBaseUrl 一样是
+	//     凭据出口，换掉即可把授权码导向自己注册的应用；
+	//  4) 清空保留前缀再开启自助申请，就能抢注 postmaster@ 这类保留地址。
+	// 比较前归一化快照值（trim / 统一前缀格式），避免库里带空格或大小写时，
+	// 原样重存被误判成「修改」。
+	currentTurnstileSiteKey := strings.TrimSpace(snapshot.TurnstileSiteKey)
+	currentReservedPrefixes := strings.Join(parseReservedPrefixes(snapshot.ReservedMailboxPrefixes), ",")
+	if strings.TrimSpace(next.TurnstileSiteKey) != currentTurnstileSiteKey ||
+		strings.TrimSpace(next.TurnstileSecretKey) != strings.TrimSpace(snapshot.TurnstileSecretKey) ||
+		next.LinuxDoSSOEnabled != snapshot.LinuxDoSSOEnabled ||
+		next.LinuxDoRegistrationEnabled != snapshot.LinuxDoRegistrationEnabled ||
+		strings.TrimSpace(next.ExternalIMAPGmailClientID) != strings.TrimSpace(snapshot.ExternalIMAPGmailClientID) ||
+		strings.TrimSpace(next.ExternalIMAPGmailClientSecret) != strings.TrimSpace(snapshot.ExternalIMAPGmailClientSecret) ||
+		strings.TrimSpace(next.ExternalIMAPOutlookClientID) != strings.TrimSpace(snapshot.ExternalIMAPOutlookClientID) ||
+		strings.TrimSpace(next.ExternalIMAPOutlookClientSecret) != strings.TrimSpace(snapshot.ExternalIMAPOutlookClientSecret) ||
+		next.UserMailboxApplyEnabled != snapshot.UserMailboxApplyEnabled ||
+		next.ReservedMailboxPrefixes != currentReservedPrefixes ||
+		// clearSecrets 在门禁之后执行，且上面的门禁只看明文字段：不清点 ClearSecrets
+		// 就能用 {"clearSecrets":["translateAiKey"]} 绕过门禁把凭据清空。
+		touchesProtectedSettingSecrets(req.ClearSecrets) {
+		actor := currentUser(r)
+		if actor == nil || actor.Role != "admin" {
+			respondError(w, http.StatusForbidden, "只有超级管理员可以修改 Turnstile、Linux.do 登录注册开关、外部邮箱 OAuth 凭据与邮箱自助申请策略，或清除相关密钥")
+			return
+		}
+	}
 	if next.TranslateProvider == translateProviderAI && (strings.TrimSpace(next.TranslateAIKey) == "" || next.TranslateAIModel == "") {
 		badRequest(w, errors.New("AI 翻译需要 API Key 和模型名；只想用内置引擎请把引擎切回「内置免费接口」"))
 		return
@@ -672,6 +718,9 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	}
 
 	if err := a.saveSystemSettings(r.Context(), next); err != nil {
+		// 落库失败（锁库、磁盘满、schema 漂移）必须留下服务端线索，
+		// 否则只剩一句通用提示，问题无法定位。
+		a.log.Error("failed to save system settings", "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to save settings")
 		return
 	}
@@ -705,9 +754,12 @@ func validateMaildirRoot(root string) error {
 // 一台现有邮箱的 <domain>/<localpart>/Maildir。只验「存在且可写」不够——
 // /tmp、/data 这类目录都能过，但 Postfix 仍往旧根投，API 改扫新目录，
 // 结果是所有新邮件都不入库，而健康检查照样全绿。
-// 返回 (是否命中, 检查了多少台邮箱, 错误)；没有邮箱时 checked=0，调用方放行。
+// 返回 (是否命中, 检查了多少台邮箱, 错误)；没有邮箱时 checked=0，调用方放行；
+// 查询或 Scan 出错时必须拒绝保存，不能当成「没校验」放行。
 func (a *App) maildirRootMatchesDeliveryTree(ctx context.Context, root string) (bool, int, error) {
-	rows, err := a.db.QueryContext(ctx, `SELECT local_part, address FROM mailboxes LIMIT 500`)
+	// 采样必须有确定顺序：没有 ORDER BY 时探测哪 500 台邮箱由 SQLite 决定，
+	// 大实例上同一目录可能这次通过、下次报错。按 address 排序走唯一索引。
+	rows, err := a.db.QueryContext(ctx, `SELECT local_part, address FROM mailboxes ORDER BY address LIMIT 500`)
 	if err != nil {
 		return false, 0, err
 	}
@@ -828,54 +880,57 @@ func (a *App) handleTestSMTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) systemSettingsSnapshot() SystemSettings {
+	// 同一个响应只能来自同一份快照：逐字段调用 a.config() 时并发的 setConfig
+	// 会让响应里一半字段来自旧配置、一半来自新配置。
+	snap := *a.config()
 	return SystemSettings{
-		PublicHostname:                     a.config().PublicHostname,
-		PublicBaseURL:                      a.config().PublicBaseURL,
-		SiteTitle:                          a.config().SiteTitle,
-		SMTPHost:                           a.config().SMTPHost,
-		SMTPPort:                           a.config().SMTPPort,
-		SMTPUsername:                       a.config().SMTPUsername,
-		SMTPPasswordSet:                    strings.TrimSpace(a.config().SMTPPassword) != "",
-		SMTPRequireTLS:                     a.config().SMTPRequireTLS,
-		MaildirRoot:                        a.config().MaildirRoot,
-		MaildirScanSeconds:                 a.config().MaildirScanSeconds,
-		SessionTTLHours:                    a.config().SessionTTLHours,
-		AllowInsecureHTTP:                  a.config().AllowInsecureHTTP,
-		OpenRegistration:                   a.config().OpenRegistration,
-		InviteRegistrationEnabled:          a.config().InviteRegistrationEnabled,
-		TwoFactorEnabled:                   a.config().TwoFactorEnabled,
-		TurnstileEnabled:                   a.config().TurnstileEnabled,
-		TurnstileSiteKey:                   a.config().TurnstileSiteKey,
-		TurnstileSecretSet:                 strings.TrimSpace(a.config().TurnstileSecretKey) != "",
-		LinuxDoSSOEnabled:                  a.config().LinuxDoSSOEnabled,
-		LinuxDoRegistrationEnabled:         a.config().LinuxDoRegistrationEnabled,
-		LinuxDoClientID:                    a.config().LinuxDoClientID,
-		LinuxDoClientSecretSet:             strings.TrimSpace(a.config().LinuxDoClientSecret) != "",
-		LinuxDoCallbackURL:                 a.linuxDoCallbackURL(),
-		LinuxDoRegistrationGroupIDs:        cleanIDList(strings.Split(a.config().LinuxDoRegistrationGroupIDs, ",")),
-		CatchAllEnabled:                    a.config().CatchAllEnabled,
-		MailAutoRefresh:                    a.config().MailAutoRefresh,
-		MailRefreshSeconds:                 a.config().MailRefreshSeconds,
-		UserMailboxApplyEnabled:            a.config().UserMailboxApplyEnabled,
-		UserMailboxDomainIDs:               cleanIDList(strings.Split(a.config().UserMailboxDomainIDs, ",")),
-		ReservedMailboxPrefixes:            strings.Join(parseReservedPrefixes(a.config().ReservedMailboxPrefixes), "\n"),
-		ExternalIMAPEnabled:                a.config().ExternalIMAPEnabled,
-		ExternalIMAPSecretSet:              strings.TrimSpace(a.config().ExternalIMAPSecretKey) != "",
-		ExternalIMAPSyncSeconds:            a.config().ExternalIMAPSyncSeconds,
-		ExternalIMAPAllowPrivateHosts:      a.config().ExternalIMAPAllowPrivateHosts,
-		ExternalIMAPGmailClientID:          a.config().ExternalIMAPGmailClientID,
-		ExternalIMAPGmailClientSecretSet:   strings.TrimSpace(a.config().ExternalIMAPGmailClientSecret) != "",
-		ExternalIMAPOutlookClientID:        a.config().ExternalIMAPOutlookClientID,
-		ExternalIMAPOutlookClientSecretSet: strings.TrimSpace(a.config().ExternalIMAPOutlookClientSecret) != "",
-		MailTranslateEnabled:               a.config().MailTranslateEnabled,
-		TelegramTranslateEnabled:           a.config().TelegramTranslateEnabled,
-		TranslateProvider:                  normalizeTranslateProvider(a.config().TranslateProvider),
-		TranslateAIBaseURL:                 a.config().TranslateAIBaseURL,
-		TranslateAIKeySet:                  strings.TrimSpace(a.config().TranslateAIKey) != "",
-		TranslateAIKeyHint:                 maskSettingSecret(a.config().TranslateAIKey),
-		TranslateAIModel:                   a.config().TranslateAIModel,
-		TranslateAIPrompt:                  a.config().TranslateAIPrompt,
-		TranslateAIThinking:                normalizeTranslateAIThinking(a.config().TranslateAIThinking),
+		PublicHostname:                     snap.PublicHostname,
+		PublicBaseURL:                      snap.PublicBaseURL,
+		SiteTitle:                          snap.SiteTitle,
+		SMTPHost:                           snap.SMTPHost,
+		SMTPPort:                           snap.SMTPPort,
+		SMTPUsername:                       snap.SMTPUsername,
+		SMTPPasswordSet:                    strings.TrimSpace(snap.SMTPPassword) != "",
+		SMTPRequireTLS:                     snap.SMTPRequireTLS,
+		MaildirRoot:                        snap.MaildirRoot,
+		MaildirScanSeconds:                 snap.MaildirScanSeconds,
+		SessionTTLHours:                    snap.SessionTTLHours,
+		AllowInsecureHTTP:                  snap.AllowInsecureHTTP,
+		OpenRegistration:                   snap.OpenRegistration,
+		InviteRegistrationEnabled:          snap.InviteRegistrationEnabled,
+		TwoFactorEnabled:                   snap.TwoFactorEnabled,
+		TurnstileEnabled:                   snap.TurnstileEnabled,
+		TurnstileSiteKey:                   snap.TurnstileSiteKey,
+		TurnstileSecretSet:                 strings.TrimSpace(snap.TurnstileSecretKey) != "",
+		LinuxDoSSOEnabled:                  snap.LinuxDoSSOEnabled,
+		LinuxDoRegistrationEnabled:         snap.LinuxDoRegistrationEnabled,
+		LinuxDoClientID:                    snap.LinuxDoClientID,
+		LinuxDoClientSecretSet:             strings.TrimSpace(snap.LinuxDoClientSecret) != "",
+		LinuxDoCallbackURL:                 linuxDoCallbackURLForConfig(snap),
+		LinuxDoRegistrationGroupIDs:        cleanIDList(strings.Split(snap.LinuxDoRegistrationGroupIDs, ",")),
+		CatchAllEnabled:                    snap.CatchAllEnabled,
+		MailAutoRefresh:                    snap.MailAutoRefresh,
+		MailRefreshSeconds:                 snap.MailRefreshSeconds,
+		UserMailboxApplyEnabled:            snap.UserMailboxApplyEnabled,
+		UserMailboxDomainIDs:               cleanIDList(strings.Split(snap.UserMailboxDomainIDs, ",")),
+		ReservedMailboxPrefixes:            strings.Join(parseReservedPrefixes(snap.ReservedMailboxPrefixes), "\n"),
+		ExternalIMAPEnabled:                snap.ExternalIMAPEnabled,
+		ExternalIMAPSecretSet:              strings.TrimSpace(snap.ExternalIMAPSecretKey) != "",
+		ExternalIMAPSyncSeconds:            snap.ExternalIMAPSyncSeconds,
+		ExternalIMAPAllowPrivateHosts:      snap.ExternalIMAPAllowPrivateHosts,
+		ExternalIMAPGmailClientID:          snap.ExternalIMAPGmailClientID,
+		ExternalIMAPGmailClientSecretSet:   strings.TrimSpace(snap.ExternalIMAPGmailClientSecret) != "",
+		ExternalIMAPOutlookClientID:        snap.ExternalIMAPOutlookClientID,
+		ExternalIMAPOutlookClientSecretSet: strings.TrimSpace(snap.ExternalIMAPOutlookClientSecret) != "",
+		MailTranslateEnabled:               snap.MailTranslateEnabled,
+		TelegramTranslateEnabled:           snap.TelegramTranslateEnabled,
+		TranslateProvider:                  normalizeTranslateProvider(snap.TranslateProvider),
+		TranslateAIBaseURL:                 snap.TranslateAIBaseURL,
+		TranslateAIKeySet:                  strings.TrimSpace(snap.TranslateAIKey) != "",
+		TranslateAIKeyHint:                 maskSettingSecret(snap.TranslateAIKey),
+		TranslateAIModel:                   snap.TranslateAIModel,
+		TranslateAIPrompt:                  snap.TranslateAIPrompt,
+		TranslateAIThinking:                normalizeTranslateAIThinking(snap.TranslateAIThinking),
 	}
 }
 
@@ -1059,6 +1114,27 @@ func (a *App) sealPersistedSettingSecrets(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// protectedSettingSecrets 是只能由超级管理员改写或清除的密钥字段。清空与覆盖
+// 同等敏感：clearSecrets 不经过普通字段的门禁，必须单独拦截，否则委派管理员
+// 可以用 clearSecrets 把别人有权保存但自己无权覆盖的凭据删掉。
+var protectedSettingSecrets = map[string]bool{
+	"smtpPassword":                    true,
+	"turnstileSecretKey":              true,
+	"linuxDoClientSecret":             true,
+	"externalImapGmailClientSecret":   true,
+	"externalImapOutlookClientSecret": true,
+	"translateAiKey":                  true,
+}
+
+func touchesProtectedSettingSecrets(names []string) bool {
+	for _, raw := range names {
+		if protectedSettingSecrets[strings.TrimSpace(raw)] {
+			return true
+		}
+	}
+	return false
 }
 
 // settingSecretClearers 是 clearSecrets 允许的字段集合：只列真正存密钥的键，

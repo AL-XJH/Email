@@ -1,6 +1,6 @@
 import * as React from "react"
 
-import { accountInitial, cleanAccountName, extractAddress } from "@/lib/mail-format"
+import { accountInitial, extractAddress } from "@/lib/mail-format"
 import { useShowSenderAvatars } from "@/lib/sender-avatars"
 import { cn } from "@/lib/utils"
 
@@ -21,7 +21,6 @@ export function SenderAvatar({ name, address, size = 28, className }: SenderAvat
   // 失败状态绑定到具体头像地址，换发件人时首帧就能直接渲染新图，不必等 effect 复位。
   const [failedSrc, setFailedSrc] = React.useState<string | null>(null)
   const domain = extractAddress(address).split("@")[1]?.trim().toLowerCase() || ""
-  const displayName = cleanAccountName(name || "", address)
 
   if (!showSenderAvatars) return null
 
@@ -57,7 +56,7 @@ export function SenderAvatar({ name, address, size = 28, className }: SenderAvat
       )}
       style={{ width: size, height: size }}
     >
-      {accountInitial(name || displayName, address)}
+      {accountInitial(name || "", address)}
     </span>
   )
 }

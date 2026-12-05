@@ -101,3 +101,41 @@ func TestFormatRejectsUnsafeSchemaAndCells(t *testing.T) {
 		t.Fatal("invalid UTF-8 was silently normalized")
 	}
 }
+
+func TestFormatRejectsTimesOutsideRFC3339Years(t *testing.T) {
+	for _, value := range []time.Time{time.Date(-1, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(294276, 12, 31, 0, 0, 0, 0, time.UTC)} {
+		if _, err := EncodeCell(value, false, 1024); err != ErrInvalid {
+			t.Fatal("out-of-range time accepted")
+		}
+	}
+	cell, err := EncodeCell(time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC), false, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cell.Value(1); err != nil {
+		t.Fatal("uppermost RFC3339 time rejected")
+	}
+}
+
+func TestFormatAppliesCellLimitPerKind(t *testing.T) {
+	limits := Limits{MaxBytes: 1 << 20, MaxRows: 10, MaxRecordBytes: 1 << 16, MaxCellBytes: 1}
+	var output bytes.Buffer
+	writer, err := NewWriter(&output, headerFixture(), limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := []Cell{{Kind: "text", Data: "x"}, {Kind: "int", Data: "-9223372036854775808"}, {Kind: "time", Data: "2026-10-31T01:02:03.000000123Z"}}
+	if err := writer.Row("messages", values); err != nil {
+		t.Fatal("ordinary value rejected under small cell limit", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rows := 0
+	if _, _, err := Read(t.Context(), bytes.NewReader(output.Bytes()), limits, nil, func(table string, values []Cell) error {
+		rows++
+		return nil
+	}); err != nil || rows != 1 {
+		t.Fatal("small cell limit broke read", err)
+	}
+}

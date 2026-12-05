@@ -15,7 +15,7 @@ const NON_PROSE_PATTERNS: RegExp[] = [
   /https?:\/\/[^\s<>\u2e80-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]+/gi, // 裸链接
   /\bwww\.[^\s<>\u2e80-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]+/gi,
   /\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/gi, // 邮箱地址
-  /\b[a-z0-9+/]{24,}={0,2}\b/gi, // base64 片段、追踪令牌
+  /\b(?=[a-z0-9+/]*\d)[a-z0-9+/]{24,}={0,2}\b/gi, // base64 片段、追踪令牌（必须含数字，避免误删超长英文单词）
   /\bcid:[^\s"'<>]+/gi, // 内嵌图片引用
 ]
 
@@ -41,8 +41,11 @@ export function countProseLetters(value: string): { cjk: number; latin: number }
  * 才认为这封邮件主要不是中文；英文界面反向判断。
  */
 export function shouldOfferTranslation(text: string, language: string): boolean {
-  const sample = text.trim().slice(0, TRANSLATION_SAMPLE_CHARS)
-  if (!sample) return false
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  // 先去掉链接和令牌再截取窗口：纯文本邮件开头可能整段都是追踪链接，
+  // 先截断会让 6000 字符预算全部被 URL 吃掉，漏掉后面的正文。
+  const sample = stripNonProse(trimmed).slice(0, TRANSLATION_SAMPLE_CHARS)
   const { cjk, latin } = countProseLetters(sample)
   if (language === "zh-CN" || language === "zh-TW") {
     return latin >= 80 && latin > cjk * 2

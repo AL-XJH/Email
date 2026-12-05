@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | GET | `/domains/{id}/collection` | `{ "enabled": false, "targetMailboxId": "" }`，未配置即关闭 |
 | POST | `/domains/{id}/collection` | `{ "enabled": true, "targetMailboxId": "mbx_..." }`；关闭时传 `enabled:false` |
-| GET | `/domain-collection-targets` | `{ "items": [{ "id": "mbx_...", "address": "archive@local.test" }] }`，全部有效站内邮箱 |
+| GET | `/domain-collection-targets` | `{ "items": [{ "id": "mbx_...", "address": "archive@local.test" }] }`，按地址排序、最多 1000 个有效站内邮箱 |
 | GET | `/local-delivery-jobs` | 最近 100 个开发模式本地任务的状态、尝试次数、原因代码；不返回邮件内容 |
 
 读操作需要域名查看权限，修改需要域名更新权限。非法目标返回 400；引用中的邮箱删除、停用或转移，以及目标用户/域名停用、删除返回 409；必须先更换或解除配置。管理端及 Open API 采用同一检查。域名原有状态接口不承载此配置。

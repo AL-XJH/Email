@@ -65,6 +65,10 @@
     --success-strong: 140 70% 24%;
     --success-soft: 140 45% 95%;
     --success-border: 140 35% 78%;
+    --warning: 26 90% 37%;
+    --warning-strong: 26 90% 37%;
+    --warning-soft: 48 100% 96%;
+    --warning-border: 48 97% 77%;
     --radius: 4px;
     --button-ink: 222 30% 13%;
     --button-ink-hover: 222 26% 24%;
@@ -154,6 +158,10 @@
     --success-strong: 140 50% 72%;
     --success-soft: 145 28% 15%;
     --success-border: 142 30% 30%;
+    --warning: 46 97% 65%;
+    --warning-strong: 46 97% 65%;
+    --warning-soft: 21 92% 15%;
+    --warning-border: 22 78% 27%;
     --button-ink: 220 14% 20%;
     --button-ink-hover: 220 12% 31%;
     --button-ink-active: 220 14% 25%;
@@ -411,27 +419,6 @@ html[data-input="pointer"] .mail-focus-row:focus-visible {
   background-color: var(--table-row-hover);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  html.theme-transition body {
-    transition-duration: 0ms !important;
-  }
-
-  html.theme-transition::before {
-    animation-duration: 0ms !important;
-  }
-}
-
 /* ===== 邮件 HTML 内容渲染 ===== */
 .mail-html {
   line-height: 1.75;
@@ -533,41 +520,30 @@ vue-devtools-anchor,
   display: none !important;
 }
 
-/* Label badge: hide delete button by default, show on hover (desktop) */
+/* Label badge: hide delete button by default, show on hover/focus (desktop) */
 .label-badge-delete {
-  visibility: hidden;
   width: 0;
   padding: 0;
   overflow: hidden;
+  opacity: 0;
   transition:
-    visibility 0.1s,
     width 0.1s,
     padding 0.1s,
     opacity 0.15s;
 }
 .label-badge:hover .label-badge-delete,
 .label-badge:focus-within .label-badge-delete {
-  visibility: visible;
   width: 1rem;
   padding: 0;
-  opacity: 1 !important;
+  opacity: 1;
 }
 
 /* Touch devices: always show the delete button inside label badges */
 @media (hover: none) and (pointer: coarse) {
   .label-badge-delete {
-    visibility: visible;
     width: 1rem;
     padding: 0;
-    opacity: 1 !important;
-  }
-}
-
-@layer base {
-  /* Radix ScrollArea 的内容容器默认 display:table，会把列表行撑成 max-content 宽度，
-     导致右侧时间列被挤出可视区、文字在面板边缘被硬切（没有省略号）。 */
-  [data-radix-scroll-area-viewport] > div {
-    display: block !important;
+    opacity: 1;
   }
 }
 
@@ -592,7 +568,24 @@ vue-devtools-anchor,
 }
 
 @media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  html.theme-transition body {
+    transition-duration: 0ms !important;
+  }
+
+  html.theme-transition::before {
+    animation-duration: 0ms !important;
+  }
+
   .verification-code-chip[data-copied="true"] svg {
-    animation: none;
+    animation: none !important;
   }
 }

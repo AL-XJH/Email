@@ -106,30 +106,31 @@ func (a *App) handleCreateBackupMaintenanceRequest(w http.ResponseWriter, r *htt
 	w.Header().Set("Cache-Control", "no-store")
 	var req backupMaintenanceRequest
 	if err := decodeBackupRequest(r, &req); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	digest, digestErr := hex.DecodeString(req.TemplateSHA256)
 	if !req.Confirm || !backupJobIDPattern.MatchString(req.SourceJobID) || !backupMaintenancePlanPattern.MatchString(req.PlanID) || !backupRequestPattern.MatchString(req.RequestID) || digestErr != nil || len(digest) != 32 || req.TemplateSHA256 != strings.ToLower(req.TemplateSHA256) {
-		backupError(w, errBackupInvalid)
+		a.backupError(w, errBackupInvalid)
 		return
 	}
 	user := currentUser(r)
 	if retry, err := a.checkLoginRateLimit(r.Context(), user.Email, r.RemoteAddr); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	} else if retry > 0 {
 		respondLoginRateLimited(w, retry)
 		return
 	}
-	if len(req.Password) > maxPasswordBytes || len(req.TwoFactorCode) > 6 || a.verifyLinuxDoReauthentication(r.Context(), user.ID, req.Password, req.TwoFactorCode, r.RemoteAddr) != nil {
-		retry, err := a.recordLoginFailure(r.Context(), user.Email, r.RemoteAddr)
-		if err != nil {
-			backupError(w, err)
-		} else if retry > 0 {
-			respondLoginRateLimited(w, retry)
-		} else {
+	if err := a.verifyLinuxDoReauthentication(r.Context(), user.ID, req.Password, req.TwoFactorCode, r.RemoteAddr); err != nil {
+		switch {
+		case errors.Is(err, errReauthRateLimited):
+			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+		case errors.Is(err, errLinuxDoInvalidCredentials):
 			respondError(w, http.StatusForbidden, "backup_restore_reauthentication_failed")
+		default:
+			a.log.Warn("failed to verify backup maintenance reauthentication", "error", err)
+			a.backupError(w, err)
 		}
 		return
 	}
@@ -139,21 +140,21 @@ func (a *App) handleCreateBackupMaintenanceRequest(w http.ResponseWriter, r *htt
 		// 读不出来（库/解密故障）不是「源任务不合法」，别折成 409 让人去
 		// 换一个源任务，真正原因在日志里。
 		a.log.Warn("failed to read restore source job", "job", req.SourceJobID, "error", err)
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	if job.Kind != "restore" || job.Status != "succeeded" || job.CancelRequested || job.Restore == nil || !job.Restore.Ready || job.Restore.Manifest == nil {
-		backupError(w, errBackupRestoreSource)
+		a.backupError(w, errBackupRestoreSource)
 		return
 	}
 	manifest := job.Restore.Manifest
 	if manifest.Driver == "sqlite" && (manifest.Scope != "online-data" || manifest.Version != 1) || manifest.Driver != "sqlite" && (manifest.Scope != "online-native-data" || manifest.Version != 2 || manifest.Driver != "postgres" && manifest.Driver != "mysql") {
-		backupError(w, errBackupRestoreSource)
+		a.backupError(w, errBackupRestoreSource)
 		return
 	}
 	report, digestErr := hex.DecodeString(job.Restore.ReportSHA256)
 	if digestErr != nil || len(report) != 32 || job.Restore.ReportSHA256 != strings.ToLower(job.Restore.ReportSHA256) {
-		backupError(w, errBackupRestoreSource)
+		a.backupError(w, errBackupRestoreSource)
 		return
 	}
 	client, err := a.backupMaintenanceClient()
@@ -185,7 +186,7 @@ func (a *App) handleCreateBackupMaintenanceRequest(w http.ResponseWriter, r *htt
 		return
 	}
 	if selected.Driver != job.Restore.Manifest.Driver {
-		backupError(w, errBackupRestoreSource)
+		a.backupError(w, errBackupRestoreSource)
 		return
 	}
 	request := maintenancehost.Request{ID: backupMaintenanceRequestID(user.ID, req.RequestID), PlanID: req.PlanID, TemplateSHA256: req.TemplateSHA256, WebJob: job.ID, ReportSHA256: job.Restore.ReportSHA256, Actor: user.ID}
@@ -205,7 +206,7 @@ func (a *App) handleBackupMaintenanceStatus(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Cache-Control", "no-store")
 	id := chi.URLParam(r, "id")
 	if !backupMaintenanceHostIDPattern.MatchString(id) {
-		backupError(w, errBackupInvalid)
+		a.backupError(w, errBackupInvalid)
 		return
 	}
 	client, err := a.backupMaintenanceClient()

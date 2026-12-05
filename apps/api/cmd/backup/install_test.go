@@ -15,7 +15,7 @@ import (
 )
 
 func validInstallArgs() []string {
-	return []string{"--staged=staged", "--workspace=private", "--runtime-data-root=/data", "--runtime-mail-root=/mail", "--data-target=/host/data", "--mail-target=/host/mail", "--dkim-target=/host/dkim", "--journal-dir=/host/journals", "--data-uid=0", "--data-gid=1", "--mail-uid=2", "--mail-gid=3", "--dkim-uid=4", "--dkim-gid=2147483647", "--confirm-maintenance"}
+	return []string{"--staged=staged", "--expected-report-sha256=" + strings.Repeat("a", 64), "--workspace=private", "--runtime-data-root=/data", "--runtime-mail-root=/mail", "--data-target=/host/data", "--mail-target=/host/mail", "--dkim-target=/host/dkim", "--journal-dir=/host/journals", "--data-uid=0", "--data-gid=1", "--mail-uid=2", "--mail-gid=3", "--dkim-uid=4", "--dkim-gid=2147483647", "--confirm-maintenance"}
 }
 
 func validRollbackArgs() []string {
@@ -29,7 +29,7 @@ func TestInstallCLIExplicitSQLiteGroupReadReachesOnlyAccessAwareInstaller(t *tes
 			prepared, applied := false, false
 			actions := installActions{
 				preflight: func() error { return nil },
-				prepare: func(context.Context, string, string, string, string, backup.Limits) (installPrepared, error) {
+				prepare: func(context.Context, string, string, string, string, backup.Limits, string) (installPrepared, error) {
 					prepared = true
 					return installPrepared{path: "prepared", close: func() error { return nil }}, nil
 				},
@@ -61,10 +61,11 @@ func TestInstallCLIExplicitSQLiteGroupReadReachesOnlyAccessAwareInstaller(t *tes
 
 func TestInstallCLIWebHandoffBindsReceiptAndRejectsMixedInputs(t *testing.T) {
 	t.Setenv("LANQIN_BACKUP_SECRET_KEY", "synthetic-master-from-environment")
-	args := append([]string{}, validInstallArgs()[1:]...)
+	args := append([]string{}, validInstallArgs()[2:]...)
 	args = append(args, "--web-job=bkj_0123456789abcdef0123456789abcdef", "--web-state-db=/original/lanqin.db", "--web-restore-root=/private/recovery")
 	for _, values := range [][]string{
 		append(append([]string{}, args...), "--staged=other"),
+		append(append([]string{}, args...), "--expected-report-sha256="+strings.Repeat("a", 64)),
 		append(append([]string{}, args...), "--web-state-db="),
 		append(append([]string{}, args...), "--web-restore-root="),
 		append(append([]string{}, args...), "--confirm-maintenance=false"),
@@ -105,7 +106,7 @@ func TestInstallCLIWebHandoffBindsReceiptAndRejectsMixedInputs(t *testing.T) {
 
 func TestInstallCLIMappedWebRootPassesSeparateNamespacesAndKeepsFailuresPrivate(t *testing.T) {
 	t.Setenv("LANQIN_BACKUP_SECRET_KEY", "synthetic-mapped-master")
-	args := append([]string{}, validInstallArgs()[1:]...)
+	args := append([]string{}, validInstallArgs()[2:]...)
 	args = append(args, "--web-job=bkj_0123456789abcdef0123456789abcdef", "--web-state-db=/original/lanqin.db", "--web-restore-root=/host/private-recovery", "--web-recorded-root=/backups/restore")
 	for _, scenario := range []string{"valid", "resolve-failed", "mapped-resolver-missing"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -174,9 +175,9 @@ func TestInstallCLIFlow(t *testing.T) {
 			var steps []string
 			actions := installActions{
 				preflight: func() error { steps = append(steps, "preflight"); return nil },
-				prepare: func(_ context.Context, staged, workspace, data, mail string, limits backup.Limits) (installPrepared, error) {
+				prepare: func(_ context.Context, staged, workspace, data, mail string, limits backup.Limits, expected string) (installPrepared, error) {
 					steps = append(steps, "prepare")
-					if staged != "staged" || workspace != "private" || data != "/data" || mail != "/mail" || limits != wantLimits {
+					if staged != "staged" || workspace != "private" || data != "/data" || mail != "/mail" || limits != wantLimits || expected != strings.Repeat("a", 64) {
 						t.Fatal("preparation inputs changed")
 					}
 					return installPrepared{path: "prepared", close: func() error { steps = append(steps, "close"); return nil }}, nil
@@ -213,7 +214,7 @@ func TestInstallCLIRejectsBeforeSideEffects(t *testing.T) {
 		args := append([]string{}, valid[:i]...)
 		cases = append(cases, append(args, valid[i+1:]...))
 	}
-	for _, extra := range []string{"--data-uid=-1", "--mail-gid=2147483648", "--dkim-uid=AGE-SECRET-KEY-test", "--max-bytes=0", "--max-entries=-1", "--confirm-maintenance=false", "--identity=AGE-SECRET-KEY-test", "--identity-file=private-key", "AGE-SECRET-KEY-test"} {
+	for _, extra := range []string{"--data-uid=-1", "--mail-gid=2147483648", "--dkim-uid=AGE-SECRET-KEY-test", "--max-bytes=0", "--max-entries=-1", "--confirm-maintenance=false", "--identity=AGE-SECRET-KEY-test", "--identity-file=private-key", "--expected-report-sha256=", "--expected-report-sha256=not-a-digest", "--expected-report-sha256=" + strings.Repeat("0", 63), "AGE-SECRET-KEY-test"} {
 		cases = append(cases, append(append([]string{}, valid...), extra))
 	}
 	for i, args := range cases {
@@ -233,7 +234,7 @@ func TestInstallCLIFailuresArePrivateAndCleanupRuns(t *testing.T) {
 			closed, applied := false, false
 			actions := installActions{
 				preflight: func() error { return nil },
-				prepare: func(context.Context, string, string, string, string, backup.Limits) (installPrepared, error) {
+				prepare: func(context.Context, string, string, string, string, backup.Limits, string) (installPrepared, error) {
 					if stage == "prepare" {
 						return installPrepared{}, errors.New(secret)
 					}

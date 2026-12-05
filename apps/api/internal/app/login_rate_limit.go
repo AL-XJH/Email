@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -73,9 +75,36 @@ func loginRateLimitHash(scope, value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// 审计引用不能复用上面的固定盐哈希：IPv4 只有 2^32 种、邮箱也能枚举，
+// 拿到日志的人可以反推出原始地址。AuthPolicySecret 是部署级持久密钥；
+// 开发态没有该密钥时退回进程内随机密钥，至少不会跨进程/跨部署可关联。
+var loginRateLimitAuditFallbackKey = func() []byte {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil
+	}
+	return key
+}()
+
+func loginRateLimitRefWithKey(key []byte, scope, value string) string {
+	if len(key) == 0 {
+		return ""
+	}
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte("lanqin-login-rate-limit-audit\x00" + scope + ":" + value))
+	return hex.EncodeToString(mac.Sum(nil)[:8])
+}
+
 func loginRateLimitRef(scope, value string) string {
-	hash := loginRateLimitHash(scope, value)
-	return hash[:16]
+	return loginRateLimitRefWithKey(loginRateLimitAuditFallbackKey, scope, value)
+}
+
+func loginRateLimitRefWithSecret(secret, scope, value string) string {
+	key := []byte(strings.TrimSpace(secret))
+	if len(key) == 0 {
+		return loginRateLimitRef(scope, value)
+	}
+	return loginRateLimitRefWithKey(key, scope, value)
 }
 
 func (a *App) checkLoginRateLimit(ctx context.Context, account, clientIP string) (time.Duration, error) {
@@ -112,7 +141,9 @@ func (a *App) recordLoginFailure(ctx context.Context, account, clientIP string) 
 			return 0, err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM login_rate_limits WHERE updated_at<?`, now.Add(-loginRateLimitRetention).Format(time.RFC3339Nano)); err != nil {
+	// updated_at 是小数位可变的 RFC3339Nano，直接按文本比较会把同一秒内的
+	// 时间排错。julianday 先把两侧都转成可比较的时间值，与上面窗口判断一致。
+	if _, err := tx.ExecContext(ctx, `DELETE FROM login_rate_limits WHERE julianday(updated_at)<julianday(?)`, now.Add(-loginRateLimitRetention).Format(time.RFC3339Nano)); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -200,10 +231,10 @@ func (a *App) auditLoginAttempt(stage, outcome, account, clientIP string) {
 	attrs := []any{
 		"stage", stage,
 		"outcome", outcome,
-		"client_ref", loginRateLimitRef(loginRateLimitIPScope, clientIP),
+		"client_ref", loginRateLimitRefWithSecret(a.config().AuthPolicySecret, loginRateLimitIPScope, clientIP),
 	}
 	if account != "" {
-		attrs = append(attrs, "account_ref", loginRateLimitRef(loginRateLimitAccountScope, account))
+		attrs = append(attrs, "account_ref", loginRateLimitRefWithSecret(a.config().AuthPolicySecret, loginRateLimitAccountScope, account))
 	}
 	if outcome == "success" || outcome == "challenge_issued" {
 		a.log.Info("authentication audit", attrs...)
@@ -250,11 +281,47 @@ func reauthInFlightKey(subject loginRateLimitSubject) string {
 	return subject.scope + ":" + subject.hash
 }
 
+// lockReauthInFlight 用可取消的轮询等待，避免请求超时后仍卡在 Mutex.Lock。
+func (a *App) lockReauthInFlight(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if a.reauthInFlightMu.TryLock() {
+		return nil
+	}
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if a.reauthInFlightMu.TryLock() {
+				return nil
+			}
+		}
+	}
+}
+
 func (a *App) reserveReauthAttempt(ctx context.Context, email, clientIP string) error {
 	now := a.now().UTC()
 	subjects := loginRateLimitSubjects(email, clientIP)
 
-	a.reauthInFlightMu.Lock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	failures := make([]int, len(subjects))
+	for i, subject := range subjects {
+		count, err := a.loginRateLimitFailureCount(ctx, subject, now)
+		if err != nil {
+			return err
+		}
+		failures[i] = count
+	}
+
+	if err := a.lockReauthInFlight(ctx); err != nil {
+		return err
+	}
 	defer a.reauthInFlightMu.Unlock()
 	shared := a.reauthInFlightSubjects()
 
@@ -264,16 +331,12 @@ func (a *App) reserveReauthAttempt(ctx context.Context, email, clientIP string) 
 		}
 	}
 
-	for _, subject := range subjects {
-		failures, err := a.loginRateLimitFailureCount(ctx, subject, now)
-		if err != nil {
-			return err
-		}
+	for i, subject := range subjects {
 		inFlight := 0
 		if entry := shared[reauthInFlightKey(subject)]; entry != nil {
 			inFlight = entry.count
 		}
-		if failures+inFlight >= subject.limit {
+		if failures[i]+inFlight >= subject.limit {
 			return errReauthRateLimited
 		}
 	}

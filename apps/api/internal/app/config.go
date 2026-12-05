@@ -110,6 +110,8 @@ type Config struct {
 	StatusWebhookAllowPrivateHosts bool
 }
 
+const defaultSiteTitle = "LanQin Email"
+
 func LoadConfig() Config {
 	dataDir := getenv("LANQIN_DATA_DIR", "./data")
 	return Config{
@@ -129,7 +131,7 @@ func LoadConfig() Config {
 		AdminPassword:                   getenv("LANQIN_ADMIN_PASSWORD", ""),
 		PublicHostname:                  getenv("LANQIN_PUBLIC_HOSTNAME", "mail.lanqin.local"),
 		PublicBaseURL:                   getenv("LANQIN_PUBLIC_BASE_URL", "http://localhost:5173"),
-		SiteTitle:                       getenv("LANQIN_SITE_TITLE", "LanQin Email"),
+		SiteTitle:                       getenv("LANQIN_SITE_TITLE", defaultSiteTitle),
 		RuleTimezone:                    getenv("LANQIN_RULE_TIMEZONE", ""),
 		SMTPHost:                        getenv("LANQIN_SMTP_HOST", ""),
 		SMTPPort:                        getenv("LANQIN_SMTP_PORT", "25"),

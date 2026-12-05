@@ -129,8 +129,7 @@ func upload(ctx context.Context, source, expectedSHA256 string, cfg Config, opts
 	return uploadSource(ctx, func() (*artifact, error) { return stage(ctx, source, expectedSHA256, opts) }, cfg, opts, factory)
 }
 
-func uploadSource(ctx context.Context, prepare func() (*artifact, error), cfg Config, opts Options, factory uploaderFactory) (Report, error) {
-	var report Report
+func uploadSource(ctx context.Context, prepare func() (*artifact, error), cfg Config, opts Options, factory uploaderFactory) (report Report, err error) {
 	if err := cfg.Validate(); err != nil {
 		return report, err
 	}
@@ -157,7 +156,13 @@ func uploadSource(ctx context.Context, prepare func() (*artifact, error), cfg Co
 	if err != nil {
 		return report, err
 	}
-	defer os.Remove(data.file.Name()) // Only our own ciphertext spool file.
+	// 只清理本次调用自己创建的密文 spool。删除失败必须上报，否则密文会静默
+	// 留在 SpoolDir 中占用最多 opts.MaxBytes 空间。
+	defer func() {
+		if removeErr := os.Remove(data.file.Name()); removeErr != nil {
+			err = errors.Join(err, errors.New("cannot remove private ciphertext spool"))
+		}
+	}()
 	defer data.file.Close()
 	report.SHA256, report.Bytes = data.sha256, data.size
 	report.Destinations = make([]Result, len(cfg.Destinations))

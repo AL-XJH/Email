@@ -59,7 +59,7 @@ These session-authenticated routes require an actual super administrator (`user.
 
 | Endpoint | Semantics / 语义 |
 |------|---------|
-| `GET /api/admin/backups/destinations` | `{encryptionConfigured, revision, items}`，仅返回配置元数据和凭据存在标志 |
+| `GET /api/admin/backups/destinations` | `{encryptionConfigured, maxKeepLast, revision, items}`，仅返回配置元数据和凭据存在标志 |
 | `POST /api/admin/backups/destinations` | 新增独立地点；传入当前 `revision` 及完整初始凭据，成功 `201` |
 | `POST /api/admin/backups/destinations/{id}` | 更新地点；传入当前 `revision`，同地址下凭据留空保留，类型不可变 |
 | `DELETE /api/admin/backups/destinations/{id}` | JSON body 为 `{revision}`；仅删除配置，不删除远端备份 |
@@ -266,13 +266,13 @@ Authorization: Bearer lq_xxx
 
 **Field descriptions:**
 - `status`: `active` or `disabled`
-- `dnsStatus`: `unchecked` (initial), `ok` (all DNS records verified), or `error` (verification failed)
+- `dnsStatus`: `unchecked` (initial), `ok` (all DNS records verified), `unknown` (resolver failures prevented a definitive result), or `error` (verification found a definite failure)
 - `dnsCheckedAt`: Timestamp of last DNS check (nullable)
 - `dkimPublicKey`: Public key for DKIM signing (omitted in some contexts)
 
 **字段说明：**
 - `status`：`active` 或 `disabled`
-- `dnsStatus`：`unchecked`（初始）、`ok`（所有 DNS 记录校验通过）或 `error`（校验失败）
+- `dnsStatus`：`unchecked`（初始）、`ok`（所有 DNS 记录校验通过）、`unknown`（解析器故障导致无法判定）或 `error`（存在确定的校验失败）
 - `dnsCheckedAt`：上次 DNS 检查的时间戳（可为 null）
 - `dkimPublicKey`：用于 DKIM 签名的公钥（部分场景下会省略）
 

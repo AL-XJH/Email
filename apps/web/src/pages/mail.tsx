@@ -75,6 +75,7 @@ import {
 import { cn, formatBytes, formatDateTime, labelColorForIndex } from "@/lib/utils"
 import { applyTheme, getInitialTheme } from "@/lib/theme"
 import { useDisplayMode } from "@/lib/display-mode"
+import { SELECTED_MAILBOX_STORAGE_KEY } from "@/lib/mail-storage"
 import {
   getSidebarWidth,
   saveSidebarWidth,
@@ -132,6 +133,7 @@ import { MailAttachment } from "@/components/mail-attachment"
 import { useMe } from "@/hooks/use-me"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useDebouncedValue } from "@/lib/use-debounced-value"
+import { MESSAGE_DETAIL_QUERY_KEY, MESSAGE_THREAD_QUERY_KEY } from "@/lib/query-cache"
 import {
   attachmentHref,
   cleanAccountName,
@@ -235,6 +237,83 @@ type MessageContextMenuState = { message: MailMessage; x: number; y: number }
 type SidebarContextMenuState = { item: MailMenuItem; x: number; y: number }
 type FolderDropTarget = { key: string; edge: "before" | "after" | "end" }
 type LabelDropTarget = { id: string; edge: "before" | "after" }
+type DragEdge = "before" | "after"
+
+function dragEdgeAt(event: React.DragEvent): DragEdge {
+  const rect = event.currentTarget.getBoundingClientRect()
+  return event.clientY < rect.top + rect.height / 2 ? "before" : "after"
+}
+
+function reorderByDrop<T extends { id: string }>(
+  items: readonly T[],
+  draggedId: string,
+  target: { id: string; edge: DragEdge }
+): T[] | null {
+  const dragged = items.find((item) => item.id === draggedId)
+  if (!dragged || draggedId === target.id) return null
+  const withoutDragged = items.filter((item) => item.id !== draggedId)
+  const targetIndex = withoutDragged.findIndex((item) => item.id === target.id)
+  if (targetIndex < 0) return null
+  const next = [...withoutDragged]
+  next.splice(target.edge === "before" ? targetIndex : targetIndex + 1, 0, dragged)
+  return next
+}
+
+type ReorderableDragConfig<TItem, TTarget extends { edge: string }> = {
+  draggingId: string
+  setDraggingId: (id: string) => void
+  setDropTarget: React.Dispatch<React.SetStateAction<TTarget | null>>
+  canStart: (item: TItem) => boolean
+  getItemId: (item: TItem) => string
+  getTargetId: (item: TItem) => string
+  makeTarget: (id: string, edge: DragEdge) => TTarget
+  isSameTarget: (current: TTarget, id: string, edge: DragEdge) => boolean
+  onDrop: (draggedId: string, target: TTarget) => void
+}
+
+function useReorderableDrag<TItem, TTarget extends { edge: string }>(
+  config: ReorderableDragConfig<TItem, TTarget>
+) {
+  const {
+    draggingId,
+    setDraggingId,
+    setDropTarget,
+    canStart,
+    getItemId,
+    getTargetId,
+    makeTarget,
+    isSameTarget,
+    onDrop,
+  } = config
+  const start = (event: React.DragEvent, item: TItem) => {
+    if (!canStart(item)) return
+    const id = getItemId(item)
+    if (!id) return
+    event.dataTransfer.effectAllowed = "move"
+    event.dataTransfer.setData("text/plain", id)
+    setDraggingId(id)
+  }
+  const over = (event: React.DragEvent, item: TItem) => {
+    const targetId = getTargetId(item)
+    if (!draggingId || targetId === draggingId) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = "move"
+    const edge = dragEdgeAt(event)
+    setDropTarget((current) =>
+      current && isSameTarget(current, targetId, edge) ? current : makeTarget(targetId, edge)
+    )
+  }
+  const drop = (event: React.DragEvent, item: TItem) => {
+    if (!draggingId) return
+    event.preventDefault()
+    const draggedId = event.dataTransfer.getData("text/plain") || draggingId
+    const edge = dragEdgeAt(event)
+    setDraggingId("")
+    setDropTarget(null)
+    onDrop(draggedId, makeTarget(getTargetId(item), edge))
+  }
+  return { start, over, drop }
+}
 
 const MAIL_PAGE_SIZE_KEY = "lanqin:mail-page-size"
 
@@ -367,7 +446,7 @@ export function MailPage() {
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false)
   const [mailFilter, setMailFilter] = React.useState<MailFilter>("all")
   const [selectedMailboxId, setSelectedMailboxId] = React.useState(() =>
-    readMailStorage("lanqin:selected-mailbox")
+    readMailStorage(SELECTED_MAILBOX_STORAGE_KEY)
   )
   const [selectedExternalAccountId, setSelectedExternalAccountId] = React.useState("")
   const [expandedExternalAccountIds, setExpandedExternalAccountIds] = React.useState<string[]>([])
@@ -820,17 +899,19 @@ export function MailPage() {
     setCompactSelectedIds([])
   }, [
     activeMailboxId,
+    displayMode,
     externalFolder,
     folder,
     mailFilter,
     mailView,
     messagePageSize,
     query,
+    selectedMailboxId,
     selectedExternalAccountId,
     selectedLabelId,
   ])
   const detail = useQuery({
-    queryKey: ["message", selectedId, mailView, selectedExternalAccountId],
+    queryKey: [MESSAGE_DETAIL_QUERY_KEY, selectedId, mailView, selectedExternalAccountId],
     queryFn: () =>
       mailView === "external"
         ? api.externalMessage(selectedExternalAccountId, selectedId!)
@@ -841,7 +922,7 @@ export function MailPage() {
       (mailView !== "external" || (!!selectedExternalAccountId && externalImapEnabled)),
   })
   const thread = useQuery({
-    queryKey: ["message-thread", selectedId],
+    queryKey: [MESSAGE_THREAD_QUERY_KEY, selectedId],
     queryFn: () => api.messageThread(selectedId!),
     enabled: !!selectedId && mailView !== "external" && !!detail.data?.threadId,
   })
@@ -1235,7 +1316,7 @@ export function MailPage() {
         setSelectedId(null)
       }
     },
-    onError: (_error, _id, context) => {
+    onError: (error, _id, context) => {
       setPendingConfirm(null)
       if (context?.prevLabelList)
         qc.setQueryData(["labels", activeMailboxId], context.prevLabelList)
@@ -1243,8 +1324,8 @@ export function MailPage() {
       for (const [messageID, labels] of context?.touchedLabels || []) {
         updateCachedMessage(messageID, { labels })
       }
-      qc.invalidateQueries({ queryKey: ["messages"] })
-      toast({ title: "删除标签失败" })
+      void qc.invalidateQueries({ queryKey: ["messages"] })
+      toast({ title: "删除标签失败", description: errorMessage(error) })
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ["labels"] })
@@ -1527,7 +1608,7 @@ export function MailPage() {
         setSelectedMailboxId("")
         setSelectedId(null)
       }
-      removeMailStorage("lanqin:selected-mailbox")
+      removeMailStorage(SELECTED_MAILBOX_STORAGE_KEY)
       return
     }
     if (!selectedMailboxId || !items.some((item) => item.id === selectedMailboxId)) {
@@ -1538,8 +1619,8 @@ export function MailPage() {
   const pendingOpenIdRef = React.useRef<string | null>(null)
 
   React.useEffect(() => {
-    if (selectedMailboxId) writeMailStorage("lanqin:selected-mailbox", selectedMailboxId)
-    else removeMailStorage("lanqin:selected-mailbox")
+    if (selectedMailboxId) writeMailStorage(SELECTED_MAILBOX_STORAGE_KEY, selectedMailboxId)
+    else removeMailStorage(SELECTED_MAILBOX_STORAGE_KEY)
   }, [selectedMailboxId])
 
   React.useEffect(() => {
@@ -1617,10 +1698,6 @@ export function MailPage() {
     toast,
     urlParams,
   ])
-
-  React.useEffect(() => {
-    setCompactSelectedIds([])
-  }, [selectedMailboxId, mailView, folder, selectedLabelId, query, displayMode])
 
   React.useEffect(() => {
     applyTheme(darkMode, themeMountedRef.current)
@@ -2054,7 +2131,7 @@ export function MailPage() {
     externalFolder,
     mailFilter,
     selectedLabelId,
-    query,
+    debouncedQuery,
     messagePageSize,
   ].join("|")
   const mailListScopeRef = React.useRef(mailListScope)
@@ -2319,7 +2396,7 @@ export function MailPage() {
       }
       // 转发必须带上原附件；只复制正文会让「转发发票」变成一封没有发票的信。
       // 个别附件下载失败时仍然打开编辑器并提示缺了哪些，而不是整封转发失败。
-      const { files, missing } = await attachmentFilesFromMessage(full)
+      const { files, missing, detailUnavailable } = await attachmentFilesFromMessage(full)
       if (intent !== composeOpenIntentRef.current) return
       openCompose(
         {
@@ -2328,6 +2405,7 @@ export function MailPage() {
           ...quoteMessage(full, "forward", language),
           files,
           missingAttachments: missing,
+          attachmentsDetailUnavailable: detailUnavailable,
         },
         intent
       )
@@ -2346,7 +2424,7 @@ export function MailPage() {
     }
     try {
       const detail = await api.message(message.id, { markRead: false })
-      const { files, missing } = await attachmentFilesFromMessage(detail)
+      const { files, missing, detailUnavailable } = await attachmentFilesFromMessage(detail)
       if (intent !== composeOpenIntentRef.current) return
       openCompose(
         {
@@ -2364,6 +2442,7 @@ export function MailPage() {
           imapModseq: detail.imapModseq,
           files,
           missingAttachments: missing,
+          attachmentsDetailUnavailable: detailUnavailable,
           isDraft: true,
         },
         intent
@@ -2549,14 +2628,8 @@ export function MailPage() {
   }
   function reorderLabel(draggedId: string, target: LabelDropTarget) {
     if (!canManageSelectedLabels || reorderLabels.isPending) return
-    const dragged = labelItems.find((item) => item.id === draggedId)
-    if (!dragged || draggedId === target.id) return
-    const withoutDragged = labelItems.filter((item) => item.id !== draggedId)
-    const targetIndex = withoutDragged.findIndex((item) => item.id === target.id)
-    if (targetIndex < 0) return
-    const insertIndex = target.edge === "before" ? targetIndex : targetIndex + 1
-    const next = [...withoutDragged]
-    next.splice(insertIndex, 0, dragged)
+    const next = reorderByDrop(labelItems, draggedId, target)
+    if (!next) return
     reorderLabels.mutate(next.map((item) => item.id))
   }
   function confirmDeleteFolder(item: MailMenuItem) {
@@ -2578,63 +2651,44 @@ export function MailPage() {
       onConfirm: () => deleteLabel.mutate(label.id),
     })
   }
-  function handleFolderDragStart(event: React.DragEvent, item: MailMenuItem) {
-    if (item.type !== "folder" || !item.custom || sidebarCollapsed || !canOrganizeSelectedMailbox)
-      return
-    event.dataTransfer.effectAllowed = "move"
-    event.dataTransfer.setData("text/plain", item.folderId)
-    setDraggingFolderId(item.folderId)
-  }
-  function handleFolderDragOver(event: React.DragEvent, item: MailMenuItem) {
-    if (!draggingFolderId || item.key === draggingFolderId) return
-    event.preventDefault()
-    event.dataTransfer.dropEffect = "move"
-    const rect = event.currentTarget.getBoundingClientRect()
-    const edge = event.clientY < rect.top + rect.height / 2 ? "before" : "after"
-    setFolderDropTarget((current) =>
-      current?.key === item.key && current.edge === edge ? current : { key: item.key, edge }
-    )
-  }
-  function handleFolderDrop(event: React.DragEvent, item: MailMenuItem) {
-    if (!draggingFolderId) return
-    event.preventDefault()
-    const draggedId = event.dataTransfer.getData("text/plain") || draggingFolderId
-    const rect = event.currentTarget.getBoundingClientRect()
-    const edge = event.clientY < rect.top + rect.height / 2 ? "before" : "after"
-    setDraggingFolderId("")
-    setFolderDropTarget(null)
-    reorderCustomFolder(draggedId, { key: item.key, edge })
-  }
+  const {
+    start: handleFolderDragStart,
+    over: handleFolderDragOver,
+    drop: handleFolderDrop,
+  } = useReorderableDrag<MailMenuItem, FolderDropTarget>({
+    draggingId: draggingFolderId,
+    setDraggingId: setDraggingFolderId,
+    setDropTarget: setFolderDropTarget,
+    canStart: (item) =>
+      item.type === "folder" &&
+      Boolean(item.custom) &&
+      !sidebarCollapsed &&
+      canOrganizeSelectedMailbox,
+    getItemId: (item) => (item.type === "folder" ? item.folderId : ""),
+    getTargetId: (item) => item.key,
+    makeTarget: (key, edge) => ({ key, edge }),
+    isSameTarget: (current, key, edge) => current.key === key && current.edge === edge,
+    onDrop: reorderCustomFolder,
+  })
   function clearFolderDragState() {
     setDraggingFolderId("")
     setFolderDropTarget(null)
   }
-  function handleLabelDragStart(event: React.DragEvent, label: MailLabel) {
-    if (!canManageSelectedLabels || sidebarCollapsed) return
-    event.dataTransfer.effectAllowed = "move"
-    event.dataTransfer.setData("text/plain", label.id)
-    setDraggingLabelId(label.id)
-  }
-  function handleLabelDragOver(event: React.DragEvent, label: MailLabel) {
-    if (!draggingLabelId || label.id === draggingLabelId) return
-    event.preventDefault()
-    event.dataTransfer.dropEffect = "move"
-    const rect = event.currentTarget.getBoundingClientRect()
-    const edge = event.clientY < rect.top + rect.height / 2 ? "before" : "after"
-    setLabelDropTarget((current) =>
-      current?.id === label.id && current.edge === edge ? current : { id: label.id, edge }
-    )
-  }
-  function handleLabelDrop(event: React.DragEvent, label: MailLabel) {
-    if (!draggingLabelId) return
-    event.preventDefault()
-    const draggedId = event.dataTransfer.getData("text/plain") || draggingLabelId
-    const rect = event.currentTarget.getBoundingClientRect()
-    const edge = event.clientY < rect.top + rect.height / 2 ? "before" : "after"
-    setDraggingLabelId("")
-    setLabelDropTarget(null)
-    reorderLabel(draggedId, { id: label.id, edge })
-  }
+  const {
+    start: handleLabelDragStart,
+    over: handleLabelDragOver,
+    drop: handleLabelDrop,
+  } = useReorderableDrag<MailLabel, LabelDropTarget>({
+    draggingId: draggingLabelId,
+    setDraggingId: setDraggingLabelId,
+    setDropTarget: setLabelDropTarget,
+    canStart: () => canManageSelectedLabels && !sidebarCollapsed,
+    getItemId: (label) => label.id,
+    getTargetId: (label) => label.id,
+    makeTarget: (id, edge) => ({ id, edge }),
+    isSameTarget: (current, id, edge) => current.id === id && current.edge === edge,
+    onDrop: reorderLabel,
+  })
   function clearLabelDragState() {
     setDraggingLabelId("")
     setLabelDropTarget(null)
@@ -2644,42 +2698,25 @@ export function MailPage() {
     target: { id: string; edge: "before" | "after" }
   ) {
     if (reorderExternalAccounts.isPending || draggedId === target.id) return
-    const dragged = externalAccountItems.find((item) => item.id === draggedId)
-    if (!dragged) return
-    const withoutDragged = externalAccountItems.filter((item) => item.id !== draggedId)
-    const targetIndex = withoutDragged.findIndex((item) => item.id === target.id)
-    if (targetIndex < 0) return
-    const insertIndex = target.edge === "before" ? targetIndex : targetIndex + 1
-    const next = [...withoutDragged]
-    next.splice(insertIndex, 0, dragged)
+    const next = reorderByDrop(externalAccountItems, draggedId, target)
+    if (!next) return
     reorderExternalAccounts.mutate(next.map((item) => item.id))
   }
-  function handleExternalAccountDragStart(event: React.DragEvent, account: ExternalImapAccount) {
-    if (sidebarCollapsed || externalAccountItems.length < 2) return
-    event.dataTransfer.effectAllowed = "move"
-    event.dataTransfer.setData("text/plain", account.id)
-    setDraggingExternalAccountId(account.id)
-  }
-  function handleExternalAccountDragOver(event: React.DragEvent, account: ExternalImapAccount) {
-    if (!draggingExternalAccountId || account.id === draggingExternalAccountId) return
-    event.preventDefault()
-    event.dataTransfer.dropEffect = "move"
-    const rect = event.currentTarget.getBoundingClientRect()
-    const edge = event.clientY < rect.top + rect.height / 2 ? "before" : "after"
-    setExternalAccountDropTarget((current) =>
-      current?.id === account.id && current.edge === edge ? current : { id: account.id, edge }
-    )
-  }
-  function handleExternalAccountDrop(event: React.DragEvent, account: ExternalImapAccount) {
-    if (!draggingExternalAccountId) return
-    event.preventDefault()
-    const draggedId = event.dataTransfer.getData("text/plain") || draggingExternalAccountId
-    const rect = event.currentTarget.getBoundingClientRect()
-    const edge = event.clientY < rect.top + rect.height / 2 ? "before" : "after"
-    setDraggingExternalAccountId("")
-    setExternalAccountDropTarget(null)
-    reorderExternalAccount(draggedId, { id: account.id, edge })
-  }
+  const {
+    start: handleExternalAccountDragStart,
+    over: handleExternalAccountDragOver,
+    drop: handleExternalAccountDrop,
+  } = useReorderableDrag<ExternalImapAccount, { id: string; edge: DragEdge }>({
+    draggingId: draggingExternalAccountId,
+    setDraggingId: setDraggingExternalAccountId,
+    setDropTarget: setExternalAccountDropTarget,
+    canStart: () => !sidebarCollapsed && externalAccountItems.length >= 2,
+    getItemId: (account) => account.id,
+    getTargetId: (account) => account.id,
+    makeTarget: (id, edge) => ({ id, edge }),
+    isSameTarget: (current, id, edge) => current.id === id && current.edge === edge,
+    onDrop: reorderExternalAccount,
+  })
   function clearExternalAccountDragState() {
     setDraggingExternalAccountId("")
     setExternalAccountDropTarget(null)
@@ -2732,6 +2769,21 @@ export function MailPage() {
     setDraggingExternalAccountId("")
     setExternalAccountDropTarget(null)
   }
+  // 侧栏在长按等待/拖拽中被卸载（切换邮箱、关闭 Sheet）时不会走到
+  // endTouchGesture，定时器和挂在已分离节点上的原生监听都要在这里清掉。
+  React.useEffect(() => {
+    return () => {
+      const gesture = touchGestureRef.current
+      if (!gesture) return
+      window.clearTimeout(gesture.timer)
+      if (gesture.nativeElement && gesture.nativeMove) {
+        gesture.nativeElement.removeEventListener("touchmove", gesture.nativeMove)
+      }
+      gesture.nativeElement = undefined
+      gesture.nativeMove = undefined
+      touchGestureRef.current = null
+    }
+  }, [])
   function beginTouchGesture(
     event: React.TouchEvent,
     kind: "folder" | "label" | "label-group" | "external",
@@ -2831,6 +2883,9 @@ export function MailPage() {
           : row.getAttribute("data-touch-external") || ""
     if (!targetID || targetID === gesture.id) {
       gesture.drop = undefined
+      if (gesture.kind === "folder") setFolderDropTarget(null)
+      if (gesture.kind === "label") setLabelDropTarget(null)
+      if (gesture.kind === "external") setExternalAccountDropTarget(null)
       return
     }
     const rect = row.getBoundingClientRect()
@@ -2883,6 +2938,13 @@ export function MailPage() {
   function tapAllowed() {
     return Date.now() >= suppressTouchClickUntilRef.current
   }
+  function resolveMessageExternalAccountId(message: MailMessage): string | undefined {
+    return (
+      message.externalAccountId ||
+      (mailView === "external" ? selectedExternalAccountId : "") ||
+      undefined
+    )
+  }
   function runMessageContextAction(
     action:
       | "open"
@@ -2900,6 +2962,7 @@ export function MailPage() {
     message: MailMessage
   ) {
     closeMessageContextMenu()
+    const externalAccountId = resolveMessageExternalAccountId(message)
     if (action === "open") {
       openMessage(message.id, message)
       return
@@ -2917,13 +2980,15 @@ export function MailPage() {
       return
     }
     if (action === "read") {
-      if (mailView === "external" && selectedExternalAccountId)
+      // 与 openMessage 保持一致：直连远端且关闭已读同步时服务端会直接 400。
+      if (!canOrganizeSelectedMailbox || !externalReadStateWritable) return
+      if (mailView === "external" && externalAccountId)
         markExternalRead.mutate({
-          id: selectedExternalAccountId,
+          id: externalAccountId,
           remoteId: message.id,
           read: !message.isRead,
         })
-      else markRead.mutate({ id: message.id, read: !message.isRead })
+      else if (mailView !== "external") markRead.mutate({ id: message.id, read: !message.isRead })
       return
     }
     if (action === "star") {
@@ -2932,46 +2997,51 @@ export function MailPage() {
     }
     if (action === "archive") {
       if (mailView === "external" && !externalMessagesStoredLocally) return
+      if (mailView === "external" && !externalAccountId) return
       move.mutate({
         id: message.id,
         folder: isArchiveFolder(message.folder) ? "Inbox" : "Archive",
-        externalAccountId: mailView === "external" ? selectedExternalAccountId || "" : undefined,
+        externalAccountId,
       })
       return
     }
     if (action === "trash") {
       if (mailView === "external" && !externalMessagesStoredLocally) return
+      if (mailView === "external" && !externalAccountId) return
       move.mutate({
         id: message.id,
         folder: "Trash",
-        externalAccountId: mailView === "external" ? selectedExternalAccountId || "" : undefined,
+        externalAccountId,
       })
       return
     }
     if (action === "spam") {
       if (mailView === "external" && !externalMessagesStoredLocally) return
+      if (mailView === "external" && !externalAccountId) return
       move.mutate({
         id: message.id,
         folder: "Spam",
-        externalAccountId: mailView === "external" ? selectedExternalAccountId || "" : undefined,
+        externalAccountId,
       })
       return
     }
     if (action === "notspam") {
       if (mailView === "external" && !externalMessagesStoredLocally) return
+      if (mailView === "external" && !externalAccountId) return
       move.mutate({
         id: message.id,
         folder: "Inbox",
-        externalAccountId: mailView === "external" ? selectedExternalAccountId || "" : undefined,
+        externalAccountId,
       })
       return
     }
     if (action === "untrash") {
       if (mailView === "external" && !externalMessagesStoredLocally) return
+      if (mailView === "external" && !externalAccountId) return
       move.mutate({
         id: message.id,
         folder: "Inbox",
-        externalAccountId: mailView === "external" ? selectedExternalAccountId || "" : undefined,
+        externalAccountId,
       })
       return
     }
@@ -2983,14 +3053,14 @@ export function MailPage() {
     // （notspam 就踩过）。未知 action 应当什么都不做。
   }
   function moveMessageToFolder(message: MailMessage, folderName: string) {
+    const externalAccountId = resolveMessageExternalAccountId(message)
+    if (mailView === "external" && !externalAccountId) return
     move.mutate({
       id: message.id,
       folder: folderName,
       // 外部视图移动必须带账号，后端才会把 Spam/Trash/Archive 解析成
       // 该账号的镜像文件夹；漏了会落到普通文件夹并从外部视图消失。
-      externalAccountId:
-        message.externalAccountId ||
-        (mailView === "external" ? selectedExternalAccountId || "" : undefined),
+      externalAccountId,
     })
   }
   function allowSender(message: MailMessage) {
@@ -3432,8 +3502,7 @@ export function MailPage() {
             )}
             <SidebarGroupContent>
               <SidebarMenu>
-                {canReadMail &&
-                  !labelsCollapsed &&
+                {!labelsCollapsed &&
                   labelItems.map((label) => {
                     const colors = { backgroundColor: labelDotColor(label) }
                     return (
@@ -3489,8 +3558,7 @@ export function MailPage() {
                       </SidebarMenuItem>
                     )
                   })}
-                {canReadMail &&
-                  !labelsCollapsed &&
+                {!labelsCollapsed &&
                   !sidebarCollapsed &&
                   !labels.isLoading &&
                   labelItems.length === 0 && (
@@ -4979,30 +5047,32 @@ function ScheduledSendRow({
 function ScheduledStatusBadge({ status }: { status: ScheduledSend["status"] }) {
   useUiLanguage()
 
-  const label =
-    status === "pending"
-      ? "等待发送"
-      : status === "sending"
-        ? "发送中"
-        : status === "failed"
-          ? "发送失败"
-          : status === "sent"
-            ? "已发送"
-            : "已取消"
-  const styles =
-    status === "pending"
-      ? "border-zinc-200 bg-zinc-50 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-zinc-300"
-      : status === "sending"
-        ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300"
-        : status === "failed"
-          ? "border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300"
-          : status === "sent"
-            ? "border-success-border bg-success-soft text-success-strong dark:text-success"
-            : "border-zinc-200 bg-zinc-100 text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400"
+  const labels: Record<ScheduledSend["status"], string> = {
+    pending: "等待发送",
+    sending: "发送中",
+    failed: "发送失败",
+    sent: "已发送",
+    canceled: "已取消",
+    cancelled: "已取消",
+  }
+  const styles: Record<ScheduledSend["status"], string> = {
+    pending:
+      "border-zinc-200 bg-zinc-50 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-zinc-300",
+    sending:
+      "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300",
+    failed:
+      "border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300",
+    sent: "border-success-border bg-success-soft text-success-strong dark:text-success",
+    canceled:
+      "border-zinc-200 bg-zinc-100 text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400",
+    cancelled:
+      "border-zinc-200 bg-zinc-100 text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400",
+  }
+  const label = labels[status]
   return (
     <Badge
       variant="outline"
-      className={cn("h-5 shrink-0 gap-1 rounded-lg px-1.5 text-[11px] font-medium", styles)}
+      className={cn("h-5 shrink-0 gap-1 rounded-lg px-1.5 text-[11px] font-medium", styles[status])}
     >
       <span className="h-1.5 w-1.5 rounded-full bg-current" />
       {uiText(label)}
@@ -5292,6 +5362,29 @@ function SendQueueRow({
   const canRetry = item.status === "failed" && item.retryable !== false
   const retryScheduled = item.status === "failed" && item.retryState === "scheduled"
   const canCancel = item.status === "queued" || item.status === "failed"
+  let retryHint: React.ReactNode = null
+  if (item.status === "failed") {
+    retryHint = (
+      <div className="mt-1 text-muted-foreground">
+        {retryScheduled && item.nextAttemptAt ? (
+          <span title={formatDateTime(item.nextAttemptAt)}>
+            {uiText("将于 {0} 自动重试", [formatDateTime(item.nextAttemptAt)])}
+          </span>
+        ) : (
+          uiText("已停止自动重试")
+        )}
+      </div>
+    )
+  } else if (item.nextAttemptAt) {
+    retryHint = (
+      <div
+        className="mt-1 truncate text-muted-foreground"
+        title={formatDateTime(item.nextAttemptAt)}
+      >
+        {uiText("下次 {0}", [formatDateTime(item.nextAttemptAt)])}
+      </div>
+    )
+  }
   return (
     <div
       className={cn(
@@ -5359,24 +5452,7 @@ function SendQueueRow({
           <div className="mt-1 text-muted-foreground">
             {uiText("尝试 {0}/{1}", [item.attemptCount, item.maxAttempts])}
           </div>
-          {item.status === "failed" ? (
-            <div className="mt-1 text-muted-foreground">
-              {retryScheduled && item.nextAttemptAt ? (
-                <span title={formatDateTime(item.nextAttemptAt)}>
-                  {uiText("将于 {0} 自动重试", [formatDateTime(item.nextAttemptAt)])}
-                </span>
-              ) : (
-                uiText("已停止自动重试")
-              )}
-            </div>
-          ) : item.nextAttemptAt ? (
-            <div
-              className="mt-1 truncate text-muted-foreground"
-              title={formatDateTime(item.nextAttemptAt)}
-            >
-              {uiText("下次 {0}", [formatDateTime(item.nextAttemptAt)])}
-            </div>
-          ) : null}
+          {retryHint}
         </div>
         <div className="hidden min-w-0 text-xs xl:block">
           <div className="font-medium text-foreground">
@@ -5456,34 +5532,33 @@ function SendQueueStatusBadge({
 }) {
   useUiLanguage()
 
-  const label =
-    status === "queued"
-      ? "排队中"
-      : status === "sending"
-        ? "发送中"
-        : status === "delivered"
-          ? "已投递"
-          : status === "failed"
-            ? retrying
-              ? "等待重试"
-              : "发送失败"
-            : "已取消"
-  const styles =
-    status === "queued"
-      ? "border-zinc-200 bg-zinc-50 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-zinc-300"
-      : status === "sending"
-        ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300"
-        : status === "delivered"
-          ? "border-success-border bg-success-soft text-success-strong dark:text-success"
-          : status === "failed"
-            ? retrying
-              ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300"
-              : "border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300"
-            : "border-zinc-200 bg-zinc-100 text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400"
+  const tone = status === "failed" && retrying ? "warning" : status
+  const labels: Record<SendQueueStatus | "warning", string> = {
+    queued: "排队中",
+    sending: "发送中",
+    delivered: "已投递",
+    failed: "发送失败",
+    canceled: "已取消",
+    warning: "等待重试",
+  }
+  const styles: Record<SendQueueStatus | "warning", string> = {
+    queued:
+      "border-zinc-200 bg-zinc-50 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-zinc-300",
+    sending:
+      "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300",
+    delivered: "border-success-border bg-success-soft text-success-strong dark:text-success",
+    failed:
+      "border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300",
+    canceled:
+      "border-zinc-200 bg-zinc-100 text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400",
+    warning:
+      "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300",
+  }
+  const label = labels[tone]
   return (
     <Badge
       variant="outline"
-      className={cn("h-6 shrink-0 gap-1.5 rounded-lg px-2 text-[11px] font-medium", styles)}
+      className={cn("h-6 shrink-0 gap-1.5 rounded-lg px-2 text-[11px] font-medium", styles[tone])}
     >
       <span className="h-1.5 w-1.5 rounded-full bg-current" />
       {uiText(label)}
@@ -5675,36 +5750,10 @@ function SidebarContextMenu({
   useUiLanguage()
   const menuRef = React.useRef<HTMLDivElement>(null)
 
-  React.useEffect(() => {
-    if (!state) return
-    // 触发按钮可能刚被浏览器滚进可视区（focus/scrollIntoView），那个 scroll 事件
-    // 会晚一帧才到，立刻关菜单会表现成「点了⋯什么都没发生」。滚动关闭延后 250ms
-    // 生效，之后列表滚动仍会关掉菜单，避免菜单和锚点脱节。
-    let scrollArmed = false
-    const armTimer = window.setTimeout(() => {
-      scrollArmed = true
-    }, 250)
-    const close = (event?: Event) => {
-      // 菜单自己的文件夹/标签列表滚动时不能关菜单（capture 阶段会收到子元素 scroll）。
-      if (event?.target instanceof Node && menuRef.current?.contains(event.target)) return
-      if (event?.type === "scroll" && !scrollArmed) return
-      onClose()
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose()
-    }
-    window.addEventListener("pointerdown", close)
-    window.addEventListener("resize", close)
-    window.addEventListener("scroll", close, true)
-    window.addEventListener("keydown", onKeyDown)
-    return () => {
-      window.clearTimeout(armTimer)
-      window.removeEventListener("pointerdown", close)
-      window.removeEventListener("resize", close)
-      window.removeEventListener("scroll", close, true)
-      window.removeEventListener("keydown", onKeyDown)
-    }
-  }, [state, onClose])
+  // 触发按钮可能刚被浏览器滚进可视区（focus/scrollIntoView），那个 scroll 事件
+  // 会晚一帧才到，立刻关菜单会表现成「点了⋯什么都没发生」。滚动关闭延后 250ms
+  // 生效，之后列表滚动仍会关掉菜单，避免菜单和锚点脱节。
+  useDismissOnOutsideInteraction(Boolean(state), menuRef, onClose, { scrollArmDelayMs: 250 })
   useContextMenuA11y(Boolean(state), menuRef, onClose)
   const position = useContextMenuPosition(Boolean(state), state?.x ?? 0, state?.y ?? 0, menuRef)
 
@@ -5838,26 +5887,7 @@ function LabelContextMenu({
   useUiLanguage()
   const menuRef = React.useRef<HTMLDivElement>(null)
 
-  React.useEffect(() => {
-    if (!state) return
-    const close = (event: Event) => {
-      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return
-      onClose()
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose()
-    }
-    window.addEventListener("pointerdown", close)
-    window.addEventListener("resize", close)
-    window.addEventListener("scroll", close, true)
-    window.addEventListener("keydown", onKeyDown)
-    return () => {
-      window.removeEventListener("pointerdown", close)
-      window.removeEventListener("resize", close)
-      window.removeEventListener("scroll", close, true)
-      window.removeEventListener("keydown", onKeyDown)
-    }
-  }, [state, onClose])
+  useDismissOnOutsideInteraction(Boolean(state), menuRef, onClose)
   useContextMenuA11y(Boolean(state), menuRef, onClose)
   const position = useContextMenuPosition(Boolean(state), state?.x ?? 0, state?.y ?? 0, menuRef)
 
@@ -6061,26 +6091,7 @@ function ExternalAccountContextMenu({
   useUiLanguage()
   const menuRef = React.useRef<HTMLDivElement>(null)
 
-  React.useEffect(() => {
-    if (!state) return
-    const close = (event: Event) => {
-      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return
-      onClose()
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose()
-    }
-    window.addEventListener("pointerdown", close)
-    window.addEventListener("resize", close)
-    window.addEventListener("scroll", close, true)
-    window.addEventListener("keydown", onKeyDown)
-    return () => {
-      window.removeEventListener("pointerdown", close)
-      window.removeEventListener("resize", close)
-      window.removeEventListener("scroll", close, true)
-      window.removeEventListener("keydown", onKeyDown)
-    }
-  }, [state, onClose])
+  useDismissOnOutsideInteraction(Boolean(state), menuRef, onClose)
   useContextMenuA11y(Boolean(state), menuRef, onClose)
   const position = useContextMenuPosition(Boolean(state), state?.x ?? 0, state?.y ?? 0, menuRef)
 
@@ -6195,27 +6206,7 @@ function MessageContextMenu({
   useUiLanguage()
   const menuRef = React.useRef<HTMLDivElement>(null)
 
-  React.useEffect(() => {
-    if (!state) return
-    const close = (event?: Event) => {
-      // 菜单自己的文件夹/标签列表滚动时不能关菜单（capture 阶段会收到子元素 scroll）。
-      if (event?.target instanceof Node && menuRef.current?.contains(event.target)) return
-      onClose()
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose()
-    }
-    window.addEventListener("pointerdown", close)
-    window.addEventListener("resize", close)
-    window.addEventListener("scroll", close, true)
-    window.addEventListener("keydown", onKeyDown)
-    return () => {
-      window.removeEventListener("pointerdown", close)
-      window.removeEventListener("resize", close)
-      window.removeEventListener("scroll", close, true)
-      window.removeEventListener("keydown", onKeyDown)
-    }
-  }, [state, onClose])
+  useDismissOnOutsideInteraction(Boolean(state), menuRef, onClose)
   useContextMenuA11y(Boolean(state), menuRef, onClose)
   const position = useContextMenuPosition(Boolean(state), state?.x ?? 0, state?.y ?? 0, menuRef)
 
@@ -6462,6 +6453,53 @@ function contextMenuAnchorPoint(event: React.MouseEvent) {
 
 const contextMenuItemSelector = '[role="menuitem"]:not([disabled])'
 
+// 三个上下文菜单原先各复制一份 pointerdown/resize/scroll/keydown 关闭逻辑，
+// 并且都把父级每次渲染新建的 onClose 放进依赖数组，导致菜单打开期间不断重挂
+// 监听（250ms 滚动保护也会被反复重置）。这里用 ref 固定最新回调，effect 只随
+// 打开状态变化。
+function useDismissOnOutsideInteraction(
+  open: boolean,
+  menuRef: React.RefObject<HTMLDivElement | null>,
+  onClose: () => void,
+  options?: { scrollArmDelayMs?: number }
+) {
+  const onCloseRef = React.useRef(onClose)
+  React.useEffect(() => {
+    onCloseRef.current = onClose
+  })
+  const scrollArmDelayMs = options?.scrollArmDelayMs ?? 0
+  React.useEffect(() => {
+    if (!open) return
+    let scrollArmed = scrollArmDelayMs === 0
+    const armTimer =
+      scrollArmDelayMs === 0
+        ? null
+        : window.setTimeout(() => {
+            scrollArmed = true
+          }, scrollArmDelayMs)
+    const close = (event?: Event) => {
+      // 菜单自己的文件夹/标签列表滚动时不能关菜单（capture 阶段会收到子元素 scroll）。
+      if (event?.target instanceof Node && menuRef.current?.contains(event.target)) return
+      if (event?.type === "scroll" && !scrollArmed) return
+      onCloseRef.current()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onCloseRef.current()
+    }
+    window.addEventListener("pointerdown", close)
+    window.addEventListener("resize", close)
+    window.addEventListener("scroll", close, true)
+    window.addEventListener("keydown", onKeyDown)
+    return () => {
+      if (armTimer !== null) window.clearTimeout(armTimer)
+      window.removeEventListener("pointerdown", close)
+      window.removeEventListener("resize", close)
+      window.removeEventListener("scroll", close, true)
+      window.removeEventListener("keydown", onKeyDown)
+    }
+  }, [open, menuRef, scrollArmDelayMs])
+}
+
 // 自绘上下文菜单的键盘可达性：打开后焦点移进第一项，方向键/Home/End 在项之间
 // 移动，Tab/Esc 关闭并把焦点还给打开它的元素。鼠标打开同样生效。
 function useContextMenuA11y(
@@ -6503,16 +6541,16 @@ function handleContextMenuKeyDown(event: React.KeyboardEvent<HTMLDivElement>, on
     event.currentTarget.querySelectorAll<HTMLElement>(contextMenuItemSelector)
   )
   if (items.length === 0) return
-  const index = items.indexOf(document.activeElement as HTMLElement)
+  const activeIndex = items.indexOf(document.activeElement as HTMLElement)
   const focusAt = (next: number) => items[(next + items.length) % items.length]?.focus()
   switch (event.key) {
     case "ArrowDown":
       event.preventDefault()
-      focusAt(index + 1)
+      focusAt(activeIndex < 0 ? 0 : activeIndex + 1)
       break
     case "ArrowUp":
       event.preventDefault()
-      focusAt(index - 1)
+      focusAt(activeIndex < 0 ? items.length - 1 : activeIndex - 1)
       break
     case "Home":
       event.preventDefault()
@@ -7196,8 +7234,11 @@ async function attachmentFilesFromMessage(message: MailMessage) {
   if (!attachments.length) {
     // has_attachments=1 但明细为空（共享未授权、详情刚同步）时不能当成「没有附件」：
     // 转发出去会静默少附件，收件人以为原信本来就没带。
-    const missing = message.hasAttachments ? ["（附件明细未加载）"] : []
-    return { files: [] as File[], missing }
+    return {
+      files: [] as File[],
+      missing: [] as string[],
+      detailUnavailable: Boolean(message.hasAttachments),
+    }
   }
   const settled = await Promise.allSettled(
     attachments.map(async (attachment) => {
@@ -7226,5 +7267,5 @@ async function attachmentFilesFromMessage(message: MailMessage) {
       missing.push(attachments[index].filename || "未命名附件")
     }
   })
-  return { files, missing }
+  return { files, missing, detailUnavailable: false }
 }

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,7 +26,7 @@ type installPrepared struct {
 
 type installActions struct {
 	preflight       func() error
-	prepare         func(context.Context, string, string, string, string, backup.Limits) (installPrepared, error)
+	prepare         func(context.Context, string, string, string, string, backup.Limits, string) (installPrepared, error)
 	apply           func(context.Context, string, install.Targets, install.Owners, string, bool) (install.JournalInfo, error)
 	applyAccess     func(context.Context, string, install.Targets, install.Owners, string, bool, install.Access) (install.JournalInfo, error)
 	rollback        func(context.Context, string, install.Targets, bool) error
@@ -41,8 +43,8 @@ func productionInstallActions() installActions {
 			}
 			return nil
 		},
-		prepare: func(ctx context.Context, staged, workspace, data, mail string, limits backup.Limits) (installPrepared, error) {
-			p, err := install.Prepare(ctx, staged, workspace, data, mail, limits)
+		prepare: func(ctx context.Context, staged, workspace, data, mail string, limits backup.Limits, expected string) (installPrepared, error) {
+			p, err := install.Prepare(ctx, staged, workspace, data, mail, limits, expected)
 			if err != nil {
 				return installPrepared{}, err
 			}
@@ -89,6 +91,7 @@ func runInstallWithActions(ctx context.Context, args []string, stdout, _ io.Writ
 	// accidentally pasted private key. Never propagate parser errors or values.
 	flags.SetOutput(io.Discard)
 	staged := flags.String("staged", "", "verified restore container containing READY and snapshot")
+	reportSHA := flags.String("expected-report-sha256", "", "trusted report receipt printed by restore for the staged container")
 	webJob := flags.String("web-job", "", "completed verified Web recovery task ID (instead of --staged)")
 	webDatabase := flags.String("web-state-db", "", "original SQLite application database containing the authenticated Web recovery task")
 	webRoot := flags.String("web-restore-root", "", "explicit original server recovery workspace root")
@@ -112,14 +115,19 @@ func runInstallWithActions(ctx context.Context, args []string, stdout, _ io.Writ
 		return errors.New("invalid install arguments; use only documented flags, never private key values")
 	}
 	web := *webJob != "" || *webDatabase != "" || *webRoot != "" || *webRecordedRoot != ""
-	if web && (*webJob == "" || *webDatabase == "" || *webRoot == "" || *staged != "") {
-		return errors.New("install web recovery requires --web-job, --web-state-db and --web-restore-root together, without --staged")
+	if web && (*webJob == "" || *webDatabase == "" || *webRoot == "" || *staged != "" || *reportSHA != "") {
+		return errors.New("install web recovery requires --web-job, --web-state-db and --web-restore-root together, without --staged or --expected-report-sha256")
 	}
-	if flags.NArg() != 0 || (!web && *staged == "") || *workspace == "" || *dataRoot == "" || *mailRoot == "" || *journalDir == "" || !completeInstallTargets(*targets) {
+	if flags.NArg() != 0 || (!web && (*staged == "" || *reportSHA == "")) || *workspace == "" || *dataRoot == "" || *mailRoot == "" || *journalDir == "" || !completeInstallTargets(*targets) {
 		if web {
 			return errors.New("install web recovery requires --workspace, --runtime-data-root, --runtime-mail-root, --data-target, --mail-target, --dkim-target and --journal-dir; no positional arguments")
 		}
-		return errors.New("install requires --staged, --workspace, --runtime-data-root, --runtime-mail-root, --data-target, --mail-target, --dkim-target and --journal-dir; no positional arguments")
+		return errors.New("install requires --staged, --expected-report-sha256, --workspace, --runtime-data-root, --runtime-mail-root, --data-target, --mail-target, --dkim-target and --journal-dir; no positional arguments")
+	}
+	if !web {
+		if decoded, err := hex.DecodeString(*reportSHA); err != nil || len(decoded) != sha256.Size {
+			return errors.New("install requires an expected report SHA-256 receipt")
+		}
 	}
 	for _, value := range ownerValues {
 		if *value < 0 || int64(*value) > 2147483647 {
@@ -161,7 +169,7 @@ func runInstallWithActions(ctx context.Context, args []string, stdout, _ io.Writ
 			return errors.New("cannot prepare authenticated Web recovery installation; services NOT started")
 		}
 	} else {
-		p, err = actions.prepare(ctx, *staged, *workspace, *dataRoot, *mailRoot, limits)
+		p, err = actions.prepare(ctx, *staged, *workspace, *dataRoot, *mailRoot, limits, *reportSHA)
 	}
 	if err != nil {
 		return errors.New("cannot prepare restore installation; services NOT started")

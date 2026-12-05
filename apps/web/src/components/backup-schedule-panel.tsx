@@ -4,6 +4,7 @@ import { CalendarClock, RefreshCcw } from "lucide-react"
 import {
   api,
   type BackupDestination,
+  type BackupSchedule,
   type BackupSchedulePeriod,
   type BackupScheduleUnit,
 } from "@/lib/api"
@@ -34,13 +35,28 @@ import {
 
 const weekdayNames = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"]
 
+const INTERVAL_LIMITS: Record<
+  BackupScheduleUnit,
+  { min: number; max: number; label: string; message: string }
+> = {
+  minutes: { min: 5, max: 527040, label: "分钟", message: "分钟间隔必须是 {0}–{1} 的整数" },
+  hours: { min: 1, max: 8760, label: "小时", message: "小时间隔必须是 {0}–{1} 的整数" },
+  days: { min: 1, max: 366, label: "天", message: "天间隔必须是 {0}–{1} 的整数" },
+}
+
 function periodName(period: BackupSchedulePeriod, unit: BackupScheduleUnit = "minutes") {
   if (period === "hourly") return uiText("每小时")
   if (period === "weekly") return uiText("每周")
   if (period === "monthly") return uiText("每月")
-  if (period === "interval")
-    return uiText(unit === "days" ? "每 N 天" : unit === "hours" ? "每 N 小时" : "每 N 分钟")
+  if (period === "interval") return uiText("每 N {0}", [uiText(INTERVAL_LIMITS[unit].label)])
   return uiText("每天")
+}
+
+function scheduleCadence(schedule: BackupSchedule) {
+  if (schedule.period === "interval") return ` · ${schedule.interval}`
+  if (schedule.period === "hourly")
+    return ` · ${String(schedule.minute ?? 0).padStart(2, "0")} ${uiText("分钟")}`
+  return ` · ${schedule.time}`
 }
 
 function localTimezone() {
@@ -129,12 +145,13 @@ export function BackupSchedulePanel({
     backupRecipientUsesPassword(capabilities.data.recipient)
 
   function openEditor() {
-    if (!schedules.data || pending) return
+    if (!schedules.data || !capabilities.data || capabilities.isError || pending) return
+    const unit = schedule?.unit || "minutes"
     setError("")
     setEditor({
       revision: schedules.data.revision,
       destinationsRevision,
-      recipient: capabilities.data?.recipient || "",
+      recipient: capabilities.data.recipient || "",
       enabled: schedule?.enabled || false,
       time: schedule?.time || "03:00",
       timezone: schedule?.timezone || localTimezone(),
@@ -142,8 +159,8 @@ export function BackupSchedulePanel({
       minute: String(schedule?.minute ?? 0),
       weekdays: schedule?.weekdays?.length ? [...schedule.weekdays] : [1],
       dayOfMonth: String(schedule?.dayOfMonth || 1),
-      interval: String(schedule?.interval || 5),
-      unit: schedule?.unit || "minutes",
+      interval: String(schedule?.interval || INTERVAL_LIMITS[unit].min),
+      unit,
     })
   }
 
@@ -166,8 +183,7 @@ export function BackupSchedulePanel({
       setError("时区无效，请填写有效的 IANA 时区名称")
       return
     }
-    const bounds =
-      editor.unit === "minutes" ? [5, 527040] : editor.unit === "hours" ? [1, 8760] : [1, 366]
+    const limits = INTERVAL_LIMITS[editor.unit]
     const minute = parseIntegerInput(String(fields.get("minute") ?? ""))
     const dayOfMonth = parseIntegerInput(String(fields.get("dayOfMonth") ?? ""))
     const interval = parseIntegerInput(String(fields.get("interval") ?? ""))
@@ -188,15 +204,9 @@ export function BackupSchedulePanel({
     }
     if (
       editor.period === "interval" &&
-      (!Number.isInteger(interval) || interval < bounds[0] || interval > bounds[1])
+      (!Number.isInteger(interval) || interval < limits.min || interval > limits.max)
     ) {
-      setError(
-        editor.unit === "minutes"
-          ? "分钟间隔必须是 5–527040 的整数"
-          : editor.unit === "hours"
-            ? "小时间隔必须是 1–8760 的整数"
-            : "天间隔必须是 1–366 的整数"
-      )
+      setError(uiText(limits.message, [String(limits.min), String(limits.max)]))
       return
     }
     if (editor.enabled && (!canEnable || !editor.recipient)) {
@@ -266,16 +276,28 @@ export function BackupSchedulePanel({
             type="button"
             variant="outline"
             size="sm"
-            disabled={!editable || pending || !schedules.data || schedules.isError}
+            disabled={
+              !editable ||
+              pending ||
+              !schedules.data ||
+              schedules.isError ||
+              !capabilities.data ||
+              capabilities.isError
+            }
             onClick={openEditor}
           >
             {uiText("设置计划")}
           </Button>
         </div>
       </header>
-      {schedules.isPending && (
+      {(schedules.isPending || capabilities.isPending) && (
         <div role="status" className="mt-3 text-sm">
           {uiText("加载中...")}
+        </div>
+      )}
+      {capabilities.isError && (
+        <div role="alert" className="mt-3 text-sm text-destructive">
+          {uiText(errorMessage(capabilities.error))}
         </div>
       )}
       {schedules.isError && (
@@ -289,11 +311,7 @@ export function BackupSchedulePanel({
             <dt className="text-muted-foreground">{uiText("执行周期")}</dt>
             <dd className="mt-1 break-words">
               {periodName(schedule.period || "daily", schedule.unit)}
-              {schedule.period === "interval"
-                ? ` · ${schedule.interval}`
-                : schedule.period === "hourly"
-                  ? ` · ${String(schedule.minute ?? 0).padStart(2, "0")} ${uiText("分钟")}`
-                  : ` · ${schedule.time}`}
+              {scheduleCadence(schedule)}
               {schedule.period === "weekly" &&
                 ` · ${(schedule.weekdays || []).map((day) => uiText(weekdayNames[day])).join("、")}`}
               {schedule.period === "monthly" &&
@@ -369,6 +387,8 @@ export function BackupSchedulePanel({
                     if (!value) return value
                     if (selected.startsWith("interval-")) {
                       const unit = selected.slice(9) as BackupScheduleUnit
+                      const limits = INTERVAL_LIMITS[unit]
+                      const parsed = Number(value.interval)
                       return {
                         ...value,
                         period: "interval",
@@ -377,16 +397,14 @@ export function BackupSchedulePanel({
                           unit === "minutes"
                             ? String(
                                 Math.max(
-                                  5,
+                                  limits.min,
                                   Math.min(
-                                    Number.isFinite(Number(value.interval))
-                                      ? Number(value.interval)
-                                      : 5,
-                                    527040
+                                    Number.isFinite(parsed) ? parsed : limits.min,
+                                    limits.max
                                   )
                                 )
                               )
-                            : "1",
+                            : String(limits.min),
                       }
                     }
                     return { ...value, period: selected as BackupSchedulePeriod }
@@ -486,8 +504,8 @@ export function BackupSchedulePanel({
                   id="backup-plan-interval"
                   name="interval"
                   type="number"
-                  min={editor.unit === "minutes" ? 5 : 1}
-                  max={editor.unit === "minutes" ? 527040 : editor.unit === "hours" ? 8760 : 366}
+                  min={INTERVAL_LIMITS[editor.unit].min}
+                  max={INTERVAL_LIMITS[editor.unit].max}
                   step={1}
                   required
                   disabled={pending}
@@ -499,7 +517,8 @@ export function BackupSchedulePanel({
                 />
                 <div role="note" className="text-sm text-muted-foreground">
                   {uiText(
-                    "间隔从保存时开始计算，按固定时长执行；分钟间隔至少 5 分钟，不提供秒级邮件备份"
+                    "间隔从保存时开始计算，按固定时长执行；分钟间隔至少 {0} 分钟，不提供秒级邮件备份",
+                    [String(INTERVAL_LIMITS.minutes.min)]
                   )}
                 </div>
               </div>

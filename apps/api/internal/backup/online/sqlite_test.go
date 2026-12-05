@@ -62,7 +62,7 @@ func TestSQLiteOnlineSnapshotAllowsConcurrentAtomicWriter(t *testing.T) {
 	if err != nil || writes != 3 {
 		t.Fatalf("online export=%v concurrent writes=%d", err, writes)
 	}
-	uri, _ := sqliteURI(destination, "mode=ro&immutable=1")
+	uri, _ := SQLiteURI(destination, "mode=ro&immutable=1")
 	copy, err := sql.Open("sqlite", uri)
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestSQLiteOnlineSnapshotDoesNotRestartForContinuousWriters(t *testing.T) {
 	if err != nil || writes < 2 || writes > 32 {
 		t.Fatal("normal writer/heartbeat starved incremental export", writes, err)
 	}
-	uri, _ := sqliteURI(copyPath, "mode=ro&immutable=1")
+	uri, _ := SQLiteURI(copyPath, "mode=ro&immutable=1")
 	copy, err := sql.Open("sqlite", uri)
 	if err != nil {
 		t.Fatal(err)

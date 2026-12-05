@@ -11,41 +11,51 @@ function whitespaceEndsRecipient(current: string): boolean {
   return current.includes("@") && (current.includes(">") || !current.includes("<"))
 }
 
-export function splitEmails(s: string): string[] {
-  const out: string[] = []
-  let current = ""
+// 引号/尖括号/分隔符扫描只保留这一份：splitEmails 用它切分提交内容，
+// currentRecipientSegment 用它定位联想边界。两者必须完全一致，否则联想会替换
+// 错片段。引号内的反斜杠转义（replaceCurrentRecipient 生成的 `\"`）要整体
+// 跳过，不能把被转义的引号当成收尾引号，否则后面的空格或逗号会被误判成
+// 顶层分隔符。
+function scanRecipientSegments(s: string): { start: number; end: number }[] {
+  const segments: { start: number; end: number }[] = []
+  let start = 0
   let quote = false
   let angle = 0
-  const push = () => {
-    const value = current.trim()
-    if (value) out.push(value)
-    current = ""
-  }
-  for (const ch of s) {
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i]
+    if (quote && ch === "\\" && i + 1 < s.length) {
+      i += 1
+      continue
+    }
     if (ch === '"') {
       quote = !quote
-      current += ch
       continue
     }
     if (!quote && ch === "<") angle += 1
     if (!quote && ch === ">" && angle > 0) angle -= 1
     if (!quote && angle === 0 && recipientSeparators.has(ch)) {
-      push()
+      segments.push({ start, end: i })
+      start = i + 1
       continue
     }
     if (!quote && angle === 0 && /\s/.test(ch)) {
-      if (!current.includes("@")) {
-        current += " "
-      } else if (whitespaceEndsRecipient(current)) {
-        push()
-      } else {
-        current += " "
+      if (whitespaceEndsRecipient(s.slice(start, i))) {
+        segments.push({ start, end: i })
+        start = i + 1
       }
-      continue
     }
-    current += ch
   }
-  push()
+  // 始终保留最后一段（可能为空），联想边界要用它定位行尾。
+  segments.push({ start, end: s.length })
+  return segments
+}
+
+export function splitEmails(s: string): string[] {
+  const out: string[] = []
+  for (const { start, end } of scanRecipientSegments(s)) {
+    const value = s.slice(start, end).trim()
+    if (value) out.push(value)
+  }
   return out
 }
 
@@ -132,28 +142,8 @@ export function scheduledRecipientPayloads(
 // 正在输入的那一段收件人：从上一个顶层分隔符之后到行尾。联想必须只替换这一段
 // ——用整串替换会把已经填好的其他人一起吃掉。
 export function currentRecipientSegment(value: string): { start: number; text: string } {
-  let start = 0
-  let quote = false
-  let angle = 0
-  for (let i = 0; i < value.length; i += 1) {
-    const ch = value[i]
-    if (ch === '"') {
-      quote = !quote
-      continue
-    }
-    if (!quote && ch === "<") {
-      angle += 1
-      continue
-    }
-    if (!quote && ch === ">" && angle > 0) {
-      angle -= 1
-      continue
-    }
-    if (!quote && angle === 0) {
-      if (recipientSeparators.has(ch)) start = i + 1
-      else if (/\s/.test(ch) && whitespaceEndsRecipient(value.slice(start, i))) start = i + 1
-    }
-  }
+  const segments = scanRecipientSegments(value)
+  const { start } = segments[segments.length - 1]
   return { start, text: value.slice(start) }
 }
 
@@ -168,11 +158,15 @@ function completedRecipientKeys(value: string, before: number): Set<string> {
 }
 
 // 联系人联想：姓名或地址匹配即可，前缀优先、姓名次之。空输入不出建议。
-export function contactSuggestions(contacts: Contact[], value: string, limit = 6): Contact[] {
-  const { start, text } = currentRecipientSegment(value)
-  const query = text.trim().toLowerCase()
+export function contactSuggestions(
+  contacts: Contact[],
+  value: string,
+  limit = 6,
+  segment: { start: number; text: string } = currentRecipientSegment(value)
+): Contact[] {
+  const query = segment.text.trim().toLowerCase()
   if (!query) return []
-  const present = completedRecipientKeys(value, start)
+  const present = completedRecipientKeys(value, segment.start)
   const scored: { contact: Contact; score: number }[] = []
   for (const contact of contacts) {
     const email = (contact.email || "").trim().toLowerCase()
@@ -205,7 +199,7 @@ export function replaceCurrentRecipient(value: string, contact: Contact): string
   if (name && name.toLowerCase() !== email.toLowerCase()) {
     const quoted =
       /[",;<>\r\n]/.test(name) || [...name].some((ch) => recipientSeparators.has(ch))
-        ? `"${name.replace(/"/g, '\\"')}"`
+        ? `"${name.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`
         : name
     address = `${quoted} <${email}>`
   }

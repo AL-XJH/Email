@@ -15,7 +15,14 @@ type messageListCursor struct {
 }
 
 func encodeMessageListCursor(receivedAt time.Time, id string) string {
-	payload, _ := json.Marshal(messageListCursor{ReceivedAt: messageTimestamp(receivedAt), ID: id})
+	timestamp := messageTimestamp(receivedAt)
+	if timestamp == "" || id == "" {
+		return ""
+	}
+	payload, err := json.Marshal(messageListCursor{ReceivedAt: timestamp, ID: id})
+	if err != nil {
+		return ""
+	}
 	return base64.RawURLEncoding.EncodeToString(payload)
 }
 

@@ -1,6 +1,13 @@
 import type { BackupMaintenanceStatus } from "./api-types"
 
 // Stable opaque ID shared with the host handoff protocol; it is not authorization.
+// 跨语言协议：apps/api/internal/app/backup_maintenance.go 的
+// backupMaintenanceRequestID 同样计算 sha256(actor + ":" + nonce) 并取前 16 字节转 hex，
+// apps/api/internal/app/backup_maintenance_test.go 用固定摘要锁定该契约。
+// 修改分隔符、编码或截断长度会静默破坏交接且没有编译期信号。
+// 注意 ":" 分隔在 actor/nonce 含冒号时有歧义（actor "a:b" + nonce "c" 与
+// actor "a" + nonce "b:c" 摘要相同）；新协议版本应改用结构化或长度前缀输入。
+// crypto.subtle 仅在安全上下文可用；不可用时由调用方提示通用错误。
 export async function backupMaintenanceRequestId(actorId: string, nonce: string) {
   const digest = await crypto.subtle.digest(
     "SHA-256",
@@ -25,7 +32,15 @@ export const backupMaintenanceMilestones = [
   "恢复完成",
 ] as const
 
-const maintenanceSteps: Record<string, { label: string; milestone: number }> = {
+const lastMilestone = backupMaintenanceMilestones.length - 1
+const completedStep = {
+  label: backupMaintenanceMilestones[lastMilestone],
+  milestone: lastMilestone,
+}
+
+type MaintenanceStep = NonNullable<NonNullable<BackupMaintenanceStatus["progress"]>["step"]>
+
+const maintenanceSteps: Record<MaintenanceStep, { label: string; milestone: number }> = {
   queued: { label: "等待执行覆盖恢复", milestone: -1 },
   "checking-source": { label: "检查已验证的备份", milestone: 0 },
   copying: { label: "复制恢复文件到维护工作区", milestone: 0 },
@@ -40,10 +55,13 @@ const maintenanceSteps: Record<string, { label: string; milestone: number }> = {
   "health-check": { label: "检查邮件服务健康状态", milestone: 5 },
   "rolling-back": { label: "回退尚未提交的数据切换", milestone: -1 },
   "recovering-original": { label: "恢复原有邮件服务", milestone: -1 },
+  completed: completedStep,
 }
 
 export function backupMaintenanceStep(status?: BackupMaintenanceStatus) {
-  if (status?.state === "succeeded") return { label: "恢复完成", milestone: 6 }
+  if (status?.state === "succeeded") return completedStep
+  if (status?.state === "failed") return { label: "覆盖恢复失败", milestone: -1 }
+  if (status?.state === "needsRecovery") return { label: "需要人工恢复", milestone: -1 }
   const step = status?.progress?.step
   if (step && Object.prototype.hasOwnProperty.call(maintenanceSteps, step)) {
     return maintenanceSteps[step]

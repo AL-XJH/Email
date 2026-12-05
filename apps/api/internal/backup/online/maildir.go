@@ -3,6 +3,7 @@ package online
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path"
@@ -48,19 +49,23 @@ func ScanMaildir(ctx context.Context, root *os.Root, limits MaildirLimits) ([]Ma
 	count := 0
 	entries := []MaildirEntry{}
 	var scan func(*os.Root, string, int) error
-	scan = func(parent *os.Root, prefix string, level int) error {
+	scan = func(parent *os.Root, prefix string, level int) (result error) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		dir, err := parent.Open(".")
 		if err != nil {
-			return ErrSourceChanged
+			return maildirScanError(err)
 		}
-		defer dir.Close()
+		defer func() {
+			if err := dir.Close(); err != nil && result == nil {
+				result = maildirScanError(err)
+			}
+		}()
 		for {
 			children, readErr := dir.ReadDir(64)
 			if readErr != nil && !errors.Is(readErr, io.EOF) {
-				return ErrSourceChanged
+				return maildirScanError(readErr)
 			}
 			for _, child := range children {
 				if err := ctx.Err(); err != nil {
@@ -87,7 +92,7 @@ func ScanMaildir(ctx context.Context, root *os.Root, limits MaildirLimits) ([]Ma
 				}
 				info, err := parent.Lstat(name)
 				if err != nil {
-					return ErrSourceChanged
+					return maildirScanError(err)
 				}
 				if info.Mode()&os.ModeSymlink != 0 {
 					return ErrUnsafePath
@@ -107,12 +112,21 @@ func ScanMaildir(ctx context.Context, root *os.Root, limits MaildirLimits) ([]Ma
 					// which would otherwise observe a replacement at a later time.
 					file, err := parent.Open(name)
 					if err != nil {
-						return ErrSourceChanged
+						return maildirScanError(err)
 					}
 					opened, statErr := file.Stat()
 					current, currentErr := parent.Lstat(name)
 					closeErr := file.Close()
-					if statErr != nil || currentErr != nil || closeErr != nil || !sameStableFile(info, opened) || !sameStableFile(opened, current) {
+					if statErr != nil {
+						return maildirScanError(statErr)
+					}
+					if currentErr != nil {
+						return maildirScanError(currentErr)
+					}
+					if closeErr != nil {
+						return maildirScanError(closeErr)
+					}
+					if !sameStableFile(info, opened) || !sameStableFile(opened, current) {
 						return ErrSourceChanged
 					}
 					entry, err := parseMaildirPath(rel)
@@ -135,11 +149,15 @@ func ScanMaildir(ctx context.Context, root *os.Root, limits MaildirLimits) ([]Ma
 				// ancestor swapped to a link during the inventory operation.
 				sub, err := parent.OpenRoot(name)
 				if err != nil {
-					return ErrSourceChanged
+					return maildirScanError(err)
 				}
 				opened, statErr := sub.Stat(".")
-				if statErr != nil || !opened.IsDir() || !os.SameFile(info, opened) {
-					sub.Close()
+				if statErr != nil {
+					_ = sub.Close()
+					return maildirScanError(statErr)
+				}
+				if !opened.IsDir() || !os.SameFile(info, opened) {
+					_ = sub.Close()
 					return ErrSourceChanged
 				}
 				scanErr := scan(sub, rel, next)
@@ -148,7 +166,13 @@ func ScanMaildir(ctx context.Context, root *os.Root, limits MaildirLimits) ([]Ma
 				if scanErr != nil {
 					return scanErr
 				}
-				if currentErr != nil || closeErr != nil || !current.IsDir() || !os.SameFile(info, current) {
+				if currentErr != nil {
+					return maildirScanError(currentErr)
+				}
+				if closeErr != nil {
+					return maildirScanError(closeErr)
+				}
+				if !current.IsDir() || !os.SameFile(info, current) {
 					return ErrSourceChanged
 				}
 			}
@@ -162,6 +186,17 @@ func ScanMaildir(ctx context.Context, root *os.Root, limits MaildirLimits) ([]Ma
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 	return entries, nil
+}
+
+// A missing path is consistent with a concurrent Maildir update and is safe to
+// retry. Permission, descriptor, and device failures are permanent for this
+// attempt and must not be reported as source changes.
+func maildirScanError(err error) error {
+	kind := sourceFileError(err)
+	if errors.Is(kind, ErrSourceMissing) {
+		kind = ErrSourceChanged
+	}
+	return fmt.Errorf("%w: %w", kind, err)
 }
 
 // Levels: root/domain/local/Maildir/.folder/new-or-cur. Unregistered catch-all

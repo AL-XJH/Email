@@ -4,7 +4,8 @@ import * as React from "react"
 import type { ToastActionElement, ToastProps } from "@/components/ui/toast"
 
 const TOAST_LIMIT = 1
-const TOAST_REMOVE_DELAY = 1000000
+// 关闭动画结束后再移除，避免退场中的提示被立即卸载
+const DEFAULT_TOAST_REMOVE_DELAY = 1000
 
 type ToasterToast = Omit<ToastProps, "title"> & {
   id: string
@@ -39,6 +40,7 @@ type Action =
   | {
       type: ActionType["DISMISS_TOAST"]
       toastId?: ToasterToast["id"]
+      removeDelay?: number
     }
   | {
       type: ActionType["REMOVE_TOAST"]
@@ -51,7 +53,7 @@ interface State {
 
 const toastTimeouts = new Map<string, ReturnType<typeof setTimeout>>()
 
-const addToRemoveQueue = (toastId: string) => {
+const addToRemoveQueue = (toastId: string, removeDelay = DEFAULT_TOAST_REMOVE_DELAY) => {
   if (toastTimeouts.has(toastId)) {
     return
   }
@@ -62,7 +64,7 @@ const addToRemoveQueue = (toastId: string) => {
       type: "REMOVE_TOAST",
       toastId: toastId,
     })
-  }, TOAST_REMOVE_DELAY)
+  }, removeDelay)
 
   toastTimeouts.set(toastId, timeout)
 }
@@ -82,15 +84,15 @@ export const reducer = (state: State, action: Action): State => {
       }
 
     case "DISMISS_TOAST": {
-      const { toastId } = action
+      const { toastId, removeDelay } = action
 
       // ! Side effects ! - This could be extracted into a dismissToast() action,
       // but I'll keep it here for simplicity
       if (toastId) {
-        addToRemoveQueue(toastId)
+        addToRemoveQueue(toastId, removeDelay)
       } else {
         state.toasts.forEach((toast) => {
-          addToRemoveQueue(toast.id)
+          addToRemoveQueue(toast.id, removeDelay)
         })
       }
 
@@ -131,17 +133,19 @@ function dispatch(action: Action) {
   })
 }
 
-type Toast = Omit<ToasterToast, "id">
+type Toast = Omit<ToasterToast, "id"> & {
+  removeDelay?: number
+}
 
-function toast({ ...props }: Toast) {
+function toast({ removeDelay = DEFAULT_TOAST_REMOVE_DELAY, ...props }: Toast) {
   const id = genId()
 
-  const update = (props: ToasterToast) =>
+  const update = (props: Partial<ToasterToast>) =>
     dispatch({
       type: "UPDATE_TOAST",
       toast: { ...props, id },
     })
-  const dismiss = () => dispatch({ type: "DISMISS_TOAST", toastId: id })
+  const dismiss = () => dispatch({ type: "DISMISS_TOAST", toastId: id, removeDelay })
 
   dispatch({
     type: "ADD_TOAST",

@@ -23,17 +23,18 @@ type record struct {
 }
 type peerKey struct{}
 type service struct {
-	cfg      Config
-	execute  Executor
-	mu       sync.Mutex
-	updateMu sync.Mutex
-	writeMu  sync.Mutex
-	records  map[string]record
-	active   bool
-	poisoned bool
-	wake     chan Request
-	handlers sync.WaitGroup
-	closing  bool
+	cfg       Config
+	execute   Executor
+	mu        sync.Mutex
+	enqueueMu sync.Mutex
+	updateMu  sync.Mutex
+	writeMu   sync.Mutex
+	records   map[string]record
+	active    bool
+	poisoned  bool
+	wake      chan Request
+	handlers  sync.WaitGroup
+	closing   bool
 }
 
 // Serve is Linux/root-only. The socket directory is deployment-owned; access
@@ -56,8 +57,11 @@ func Serve(ctx context.Context, cfg Config, executor Executor) error {
 		return ErrUnavailable
 	}
 	defer lock.Close()
-	if !trustedPath(lock.Name(), false, true) || lockFile(lock) != nil {
+	if !trustedPath(lock.Name(), false, true) {
 		return ErrConflict
+	}
+	if err := lockFile(lock); err != nil {
+		return err
 	}
 	defer unlockFile(lock)
 	s := &service{cfg: cfg, execute: executor, records: map[string]record{}, wake: make(chan Request, 1)}
@@ -284,9 +288,16 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unavailable", 503)
 		return
 	}
+	// 检查与落盘由 enqueueMu 串行化；s.mu 只在读写内存映射时短暂持有，
+	// 避免 persist 的多次 fsync 阻塞 GET 状态轮询。active 为假时没有 worker
+	// 在处理请求，因此不需要用 s.mu 覆盖整个检查-落盘过程。
+	s.enqueueMu.Lock()
+	defer s.enqueueMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if existing, ok := s.records[req.ID]; ok {
+	existing, ok := s.records[req.ID]
+	active, poisoned := s.active, s.poisoned
+	s.mu.Unlock()
+	if ok {
 		if existing.Request != req {
 			http.Error(w, "conflict", 409)
 		} else {
@@ -294,43 +305,68 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if s.active || s.poisoned {
+	if poisoned {
+		http.Error(w, "unavailable", 503)
+		return
+	}
+	if active {
 		http.Error(w, "conflict", 409)
 		return
 	}
 	// 失败或已中断的记录允许同一 WebJob 以新 nonce 重试；终态记录由
-	// evictTerminalLocked 回收，避免记录只增不减把入队永久卡在上限。
+	// evictTerminal 回收，避免记录只增不减把入队永久卡在上限。
+	s.mu.Lock()
 	for _, existing := range s.records {
 		if existing.Status.State == "failed" || existing.Status.State == "needsRecovery" {
 			continue
 		}
 		if existing.Request.PlanID == req.PlanID && existing.Request.WebJob == req.WebJob {
+			s.mu.Unlock()
 			http.Error(w, "conflict", 409)
 			return
 		}
 	}
-	for len(s.records) >= 128 {
-		if !s.evictTerminalLocked() {
+	count := len(s.records)
+	s.mu.Unlock()
+	for count >= 128 {
+		evicted, err := s.evictTerminal()
+		if err != nil {
+			s.mu.Lock()
+			s.poisoned = true
+			s.mu.Unlock()
+			http.Error(w, "unavailable", 503)
+			return
+		}
+		if !evicted {
 			http.Error(w, "conflict", 409)
 			return
 		}
+		s.mu.Lock()
+		count = len(s.records)
+		s.mu.Unlock()
 	}
 	now := time.Now().UTC()
 	rec := record{Request: req, Status: Status{Version: 1, ID: req.ID, PlanID: req.PlanID, WebJob: req.WebJob, State: "queued", Phase: "queued", CreatedAt: now, UpdatedAt: now}}
 	if s.persist(rec) != nil {
+		s.mu.Lock()
 		s.poisoned = true
+		s.mu.Unlock()
 		http.Error(w, "unavailable", 503)
 		return
 	}
+	s.mu.Lock()
 	s.records[req.ID] = rec
 	s.active = true
+	s.mu.Unlock()
 	s.wake <- req
 	hostJSON(w, 202, rec.Status)
 }
 
-// evictTerminalLocked 回收最旧的一条 failed/succeeded 记录，为新的维护请求腾出容量。
+// evictTerminal 回收最旧的一条 failed/succeeded 记录，为新的维护请求腾出容量。
 // needsRecovery 是 Resolve 的恢复依据，不回收；优先回收 failed，尽量保留成功记录用于重放防护。
-func (s *service) evictTerminalLocked() bool {
+// 调用方持有 enqueueMu；s.mu 只用于挑选和删除内存条目，避免目录 fsync 阻塞状态轮询。
+func (s *service) evictTerminal() (bool, error) {
+	s.mu.Lock()
 	victim := ""
 	victimFailed := false
 	var victimAt time.Time
@@ -345,18 +381,24 @@ func (s *service) evictTerminalLocked() bool {
 			victim, victimFailed, victimAt = id, failed, at
 		}
 	}
+	s.mu.Unlock()
 	if victim == "" {
-		return false
+		return false, nil
 	}
 	name := filepath.Join(s.cfg.StateDir, victim+".json")
 	if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false
+		return false, nil
 	}
-	if syncDir(s.cfg.StateDir) != nil {
-		return false
-	}
+	// unlink 已成功后磁盘记录不复存在；即使目录 fsync 失败也必须同步删除内存
+	// 条目，否则重启后记录静默消失。fsync 失败属于持久化故障，交由调用方停用宿主。
+	syncErr := syncDir(s.cfg.StateDir)
+	s.mu.Lock()
 	delete(s.records, victim)
-	return true
+	s.mu.Unlock()
+	if syncErr != nil {
+		return false, ErrUnavailable
+	}
+	return true, nil
 }
 
 func hostJSON(w http.ResponseWriter, code int, v any) {
@@ -370,7 +412,14 @@ func (s *service) update(id, state, phase, code string) error {
 	defer s.updateMu.Unlock()
 	s.mu.Lock()
 	rec, ok := s.records[id]
-	if !ok || s.poisoned {
+	if !ok {
+		// worker 只更新已入队的记录；记录缺失说明内存状态已损坏，停用宿主
+		// 以便入队返回 unavailable，而不是伪装成可重试的 409 conflict。
+		s.poisoned = true
+		s.mu.Unlock()
+		return ErrUnavailable
+	}
+	if s.poisoned {
 		s.mu.Unlock()
 		return ErrUnavailable
 	}
@@ -424,7 +473,7 @@ func (s *service) process(ctx context.Context, req Request) {
 		}
 		_ = s.update(req.ID, "needsRecovery", "completed", "interrupted")
 		s.mu.Lock()
-		s.active = true
+		s.active = false
 		s.mu.Unlock()
 	}()
 	var plan ApprovedPlan
@@ -435,6 +484,13 @@ func (s *service) process(ctx context.Context, req Request) {
 		}
 	}
 	if s.update(req.ID, "preparing", "preparing", "") != nil {
+		// 初次阶段切换失败不能把记录永久留在 queued 并保持 active：尽力写入
+		// needsRecovery，让执行器的 preflight 决定恢复；落盘失败会由 update
+		// 标记 poisoned，入队改为 unavailable。
+		_ = s.update(req.ID, "needsRecovery", "completed", "interrupted")
+		s.mu.Lock()
+		s.active = false
+		s.mu.Unlock()
 		return
 	}
 	phase := func(value string) error {
@@ -465,7 +521,9 @@ func (s *service) process(ctx context.Context, req Request) {
 		return
 	}
 	s.mu.Lock()
-	s.active = outcome.State == "needsRecovery"
+	// needsRecovery 可见且可通过 preflight 重试；永久保持 active 会让宿主编排
+	// 在重启前拒绝所有新请求，与 load() 的恢复约定矛盾。
+	s.active = false
 	s.mu.Unlock()
 }
 

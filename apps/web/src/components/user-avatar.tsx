@@ -8,6 +8,7 @@ type UserAvatarProps = {
   name: string
   className?: string
   fallbackClassName?: string
+  fallbackText?: string
   imageClassName?: string
 }
 
@@ -20,18 +21,20 @@ export function UserAvatar({
   name,
   className,
   fallbackClassName,
+  fallbackText = "?",
   imageClassName,
 }: UserAvatarProps) {
   const [failedSrc, setFailedSrc] = React.useState<string | null>(null)
   const failed = Boolean(src) && failedSrc === src
   const showFallback = !src || failed
-  const initial = Array.from(name.trim())[0]?.toUpperCase() || "蓝"
+  // 名称为空时使用中性占位符，避免写死中文。
+  const initial = Array.from(name.trim())[0]?.toUpperCase() || fallbackText
 
   return (
     <Avatar
       className={cn(
-        "transition-colors duration-200",
-        showFallback ? "bg-muted text-foreground" : "bg-muted",
+        "bg-muted transition-colors duration-200",
+        showFallback && "text-foreground",
         className
       )}
     >

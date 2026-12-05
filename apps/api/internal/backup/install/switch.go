@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"lanqin-email-api/internal/backup"
 	"lanqin-email-api/internal/backup/online"
 )
 
@@ -31,7 +32,7 @@ type Owners struct{ Data, Mail, DKIM Owner }
 type Access struct{ SQLiteGroupRead bool }
 
 const (
-	switchActivationName  = ".lanqin-restore-not-activated"
+	switchActivationName  = backup.RestoreActivationMarkerName
 	switchActivationValue = "prepared-online-restore-v1\n"
 )
 
@@ -190,7 +191,7 @@ func applyWithOps(ctx context.Context, preparedPath string, targets Targets, own
 			return info, err
 		}
 		j.Roots = append(j.Roots, switchRoot{name, roots[i], oldToken, newToken})
-		if err := requireAbsent(filepath.Join(roots[i], ".lanqin-restore-incomplete")); err != nil {
+		if err := requireAbsent(filepath.Join(roots[i], backup.RestoreIncompleteMarkerName)); err != nil {
 			return info, err
 		}
 		if i == 0 {
@@ -270,7 +271,7 @@ func applyWithOps(ctx context.Context, preparedPath string, targets Targets, own
 			if err := createSwitchSentinel(clone, txn, ops); err != nil {
 				return info, err
 			}
-			if err := ownSwitchMetadata(filepath.Join(clone, ".lanqin-restore-incomplete"), ownerList[i], ops); err != nil {
+			if err := ownSwitchMetadata(filepath.Join(clone, backup.RestoreIncompleteMarkerName), ownerList[i], ops); err != nil {
 				return info, err
 			}
 		}
@@ -475,6 +476,9 @@ func clonePreparedTree(ctx context.Context, source, output string, owner Owner, 
 		return err
 	}
 	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		path := filepath.Join(output, filepath.FromSlash(file.Destination))
 		if err := ops.owner(path, owner); err != nil {
 			return err
@@ -497,6 +501,9 @@ func clonePreparedTree(ctx context.Context, source, output string, owner Owner, 
 		}
 	}
 	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		path := filepath.Join(output, dirs[i])
 		if err := ops.owner(path, owner); err != nil {
 			return err
@@ -681,7 +688,7 @@ func createSwitchMarker(root, txn, role, token string, ops switchOps) error {
 }
 
 func createSwitchSentinel(root, txn string, ops switchOps) error {
-	f, err := os.OpenFile(filepath.Join(root, ".lanqin-restore-incomplete"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(filepath.Join(root, backup.RestoreIncompleteMarkerName), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -708,7 +715,7 @@ func ownSwitchMetadata(path string, owner Owner, ops switchOps) error {
 }
 
 func removeSwitchSentinel(root, txn string, ops switchOps) error {
-	return removeSwitchGuard(root, ".lanqin-restore-incomplete", txn+"\n", ops)
+	return removeSwitchGuard(root, backup.RestoreIncompleteMarkerName, txn+"\n", ops)
 }
 
 func validateSwitchActivationFlag(root string, required bool) (bool, error) {

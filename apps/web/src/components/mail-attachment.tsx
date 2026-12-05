@@ -13,6 +13,74 @@ import { translateUiText, useLanguage } from "@/lib/language"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 
 const MAX_PREVIEW_BYTES = 25 * 1024 * 1024
+const MAX_PREVIEW_MB = MAX_PREVIEW_BYTES / (1024 * 1024)
+const PREVIEW_TOO_LARGE_ERROR = `附件超过 ${MAX_PREVIEW_MB} MB，请下载后查看。`
+
+class AttachmentPreviewError extends Error {}
+
+function previewStatusText(allowed: boolean, tooLarge: boolean, previewable: boolean) {
+  if (!allowed) return "无附件访问权限"
+  if (tooLarge) return `超过 ${MAX_PREVIEW_MB} MB，请下载查看`
+  if (!previewable) return "此格式暂不支持在线预览"
+  return "支持预览"
+}
+
+async function readPreviewBlob(response: Response) {
+  const declaredLength = Number(response.headers.get("Content-Length"))
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_PREVIEW_BYTES) {
+    if (response.body) {
+      await response.body.cancel().catch(() => undefined)
+    }
+    throw new AttachmentPreviewError(PREVIEW_TOO_LARGE_ERROR)
+  }
+  if (!response.body) {
+    const blob = await response.blob()
+    if (blob.size > MAX_PREVIEW_BYTES) {
+      throw new AttachmentPreviewError(PREVIEW_TOO_LARGE_ERROR)
+    }
+    return blob
+  }
+
+  const reader = response.body.getReader()
+  const chunks: BlobPart[] = []
+  let totalBytes = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      totalBytes += value.byteLength
+      if (totalBytes > MAX_PREVIEW_BYTES) {
+        await reader.cancel().catch(() => undefined)
+        throw new AttachmentPreviewError(PREVIEW_TOO_LARGE_ERROR)
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  return new Blob(chunks)
+}
+
+function AttachmentDownloadButton({
+  href,
+  filename,
+  label,
+  icon = false,
+}: {
+  href: string
+  filename: string
+  label: string
+  icon?: boolean
+}) {
+  return (
+    <Button variant="outline" size="sm" asChild>
+      <a href={href} download={filename}>
+        {icon && <Download className="h-4 w-4" />}
+        {label}
+      </a>
+    </Button>
+  )
+}
 
 // 附件类型只做「图标提示」：视觉上安静，不引入彩色分类。
 function attachmentGlyph(filename: string, mime: string) {
@@ -60,7 +128,11 @@ export function MailAttachment({
   }, [allowed])
 
   React.useEffect(() => {
-    if (!open || !allowed || !previewable || tooLarge) return
+    if (!open || !allowed || !previewable || tooLarge) {
+      setUrl("")
+      setError("")
+      return
+    }
     const controller = new AbortController()
     let objectUrl = ""
     setUrl("")
@@ -71,16 +143,12 @@ export function MailAttachment({
           credentials: "same-origin",
           signal: controller.signal,
         })
-        if (!response.ok) throw new Error("附件加载失败，请检查访问权限或稍后重试。")
-        if (Number(response.headers.get("Content-Length")) > MAX_PREVIEW_BYTES) {
-          throw new Error("附件超过 25 MB，请下载后查看。")
+        if (!response.ok) {
+          throw new AttachmentPreviewError("附件加载失败，请检查访问权限或稍后重试。")
         }
-        const blob = await response.blob()
-        if (blob.size > MAX_PREVIEW_BYTES) {
-          throw new Error("附件超过 25 MB，请下载后查看。")
-        }
+        const blob = await readPreviewBlob(response)
         if (isPdf && (await blob.slice(0, 5).text()) !== "%PDF-") {
-          throw new Error("文件不是有效的 PDF，请下载后检查。")
+          throw new AttachmentPreviewError("文件不是有效的 PDF，请下载后检查。")
         }
         if (controller.signal.aborted) return
         // Force an allow-listed MIME type; never render attachment HTML or SVG.
@@ -90,15 +158,8 @@ export function MailAttachment({
         setUrl(objectUrl)
       } catch (cause) {
         if (!controller.signal.aborted) {
-          const knownErrors = [
-            "附件加载失败，请检查访问权限或稍后重试。",
-            "附件超过 25 MB，请下载后查看。",
-            "文件不是有效的 PDF，请下载后检查。",
-          ]
           setError(
-            cause instanceof Error && knownErrors.includes(cause.message)
-              ? cause.message
-              : "附件加载失败，请稍后重试。"
+            cause instanceof AttachmentPreviewError ? cause.message : "附件加载失败，请稍后重试。"
           )
         }
       }
@@ -137,15 +198,7 @@ export function MailAttachment({
           <div className="text-xs tabular-nums text-muted-foreground">
             {sizeLabel}
             {" · "}
-            {t(
-              !allowed
-                ? "无附件访问权限"
-                : tooLarge
-                  ? "超过 25 MB，请下载查看"
-                  : !previewable
-                    ? "此格式暂不支持在线预览"
-                    : "支持预览"
-            )}
+            {t(previewStatusText(allowed, tooLarge, previewable))}
           </div>
         </div>
         {allowed && (
@@ -156,12 +209,7 @@ export function MailAttachment({
                 {t("预览")}
               </Button>
             )}
-            <Button variant="outline" size="sm" asChild>
-              <a href={href} download={filename}>
-                <Download className="h-4 w-4" />
-                {t("下载")}
-              </a>
-            </Button>
+            <AttachmentDownloadButton href={href} filename={filename} label={t("下载")} icon />
           </div>
         )}
       </div>
@@ -203,11 +251,7 @@ export function MailAttachment({
             <p className="text-xs text-muted-foreground">
               {t("无法显示或浏览器不支持预览？可下载后查看。")}
             </p>
-            <Button variant="outline" size="sm" asChild>
-              <a href={href} download={filename}>
-                {t("下载附件")}
-              </a>
-            </Button>
+            <AttachmentDownloadButton href={href} filename={filename} label={t("下载附件")} />
           </div>
         </DialogContent>
       </Dialog>

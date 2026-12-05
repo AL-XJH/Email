@@ -3,6 +3,7 @@ import * as React from "react"
 export type DisplayMode = "detailed" | "compact"
 
 const DISPLAY_MODE_KEY = "lanqin:display-mode"
+const DISPLAY_MODE_EVENT = "lanqin:display-mode"
 
 export function getInitialDisplayMode(): DisplayMode {
   if (typeof window === "undefined") return "detailed"
@@ -15,8 +16,17 @@ export function getInitialDisplayMode(): DisplayMode {
 }
 
 export function setStoredDisplayMode(mode: DisplayMode) {
-  window.localStorage.setItem(DISPLAY_MODE_KEY, mode)
-  window.dispatchEvent(new CustomEvent("lanqin:display-mode", { detail: mode }))
+  if (typeof window === "undefined") return
+  try {
+    window.localStorage.setItem(DISPLAY_MODE_KEY, mode)
+  } catch {
+    /* Storage may be unavailable. */
+  }
+  try {
+    window.dispatchEvent(new CustomEvent(DISPLAY_MODE_EVENT, { detail: mode }))
+  } catch {
+    /* Event dispatch may be unavailable. */
+  }
 }
 
 export function useDisplayMode() {
@@ -26,10 +36,10 @@ export function useDisplayMode() {
       setDisplayModeState(getInitialDisplayMode())
     }
     window.addEventListener("storage", sync)
-    window.addEventListener("lanqin:display-mode", sync)
+    window.addEventListener(DISPLAY_MODE_EVENT, sync)
     return () => {
       window.removeEventListener("storage", sync)
-      window.removeEventListener("lanqin:display-mode", sync)
+      window.removeEventListener(DISPLAY_MODE_EVENT, sync)
     }
   }, [])
   const setDisplayMode = React.useCallback((mode: DisplayMode) => {

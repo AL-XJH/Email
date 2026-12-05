@@ -11,6 +11,19 @@ import { dehydrate, hydrate, type QueryClient } from "@tanstack/react-query"
 export const QUERY_CACHE_KEY = "lanqin:query-cache"
 const MAX_AGE_MS = 24 * 60 * 60 * 1000
 
+// 邮件正文查询的 key 前缀。查询定义与持久化过滤共用这份清单，
+// 避免正文查询改名或新增后绕过 sessionStorage 的明文排除。
+export const MESSAGE_DETAIL_QUERY_KEY = "message"
+export const MESSAGE_THREAD_QUERY_KEY = "message-thread"
+const MESSAGE_BODY_QUERY_KEY_PREFIXES = new Set<string>([
+  MESSAGE_DETAIL_QUERY_KEY,
+  MESSAGE_THREAD_QUERY_KEY,
+])
+
+export function shouldPersistQueryKey(queryKey: readonly unknown[]) {
+  return !MESSAGE_BODY_QUERY_KEY_PREFIXES.has(String(queryKey[0]))
+}
+
 type Snapshot = { at: number; state: ReturnType<typeof dehydrate> }
 
 export function restoreQueryCache(client: QueryClient) {
@@ -44,10 +57,9 @@ export function persistQueryCache(client: QueryClient) {
   const write = () => {
     try {
       const state = dehydrate(client, {
-        // 只持久化列表/侧栏这类「首屏骨架」数据；整封正文（["message", ...]）
-        // 留在内存里，不往存储里落明文。
-        shouldDehydrateQuery: (query) =>
-          query.state.status === "success" && query.queryKey[0] !== "message",
+        // 只持久化列表/侧栏这类「首屏骨架」数据；整封正文与整个会话
+        // 留在内存里，不往存储里落明文。dehydrate 默认只处理成功查询。
+        shouldDehydrateQuery: (query) => shouldPersistQueryKey(query.queryKey),
       })
       window.sessionStorage.setItem(QUERY_CACHE_KEY, JSON.stringify({ at: Date.now(), state }))
     } catch {

@@ -54,11 +54,11 @@ SQLite 实例使用 `install`，PostgreSQL/MySQL 实例使用 `install-native`�
   --confirm-maintenance
 ```
 
-`--web-job`、`--web-state-db`、`--web-restore-root` 必须一起使用，与 `--staged` 互斥。CLI 使用独立只读 SQLite 连接，不调用 `App.New`、迁移或业务 worker。它检查加密任务记录、成功/ready、原 root、受控子目录、在线清单的原认证摘要；随后安装器在**复制后的实际清单字节**上再次核对同一摘要，防止交接到复制间的修改。清单认证不能省略各 payload 的重新校验。
+`--web-job`、`--web-state-db`、`--web-restore-root` 必须一起使用，与 `--staged`、`--expected-report-sha256` 互斥。CLI 使用独立只读 SQLite 连接，不调用 `App.New`、迁移或业务 worker。它检查加密任务记录、成功/ready、原 root、受控子目录、在线清单的原认证摘要；随后安装器在**复制后的实际清单字节**上再次核对同一摘要，防止交接到复制间的修改。清单认证不能省略各 payload 的重新校验。
 
 以上从宿主机维护环境运行：`--web-recorded-root /backups/restore` 是原容器任务记录中的 Linux 绝对根，只用于与已认证任务比较；`--web-restore-root /srv/lanqin/backups/restore` 是当前执行环境中同一恢复挂载的私有实际路径。映射由部署操作员显式提供，不来自浏览器；仍校验原任务目录名、报告摘要和实际复制后的 payload。省略 `--web-recorded-root` 时沿用原规则，实际根与记录根必须精确一致。不要为了映射改写任务记录或移动未知目录。
 
-后续仍是原来的 prepare → 保存旧目录 → durable journal → 受控逐目录切换 → 失败回滚；工具不自动启动服务。回滚继续使用原 live targets 和保存的 journal。旧 `--staged` 手动模式保持兼容；它依赖操作者独立可信的 CLI 解密验证，不用 Web 的数据库记录冒充认证。
+后续仍是原来的 prepare → 保存旧目录 → durable journal → 受控逐目录切换 → 失败回滚；工具不自动启动服务。回滚继续使用原 live targets 和保存的 journal。`--staged` 手动模式必须同时提供 `--expected-report-sha256`，由操作者从独立可信的 CLI 解密结果取得该报告凭据，不用 Web 的数据库记录冒充认证。
 
 原生 Web 任务先导入**预先创建的独立空库**。`BACKUP_ORIGINAL_STATE_DSN` 指向原实例任务数据库，`BACKUP_NEW_DATABASE_DSN` 指向新空库；在受保护环境提供这两个值及原 `LANQIN_BACKUP_SECRET_KEY`，不在命令行写 DSN 或密钥。下面的 `import-native` 不需要 `--in`、`--identity-file` 或 `--expected-sha256`：
 

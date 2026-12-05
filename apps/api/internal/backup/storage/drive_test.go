@@ -2,12 +2,14 @@ package storage
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -255,5 +257,18 @@ func TestDriveFolderCreationIsScopedAndBounded(t *testing.T) {
 				t.Fatal("followed redirect")
 			}
 		})
+	}
+}
+
+func TestGoogleDriveHTTPClientAllowsBackupFolderDeletion(t *testing.T) {
+	client, closeClient := GoogleDriveHTTPClient()
+	defer closeClient()
+	transport := client.Transport.(*restrictedTransport)
+	transport.base.DialContext = func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("synthetic dial")
+	}
+	request, _ := http.NewRequest(http.MethodDelete, driveFiles+"/app_owned_folder", nil)
+	if _, err := client.Do(request); err == nil || errors.Is(err, errEndpointBlocked) {
+		t.Fatal("Drive client allowlist blocks backup folder cleanup")
 	}
 }

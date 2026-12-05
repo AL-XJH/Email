@@ -160,7 +160,8 @@ func (a *App) aiTranslateTexts(ctx context.Context, texts []string, target strin
 		end := translateAIBatchEnd(texts, start)
 		translated, err := a.aiTranslateChunk(ctx, endpoint, cfg.TranslateAIKey, cfg.TranslateAIModel, system, cfg.TranslateAIThinking, texts[start:end])
 		if err != nil {
-			return nil, err
+			// 保留本次调用已完成的批次，调用方回退内置引擎时只需补失败及后续批次。
+			return out, err
 		}
 		copy(out[start:end], translated)
 		start = end
@@ -209,12 +210,20 @@ func (a *App) aiTranslateChunk(ctx context.Context, endpoint, key, model, system
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(key))
 	resp, err := translateAIHTTPClient.Do(req)
 	if err != nil {
+		// 调用方请求上下文结束（客户端断开、总预算耗尽）不代表上游故障。
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("ai translate: request context done: %w", ctxErr)
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, translateAIMaxResponseBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(raw) > translateAIMaxResponseBytes {
+		// 超限时连接反正要丢弃，不再无界排空剩余 body。
+		return nil, fmt.Errorf("ai translate: response too large (> %d bytes)", translateAIMaxResponseBytes)
 	}
 	// 读完剩余 body，保持 keep-alive 连接可复用；超过上限的部分不再解析。
 	_, _ = io.Copy(io.Discard, resp.Body)
@@ -225,9 +234,6 @@ func (a *App) aiTranslateChunk(ctx context.Context, endpoint, key, model, system
 			message = parsedErr.Error.Message
 		}
 		return nil, fmt.Errorf("ai translate: http %d: %s", resp.StatusCode, truncateForError([]byte(message)))
-	}
-	if len(raw) > translateAIMaxResponseBytes {
-		return nil, fmt.Errorf("ai translate: response too large (> %d bytes)", translateAIMaxResponseBytes)
 	}
 	var parsed translateAIChatResponse
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -242,7 +248,7 @@ func (a *App) aiTranslateChunk(ctx context.Context, endpoint, key, model, system
 	content = strings.TrimSuffix(strings.TrimSpace(content), "```")
 	var translated []string
 	if err := json.Unmarshal([]byte(strings.TrimSpace(content)), &translated); err != nil {
-		return nil, fmt.Errorf("ai translate: response is not a string array: %s", truncateForError([]byte(content)))
+		return nil, fmt.Errorf("ai translate: response is not a string array (content length %d bytes)", len(content))
 	}
 	if len(translated) != len(chunk) {
 		return nil, fmt.Errorf("ai translate: expected %d segments, got %d", len(chunk), len(translated))

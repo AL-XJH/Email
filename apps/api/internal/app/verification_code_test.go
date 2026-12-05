@@ -87,6 +87,36 @@ func TestExtractVerificationCode(t *testing.T) {
 			want: "",
 		},
 		{
+			name:    "zip code 后面的数字不当验证码",
+			subject: "Delivery update",
+			text:    "Your zip code 94103 is eligible for same-day delivery.",
+			want:    "",
+		},
+		{
+			name:    "promo code 后面的字母数字不当验证码",
+			subject: "Limited offer",
+			text:    "Use promo code RTX2024 at checkout to save 20%.",
+			want:    "",
+		},
+		{
+			name:    "error code 后面的数字不当验证码",
+			subject: "Service alert",
+			text:    "The service stopped with error code 5001. Please retry later.",
+			want:    "",
+		},
+		{
+			name:    "QR code 后面的数字不当验证码",
+			subject: "Event check-in",
+			text:    "Scan the QR code 8675309 to check in at the entrance.",
+			want:    "",
+		},
+		{
+			name:    "邮箱地址里的字母数字不当验证码",
+			subject: "Your verification code",
+			text:    "Your verification code was sent to user@abc12.example.com.",
+			want:    "",
+		},
+		{
 			name:    "主题里的时间戳不能抢走正文的验证码",
 			subject: "您的临时验证码 222135",
 			text:    "请输入以下验证码完成登录：739204 该验证码 10 分钟内有效。",

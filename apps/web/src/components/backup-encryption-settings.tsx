@@ -2,7 +2,7 @@ import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { api, type BackupEncryptionConfiguration } from "@/lib/api"
 import { uiText, useLanguage } from "@/lib/language"
-import { errorMessage } from "@/lib/ui-errors"
+import { ApiError, errorMessage } from "@/lib/ui-errors"
 import { validNewBackupPassword } from "@/lib/backup-password"
 import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
@@ -51,17 +51,19 @@ export function BackupEncryptionSettings({
       confirmPassword: String(fields.get("confirmPassword") || ""),
     }
     if (!validNewBackupPassword(payload.password) || payload.password !== payload.confirmPassword) {
-      setError("备份密码须为 8 至 128 个字符，且两次输入必须相同")
-      // 只清传出去的那份副本，DOM 里的输入保留，让人改完再提交，不用重敲三遍。
-      payload.currentPassword = payload.password = payload.confirmPassword = ""
+      setError(
+        uiText(
+          "备份密码须为 8 至 128 个字符，不能只由空白或格式字符组成，不能包含控制字符，且两次输入必须相同"
+        )
+      )
       return
     }
     busy.current = true
     setPending(true)
     setError("")
-    form.reset()
     try {
       await api.saveBackupEncryptionConfiguration(payload)
+      form.reset()
       setEditor(null)
       await Promise.all([
         client.invalidateQueries({ queryKey: ["admin", "backup-encryption", userId] }),
@@ -70,10 +72,8 @@ export function BackupEncryptionSettings({
       ])
     } catch (cause) {
       setError(errorMessage(cause))
-      const latest = await configuration.refetch().catch(() => undefined)
-      if (latest?.isSuccess && latest.data) {
-        const snapshot = latest.data
-        setEditor((current) => (current ? { snapshot } : current))
+      if (cause instanceof ApiError && cause.status === 409) {
+        setEditor(null)
       }
     } finally {
       busy.current = false
@@ -114,6 +114,11 @@ export function BackupEncryptionSettings({
           <Button type="button" variant="ghost" onClick={() => void configuration.refetch()}>
             {uiText("重试")}
           </Button>
+        </div>
+      )}
+      {error && !editor && (
+        <div role="alert" className="text-sm text-destructive">
+          {uiText(error)}
         </div>
       )}
       {configuration.data && (

@@ -135,6 +135,33 @@ func TestMessageSearchFTSLiteralQueryEscapesSyntax(t *testing.T) {
 	}
 }
 
+// R3-275：夹一个短词不能把整条查询降级为连续短语。Q3 与 report 分处
+// 不同位置时，长词仍应通过 FTS 的 AND 语义匹配。
+func TestMessageFTSMixedShortAndLongTermsKeepSeparateTerms(t *testing.T) {
+	a := newTestApp(t)
+	stopTestWorkers(a)
+	if !a.messageSearchFTS {
+		t.Skip("SQLite build has no FTS5")
+	}
+	_, mailbox := defaultAdminUserAndMailbox(t, a)
+	folderID, err := a.ensureFolder(context.Background(), mailbox.ID, "Search")
+	if err != nil {
+		t.Fatal(err)
+	}
+	messageID := insertSearchTestMessage(t, a, mailbox, folderID, "Q3 planning notes and a separate report")
+
+	if !a.canUseMessageFTS("Q3 report") {
+		t.Fatal("mixed short/long query should use FTS for the long term")
+	}
+	if a.canUseMessageFTS("Q3") {
+		t.Fatal("short-only query should use the LIKE fallback")
+	}
+	if got := messageFTSLiteralQuery("Q3 report", "subject"); got != `{subject} : "report"` {
+		t.Fatalf("mixed query=%q", got)
+	}
+	assertFTSMessageMatch(t, a, messageID, "Q3 report", true)
+}
+
 func insertSearchTestMessage(t *testing.T, a *App, mailbox *Mailbox, folderID, body string) string {
 	t.Helper()
 	now := time.Date(2026, time.February, 3, 4, 5, 6, 0, time.UTC)

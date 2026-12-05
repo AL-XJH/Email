@@ -25,6 +25,26 @@ type localDeliveryPayload struct {
 // 这类副本没有目标邮箱，但同样需要 worker 重试，不能只做一次内联插入。
 const localCatchAllJobTarget = "catchall"
 
+// localDeliveryTimestamp 使用固定宽度 UTC 时间：这些值存放在 VARCHAR 列里并按
+// 字符串比较，RFC3339Nano 的可变小数字段会破坏时间顺序。
+func localDeliveryTimestamp(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05.000000000Z")
+}
+
+// localDeliveryAttachmentSize 根据 base64 编码长度计算解码后大小，避免为了配额
+// 检查同时保留全部附件的解码结果。
+func localDeliveryAttachmentSize(encoded string) int64 {
+	encoded = strings.TrimSpace(encoded)
+	n := len(encoded) - strings.Count(encoded, "\r") - strings.Count(encoded, "\n")
+	if strings.HasSuffix(encoded, "==") {
+		return int64(n/4*3 - 2)
+	}
+	if strings.HasSuffix(encoded, "=") {
+		return int64(n/4*3 - 1)
+	}
+	return int64(n / 4 * 3)
+}
+
 func baseRecipient(address string) string {
 	address = normalizeEmail(address)
 	at := strings.LastIndex(address, "@")
@@ -108,10 +128,16 @@ func (a *App) localRecipientTargets(ctx context.Context, recipients []string) (m
 			if target != "" {
 				targets[target] = true
 				matched = true
-			} else if a.config().CatchAllEnabled && a.isLocalDomainAddress(ctx, address) && !seenUnknown[address] {
-				unknown = append(unknown, address)
-				seenUnknown[address] = true
-				matched = true
+			} else if a.config().CatchAllEnabled && !seenUnknown[address] {
+				local, err := a.localDomainIsActive(ctx, address)
+				if err != nil {
+					return false, err
+				}
+				if local {
+					unknown = append(unknown, address)
+					seenUnknown[address] = true
+					matched = true
+				}
 			}
 		}
 		return matched, nil
@@ -128,9 +154,15 @@ func (a *App) localRecipientTargets(ctx context.Context, recipients []string) (m
 		}
 		if target != "" {
 			targets[target] = true
-		} else if !matched && a.config().CatchAllEnabled && a.isLocalDomainAddress(ctx, address) && !seenUnknown[address] {
-			unknown = append(unknown, address)
-			seenUnknown[address] = true
+		} else if !matched && a.config().CatchAllEnabled && !seenUnknown[address] {
+			local, err := a.localDomainIsActive(ctx, address)
+			if err != nil {
+				return nil, nil, err
+			}
+			if local {
+				unknown = append(unknown, address)
+				seenUnknown[address] = true
+			}
 		}
 	}
 	return targets, unknown, nil
@@ -164,7 +196,7 @@ func (a *App) deliverLocalRecipients(ctx context.Context, sourceID string, recip
 		return err
 	}
 	defer tx.Rollback()
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	now := localDeliveryTimestamp(a.now())
 	jobs := []string{}
 	// 同一个 (source, target) 之前失败过时，重投必须能复活这条 job：
 	// 原样 upsert 只会更新 source_id（等于没改），队列里永远是一条 failed。
@@ -213,8 +245,11 @@ func (a *App) deliverLocalRecipients(ctx context.Context, sourceID string, recip
 	}
 	// The ordinary local development path remains immediately visible; any failed
 	// recipient remains independently queued, even when another recipient succeeds.
+	// 队列行已经提交，内联投递不能因为 HTTP 请求或 SMTP 会话断开而中断，
+	// 否则任务会停在 sending 并占着租约直到过期。
+	inlineCtx := context.WithoutCancel(ctx)
 	for _, id := range jobs {
-		a.processLocalDelivery(ctx, id)
+		a.processLocalDelivery(inlineCtx, id)
 	}
 	return nil
 }
@@ -227,7 +262,7 @@ func (a *App) localDeliveryWorker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			now := a.now().UTC().Format(time.RFC3339Nano)
+			now := localDeliveryTimestamp(a.now())
 			rows, err := a.db.QueryContext(ctx, "SELECT id FROM local_delivery_jobs WHERE (status='queued' AND next_attempt_at<=?) OR (status='sending' AND lease_until<=?) ORDER BY created_at LIMIT 50", now, now)
 			if err != nil {
 				if ctx.Err() == nil {
@@ -262,7 +297,7 @@ func (a *App) localDeliveryWorker(ctx context.Context) {
 				a.processLocalDelivery(ctx, id)
 			}
 			// Terminal jobs keep metadata for diagnostics, never indefinite message bodies.
-			cutoff := a.now().UTC().Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano)
+			cutoff := localDeliveryTimestamp(a.now().UTC().Add(-30 * 24 * time.Hour))
 			_, _ = a.db.ExecContext(ctx, "DELETE FROM local_delivery_jobs WHERE status IN ('delivered','failed') AND updated_at<?", cutoff)
 		}
 	}
@@ -271,8 +306,8 @@ func (a *App) localDeliveryWorker(ctx context.Context) {
 func (a *App) processLocalDelivery(ctx context.Context, id string) {
 	token := newID("lease")
 	now := a.now().UTC()
-	stamp := now.Format(time.RFC3339Nano)
-	res, err := a.db.ExecContext(ctx, "UPDATE local_delivery_jobs SET status='sending',lease_token=?,lease_until=?,attempts=attempts+1,updated_at=? WHERE id=? AND ((status='queued' AND next_attempt_at<=?) OR (status='sending' AND lease_until<=?))", token, now.Add(5*time.Minute).Format(time.RFC3339Nano), stamp, id, stamp, stamp)
+	stamp := localDeliveryTimestamp(now)
+	res, err := a.db.ExecContext(ctx, "UPDATE local_delivery_jobs SET status='sending',lease_token=?,lease_until=?,attempts=attempts+1,updated_at=? WHERE id=? AND ((status='queued' AND next_attempt_at<=?) OR (status='sending' AND lease_until<=?))", token, localDeliveryTimestamp(now.Add(5 * time.Minute)), stamp, id, stamp, stamp)
 	if err != nil {
 		return
 	}
@@ -302,7 +337,15 @@ func (a *App) processLocalDelivery(ctx context.Context, id string) {
 	// 跳过、worker 5 秒后又跑一遍；终态行的 updated_at 也会早于实际操作时间。
 	finished := a.now().UTC()
 	// 保留 payload：这是收件人最后一份副本，清掉就真的没了。清理任务会按保留期删掉终态行。
-	_, _ = a.db.ExecContext(ctx, "UPDATE local_delivery_jobs SET status=?,next_attempt_at=?,last_error=?,lease_token='',lease_until='',updated_at=? WHERE id=? AND lease_token=?", status, finished.Add(delay).Format(time.RFC3339Nano), code, finished.Format(time.RFC3339Nano), id, token)
+	res, err = a.db.ExecContext(ctx, "UPDATE local_delivery_jobs SET status=?,next_attempt_at=?,last_error=?,lease_token='',lease_until='',updated_at=? WHERE id=? AND lease_token=?", status, localDeliveryTimestamp(finished.Add(delay)), code, localDeliveryTimestamp(finished), id, token)
+	if err != nil {
+		a.log.Warn("failed to update local delivery job", "job_id", id, "error", err)
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		a.log.Warn("failed to update local delivery job", "job_id", id, "reason", "lease_mismatch")
+		return
+	}
 	a.log.Warn("local delivery deferred", "job_id", id, "status", status, "reason", code)
 }
 
@@ -331,7 +374,10 @@ func (a *App) completeLocalDelivery(ctx context.Context, id, token string) error
 	msg.FolderID = folder
 	msg.RecipientAddr = address
 	msg.MessageUID = newID("uid")
-	msg.ThreadID = a.resolveThreadID(ctx, target, msg.MessageID, msg.InReplyTo, msg.References)
+	msg.ThreadID, err = a.resolveThreadID(ctx, target, msg.MessageID, msg.InReplyTo, msg.References)
+	if err != nil {
+		return err
+	}
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -347,7 +393,7 @@ func (a *App) completeLocalDelivery(ctx context.Context, id, token string) error
 		}
 	}()
 	// Row lock protects insertion and its durable id from concurrent lease recovery.
-	res, err := tx.ExecContext(ctx, "UPDATE local_delivery_jobs SET lease_until=? WHERE id=? AND lease_token=?", a.now().UTC().Add(5*time.Minute).Format(time.RFC3339Nano), id, token)
+	res, err := tx.ExecContext(ctx, "UPDATE local_delivery_jobs SET lease_until=? WHERE id=? AND lease_token=?", localDeliveryTimestamp(a.now().UTC().Add(5 * time.Minute)), id, token)
 	if err != nil {
 		return err
 	}
@@ -366,20 +412,18 @@ func (a *App) completeLocalDelivery(ctx context.Context, id, token string) error
 		}
 		createdMessageID = messageID
 		var added int64
-		decoded := make([][]byte, len(payload.Attachments))
 		for i := range payload.Attachments {
-			data, e := payload.Attachments[i].contentBytes()
-			if e != nil {
-				return e
-			}
-			decoded[i] = data
-			added += int64(len(data))
+			added += localDeliveryAttachmentSize(payload.Attachments[i].ContentBase64)
 		}
 		if err = a.ensureMailboxQuotaAvailable(ctx, tx, target, added); err != nil {
 			return err
 		}
 		for i := range payload.Attachments {
-			if _, err = a.storeAttachmentBytesWithDB(ctx, tx, messageID, payload.Attachments[i], decoded[i]); err != nil {
+			data, e := base64.StdEncoding.DecodeString(strings.TrimSpace(payload.Attachments[i].ContentBase64))
+			if e != nil {
+				return e
+			}
+			if _, err = a.storeAttachmentBytesWithDB(ctx, tx, messageID, payload.Attachments[i], data); err != nil {
 				return err
 			}
 		}
@@ -401,7 +445,7 @@ func (a *App) completeLocalDelivery(ctx context.Context, id, token string) error
 	if err = a.writeStoredMessageToMaildir(ctx, messageID, msg, payload.Attachments, "local-"+messageID); err != nil {
 		return err
 	}
-	res, err = a.db.ExecContext(ctx, "UPDATE local_delivery_jobs SET status='delivered',payload='',last_error='',lease_token='',lease_until='',updated_at=? WHERE id=? AND lease_token=?", a.now().UTC().Format(time.RFC3339Nano), id, token)
+	res, err = a.db.ExecContext(ctx, "UPDATE local_delivery_jobs SET status='delivered',payload='',last_error='',lease_token='',lease_until='',updated_at=? WHERE id=? AND lease_token=?", localDeliveryTimestamp(a.now()), id, token)
 	if err != nil {
 		return err
 	}
@@ -436,7 +480,7 @@ func (a *App) completeCatchAllDelivery(ctx context.Context, id, token string, pa
 	}()
 	// 与普通投递一样先按租约加锁：同一 job 被并发领取时第二个会在这里等待，
 	// 之后看到的查重结果已包含第一个插入的副本。
-	if _, err = tx.ExecContext(ctx, "UPDATE local_delivery_jobs SET lease_until=? WHERE id=? AND lease_token=?", a.now().UTC().Add(5*time.Minute).Format(time.RFC3339Nano), id, token); err != nil {
+	if _, err = tx.ExecContext(ctx, "UPDATE local_delivery_jobs SET lease_until=? WHERE id=? AND lease_token=?", localDeliveryTimestamp(a.now().UTC().Add(5 * time.Minute)), id, token); err != nil {
 		return err
 	}
 	for _, address := range payload.CatchAll {
@@ -468,7 +512,7 @@ func (a *App) completeCatchAllDelivery(ctx context.Context, id, token string, pa
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	_, err = a.db.ExecContext(ctx, "UPDATE local_delivery_jobs SET status='delivered',payload='',last_error='',lease_token='',lease_until='',updated_at=? WHERE id=? AND lease_token=?", a.now().UTC().Format(time.RFC3339Nano), id, token)
+	_, err = a.db.ExecContext(ctx, "UPDATE local_delivery_jobs SET status='delivered',payload='',last_error='',lease_token='',lease_until='',updated_at=? WHERE id=? AND lease_token=?", localDeliveryTimestamp(a.now()), id, token)
 	return err
 }
 

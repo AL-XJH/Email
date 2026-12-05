@@ -124,7 +124,17 @@ func isFTSUnavailableError(err error) bool {
 }
 
 func (a *App) canUseMessageFTS(query string) bool {
-	return a.messageSearchFTS && utf8.RuneCountInString(query) >= 3
+	if !a.messageSearchFTS {
+		return false
+	}
+	// 只有全部词都短于 3 rune 时才必须走 LIKE；混合查询里的长词仍然能用
+	// trigram FTS，不能因为夹了一个「Q3」就把整条查询退回连续短语。
+	for _, term := range messageFTSTerms(query) {
+		if utf8.RuneCountInString(term) >= 3 {
+			return true
+		}
+	}
+	return false
 }
 
 // q 里的 NUL 会原样进入 FTS5 MATCH 的引号短语，SQLite 直接报语法错误
@@ -146,12 +156,17 @@ func messageFTSLiteralQuery(query, columns string) string {
 	}
 	phrases := make([]string, 0, len(terms))
 	for _, term := range terms {
-		// trigram 分词器对 <3 rune 的短语必然 0 命中；这种查询退回整串短语，
-		// 保持旧语义而不是悄悄丢词。
+		// trigram 分词器对 <3 rune 的短语必然 0 命中。丢掉短词，保留其余
+		// 长词的 AND 语义；把所有词拼成连续短语会让「Q3 report」要求二者
+		// 相邻，重新引入多关键词搜索查不到的问题。
 		if utf8.RuneCountInString(term) < 3 {
-			return messageFTSPhrase(strings.Join(terms, " "), columns)
+			continue
 		}
 		phrases = append(phrases, messageFTSPhrase(term, columns))
+	}
+	// canUseMessageFTS 已保证混合查询至少有一个长词；这里兼容直接调用。
+	if len(phrases) == 0 {
+		return messageFTSPhrase(strings.Join(terms, " "), columns)
 	}
 	return strings.Join(phrases, " AND ")
 }

@@ -51,7 +51,7 @@ func VerifyNativeStaged(ctx context.Context, container, driver, expectedReportSH
 		return empty, errInvalid
 	}
 	defer source.Close()
-	files, _, err := inventory(ctx, source, limits)
+	files, dirs, err := inventory(ctx, source, limits)
 	if err != nil {
 		return empty, err
 	}
@@ -113,9 +113,20 @@ func VerifyNativeStaged(ctx context.Context, container, driver, expectedReportSH
 	if err != nil || header.Driver != driver {
 		return empty, errInvalid
 	}
-	final, _, err := inventory(ctx, source, limits)
-	if err != nil || len(final) != len(files) {
+	final, finalDirs, err := inventory(ctx, source, limits)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return empty, ctxErr
+		}
 		return empty, errInvalid
+	}
+	if len(final) != len(files) || len(finalDirs) != len(dirs) {
+		return empty, errInvalid
+	}
+	for i, name := range dirs {
+		if finalDirs[i] != name {
+			return empty, errInvalid
+		}
 	}
 	for name, before := range files {
 		after := final[name]

@@ -39,6 +39,9 @@ export type ComposeDraft = {
   // 从草稿/原邮件加载时下载失败的附件名。缺一个附件不应该让整封草稿打不开，
   // 但不能静默丢掉——编辑器里要明确提示「发送时不会包含」。
   missingAttachments?: ComposeMissingAttachments
+  // 原邮件声明有附件，但明细尚未加载（共享未授权、详情刚同步）。这与真正下载
+  // 失败不同，不能把提示文案混进 missingAttachments 当文件名展示。
+  attachmentsDetailUnavailable?: boolean
   isDraft?: boolean
 }
 

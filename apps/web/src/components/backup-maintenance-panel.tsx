@@ -32,6 +32,14 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 
+const MAINTENANCE_POLL_INTERVAL_MS = 3000
+const MAINTENANCE_POLL_INTERVAL_SECONDS = MAINTENANCE_POLL_INTERVAL_MS / 1000
+const MAINTENANCE_POLL_STOP_STATUSES = [401, 403, 404]
+
+function maintenancePollingStopped(error: unknown) {
+  return error instanceof ApiError && MAINTENANCE_POLL_STOP_STATUSES.includes(error.status)
+}
+
 function stateText(status?: BackupMaintenanceStatus) {
   switch (status?.state) {
     case "queued":
@@ -114,6 +122,7 @@ export function BackupMaintenanceProgress({
   receivedAt,
   fetching,
   submitting,
+  polling = !finished(status),
   onRetry,
   onDismiss,
 }: {
@@ -125,6 +134,7 @@ export function BackupMaintenanceProgress({
   receivedAt?: number
   fetching: boolean
   submitting: boolean
+  polling?: boolean
   onRetry: () => void
   onDismiss?: () => void
 }) {
@@ -148,15 +158,13 @@ export function BackupMaintenanceProgress({
         )
       : uiText("等待状态更新")
   return (
-    <div
-      className="space-y-3 rounded-md bg-muted/60 p-3"
-      aria-live="polite"
-      data-lanqin-i18n-ignore
-    >
-      <StatusBadge tone={stateTone(status, disconnected, terminal)}>
-        {disconnected && !terminal ? uiText("状态连接已中断") : stateText(status)}
-      </StatusBadge>
-      <dl className="grid gap-3 text-sm sm:grid-cols-2">
+    <div className="space-y-3 rounded-md bg-muted/60 p-3" data-lanqin-i18n-ignore>
+      <div aria-live="polite" aria-atomic="true">
+        <StatusBadge tone={stateTone(status, disconnected, terminal)}>
+          {disconnected && !terminal ? uiText("状态连接已中断") : stateText(status)}
+        </StatusBadge>
+      </div>
+      <dl className="grid gap-3 text-sm sm:grid-cols-2" aria-live="off">
         <div className="min-w-0 sm:col-span-2">
           <dt className="text-muted-foreground">
             {uiText(disconnected && !terminal ? "上次确认的阶段" : "当前阶段")}
@@ -235,16 +243,23 @@ export function BackupMaintenanceProgress({
       )}
       {disconnected && !terminal && (
         <div role="status" className="rounded-md bg-muted/60 p-3 text-sm">
-          {uiText(
-            statusUnauthorized
-              ? "登录会话已失效，请重新登录后回到备份页面查询此请求；请求编号已保留，请勿重复提交"
-              : "与服务器连接暂时中断，以上为最后确认的进度。每 3 秒自动查询，恢复连接后会更新结果；请勿重复提交"
-          )}
+          {statusUnauthorized
+            ? uiText(
+                "登录会话已失效，请重新登录后回到备份页面查询此请求；请求编号已保留，请勿重复提交"
+              )
+            : polling
+              ? uiText(
+                  "与服务器连接暂时中断，以上为最后确认的进度。每 {0} 秒自动查询，恢复连接后会更新结果；请勿重复提交",
+                  [MAINTENANCE_POLL_INTERVAL_SECONDS]
+                )
+              : uiText("与服务器连接中断，以上为最后确认的进度；自动查询已停止，请手动重新查询")}
         </div>
       )}
-      {!finished(status) && (
+      {polling && !statusUnauthorized && !finished(status) && (
         <div role="note" className="text-sm">
-          {uiText("每 3 秒自动查询；关闭弹窗仍会继续，请勿重复发起覆盖恢复")}
+          {uiText("每 {0} 秒自动查询；关闭弹窗仍会继续，请勿重复发起覆盖恢复", [
+            MAINTENANCE_POLL_INTERVAL_SECONDS,
+          ])}
         </div>
       )}
       <Button type="button" variant="outline" disabled={submitting || fetching} onClick={onRetry}>
@@ -317,10 +332,14 @@ export function BackupMaintenancePanel({
     queryFn: () => api.backupMaintenanceStatus(attempt!.statusId),
     enabled: !!userId && !!attempt && !submitting,
     retry: false,
-    refetchInterval: (query) => (finished(query.state.data) ? false : 3000),
+    refetchInterval: (query) =>
+      maintenancePollingStopped(query.state.error) || finished(query.state.data)
+        ? false
+        : MAINTENANCE_POLL_INTERVAL_MS,
     refetchIntervalInBackground: true,
   })
   const tracking = !!attempt && !finished(status.data)
+  const polling = tracking && !maintenancePollingStopped(status.error)
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -336,16 +355,17 @@ export function BackupMaintenancePanel({
       return
     const form = event.currentTarget
     const fields = new FormData(form)
-    const payload = {
-      sourceJobId: source.id,
-      planId: selected.id,
-      templateSHA256: selected.templateSHA256,
-      requestId: crypto.randomUUID(),
-      password: String(fields.get("password") || ""),
-      twoFactorCode: String(fields.get("twoFactorCode") || "").trim(),
-      confirm: true,
+    const password = String(fields.get("password") || "")
+    const twoFactorCode = String(fields.get("twoFactorCode") || "").trim()
+    if (!password) return
+    if (
+      typeof crypto === "undefined" ||
+      typeof crypto.randomUUID !== "function" ||
+      typeof crypto.subtle?.digest !== "function"
+    ) {
+      setError("当前浏览器环境不支持安全随机请求编号，请使用 HTTPS 或升级浏览器后重试")
+      return
     }
-    if (!payload.password) return
     busy.current = true
     setSubmitting(true)
     setError("")
@@ -353,8 +373,28 @@ export function BackupMaintenancePanel({
     setQuarantineConfirmed(false)
     // Credentials are never put in query state or persistent browser storage.
     form.reset()
+    let payload:
+      | {
+          sourceJobId: string
+          planId: string
+          templateSHA256: string
+          requestId: string
+          password: string
+          twoFactorCode: string
+          confirm: boolean
+        }
+      | undefined
     let requestSent = false
     try {
+      payload = {
+        sourceJobId: source.id,
+        planId: selected.id,
+        templateSHA256: selected.templateSHA256,
+        requestId: crypto.randomUUID(),
+        password,
+        twoFactorCode,
+        confirm: true,
+      }
       // Match the server's opaque actor/nonce binding before sending the POST.
       const statusId = await backupMaintenanceRequestId(userId, payload.requestId)
       setAttempt({
@@ -379,7 +419,7 @@ export function BackupMaintenancePanel({
         setError("覆盖恢复请求结果待确认")
       }
     } finally {
-      payload.password = payload.twoFactorCode = ""
+      if (payload) payload.password = payload.twoFactorCode = ""
       fields.delete("password")
       fields.delete("twoFactorCode")
       busy.current = false
@@ -401,6 +441,7 @@ export function BackupMaintenancePanel({
       receivedAt={status.dataUpdatedAt}
       fetching={status.isFetching}
       submitting={submitting}
+      polling={polling}
       onRetry={() => void status.refetch()}
       onDismiss={() => {
         setAttempt(null)

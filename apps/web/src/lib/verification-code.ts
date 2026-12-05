@@ -19,6 +19,18 @@ const VERIFICATION_INSTRUCTION =
 // 「promo code」「coupon code」后面的内容是优惠码，不是验证码
 const PROMO_CODE = /(?:promo(?:tional|tion)?|coupon|discount)\s+code\s*[:：]?\s*$/i
 
+function hasVerificationKeyword(line: string): boolean {
+  VERIFICATION_KEYWORD.lastIndex = 0
+  let keyword: RegExpExecArray | null
+  while ((keyword = VERIFICATION_KEYWORD.exec(line))) {
+    if (!PROMO_CODE.test(line.slice(0, keyword.index + keyword[0].length))) {
+      VERIFICATION_KEYWORD.lastIndex = 0
+      return true
+    }
+  }
+  return false
+}
+
 // 关键词之后最多看这么多个字符
 const VERIFICATION_WINDOW = 24
 
@@ -27,24 +39,34 @@ const VERIFICATION_WINDOW = 24
 const VERIFICATION_STANDALONE_LINES = 8
 const STANDALONE_CODE = /^[0-9A-Za-z]{4,8}$/
 
-// URL 参数里的数字不算验证码（?code=8800 / /8800.html）
+// URL 参数里的数字不算验证码（?code=8800 / /8800.html）。只有紧挨着分隔符、
+// 且确实处在 URL 上下文里时才跳过，避免漏掉 "验证码=857149"、"code-1234"。
 const GLUE_CHARS = "/=-_.%&?"
 
-function gluedToUrl(window: string, index: number): boolean {
-  return index > 0 && GLUE_CHARS.includes(window[index - 1])
+function gluedToUrl(line: string, index: number): boolean {
+  if (index <= 0 || !GLUE_CHARS.includes(line[index - 1])) return false
+  const tokenPrefix = line.slice(0, index).match(/[^\s<>"'()]+$/)?.[0] ?? ""
+  if (
+    /(?:[a-z][a-z0-9+.-]*:\/\/|www\.|[?&]|%[0-9a-f]{2}|^\/)/i.test(tokenPrefix) ||
+    /^[^\s/]+\.[a-z]{2,}\//i.test(tokenPrefix)
+  ) {
+    return true
+  }
+  return line[index - 1] === "/" && /\.(?:html?|php|aspx?|jsp)(?:[/?#]|$)/i.test(line.slice(index))
 }
 
-function codeInWindow(rest: string): string {
+function codeInWindow(line: string, start: number): string {
+  const rest = line.slice(start)
   const numeric = /\b(\d{4,8})\b/g
   let match: RegExpExecArray | null
   while ((match = numeric.exec(rest))) {
     if (Array.from(rest.slice(0, match.index)).length > VERIFICATION_WINDOW) break
-    if (!gluedToUrl(rest, match.index)) return match[1]
+    if (!gluedToUrl(line, start + match.index)) return match[1]
   }
   const mixed = /\b(?=[A-Za-z]*\d)([0-9A-Za-z]{5,8})\b/g
   while ((match = mixed.exec(rest))) {
     if (Array.from(rest.slice(0, match.index)).length > VERIFICATION_WINDOW) break
-    if (!gluedToUrl(rest, match.index)) return match[1]
+    if (!gluedToUrl(line, start + match.index)) return match[1]
   }
   return ""
 }
@@ -68,21 +90,21 @@ export function extractVerificationCode(subject: string, text: string): string {
   const lines = body.split(/\r?\n/)
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]
-    VERIFICATION_KEYWORD.lastIndex = 0
-    if (VERIFICATION_KEYWORD.test(line)) keywordLine = index
-    VERIFICATION_KEYWORD.lastIndex = 0
+    if (hasVerificationKeyword(line)) keywordLine = index
     if (!/\d/.test(line)) continue
     const instruction = line.match(VERIFICATION_INSTRUCTION)
     if (instruction) {
-      const index = (instruction.index ?? 0) + instruction[0].length - instruction[1].length
-      if (!gluedToUrl(line, index) && !PROMO_CODE.test(line.slice(0, index))) return instruction[1]
+      const codeIndex = (instruction.index ?? 0) + instruction[0].length - instruction[1].length
+      if (!gluedToUrl(line, codeIndex) && !PROMO_CODE.test(line.slice(0, codeIndex))) {
+        return instruction[1]
+      }
     }
     VERIFICATION_KEYWORD.lastIndex = 0
     let keyword: RegExpExecArray | null
     while ((keyword = VERIFICATION_KEYWORD.exec(line))) {
       if (PROMO_CODE.test(line.slice(0, keyword.index + keyword[0].length))) continue
       const start = keyword.index + keyword[0].length
-      const code = codeInWindow(line.slice(start))
+      const code = codeInWindow(line, start)
       if (code) return code
     }
     if (

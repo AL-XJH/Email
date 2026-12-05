@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"html"
 	"net/http"
 	"strings"
 	"time"
@@ -13,12 +14,12 @@ import (
 const smtpTestTemplateKey = "smtp_test"
 
 type MailTemplate struct {
-	Key       string    `json:"key"`
-	Name      string    `json:"name"`
-	Subject   string    `json:"subject"`
-	BodyText  string    `json:"bodyText"`
-	BodyHTML  string    `json:"bodyHtml"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	Key       string     `json:"key"`
+	Name      string     `json:"name"`
+	Subject   string     `json:"subject"`
+	BodyText  string     `json:"bodyText"`
+	BodyHTML  string     `json:"bodyHtml"`
+	UpdatedAt *time.Time `json:"updatedAt"`
 }
 
 type mailTemplateUpdate struct {
@@ -45,7 +46,7 @@ func defaultMailTemplates() []MailTemplate {
 			Subject:   "欢迎使用 LanQin Email",
 			BodyText:  "你的自建邮箱 Webmail 已经初始化完成。\n\n请尽快修改默认管理员密码，并配置 MX/SPF/DKIM/DMARC。",
 			BodyHTML:  "<p>你的自建邮箱 Webmail 已经初始化完成。</p><p>请尽快修改默认管理员密码，并配置 MX/SPF/DKIM/DMARC。</p>",
-			UpdatedAt: now,
+			UpdatedAt: &now,
 		},
 		{
 			Key:       smtpTestTemplateKey,
@@ -53,7 +54,7 @@ func defaultMailTemplates() []MailTemplate {
 			Subject:   "LanQin Email SMTP 测试",
 			BodyText:  "这是一封 SMTP 测试邮件。\n\n发件人：{{from}}\n收件人：{{to}}\n时间：{{time}}\n主机：{{publicHostname}}",
 			BodyHTML:  "<p>这是一封 SMTP 测试邮件。</p><p>发件人：{{from}}<br>收件人：{{to}}<br>时间：{{time}}<br>主机：{{publicHostname}}</p>",
-			UpdatedAt: now,
+			UpdatedAt: &now,
 		},
 	}
 }
@@ -88,7 +89,7 @@ func (a *App) handleListMailTemplates(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusInternalServerError, "failed to scan templates")
 			return
 		}
-		item.UpdatedAt = parseTime(updated)
+		item.UpdatedAt = mailTemplateUpdatedAt(updated)
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -110,12 +111,21 @@ func (a *App) handleUpdateMailTemplate(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("subject is required"))
 		return
 	}
+	rawBodyHTML := strings.TrimSpace(req.BodyHTML)
 	bodyText := strings.TrimSpace(req.BodyText)
-	bodyHTML := a.policy.Sanitize(strings.TrimSpace(req.BodyHTML))
+	bodyHTML := a.policy.Sanitize(rawBodyHTML)
 	if bodyText == "" {
-		bodyText = stripTags(bodyHTML)
+		// stripTags 只去标签、不还原 HTML 实体，直接落库会让 text/plain 部分
+		// 原样出现 &amp;、&nbsp; 这类字面量，因此兜底文本要再 unescape 一次。
+		bodyText = html.UnescapeString(stripTags(bodyHTML))
 	}
 	if strings.TrimSpace(bodyHTML) == "" && bodyText == "" {
+		// 客户端确实提交了 HTML、只是被净化器清空（例如只有 <script>）时，
+		// 报「未填写正文」会误导排查，这里区分两种空正文。
+		if rawBodyHTML != "" {
+			badRequest(w, errors.New("template body is empty after sanitization"))
+			return
+		}
 		badRequest(w, errors.New("template body is required"))
 		return
 	}
@@ -181,8 +191,21 @@ func (a *App) mailTemplate(ctx context.Context, key string) (MailTemplate, error
 	if err := row.Scan(&tpl.Key, &tpl.Name, &tpl.Subject, &tpl.BodyText, &tpl.BodyHTML, &updated); err != nil {
 		return MailTemplate{}, err
 	}
-	tpl.UpdatedAt = parseTime(updated)
+	tpl.UpdatedAt = mailTemplateUpdatedAt(updated)
 	return tpl, nil
+}
+
+// mailTemplateUpdatedAt 把库里的 updated_at 转成可空时间。
+//
+// parseTime 吞错返回零值：库里若有非 RFC3339 的历史或手改数据，直接返回
+// 0001-01-01T00:00:00Z 会让客户端把它当成真实更新时间。与 nullableTime 一致，
+// 解析不出（含零值）的时间按缺失处理，用 JSON null 暴露数据不一致。
+func mailTemplateUpdatedAt(v string) *time.Time {
+	t := parseTime(v)
+	if t.IsZero() {
+		return nil
+	}
+	return &t
 }
 
 func renderMailTemplate(tpl MailTemplate, data templateRenderData) MIMEMessage {

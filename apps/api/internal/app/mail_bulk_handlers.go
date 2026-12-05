@@ -144,7 +144,12 @@ func (a *App) applyMessageDelete(ctx context.Context, msg *MailMessage) error {
 	// 外部导入件在修复去重之前可能留下同一封邮件的多份本地副本（不同文件夹各
 	// 一行）。删除时只处理一行会让另一份继续留在收件箱里，看起来像没删掉。
 	// 这里把同 mailbox、同 Message-ID 的其它副本一起处理。
-	external := a.messageHasExternalMapping(ctx, msg.ID)
+	external, externalErr := a.messageHasExternalMapping(ctx, msg.ID)
+	if externalErr != nil {
+		// 查不到映射就不能按「纯本地邮件」处理：那会跳过删除前的账号快照和
+		// twins 清理，留下重复副本；下面还会走错单封删除路径。
+		return externalErr
+	}
 	// twin 判定必须用「删除前」的账号快照：applyMessageDeleteOne 会摘掉这条
 	// 邮件的 external_imap_messages 映射，删完再查就是空集，messageCopyBelongsToSameSource
 	// 会把同 Message-ID 的其它账号副本当成「本地邮件」，连带远端 MOVE/EXPUNGE
@@ -287,9 +292,12 @@ func (a *App) externalIMAPAccountIDsForMessage(ctx context.Context, messageID st
 	return out, rows.Err()
 }
 
-func (a *App) messageHasExternalMapping(ctx context.Context, messageID string) bool {
+func (a *App) messageHasExternalMapping(ctx context.Context, messageID string) (bool, error) {
 	var exists int
-	return a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM external_imap_messages WHERE local_message_id=?`, messageID).Scan(&exists) == nil && exists > 0
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM external_imap_messages WHERE local_message_id=?`, messageID).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists > 0, nil
 }
 
 // otherMessageCopies 找同邮箱里 Message-ID 相同的其它本地副本。
@@ -323,9 +331,13 @@ func (a *App) otherMessageCopies(ctx context.Context, mailboxID, messageID, excl
 func (a *App) applyMessageDeleteOne(ctx context.Context, msg *MailMessage) error {
 	// 外部导入件要跟着邮箱一起动：第一下移到远端回收站，回收站里再删就是
 	// 远端 \Deleted + EXPUNGE。本地也放进镜像回收站，外部视图才看得到。
-	if mappings, mapErr := a.externalIMAPMappingsForMessage(ctx, msg.ID); mapErr != nil {
-		a.log.Warn("failed to load external imap mapping for delete", "message", msg.ID, "error", mapErr)
-	} else if len(mappings) > 0 {
+	mappings, mapErr := a.externalIMAPMappingsForMessage(ctx, msg.ID)
+	if mapErr != nil {
+		// 读映射失败不能当成「本地邮件」直接删本地：远端那份还在，下一轮同步
+		// 会把它重新导回来。交给调用方报错，等同步状态可读后再删。
+		return externalIMAPRemoteError("读取外部邮件同步状态失败：%v", mapErr)
+	}
+	if len(mappings) > 0 {
 		accountID := mappings[0].AccountID
 		if isTrashFolderName(msg.Folder) {
 			if err := a.externalIMAPDeleteOnServer(ctx, msg); err != nil {
@@ -489,10 +501,9 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 			args = append(args, id)
 		}
 		query := `SELECT DISTINCT local_message_id,account_id FROM external_imap_messages WHERE local_message_id IN (` + strings.Join(marks, ",") + `)`
-		if accountID := strings.TrimSpace(req.ExternalAccountID); accountID != "" {
-			query += ` AND account_id=?`
-			args = append(args, accountID)
-		}
+		// 不按 req.ExternalAccountID 过滤：归属必须以实际映射为准。否则混批次、
+		// 或客户端传来的过滤值与真实归属不一致时，导入件不在 map 里，移动会走
+		// 默认分支只改本地文件夹，外部视图里这封信就消失了。
 		rows, err := a.db.QueryContext(r.Context(), query, args...)
 		if err != nil {
 			// 以前这里是 `if err == nil { ... }`：查询瞬时失败就当「没有导入件」，
@@ -850,42 +861,59 @@ func (a *App) markFolderRead(ctx context.Context, mailboxID, folderID string) (i
 	updated := 0
 	updatedIDs := make([]string, 0, len(items))
 	for _, item := range items {
-		newPath := item.rawPath
-		if item.rawPath != "" {
-			ok, pathErr := a.pathIsUnderMaildirRoot(item.rawPath)
-			if pathErr != nil {
-				// 路径都算不出来时不能碰数据库：否则库已读、文件仍未读，
-				// 下一轮同步还会按文件名翻回去。
-				a.log.Warn("failed to validate maildir path for read-all", "message", item.id, "error", pathErr)
-				continue
-			}
-			if !ok {
-				// raw_path 过期、配置换过 MaildirRoot、或数据被写脏：跳过这条，
-				// 让接口如实返回 remaining，而不是假装成功。
-				a.log.Warn("maildir path outside root for read-all", "message", item.id, "path", item.rawPath)
-				continue
-			}
-			target := maildirPathWithFlags(item.rawPath, true, item.starred)
-			if target != item.rawPath {
-				if mkErr := os.MkdirAll(filepath.Dir(target), 0o755); mkErr == nil {
-					if renameErr := os.Rename(item.rawPath, target); renameErr == nil {
-						_ = applyMaildirOwnership(target)
-						newPath = target
+		committed, itemErr := func() (bool, error) {
+			// 与单封标记、同步的 rename 共用同一把 per-message 锁：否则并发方
+			// 会按旧 raw_path 计算目标，出现 ENOENT 或用旧路径覆盖新 raw_path。
+			defer a.lockMaildirMessage(item.id)()
+			newPath := item.rawPath
+			if item.rawPath != "" {
+				ok, pathErr := a.pathIsUnderMaildirRoot(item.rawPath)
+				if pathErr != nil {
+					// 路径都算不出来时不能碰数据库：否则库已读、文件仍未读，
+					// 下一轮同步还会按文件名翻回去。
+					a.log.Warn("failed to validate maildir path for read-all", "message", item.id, "error", pathErr)
+					return false, nil
+				}
+				if !ok {
+					// raw_path 过期、配置换过 MaildirRoot、或数据被写脏：跳过这条，
+					// 让接口如实返回 remaining，而不是假装成功。
+					a.log.Warn("maildir path outside root for read-all", "message", item.id, "path", item.rawPath)
+					return false, nil
+				}
+				target := maildirPathWithFlags(item.rawPath, true, item.starred)
+				if target != item.rawPath {
+					if mkErr := os.MkdirAll(filepath.Dir(target), 0o755); mkErr == nil {
+						if renameErr := os.Rename(item.rawPath, target); renameErr == nil {
+							_ = applyMaildirOwnership(target)
+							newPath = target
+						} else {
+							// 文件没改成 S 标志就绝不能把库标成已读：下一轮同步
+							// 会按缺 S 翻回未读，接口却已经报告成功了。
+							a.log.Warn("failed to rename maildir file for read-all", "message", item.id, "error", renameErr)
+							return false, nil
+						}
 					} else {
-						// 文件没改成 S 标志就绝不能把库标成已读：下一轮同步
-						// 会按缺 S 翻回未读，接口却已经报告成功了。
-						a.log.Warn("failed to rename maildir file for read-all", "message", item.id, "error", renameErr)
-						continue
+						a.log.Warn("failed to prepare maildir directory for read-all", "message", item.id, "error", mkErr)
+						return false, nil
 					}
-				} else {
-					a.log.Warn("failed to prepare maildir directory for read-all", "message", item.id, "error", mkErr)
-					continue
 				}
 			}
+			if _, err := a.db.ExecContext(ctx, `UPDATE messages SET is_read=1,raw_path=?,imap_modseq=?,updated_at=? WHERE id=?`,
+				newPath, modSeq, now, item.id); err != nil {
+				return false, err
+			}
+			return true, nil
+		}()
+		if itemErr != nil {
+			// 每行 UPDATE 都独立提交：失败返回前先把已经标成已读的行推给远端，
+			// 否则下一轮 external sync 会把它们按远端未读状态翻回去。
+			if len(updatedIDs) > 0 {
+				a.externalIMAPSyncReadStateOnServer(ctx, updatedIDs, true)
+			}
+			return updated, itemErr
 		}
-		if _, err := a.db.ExecContext(ctx, `UPDATE messages SET is_read=1,raw_path=?,imap_modseq=?,updated_at=? WHERE id=?`,
-			newPath, modSeq, now, item.id); err != nil {
-			return updated, err
+		if !committed {
+			continue
 		}
 		updated++
 		updatedIDs = append(updatedIDs, item.id)

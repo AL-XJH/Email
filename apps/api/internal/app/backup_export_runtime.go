@@ -5,10 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"io/fs"
-	"net/url"
 	"os"
-	"path/filepath"
-	"strings"
+
+	"lanqin-email-api/internal/backup/online"
 )
 
 var errBackupExportRuntime = errors.New("cannot safely exclude runtime backup jobs from export")
@@ -33,16 +32,11 @@ func sanitizeBackupExportRuntime(ctx context.Context, copyPath string) (omittedJ
 			return 0, errBackupExportRuntime
 		}
 	}
-	abs, err := filepath.Abs(copyPath)
+	uri, err := online.SQLiteURI(copyPath, "mode=rw&_pragma=trusted_schema(OFF)&_pragma=busy_timeout(100)")
 	if err != nil {
 		return 0, errBackupExportRuntime
 	}
-	name := filepath.ToSlash(abs)
-	if !strings.HasPrefix(name, "/") {
-		name = "/" + name
-	}
-	u := url.URL{Scheme: "file", Path: name, RawQuery: "mode=rw&_pragma=trusted_schema(OFF)&_pragma=busy_timeout(100)"}
-	db, err := sql.Open("sqlite", u.String())
+	db, err := sql.Open("sqlite", uri)
 	if err != nil {
 		return 0, errBackupExportRuntime
 	}

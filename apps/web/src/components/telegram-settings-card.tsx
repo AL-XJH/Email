@@ -1,5 +1,5 @@
 import { errorMessage } from "@/lib/ui-errors"
-import { getInitialLanguage, uiText, useLanguage as useUiLanguage } from "@/lib/language"
+import { getInitialLanguage, uiText } from "@/lib/language"
 
 import * as React from "react"
 import { Bot, RefreshCcw, Trash2 } from "lucide-react"
@@ -33,19 +33,38 @@ export function TelegramSettingsCard({
   onTest,
   onDelete,
 }: TelegramSettingsCardProps) {
-  useUiLanguage()
-
   const [botToken, setBotToken] = React.useState("")
-  const [chatId, setChatId] = React.useState("")
-  const [enabled, setEnabled] = React.useState(true)
+  const [chatId, setChatId] = React.useState(() => item?.chatId || "")
+  const [enabled, setEnabled] = React.useState(() => (item?.configured ? item.enabled : true))
   const [currentPassword, setCurrentPassword] = React.useState("")
   const [confirmOpen, setConfirmOpen] = React.useState(false)
+  const previousItemRef = React.useRef(item)
+  const chatIdEditedRef = React.useRef(false)
+  const enabledEditedRef = React.useRef(false)
+  const fieldId = React.useId()
+  const botTokenId = `${fieldId}-bot-token`
+  const chatIdFieldId = `${fieldId}-chat-id`
+  const currentPasswordId = `${fieldId}-current-password`
 
   React.useEffect(() => {
-    setBotToken("")
-    setChatId(item?.chatId || "")
-    setEnabled(item?.configured ? item.enabled : true)
-  }, [item?.chatId, item?.configured, item?.enabled])
+    if (!item) return
+    const previous = previousItemRef.current
+    previousItemRef.current = item
+    if (!previous) {
+      // 首次拿到服务端数据时只填充用户尚未改动的字段，保留正在输入的内容。
+      if (!chatIdEditedRef.current) setChatId(item.chatId || "")
+      if (!enabledEditedRef.current) setEnabled(item.configured ? item.enabled : true)
+      return
+    }
+    if (previous.chatId !== item.chatId) {
+      setChatId(item.chatId || "")
+      chatIdEditedRef.current = false
+    }
+    if (previous.configured !== item.configured || previous.enabled !== item.enabled) {
+      setEnabled(item.configured ? item.enabled : true)
+      enabledEditedRef.current = false
+    }
+  }, [item])
 
   // 改令牌/聊天 ID 或启用通知等于重新指定「把邮件外发到哪里」，
   // 需要当前密码确认；单纯停用不用密码，好让发现被篡改时能立刻掐断。
@@ -99,8 +118,9 @@ export function TelegramSettingsCard({
           </div>
         )}
         <form className="grid gap-4 md:grid-cols-2" onSubmit={submit}>
-          <Field label={uiText("机器人令牌")}>
+          <Field label="机器人令牌" htmlFor={botTokenId}>
             <PasswordInput
+              id={botTokenId}
               value={botToken}
               onChange={(event) => setBotToken(event.target.value)}
               placeholder={item?.tokenSet ? uiText("留空以保留当前 Token") : "123456789:AA..."}
@@ -108,18 +128,23 @@ export function TelegramSettingsCard({
               autoComplete="new-password"
             />
           </Field>
-          <Field label={uiText("聊天 ID")}>
+          <Field label="聊天 ID" htmlFor={chatIdFieldId}>
             <Input
+              id={chatIdFieldId}
               value={chatId}
-              onChange={(event) => setChatId(event.target.value)}
+              onChange={(event) => {
+                chatIdEditedRef.current = true
+                setChatId(event.target.value)
+              }}
               placeholder={uiText("-1001234567890 或 @channel")}
               disabled={unavailable}
               required
             />
           </Field>
           {needsPassword && (
-            <Field label={uiText("当前密码")} className="md:col-span-2">
+            <Field label="当前密码" htmlFor={currentPasswordId} className="md:col-span-2">
               <PasswordInput
+                id={currentPasswordId}
                 value={currentPassword}
                 onChange={(event) => setCurrentPassword(event.target.value)}
                 placeholder={uiText("修改令牌 / 聊天 ID 或启用通知时需要验证")}
@@ -132,7 +157,10 @@ export function TelegramSettingsCard({
           <div className="flex items-center gap-3 md:col-span-2">
             <Switch
               checked={enabled}
-              onCheckedChange={setEnabled}
+              onCheckedChange={(checked) => {
+                enabledEditedRef.current = true
+                setEnabled(checked)
+              }}
               disabled={unavailable || pending}
               aria-label={uiText("启用 Telegram 通知")}
             />
@@ -155,7 +183,9 @@ export function TelegramSettingsCard({
               type="button"
               variant="outline"
               disabled={unavailable || pending || !item?.configured}
-              onClick={() => void onTest()}
+              onClick={() => {
+                onTest().catch(() => {})
+              }}
             >
               <RefreshCcw className="h-4 w-4" />
               {uiText("发送测试")}
@@ -199,10 +229,15 @@ export function TelegramSettingsCard({
         description={uiText("待发送的 Telegram 通知也会一并取消。")}
         confirmText={uiText("删除配置")}
         destructive
+        pending={pending}
         onOpenChange={setConfirmOpen}
-        onConfirm={() => {
-          void onDelete()
-          setConfirmOpen(false)
+        onConfirm={async () => {
+          try {
+            await onDelete()
+            setConfirmOpen(false)
+          } catch {
+            // 失败提示由 mutation 的 onError 统一处理。
+          }
         }}
       />
     </Card>
@@ -211,18 +246,18 @@ export function TelegramSettingsCard({
 
 function Field({
   label,
+  htmlFor,
   children,
   className,
 }: {
   label: string
+  htmlFor: string
   children: React.ReactNode
   className?: string
 }) {
-  useUiLanguage()
-
   return (
     <div className={className ? `space-y-2 ${className}` : "space-y-2"}>
-      <Label>{uiText(label)}</Label>
+      <Label htmlFor={htmlFor}>{uiText(label)}</Label>
       {children}
     </div>
   )

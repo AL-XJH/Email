@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -47,11 +48,13 @@ func PrepareNativeFiles(ctx context.Context, container, workspace, driver, repor
 	}
 	handle, err := os.Open(directory)
 	if err != nil {
+		os.Remove(directory) // Only remove this newly allocated empty directory.
 		return nil, errInvalid
 	}
 	owned, statErr := handle.Stat()
 	closeErr := handle.Close()
 	if statErr != nil || closeErr != nil {
+		os.Remove(directory)
 		return nil, errInvalid
 	}
 	cleanup := func() error {
@@ -67,7 +70,7 @@ func PrepareNativeFiles(ctx context.Context, container, workspace, driver, repor
 	defer func() {
 		if result != nil {
 			if err := cleanup(); err != nil {
-				result = errors.New("cannot clean failed native private installation preparation")
+				result = fmt.Errorf("cannot clean failed native private installation preparation: %w", errors.Join(result, err))
 			}
 		}
 	}()

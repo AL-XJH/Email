@@ -53,7 +53,10 @@ func (a *App) rewriteMessageMaildir(ctx context.Context, messageID string) error
 	// 线程头与 Reply-To 单独取，且允许失败：storedMessageByID 也会被原生备份
 	// 拿冻结库（可能是 .177 之前的旧 schema）调用，把新列塞进公共 SELECT 会让
 	// 旧库上的草稿重建直接判无效。缺列时只是不写这三个头，不影响其余字段。
-	msg.ReplyTo, msg.InReplyTo, msg.References = a.messageThreadingHeaders(ctx, messageID)
+	msg.ReplyTo, msg.InReplyTo, msg.References, err = a.messageThreadingHeaders(ctx, messageID)
+	if err != nil {
+		return err
+	}
 	attachments, err := a.attachmentInputsForMessageRaw(ctx, messageID)
 	if err != nil {
 		return err
@@ -67,20 +70,22 @@ func (a *App) rewriteMessageMaildir(ctx context.Context, messageID string) error
 
 // messageThreadingHeaders 读线程头与 Reply-To。单独查询、允许失败：公共的
 // storedMessageByID 也会在原生备份里对冻结库执行（可能缺 .177 之前的列），
-// 不能把这几列塞进那里的 SELECT。缺列时返回空串，MIME 只是少几个头。
-func (a *App) messageThreadingHeaders(ctx context.Context, messageID string) (replyTo, inReplyTo, references string) {
+// 不能把这几列塞进那里的 SELECT。只有确认旧 schema 缺列时才返回空串，MIME
+// 只是少几个头；其他查询错误必须上抛，避免静默丢掉线程头。
+func (a *App) messageThreadingHeaders(ctx context.Context, messageID string) (replyTo, inReplyTo, references string, err error) {
 	if err := a.db.QueryRowContext(ctx, `SELECT COALESCE(reply_to,''),COALESCE(in_reply_to,''),COALESCE(msg_references,'') FROM messages WHERE id=?`, messageID).Scan(&replyTo, &inReplyTo, &references); err != nil {
-		return "", "", ""
+		var threadColumns int
+		if schemaErr := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name IN ('reply_to','in_reply_to','msg_references')`).Scan(&threadColumns); schemaErr != nil || threadColumns == 3 {
+			return "", "", "", err
+		}
 	}
-	return replyTo, inReplyTo, references
+	return replyTo, inReplyTo, references, nil
 }
 
 func (a *App) writeRawMessageToMaildir(ctx context.Context, messageID string, raw []byte, replace bool) error {
-	state, err := a.maildirMessageState(ctx, messageID)
-	if err != nil {
-		return err
-	}
-	return a.writeRawMessageToMaildirFolder(ctx, messageID, state.FolderID, raw, replace, false)
+	// 目录必须留给锁内的 maildirMessageState 决定：锁外读到的 FolderID 可能
+	// 已被并发 move 改掉，拿旧值覆盖会让文件与数据库里的 folder_id 不一致。
+	return a.writeRawMessageToMaildirFolder(ctx, messageID, "", raw, replace, false)
 }
 
 // writeRawMessageToMaildirFolder 串行化同一封邮件的读改写，再交给内部实现。
@@ -323,7 +328,10 @@ func (a *App) writeMessageToNewMaildirFolder(ctx context.Context, messageID, fol
 	msg.FolderID = folderID
 	// 缺 raw_path 时按库重建 MIME，线程头必须一起带上，否则搬文件夹后
 	// 会话线程断掉（与 rewriteMessageMaildir 同口径）。
-	msg.ReplyTo, msg.InReplyTo, msg.References = a.messageThreadingHeaders(ctx, messageID)
+	msg.ReplyTo, msg.InReplyTo, msg.References, err = a.messageThreadingHeaders(ctx, messageID)
+	if err != nil {
+		return err
+	}
 	attachments, err := a.attachmentInputsForMessageRaw(ctx, messageID)
 	if err != nil {
 		return err
@@ -441,7 +449,7 @@ func (a *App) backfillSQLiteMessagesToMaildir(ctx context.Context) (int, []strin
 	if strings.TrimSpace(a.config().MaildirRoot) == "" {
 		return 0, nil, nil
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT id FROM messages WHERE mailbox_id IS NOT NULL AND mailbox_id<>'' AND folder_id IS NOT NULL AND folder_id<>'' AND raw_path='' ORDER BY updated_at LIMIT 100`)
+	rows, err := a.db.QueryContext(ctx, `SELECT id FROM messages WHERE mailbox_id IS NOT NULL AND mailbox_id<>'' AND folder_id IS NOT NULL AND folder_id<>'' AND raw_path='' AND updated_at<=? ORDER BY updated_at LIMIT 100`, a.now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return 0, nil, err
 	}
@@ -605,26 +613,36 @@ func (a *App) pathIsUnderMaildirRoot(path string) (bool, error) {
 	return pathIsUnderRoot(root, path)
 }
 
+// pathRelUnderRoot 在判断包含关系的同时返回相对路径，调用方可以复用它，
+// 避免对同一封邮件反复执行 Abs/Rel。
+func pathRelUnderRoot(root, path string) (string, bool, error) {
+	if strings.TrimSpace(root) == "" || strings.TrimSpace(path) == "" {
+		return "", false, nil
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return "", false, err
+	}
+	pathAbs, err := filepath.Abs(path)
+	if err != nil {
+		return "", false, err
+	}
+	rel, err := filepath.Rel(rootAbs, pathAbs)
+	if err != nil {
+		return "", false, err
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false, nil
+	}
+	return rel, true, nil
+}
+
 // pathIsUnderRoot 判断 path 是否真的落在 root 里面（不允许等于 root 本身，也不允许 ..）。
 // 所有「把数据库里的路径拿去打开文件」的地方都要先过这一道：
 // 数据库里的值一旦被写脏，直接 os.Open 就是任意文件读取。
 func pathIsUnderRoot(root, path string) (bool, error) {
-	if strings.TrimSpace(root) == "" || strings.TrimSpace(path) == "" {
-		return false, nil
-	}
-	rootAbs, err := filepath.Abs(root)
-	if err != nil {
-		return false, err
-	}
-	pathAbs, err := filepath.Abs(path)
-	if err != nil {
-		return false, err
-	}
-	rel, err := filepath.Rel(rootAbs, pathAbs)
-	if err != nil {
-		return false, err
-	}
-	return rel != "." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "..", nil
+	_, ok, err := pathRelUnderRoot(root, path)
+	return ok, err
 }
 
 func (a *App) ensureMaildirFolderDirs(base, folderBase string) error {

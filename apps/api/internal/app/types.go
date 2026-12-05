@@ -238,9 +238,10 @@ type DNSCheckResult struct {
 }
 
 type DNSCheckStatus struct {
-	OK      bool     `json:"ok"`
-	Message string   `json:"message"`
-	Found   []string `json:"found,omitempty"`
+	OK        bool     `json:"ok"`
+	Uncertain bool     `json:"uncertain,omitempty"`
+	Message   string   `json:"message"`
+	Found     []string `json:"found,omitempty"`
 }
 
 type Contact struct {

@@ -15,6 +15,16 @@ import (
 
 type recoveryS3HTTP struct{ client *http.Client }
 
+type recoveryHTTPStatusError struct {
+	status int
+}
+
+func (e *recoveryHTTPStatusError) Error() string { return errRecoveryRemote.Error() }
+
+func (e *recoveryHTTPStatusError) Unwrap() error { return errRecoveryRemote }
+
+func (e *recoveryHTTPStatusError) HTTPStatusCode() int { return e.status }
+
 func (c recoveryS3HTTP) Do(request *http.Request) (*http.Response, error) {
 	response, err := c.client.Do(request)
 	if err != nil {
@@ -26,6 +36,9 @@ func (c recoveryS3HTTP) Do(request *http.Request) (*http.Response, error) {
 	}
 	data, readErr := recoveryBody(response, maxRecoveryPageBody)
 	if readErr != nil {
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			return nil, &recoveryHTTPStatusError{status: response.StatusCode}
+		}
 		return nil, readErr
 	}
 	response.Body = io.NopCloser(bytes.NewReader(data))

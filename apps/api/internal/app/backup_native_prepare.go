@@ -219,7 +219,7 @@ func prepareNativeDatabaseInstallation(ctx context.Context, cfg Config, snapshot
 	}
 	plan.Notice = "Native restore prepared but NOT activated. Old sending canceled, local delivery paused, sessions/challenges revoked, API tokens disabled, external accounts disabled and pending notifications held. Original database and archive remain unchanged. Explicit maintenance directory switching and journal-bound activation are required; services are never started by this tool."
 	data, err := json.MarshalIndent(plan, "", "  ")
-	if err != nil || len(data) > 32<<10 {
+	if err != nil || len(data)+1 > 32<<10 {
 		return nil, errNativeDatabaseBackup
 	}
 	data = append(data, '\n')

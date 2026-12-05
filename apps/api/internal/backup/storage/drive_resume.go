@@ -128,7 +128,14 @@ func (d *driveUploader) resume(ctx context.Context, a *artifact, store Checkpoin
 		}
 	}
 	if !validDriveSession(state.Session) {
-		return "", &uploadError{code: "invalid_upload_session"}
+		// Stored sessions can become invalid after a host rotation or when an
+		// older checkpoint is restored. The file ID is already validated above,
+		// so recreate the session for the same file instead of wedging resume.
+		state.Session, state.Phase, state.Offset = "", "creating", 0
+		if err := saveTransfer(ctx, store, d.destination, *state); err != nil {
+			return "", err
+		}
+		return "", &uploadError{code: "upload_session_expired", retry: true}
 	}
 	// The server, not a saved local offset, decides what actually arrived.
 	status, err := d.transferPut(ctx, state.Session, "bytes */"+strconv.FormatInt(a.size, 10), http.NoBody, 0)
@@ -155,9 +162,6 @@ func (d *driveUploader) resume(ctx context.Context, a *artifact, store Checkpoin
 	status.Body.Close()
 	if err != nil {
 		return "", err
-	}
-	if offset < state.Offset {
-		return "", &uploadError{code: "invalid_upload_progress"}
 	}
 	state.Offset = offset
 	if err := saveTransfer(ctx, store, d.destination, *state); err != nil {
@@ -217,11 +221,19 @@ func (d *driveUploader) resume(ctx context.Context, a *artifact, store Checkpoin
 		if err != nil {
 			return "", err
 		}
-		if next <= offset || next > offset+size {
+		if next <= offset {
+			// 服务器没有前进（或倒退）：继续循环只会拿旧 offset 反复 PUT，
+			// 变成不受 attempts 限制的空转。按可重试错误退出，让下一轮重新
+			// 询问服务器进度。
+			return "", &uploadError{code: "upload_progress_stalled", retry: true}
+		}
+		if next > offset+size {
 			return "", &uploadError{code: "invalid_upload_progress"}
 		}
 		offset, state.Offset = next, next
-		state.Phase = "uploading"
+		if next < a.size {
+			state.Phase = "uploading"
+		}
 		if err := saveTransfer(ctx, store, d.destination, *state); err != nil {
 			return "", err
 		}

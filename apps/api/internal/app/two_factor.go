@@ -93,17 +93,17 @@ func matchTOTPCounter(secret, code string, now time.Time) (int64, bool) {
 	return 0, false
 }
 
-// consumeTOTP verifies a code and burns the step it belongs to.
-//
-// The conditional UPDATE is the whole point: it both records the step and rejects
-// any code from a step already used, including two concurrent requests carrying the
-// same code, since only one can move the column forward.
 // sqlExecer 是 *sql.DB 与 *sql.Tx 的交集：需要「和在同一个事务里」的写入
 // 可以直接把 tx 传进来。
 type sqlExecer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
+// consumeTOTP verifies a code and burns the step it belongs to.
+//
+// The conditional UPDATE is the whole point: it both records the step and rejects
+// any code from a step already used, including two concurrent requests carrying the
+// same code, since only one can move the column forward.
 func (a *App) consumeTOTP(ctx context.Context, userID, secret, code string) (bool, error) {
 	return a.consumeTOTPIn(ctx, a.db, userID, secret, code)
 }
@@ -172,7 +172,9 @@ func (a *App) loginChallengeByToken(ctx context.Context, token string) (*loginCh
 		return nil, err
 	}
 	challenge.ExpiresAt = parseTime(expires)
-	if !challenge.ExpiresAt.IsZero() && !challenge.ExpiresAt.After(a.now().UTC()) {
+	// 无法解析的 expires_at（空值或脏数据）必须按已过期处理：零值若被当成
+	// 「尚未过期」，这条挑战就永远不会失效，与过期检查的目的正好相反。
+	if challenge.ExpiresAt.IsZero() || !challenge.ExpiresAt.After(a.now().UTC()) {
 		_, _ = a.db.ExecContext(ctx, `DELETE FROM login_challenges WHERE id=?`, challenge.ID)
 		return nil, errLoginChallengeInvalid
 	}
@@ -190,20 +192,22 @@ const loginChallengeMaxAttempts = 5
 // bumpLoginChallengeAttempts 记一次失败并返回挑战是否已被作废。
 // 写入失败按「未超限」处理（限流仍在外层兜底），不因为记录失败把用户挡在门外。
 func (a *App) bumpLoginChallengeAttempts(ctx context.Context, id string) bool {
-	if _, err := a.db.ExecContext(ctx, `UPDATE login_challenges SET attempts=attempts+1 WHERE id=?`, id); err != nil {
+	result, err := a.db.ExecContext(ctx, `UPDATE login_challenges SET attempts=attempts+1 WHERE id=? AND attempts+1<?`, id, loginChallengeMaxAttempts)
+	if err != nil {
 		a.log.Warn("failed to record two-factor attempt", "challenge", id, "error", err)
 		return false
 	}
-	var attempts int
-	if err := a.db.QueryRowContext(ctx, `SELECT attempts FROM login_challenges WHERE id=?`, id).Scan(&attempts); err != nil {
-		a.log.Warn("failed to read two-factor attempts", "challenge", id, "error", err)
+	affected, err := result.RowsAffected()
+	if err != nil {
+		a.log.Warn("failed to read two-factor attempt result", "challenge", id, "error", err)
 		return false
 	}
-	if attempts < loginChallengeMaxAttempts {
-		return false
+	if affected == 0 {
+		// 已达上限（或挑战已被删除）：条件更新不会越过上限，直接作废。
+		a.deleteLoginChallenge(ctx, id)
+		return true
 	}
-	a.deleteLoginChallenge(ctx, id)
-	return true
+	return false
 }
 
 // totpSecretEncryptionPrefix marks a stored seed as ciphertext.
@@ -280,8 +284,6 @@ func (a *App) decryptTOTPSecret(stored string) (string, error) {
 	return string(plain), nil
 }
 
-// totpSecretEncryptionKey reuses whichever root key the deployment already sets, in
-// preference order, rather than adding a third one to lose.
 // totpSecretEncryptionKey derives the seed-encryption key from exactly one root key.
 //
 // LANQIN_NOTIFICATION_SECRET_KEY is the only accepted source, and there is no fallback
@@ -302,6 +304,20 @@ func (a *App) totpSecretEncryptionKey() ([]byte, bool) {
 }
 
 func (a *App) loadUserAuthByID(ctx context.Context, id string) (*User, string, error) {
+	u, stored, err := a.loadUserAuthRecordByID(ctx, id)
+	if err != nil {
+		return nil, "", err
+	}
+	plainSecret, err := a.decryptTOTPSecret(stored)
+	if err != nil {
+		return nil, "", err
+	}
+	return u, plainSecret, nil
+}
+
+// loadUserAuthRecordByID 只读取用户及其存储中的 seed，不解密。
+// 重新设置二次验证会直接覆盖旧 seed，因此不能被「旧 seed 无法解密」挡住。
+func (a *App) loadUserAuthRecordByID(ctx context.Context, id string) (*User, string, error) {
 	row := a.db.QueryRowContext(ctx, `SELECT id,email,display_name,role,disabled,two_factor_enabled,two_factor_secret,created_at FROM users WHERE id=?`, id)
 	var u User
 	var disabled, twoFactorEnabled int
@@ -318,11 +334,7 @@ func (a *App) loadUserAuthByID(ctx context.Context, id string) (*User, string, e
 	if err := a.attachUserAuthorization(ctx, &u); err != nil {
 		return nil, "", err
 	}
-	plainSecret, err := a.decryptTOTPSecret(secret)
-	if err != nil {
-		return nil, "", err
-	}
-	return &u, plainSecret, nil
+	return &u, secret, nil
 }
 
 func (a *App) handleTwoFactorSetup(w http.ResponseWriter, r *http.Request) {
@@ -352,12 +364,20 @@ func (a *App) handleTwoFactorSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer a.releaseReauthAttempt(user.Email, clientIP)
-	current, _, err := a.loadUserAuthByID(r.Context(), user.ID)
+	current, storedSecret, err := a.loadUserAuthRecordByID(r.Context(), user.ID)
 	if err != nil {
+		a.log.Warn("failed to load user for two-factor setup", "user", user.ID, "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to load user")
 		return
 	}
-	if current.TwoFactorEnabled {
+	// 旧 seed 已无法解密（密钥轮换或丢失）时允许继续覆盖：此时没有可用的
+	// 第二因子，重新设置是账号持有人的自助恢复路径，管理员重置仍是最后手段。
+	seedUnreadable := false
+	if _, err := a.decryptTOTPSecret(storedSecret); err != nil {
+		a.log.Warn("stored two-factor secret cannot be decrypted; setup will replace it", "user", user.ID, "error", err)
+		seedUnreadable = true
+	}
+	if current.TwoFactorEnabled && !seedUnreadable {
 		respondError(w, http.StatusBadRequest, "two-factor authentication is already enabled")
 		return
 	}
@@ -431,6 +451,7 @@ func (a *App) handleTwoFactorEnable(w http.ResponseWriter, r *http.Request) {
 	}
 	current, secret, err := a.loadUserAuthByID(r.Context(), user.ID)
 	if err != nil {
+		a.log.Warn("failed to load user for two-factor enable", "user", user.ID, "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to load user")
 		return
 	}
@@ -468,7 +489,7 @@ func (a *App) handleTwoFactorEnable(w http.ResponseWriter, r *http.Request) {
 	// 他在用户启用第二因子后仍然握着有效 Cookie，2FA 就只防住了新登录。
 	// 保留当前会话，避免把正在操作的用户踢下线。
 	keep := ""
-	if cookie, err := r.Cookie(a.config().CookieName); err == nil {
+	if cookie, err := a.sessionCookieValue(r); err == nil {
 		keep = hashToken(cookie.Value)
 	}
 	if err := revokeUserSessionsTx(r.Context(), tx, user.ID, keep); err != nil {
@@ -481,6 +502,7 @@ func (a *App) handleTwoFactorEnable(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, _, err := a.loadUserAuthByID(r.Context(), user.ID)
 	if err != nil {
+		a.log.Warn("failed to load user after enabling two-factor", "user", user.ID, "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to load user")
 		return
 	}
@@ -513,6 +535,7 @@ func (a *App) handleTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 	defer a.releaseReauthAttempt(user.Email, clientIP)
 	current, secret, err := a.loadUserAuthByID(r.Context(), user.ID)
 	if err != nil {
+		a.log.Warn("failed to load user for two-factor disable", "user", user.ID, "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to load user")
 		return
 	}
@@ -528,14 +551,25 @@ func (a *App) handleTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusUnauthorized, "当前密码错误")
 		return
 	}
+	// 验证与清空放在同一事务里：否则计数先提交、后面 UPDATE 失败时，
+	// 用户会拿到 500 却已经被烧掉当前 30 秒窗口。与开启 2FA 的处理一致。
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to start transaction")
+		return
+	}
+	defer tx.Rollback()
 	if strings.TrimSpace(secret) != "" && current.TwoFactorEnabled {
-		totpOK, totpErr := a.consumeTOTP(r.Context(), user.ID, secret, req.Code)
+		totpOK, totpErr := a.consumeTOTPIn(r.Context(), tx, user.ID, secret, req.Code)
 		if totpErr != nil {
 			a.log.Warn("failed to verify two-factor code", "stage", "disable", "error", totpErr)
 			respondError(w, http.StatusInternalServerError, "failed to verify verification code")
 			return
 		}
 		if !totpOK {
+			// recordReauthFailure 自己开事务：必须先放开当前事务，否则 SQLite
+			// 单写连接会被自己占死，请求永远挂住。
+			_ = tx.Rollback()
 			if recordErr := a.recordReauthFailure(r.Context(), user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
 				respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
 				return
@@ -544,15 +578,20 @@ func (a *App) handleTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := a.clearLoginAccountFailures(r.Context(), user.Email); err != nil {
-		a.log.Warn("failed to clear reauthentication failures", "error", err)
-	}
-	if _, err := a.db.ExecContext(r.Context(), `UPDATE users SET two_factor_secret='', two_factor_enabled=0, two_factor_last_counter=0, updated_at=? WHERE id=?`, a.now().UTC().Format(time.RFC3339Nano), user.ID); err != nil {
+	if _, err := tx.ExecContext(r.Context(), `UPDATE users SET two_factor_secret='', two_factor_enabled=0, two_factor_last_counter=0, updated_at=? WHERE id=?`, a.now().UTC().Format(time.RFC3339Nano), user.ID); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to disable two-factor authentication")
 		return
 	}
+	if err := tx.Commit(); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to disable two-factor authentication")
+		return
+	}
+	if err := a.clearLoginAccountFailures(r.Context(), user.Email); err != nil {
+		a.log.Warn("failed to clear reauthentication failures", "error", err)
+	}
 	updated, _, err := a.loadUserAuthByID(r.Context(), user.ID)
 	if err != nil {
+		a.log.Warn("failed to load user after disabling two-factor", "user", user.ID, "error", err)
 		respondError(w, http.StatusInternalServerError, "failed to load user")
 		return
 	}
@@ -618,7 +657,12 @@ func (a *App) handleAdminResetTwoFactor(w http.ResponseWriter, r *http.Request) 
 		respondError(w, http.StatusInternalServerError, "failed to reset two-factor authentication")
 		return
 	}
-	if affected, _ := res.RowsAffected(); affected == 0 {
+	affected, err := res.RowsAffected()
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to reset two-factor authentication")
+		return
+	}
+	if affected == 0 {
 		respondError(w, http.StatusNotFound, "user not found")
 		return
 	}

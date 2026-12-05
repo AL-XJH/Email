@@ -154,12 +154,37 @@ func expectedComposeMounts(cfg Config, service string) []expectedComposeMount {
 	case "rspamd":
 		data.readOnly = true
 		return []expectedComposeMount{data, dkim}
+	case "mysql", "postgres", "web", "nginx":
+		return []expectedComposeMount{}
 	}
 	return nil
 }
 
+func allowedComposeExtraMount(cfg Config, service string, volume composeVolume) bool {
+	if volume.Type != "bind" || !filepath.IsAbs(volume.Source) || filepath.Clean(volume.Source) != volume.Source {
+		return false
+	}
+	switch volume.Target {
+	case "/app/logos":
+		return service == "lanqin-email" && volume.ReadOnly && volume.Source == filepath.Join(cfg.ProjectDirectory, "logos")
+	case "/etc/nginx/conf.d/default.conf":
+		return service == "nginx" && volume.ReadOnly && volume.Source == filepath.Join(cfg.ProjectDirectory, "nginx", "default.conf")
+	case "/certs", "/etc/letsencrypt":
+		return (service == "lanqin-email" || service == "api" || service == "postfix" || service == "dovecot") && volume.ReadOnly && (volume.Source == "/etc/letsencrypt" || strings.HasPrefix(volume.Source, "/etc/letsencrypt/"))
+	case "/backups/work", "/backups/artifacts", "/backups/restore":
+		return (service == "lanqin-email" || service == "api") && !volume.ReadOnly && volume.Source == filepath.Join(cfg.ProjectDirectory, "backups", strings.TrimPrefix(volume.Target, "/backups/"))
+	}
+	return false
+}
+
 func validateComposeMounts(cfg Config, service string, volumes []composeVolume) error {
 	expected := expectedComposeMounts(cfg, service)
+	if expected == nil {
+		return errCompose
+	}
+	if (service == "mysql" || service == "postgres") && len(volumes) != 0 {
+		return errCompose
+	}
 	matched := map[string]bool{}
 	for _, volume := range volumes {
 		if volume.Target == "/" || !strings.HasPrefix(volume.Target, "/") || path.Clean(volume.Target) != volume.Target {
@@ -177,10 +202,8 @@ func validateComposeMounts(cfg Config, service string, volumes []composeVolume) 
 		if approved {
 			continue
 		}
-		for _, protected := range []string{"/etc/postfix", "/etc/supervisor", "/entrypoint.sh", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"} {
-			if volume.Target == protected || strings.HasPrefix(volume.Target, protected+"/") || strings.HasPrefix(protected, volume.Target+"/") {
-				return errCompose
-			}
+		if !allowedComposeExtraMount(cfg, service, volume) {
+			return errCompose
 		}
 		for _, physical := range []string{cfg.Targets.Data, cfg.Targets.Mail, cfg.Targets.DKIM} {
 			if volume.Source != "" && volume.Type == "bind" && overlap(volume.Source, physical) {

@@ -79,15 +79,18 @@ func (a *App) applyPersistedMaildirRoot(ctx context.Context) {
 // malformed/oversized headers are remembered against their raw_path; filled rows
 // are skipped. Every failure reason is logged so slow startups are diagnosable.
 func (a *App) backfillMessageReplyTo(ctx context.Context) error {
-	rootPath := strings.TrimSpace(a.config().MaildirRoot)
-	if rootPath == "" {
-		return nil
-	}
+	// 补列和搬迁旧标记只动数据库，与 maildir 是否启用无关：即使 root 为空也
+	// 必须执行，否则旧版「一封邮件一行 system_settings」的标记永远清不掉，
+	// 启动时 loadPersistedSystemSettings 仍会被这堆行拖慢。
 	if err := a.ensureTableColumn(ctx, "messages", "reply_to_checked_path", `ALTER TABLE messages ADD COLUMN reply_to_checked_path TEXT NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
 	if err := a.migrateReplyToHeaderMarkers(ctx); err != nil {
 		return err
+	}
+	rootPath := strings.TrimSpace(a.config().MaildirRoot)
+	if rootPath == "" {
+		return nil
 	}
 
 	root, err := os.OpenRoot(rootPath)
@@ -98,6 +101,10 @@ func (a *App) backfillMessageReplyTo(ctx context.Context) error {
 		return nil
 	}
 	defer root.Close()
+	rootAbs, err := filepath.Abs(rootPath)
+	if err != nil {
+		return err
+	}
 
 	type candidate struct{ id, path string }
 	lastID := ""
@@ -144,7 +151,7 @@ func (a *App) backfillMessageReplyTo(ctx context.Context) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			header, err := a.replyToRawHeader(root, rootPath, item.path)
+			header, err := a.replyToRawHeader(root, rootAbs, item.path)
 			if err != nil {
 				reason, permanent := replyToBackfillFailure(err)
 				noteFailure(reason, item, err)
@@ -227,6 +234,10 @@ func replyToBackfillFailure(err error) (string, bool) {
 	switch {
 	case errors.Is(err, errReplyToHeaderTooLarge):
 		return replyToFailureHeaderTooLarge, true
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		// Maildir 以 tmp→rename 原子落盘，没有结尾空行的头（含空文件）是损坏
+		// 文件而不是暂时读不到；按永久失败打标记，避免每次启动重读。
+		return replyToFailureHeaderMalformed, true
 	case errors.Is(err, os.ErrNotExist):
 		return replyToFailureMissing, false
 	case errors.Is(err, os.ErrPermission):
@@ -243,25 +254,24 @@ func replyToBackfillFailure(err error) (string, bool) {
 	return replyToFailureUnreadable, false
 }
 
-func (a *App) replyToRawHeader(root *os.Root, rootPath, path string) (textproto.MIMEHeader, error) {
-	ok, err := a.pathIsUnderMaildirRoot(path)
+// maildirRootEscape 识别 os.Root 因路径（通常是符号链接）逃逸根目录而返回的错误。
+// os.Root 没有导出对应的哨兵值，只能匹配其稳定的错误文本；映射成
+// errMaildirPathOutsideRoot 才能和前面的词法包含检查归入同一个失败原因。
+func maildirRootEscape(err error) bool {
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || pathErr.Err == nil {
+		return false
+	}
+	return strings.Contains(pathErr.Err.Error(), "path escapes from parent")
+}
+
+func (a *App) replyToRawHeader(root *os.Root, rootAbs, path string) (textproto.MIMEHeader, error) {
+	rel, ok, err := pathRelUnderRoot(rootAbs, path)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		return nil, errMaildirPathOutsideRoot
-	}
-	rootAbs, err := filepath.Abs(rootPath)
-	if err != nil {
-		return nil, err
-	}
-	pathAbs, err := filepath.Abs(path)
-	if err != nil {
-		return nil, err
-	}
-	rel, err := filepath.Rel(rootAbs, pathAbs)
-	if err != nil {
-		return nil, err
 	}
 	// Root also prevents a symlink inside Maildir from escaping the allowed root.
 	// Open first and verify the opened handle: stat-then-open leaves a window in
@@ -269,6 +279,9 @@ func (a *App) replyToRawHeader(root *os.Root, rootPath, path string) (textproto.
 	// migration would hang the process. openMaildirMessage adds O_NONBLOCK on unix.
 	file, err := openMaildirMessage(root, rel)
 	if err != nil {
+		if maildirRootEscape(err) {
+			return nil, errMaildirPathOutsideRoot
+		}
 		return nil, err
 	}
 	defer file.Close()

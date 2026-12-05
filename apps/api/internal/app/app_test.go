@@ -2850,7 +2850,7 @@ func TestOpenAPIPaginationAndMailboxCreateRollback(t *testing.T) {
 	domainID := mustDefaultDomainID(t, a)
 	createTestMailbox(t, admin, domainID, "rollback-address", "Existing", "Password123!", nil)
 	payload := map[string]any{"domainId": domainID, "localPart": "rollback-address", "displayName": "Should Rollback", "password": "Password123!", "ownerEmail": "orphan-owner@example.test"}
-	if code := openAdmin.do("POST", "/api/open/v1/mailboxes", payload, &map[string]any{}); code != http.StatusBadRequest {
+	if code := openAdmin.do("POST", "/api/open/v1/mailboxes", payload, &map[string]any{}); code != http.StatusConflict {
 		t.Fatalf("duplicate mailbox create code=%d", code)
 	}
 	var orphanCount int

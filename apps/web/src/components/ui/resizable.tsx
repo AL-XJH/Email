@@ -9,7 +9,7 @@ const ResizablePanelGroup = ({
   ...props
 }: React.ComponentProps<typeof Group> & {
   direction?: "horizontal" | "vertical"
-}) => <Group orientation={direction} className={cn("flex h-full w-full", className)} {...props} />
+}) => <Group {...props} orientation={direction} className={cn("flex h-full w-full", className)} />
 
 const ResizablePanel = Panel
 

@@ -7,15 +7,18 @@ import {
   DatabaseBackup,
   Globe2,
   Inbox,
+  ListOrdered,
   LogOut,
   Mail,
   Mailbox,
+  ScrollText,
   Settings,
   ShieldCheck,
   Users,
 } from "lucide-react"
 import { useMe } from "@/hooks/use-me"
 import { api } from "@/lib/api"
+import { DEFAULT_SITE_TITLE } from "@/lib/constants"
 import { useQuery } from "@tanstack/react-query"
 import { useLogout } from "@/hooks/use-logout"
 import { AuthGuard } from "@/components/auth-guard"
@@ -23,8 +26,12 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { hasAnyPermission } from "@/lib/permissions"
-import type { PermissionKey } from "@/lib/api-types"
-import { adminSectionLabels, type AdminSection } from "@/components/admin-config"
+import {
+  adminSectionKeys,
+  adminSectionLabels,
+  adminSectionPermissions,
+  type AdminSection,
+} from "@/components/admin-config"
 import {
   Sidebar,
   SidebarContent,
@@ -42,48 +49,29 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar"
 
-const adminSections: {
-  key: string
-  label: string
-  icon: React.ReactNode
-  permissions: PermissionKey[]
-  superAdminOnly?: boolean
-}[] = [
-  { key: "overview", label: "概览", icon: <BarChart3 />, permissions: ["admin.overview.view"] },
-  { key: "users", label: "用户", icon: <Users />, permissions: ["admin.users.view"] },
-  {
-    key: "permissionGroups",
-    label: "权限组",
-    icon: <ShieldCheck />,
-    permissions: ["admin.permission_groups.view"],
-  },
-  {
-    key: "domains",
-    label: "域名",
-    icon: <Globe2 />,
-    permissions: ["admin.domains.view", "admin.dns.view"],
-  },
-  { key: "mailboxes", label: "邮箱账号", icon: <Mailbox />, permissions: ["admin.mailboxes.view"] },
-  { key: "aliases", label: "别名转发", icon: <Copy />, permissions: ["admin.aliases.view"] },
-  { key: "messages", label: "全部邮件", icon: <Inbox />, permissions: ["admin.messages.view"] },
-  {
-    key: "backups",
-    label: "备份地点",
-    icon: <DatabaseBackup />,
-    permissions: [],
-    superAdminOnly: true,
-  },
-  {
-    key: "settings",
-    label: "系统设置",
-    icon: <Settings />,
-    permissions: ["admin.settings.view", "admin.templates.view"],
-  },
-]
+const adminSectionIcons: Record<AdminSection, React.ReactNode> = {
+  overview: <BarChart3 />,
+  users: <Users />,
+  permissionGroups: <ShieldCheck />,
+  domains: <Globe2 />,
+  mailboxes: <Mailbox />,
+  aliases: <Copy />,
+  messages: <Inbox />,
+  sendAudit: <ScrollText />,
+  deliveryQueue: <ListOrdered />,
+  backups: <DatabaseBackup />,
+  settings: <Settings />,
+}
+
+const adminSections = adminSectionKeys.map((key) => ({
+  key,
+  label: adminSectionLabels[key],
+  icon: adminSectionIcons[key],
+  permissions: adminSectionPermissions[key],
+  superAdminOnly: key === "backups",
+}))
 
 export function ProtectedLayout() {
-  useUiLanguage()
-
   return (
     <AuthGuard>
       <ProtectedContent />
@@ -104,7 +92,10 @@ function ProtectedContent() {
   const isMailRoute = pathname === "/" || pathname.startsWith("/mail")
   const isProfileRoute = pathname.startsWith("/profile")
   const isAdminRoute = pathname.startsWith("/admin")
-  const adminSection = new URLSearchParams(location.search).get("section") || "overview"
+  const requestedAdminSection = new URLSearchParams(location.search).get("section")
+  const adminSection: AdminSection | undefined = requestedAdminSection
+    ? adminSectionKeys.find((key) => key === requestedAdminSection)
+    : "overview"
   // AuthGuard 到这里时 me.data 应当已经就绪；仍然兜一层，避免 undefined.user
   // 把整页顶进错误边界。
   if (!user) return null
@@ -129,7 +120,7 @@ function ProtectedContent() {
                   </div>
                   <div className="grid flex-1 text-left text-sm leading-tight">
                     <span className="truncate font-semibold">
-                      {publicSettings.data?.siteTitle || "LanQin Email"}
+                      {publicSettings.data?.siteTitle || DEFAULT_SITE_TITLE}
                     </span>
                   </div>
                 </Link>
@@ -142,7 +133,10 @@ function ProtectedContent() {
             <SidebarGroup className="p-0 pr-px">
               <SidebarGroupContent>
                 <SidebarMenu>
-                  <AdminSectionItems activeSection={adminSection} sections={visibleAdminSections} />
+                  <AdminSectionItems
+                    activeSection={adminSection ?? ""}
+                    sections={visibleAdminSections}
+                  />
                 </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>
@@ -190,12 +184,8 @@ function ProtectedContent() {
             <SidebarTrigger aria-label={uiText("打开导航")} />
             <div className="min-w-0 flex-1 truncate text-sm font-semibold">
               {isAdminRoute
-                ? uiText(
-                    adminSectionLabels[adminSection as AdminSection] ||
-                      visibleAdminSections.find((item) => item.key === adminSection)?.label ||
-                      "系统管理"
-                  )
-                : publicSettings.data?.siteTitle || "LanQin Email"}
+                ? uiText(adminSection ? adminSectionLabels[adminSection] : "系统管理")
+                : publicSettings.data?.siteTitle || DEFAULT_SITE_TITLE}
             </div>
           </div>
           <Outlet />

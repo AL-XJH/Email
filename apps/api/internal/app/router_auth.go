@@ -532,11 +532,12 @@ func currentUser(r *http.Request) *User {
 	return user
 }
 
-func (a *App) authenticateRequest(r *http.Request) (*User, error) {
-	// A browser sends every cookie whose name matches, oldest creation first.
-	// A sibling subdomain can plant a Domain=example.com cookie with the same
-	// name; r.Cookie would return that one and silently put the user in the
-	// attacker's session. Refuse ambiguous requests instead of guessing.
+// sessionCookieValue returns the request's single, non-empty session cookie.
+// A browser sends every cookie whose name matches, oldest creation first.
+// A sibling subdomain can plant a Domain=example.com cookie with the same
+// name; r.Cookie would return that one and silently put the user in the
+// attacker's session. Refuse ambiguous requests instead of guessing.
+func (a *App) sessionCookieValue(r *http.Request) (*http.Cookie, error) {
 	var sessionCookie *http.Cookie
 	for _, cookie := range r.Cookies() {
 		if cookie.Name != a.config().CookieName {
@@ -549,6 +550,14 @@ func (a *App) authenticateRequest(r *http.Request) (*User, error) {
 	}
 	if sessionCookie == nil || sessionCookie.Value == "" {
 		return nil, errAuthenticationFailed
+	}
+	return sessionCookie, nil
+}
+
+func (a *App) authenticateRequest(r *http.Request) (*User, error) {
+	sessionCookie, err := a.sessionCookieValue(r)
+	if err != nil {
+		return nil, err
 	}
 	row := a.db.QueryRowContext(r.Context(), `SELECT u.id,u.email,u.display_name,u.role,u.disabled,u.two_factor_enabled,u.created_at,s.expires_at
 		FROM sessions s JOIN users u ON u.id=s.user_id
@@ -619,7 +628,9 @@ func (a *App) authenticateAPIToken(r *http.Request) (*User, map[string]bool, err
 	lastUsed, lastUsedErr := time.Parse(time.RFC3339Nano, lastUsedAt.String)
 	cutoff := nowTime.Add(-time.Minute)
 	if !lastUsedAt.Valid || lastUsedErr != nil || lastUsed.Before(cutoff) {
-		_, _ = a.db.ExecContext(r.Context(), apiTokenLastUsedUpdateSQL(databaseDriverSQLite), now, tokenID, cutoff.Format(time.RFC3339Nano))
+		if _, err := a.db.ExecContext(r.Context(), apiTokenLastUsedUpdateSQL(a.config().DBDriver), now, tokenID, cutoff.Format(time.RFC3339Nano)); err != nil {
+			a.log.Warn("failed to update API token last used timestamp", "token", tokenID, "error", err)
+		}
 	}
 	scopes := map[string]bool{}
 	for _, scope := range jsonDecodeSlice(scopesJSON) {

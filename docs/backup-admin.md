@@ -36,6 +36,7 @@
 ```json
 {
   "encryptionConfigured": true,
+  "maxKeepLast": 100,
   "revision": "<opaque-current-revision>",
   "items": [
     {

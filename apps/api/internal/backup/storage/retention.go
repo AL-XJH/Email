@@ -18,6 +18,35 @@ import (
 
 var ErrRemoteObjectMissing = errors.New("receipted remote object is unavailable")
 
+const (
+	retentionReadbackFloor          = 5 * time.Minute
+	retentionReadbackBytesPerSecond = 4 << 20
+)
+
+// Give readback a fixed protocol allowance plus size-based transfer time, so a
+// valid large artifact is not guaranteed to fail on a slower remote link.
+func retentionReadbackTimeout(size int64) time.Duration {
+	transfer := time.Duration((size+retentionReadbackBytesPerSecond-1)/retentionReadbackBytesPerSecond) * time.Second
+	return retentionReadbackFloor + transfer
+}
+
+func retentionReadbackContext(ctx context.Context, size int64) (context.Context, context.CancelFunc) {
+	timeout := retentionReadbackTimeout(size)
+	if deadline, ok := ctx.Deadline(); ok {
+		if remaining := time.Until(deadline); remaining > timeout {
+			timeout = remaining
+		}
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+func retentionReadbackFailure(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return errors.New("retention readback failed")
+}
+
 // VerifyRemote reads back the complete ciphertext against a separately trusted
 // receipt. This is transport verification, not an age decryption exercise.
 func VerifyRemote(ctx context.Context, d Destination, object, expected string, size int64, c Credentials) error {
@@ -48,7 +77,7 @@ func retainRemote(ctx context.Context, d Destination, object, expected string, s
 	if err != nil || len(want) != sha256.Size {
 		return errors.New("invalid retention receipt")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	ctx, cancel := retentionReadbackContext(ctx, size)
 	defer cancel()
 	cleanup := func() {}
 	if client == nil {
@@ -60,6 +89,9 @@ func retainRemote(ctx context.Context, d Destination, object, expected string, s
 	defer cleanup()
 	body, err := openDownload(ctx, d, object, strings.ToLower(expected), c, client)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		var remote *uploadError
 		if errors.As(err, &remote) && remote.code == "object_missing" {
 			return ErrRemoteObjectMissing
@@ -71,12 +103,12 @@ func retainRemote(ctx context.Context, d Destination, object, expected string, s
 	const ageHeader = "age-encryption.org/v1\n"
 	header := make([]byte, len(ageHeader))
 	if _, err := io.ReadFull(body, header); err != nil || string(header) != ageHeader {
-		return errors.New("retention readback failed")
+		return retentionReadbackFailure(ctx)
 	}
 	hash.Write(header)
 	n, err := io.Copy(hash, io.LimitReader(contextReader{ctx, body}, size+1))
 	if err != nil || ctx.Err() != nil || n+int64(len(header)) != size || hex.EncodeToString(hash.Sum(nil)) != strings.ToLower(expected) {
-		return errors.New("retention readback failed")
+		return retentionReadbackFailure(ctx)
 	}
 	if !remove {
 		return nil
@@ -106,6 +138,9 @@ func retainRemote(ctx context.Context, d Destination, object, expected string, s
 				return aws.Credentials{AccessKeyID: c.AccessKeyID, SecretAccessKey: c.SecretAccessKey, SessionToken: c.SessionToken, Source: "LanQinBackupRetention"}, nil
 			})})
 		_, err := api.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(d.S3.Bucket), Key: aws.String(object), IfMatch: aws.String(tag)})
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return classifyRetentionDelete(err)
 	}
 	endpoint := driveFiles + "/" + url.PathEscape(object)
@@ -126,6 +161,9 @@ func retainRemote(ctx context.Context, d Destination, object, expected string, s
 	}
 	r, err := client.Do(req)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return classify(err)
 	}
 	r.Body.Close()

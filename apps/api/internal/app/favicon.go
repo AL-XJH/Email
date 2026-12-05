@@ -17,7 +17,11 @@ func (a *App) faviconPath() string {
 func (a *App) handleGetFavicon(w http.ResponseWriter, r *http.Request) {
 	file, err := os.Open(a.faviconPath())
 	if err != nil {
-		http.NotFound(w, r)
+		if errors.Is(err, os.ErrNotExist) {
+			http.NotFound(w, r)
+			return
+		}
+		respondError(w, http.StatusInternalServerError, "failed to read favicon")
 		return
 	}
 	defer file.Close()

@@ -3,7 +3,6 @@
 package storage
 
 import (
-	"errors"
 	"os"
 	"syscall"
 
@@ -23,13 +22,11 @@ func checkpointReplace(root *os.Root, from, to string) error {
 	if err := root.Rename(from, to); err != nil {
 		return err
 	}
-	directory, err := root.Open(".")
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
-	if err := directory.Sync(); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOTSUP) {
-		return err
+	// Rename 已经提交，之后的目录同步只能尽力而为。把它报告为失败会让调用方
+	// 认为文件尚未落盘，从而留下没有索引的 checkpoint。
+	if directory, err := root.Open("."); err == nil {
+		_ = syncDirectory(directory)
+		_ = directory.Close()
 	}
 	return nil
 }

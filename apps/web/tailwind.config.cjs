@@ -25,6 +25,12 @@ module.exports = {
           strong: "hsl(var(--success-strong))",
           border: "hsl(var(--success-border))",
         },
+        warning: {
+          DEFAULT: "hsl(var(--warning))",
+          soft: "hsl(var(--warning-soft))",
+          strong: "hsl(var(--warning-strong))",
+          border: "hsl(var(--warning-border))",
+        },
         background: "hsl(var(--background))",
         foreground: "hsl(var(--foreground))",
         primary: {

@@ -160,6 +160,19 @@ export function BackupDestinationsSection() {
   const data = destinations.data
   const selected = data?.items.find((item) => item.id === selectedId) || data?.items[0]
 
+  React.useEffect(() => {
+    if (!data) return
+    if (editor && editor.revision !== data.revision) {
+      setEditor(null)
+      setForm({ ...emptyForm }) // 配置已变化，旧表单（含密钥）不再保留。
+      setError("备份配置已变化，请重新打开后重试")
+    }
+    if (deletion && deletion.revision !== data.revision) {
+      setDeletion(null)
+      setError("备份配置已变化，请重新打开后重试")
+    }
+  }, [data, editor, deletion])
+
   function closeEditor() {
     setEditor(null)
     setForm({ ...emptyForm }) // No secrets in query/mutation caches or persistent browser storage.
@@ -182,8 +195,8 @@ export function BackupDestinationsSection() {
     try {
       await action()
     } catch (e) {
-      // 动作本身失败：保留编辑器与它的 revision（用户改完可以直接重试），
-      // 只报错；顺手刷新一次，让他看到别人刚改了什么。
+      // 动作本身失败：先保留编辑器与它的 revision，让校验类错误可以就地重试；
+      // 顺手刷新一次，若 revision 已变化则由下面的 effect 关闭弹窗。
       setError(errorMessage(e)) // Safe source text is translated when rendered.
       void destinations.refetch()
       busy.current = false
@@ -210,8 +223,14 @@ export function BackupDestinationsSection() {
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!editor) return
+    if (!data || data.revision !== editor.revision) {
+      setEditor(null)
+      setForm({ ...emptyForm })
+      setError("备份配置已变化，请重新打开后重试")
+      return
+    }
     const payload: BackupDestinationPayload = {
-      revision: editor.revision,
+      revision: data.revision,
       name: form.name,
       type: form.type,
       disabled: form.disabled,
@@ -599,6 +618,7 @@ export function BackupDestinationsSection() {
                     key={`retention-${selected.id}`}
                     destination={selected}
                     revision={data.revision}
+                    maxKeepLast={data.maxKeepLast}
                     editable={editable}
                     onSaved={() => destinations.refetch()}
                   />
@@ -884,10 +904,13 @@ export function BackupDestinationsSection() {
               variant="destructive"
               disabled={pending}
               onClick={() => {
-                if (deletion)
-                  void perform(() =>
-                    api.deleteBackupDestination(deletion.item.id, deletion.revision)
-                  )
+                if (!deletion) return
+                if (!data || data.revision !== deletion.revision) {
+                  setDeletion(null)
+                  setError("备份配置已变化，请重新打开后重试")
+                  return
+                }
+                void perform(() => api.deleteBackupDestination(deletion.item.id, data.revision))
               }}
             >
               {uiText(pending ? "处理中..." : "删除")}

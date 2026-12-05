@@ -160,7 +160,7 @@ func (a *App) cleanupExpiredRows(ctx context.Context) {
 		a.log.Warn("failed to prune mailbox creation events", "error", err)
 	}
 	// Only terminal rows: queued and sending items are still the worker's business.
-	queueCutoff := now.Add(-sendQueueRetention).Format(time.RFC3339Nano)
+	queueCutoff := queueTimestamp(now.Add(-sendQueueRetention))
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM send_queue WHERE updated_at<? AND status IN ('delivered','failed','canceled')`, queueCutoff); err != nil {
 		a.log.Warn("failed to prune terminal send queue rows", "error", err)
 	}

@@ -8,6 +8,7 @@ import { api } from "@/lib/api"
 import type { PublicDomain } from "@/lib/api"
 import { useMe } from "@/hooks/use-me"
 import { startAuthSession } from "@/lib/auth-session"
+import { DEFAULT_SITE_TITLE } from "@/lib/constants"
 import { AuthShell } from "@/components/auth-shell"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -139,7 +140,7 @@ export function RegisterPage() {
     !publicSettings.data.inviteRegistrationEnabled
   return (
     <AuthShell
-      siteTitle={publicSettings.data?.siteTitle || "LanQin Email"}
+      siteTitle={publicSettings.data?.siteTitle || DEFAULT_SITE_TITLE}
       icon={<UserPlus className="h-4 w-4" />}
       heading={linuxDoRegistration ? uiText("补全 Linux.do 注册信息") : uiText("注册账号")}
       footer={

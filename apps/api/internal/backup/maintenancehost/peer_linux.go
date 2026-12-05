@@ -3,6 +3,8 @@
 package maintenancehost
 
 import (
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -55,10 +57,19 @@ func trustedPath(name string, directory, private bool) bool {
 	}
 }
 func lockFile(f *os.File) error {
-	if unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
-		return ErrConflict
+	for {
+		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+			return ErrConflict
+		}
+		return fmt.Errorf("lock maintenance host state: %w", err)
 	}
-	return nil
 }
 func unlockFile(f *os.File) { _ = unix.Flock(int(f.Fd()), unix.LOCK_UN) }
 func syncDir(path string) error {

@@ -38,7 +38,11 @@ func TestRestorePrepareAcceptsCurrentApplicationSchemaAndRuntimeMapping(t *testi
 	if _, err := backup.Restore(t.Context(), bytes.NewReader(encrypted.Bytes()), stage, identity.String(), hex.EncodeToString(hash[:]), backup.DefaultLimits()); err != nil {
 		t.Fatal(err)
 	}
-	prepared, err := install.Prepare(t.Context(), stage, privateBackupTestDir(t), "/runtime/data", "/runtime/mail", backup.DefaultLimits())
+	reportSHA, err := backup.StagedOnlineReportSHA256(t.Context(), stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := install.Prepare(t.Context(), stage, privateBackupTestDir(t), "/runtime/data", "/runtime/mail", backup.DefaultLimits(), reportSHA)
 	if err != nil {
 		t.Fatal("healthy current application schema rejected", err)
 	}

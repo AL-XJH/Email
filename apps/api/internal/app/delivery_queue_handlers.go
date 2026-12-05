@@ -257,7 +257,12 @@ func (a *App) adminDeliveryQueueMutation(w http.ResponseWriter, r *http.Request,
 				respondError(w, http.StatusConflict, "stored message payload is missing")
 				return
 			}
-			res, err = a.db.ExecContext(r.Context(), `UPDATE send_queue SET status='queued',attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status='failed' AND delivered_at IS NULL AND `+lease, now, now, id, now)
+			// 上面的 SELECT 只用于给出精确的错误文案；真正的守卫必须写进这条
+			// UPDATE 里。SELECT 与 UPDATE 之间 worker 可能把该行 claim 走再失败
+			// 回 failed（last_error 变成结果未知、mime_base64 被清空、lease 重置
+			// 为 NULL），此时仅凭 status/lease 仍会命中，导致重复投递或发出空信。
+			// 所以这里原子地复查结果未知标记与报文是否还在。
+			res, err = a.db.ExecContext(r.Context(), `UPDATE send_queue SET status='queued',attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status='failed' AND delivered_at IS NULL AND (INSTR(COALESCE(last_error,''),'delivery outcome unknown')=0 AND INSTR(COALESCE(last_error,''),'send attempt interrupted after the last allowed attempt')=0) AND TRIM(COALESCE(mime_base64,''))<>'' AND `+lease, now, now, id, now)
 		} else {
 			res, err = a.db.ExecContext(r.Context(), `UPDATE send_queue SET status='canceled',mime_base64='',last_error='',updated_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status IN ('queued','failed') AND delivered_at IS NULL AND `+lease, now, id, now)
 		}

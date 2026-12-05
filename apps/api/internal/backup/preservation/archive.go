@@ -267,6 +267,23 @@ func Verify(ctx context.Context, src io.Reader, identity, expectedCipherSHA256 s
 
 type payloadSink func(index int, e Entry) (io.WriteCloser, error)
 
+// sinkWriter remembers why the output sink rejected bytes so that a write
+// failure can be reported as errOutput rather than as a corrupt bundle.
+type sinkWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (w *sinkWriter) Write(p []byte) (int, error) {
+	n, err := w.w.Write(p)
+	if err != nil {
+		w.err = err
+	} else if n != len(p) {
+		w.err = io.ErrShortWrite
+	}
+	return n, err
+}
+
 func inspect(ctx context.Context, src io.Reader, identity, expectedCipherSHA256 string, want *Manifest, limits Limits, sink payloadSink) (Manifest, error) {
 	m, err := read(ctx, src, identity, expectedCipherSHA256, want, limits, sink)
 	if err != nil {
@@ -330,20 +347,30 @@ func read(ctx context.Context, src io.Reader, identity, expectedCipherSHA256 str
 		}
 		digest := sha256.New()
 		var file io.WriteCloser
+		var out *sinkWriter
 		var target io.Writer = digest
 		if sink != nil {
 			file, err = sink(i, e)
 			if err != nil {
 				return empty, err
 			}
-			target = io.MultiWriter(digest, file)
+			out = &sinkWriter{w: file}
+			target = io.MultiWriter(digest, out)
 		}
 		_, copyErr := io.CopyN(target, plain, e.Bytes)
 		var closeErr error
 		if file != nil {
 			closeErr = file.Close()
 		}
-		if copyErr != nil || hex.EncodeToString(digest.Sum(nil)) != e.SHA256 {
+		if copyErr != nil {
+			// Only read/decryption failures mean the bundle is bad; a failing
+			// sink write is an output error, matching the close path below.
+			if out != nil && out.err != nil {
+				return empty, errOutput
+			}
+			return empty, errInvalid
+		}
+		if hex.EncodeToString(digest.Sum(nil)) != e.SHA256 {
 			return empty, errInvalid
 		}
 		if closeErr != nil {

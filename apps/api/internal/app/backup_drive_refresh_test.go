@@ -216,6 +216,53 @@ func TestBackupDriveRefreshCASConflictReusesSuccessfulRotatedToken(t *testing.T)
 	}
 }
 
+func TestBackupDriveRefreshPersistsRotatedTokenAfterRepeatedCASConflicts(t *testing.T) {
+	a, ids := backupDriveRefreshFixture(t)
+	a.workerCancel()
+	a.workerWG.Wait()
+	var remaining atomic.Int32
+	remaining.Store(5)
+	var editAfterReload atomic.Bool
+	a.setNow(func() time.Time {
+		if editAfterReload.CompareAndSwap(true, false) && remaining.Load() > 0 {
+			vault, raw, err := a.loadBackupDestinationState(t.Context())
+			if err != nil {
+				t.Error(err)
+			}
+			vault.Items[1].Config.Name = fmt.Sprintf("repeated CAS-racing edit %d", remaining.Load())
+			if err := a.saveBackupDestinationState(t.Context(), raw, vault); err != nil {
+				t.Error(err)
+			}
+			remaining.Add(-1)
+			if remaining.Load() > 0 {
+				editAfterReload.Store(true)
+			}
+		}
+		return time.Now()
+	})
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) > 1 {
+			t.Error("rotated token discarded after repeated metadata conflicts")
+		}
+		editAfterReload.Store(true)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"access_token": "exhausted-CAS-access", "refresh_token": "exhausted-CAS-rotated-refresh", "token_type": "Bearer", "expires_in": 3600})
+	}))
+	defer server.Close()
+	a.backupDriveOAuthClient = backupDriveTLSClient(t, server)
+	if value, err := a.backupDriveToken(t.Context(), ids[0]); err != nil || value != "exhausted-CAS-access" {
+		t.Fatal("repeated CAS recovery lost grant", err)
+	}
+	vault, _, err := a.loadBackupDestinationState(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 || vault.Items[0].Credentials.DriveRefreshToken != "exhausted-CAS-rotated-refresh" || vault.Items[1].Config.Name != "repeated CAS-racing edit 1" {
+		t.Fatal("rotated token or concurrent edit lost after repeated conflicts")
+	}
+}
+
 func TestBackupDriveRefreshRejectsChangedAuthorizationAndClient(t *testing.T) {
 	for _, scenario := range []string{"client", "grant", "folder", "disabled", "deleted", "scope", "invalid-grant"} {
 		t.Run(scenario, func(t *testing.T) {

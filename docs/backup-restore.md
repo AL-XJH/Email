@@ -51,6 +51,7 @@ SQLite 的 API 与 Postfix 以不同 UID 运行时，可显式使用 `--sqlite-g
 ```sh
 ./lanqin-backup install \
   --staged /staging/recovered \
+  --expected-report-sha256 "$REPORT_SHA256" \
   --workspace /private-restore-work \
   --runtime-data-root /data --runtime-mail-root /var/mail/vhosts \
   --data-target /srv/lanqin/data \
@@ -62,6 +63,8 @@ SQLite 的 API 与 Postfix 以不同 UID 运行时，可显式使用 `--sqlite-g
   --dkim-uid "$DKIM_UID" --dkim-gid "$DKIM_GID" \
   --confirm-maintenance
 ```
+
+`REPORT_SHA256` 必须使用 `restore` 成功时单独输出的 `report-sha256=...` 可信凭据，不能从待安装目录重新计算。该摘要把安装绑定到已验证的在线备份报告，缺少或无效时安装会在修改目标前失败。
 
 需要上述 SQLite 服务组读取时，在同一命令显式追加 `--sqlite-group-read`；示例中的 `DATA_GID` 须先替换为已核对的目标 Postfix 主 GID，不能靠试填数字解除权限错误。省略该选项仍使用原私有权限。自动维护计划使用对应的 `sqliteGroupRead: true`，详见 [协调器](backup-maintenance.md#sqlite-服务组读取)。
 

@@ -41,7 +41,9 @@ func migrateExternalSchemaV12(ctx context.Context, conn *sql.Conn, driver string
 		return fmt.Errorf("external schema: record v12: %w", err)
 	}
 	if tx != nil {
-		return tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("external schema: commit v12 PostgreSQL migration: %w", err)
+		}
 	}
 	return nil
 }

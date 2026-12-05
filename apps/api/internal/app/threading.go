@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"strings"
+	"unicode"
 )
 
 // normalizeMessageID accepts a single RFC 5322 msg-id and removes harmless
@@ -24,8 +25,10 @@ func normalizeMessageID(value string) string {
 func messageIDList(value string) []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, token := range strings.Fields(value) {
-		if id := normalizeMessageID(strings.Trim(token, ",;")); id != "" && !seen[id] {
+	for _, token := range strings.FieldsFunc(value, func(r rune) bool {
+		return r == ',' || r == ';' || unicode.IsSpace(r)
+	}) {
+		if id := normalizeMessageID(token); id != "" && !seen[id] {
 			seen[id] = true
 			out = append(out, id)
 		}
@@ -56,14 +59,14 @@ func formatMessageIDHeader(value string) string {
 	return ""
 }
 
-func (a *App) resolveThreadID(ctx context.Context, mailboxID, messageID, inReplyTo, references string) string {
+func (a *App) resolveThreadID(ctx context.Context, mailboxID, messageID, inReplyTo, references string) (string, error) {
 	return a.resolveThreadIDWithDB(ctx, a.db, mailboxID, messageID, inReplyTo, references)
 }
 
-func (a *App) resolveThreadIDWithDB(ctx context.Context, db dbExecutor, mailboxID, messageID, inReplyTo, references string) string {
+func (a *App) resolveThreadIDWithDB(ctx context.Context, db dbExecutor, mailboxID, messageID, inReplyTo, references string) (string, error) {
 	mailboxID = strings.TrimSpace(mailboxID)
 	if mailboxID == "" {
-		return ""
+		return "", nil
 	}
 	refs := messageIDList(references)
 	parents := messageIDList(inReplyTo)
@@ -81,25 +84,31 @@ func (a *App) resolveThreadIDWithDB(ctx context.Context, db dbExecutor, mailboxI
 			// 只查一次：References 由发件人控制，逐条查询会被单个发件人放大成
 			// 事务内的成千上万次往返。
 			rows, err := q.QueryContext(ctx, `SELECT lower(trim(message_id,'<>')), COALESCE(thread_id,'') FROM messages WHERE mailbox_id=? AND lower(trim(message_id,'<>')) IN (`+placeholders+`)`, args...)
-			if err == nil {
-				found := make(map[string]string, len(ids))
-				for rows.Next() {
-					var ref, threadID string
-					if err := rows.Scan(&ref, &threadID); err != nil {
-						break
-					}
-					threadID = strings.TrimSpace(threadID)
-					if threadID != "" {
-						if _, exists := found[ref]; !exists {
-							found[ref] = threadID
-						}
+			if err != nil {
+				return "", err
+			}
+			found := make(map[string]string, len(ids))
+			for rows.Next() {
+				var ref, threadID string
+				if err := rows.Scan(&ref, &threadID); err != nil {
+					rows.Close()
+					return "", err
+				}
+				threadID = strings.TrimSpace(threadID)
+				if threadID != "" {
+					if _, exists := found[ref]; !exists {
+						found[ref] = threadID
 					}
 				}
+			}
+			if err := rows.Err(); err != nil {
 				rows.Close()
-				for _, ref := range ids {
-					if threadID := found[ref]; threadID != "" {
-						return threadID
-					}
+				return "", err
+			}
+			rows.Close()
+			for _, ref := range ids {
+				if threadID := found[ref]; threadID != "" {
+					return threadID, nil
 				}
 			}
 		}
@@ -107,12 +116,12 @@ func (a *App) resolveThreadIDWithDB(ctx context.Context, db dbExecutor, mailboxI
 	// 没有任何引用邮件在本地：沿用旧行为，把最老的引用当作线程根；没有
 	// References 时才退到父邮件，最后才是这封自己的 message-id。
 	if len(refs) > 0 {
-		return refs[0]
+		return refs[0], nil
 	}
 	if len(parents) > 0 {
-		return parents[0]
+		return parents[0], nil
 	}
-	return normalizeMessageID(messageID)
+	return normalizeMessageID(messageID), nil
 }
 
 const maxThreadReferenceIDs = 32

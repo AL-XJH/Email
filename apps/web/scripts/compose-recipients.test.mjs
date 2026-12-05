@@ -3,9 +3,13 @@ import test from "node:test"
 import { sourceLoader } from "./i18n-test-loader.mjs"
 
 const load = sourceLoader({})
-const { scheduledRecipientPayloads, separateRecipientPayloads, splitEmails } = load(
-  "src/lib/compose-recipients.ts"
-)
+const {
+  scheduledRecipientPayloads,
+  separateRecipientPayloads,
+  splitEmails,
+  currentRecipientSegment,
+  replaceCurrentRecipient,
+} = load("src/lib/compose-recipients.ts")
 
 const base = {
   mailboxId: "mbx_1",
@@ -63,6 +67,28 @@ test("splitEmails accepts Chinese full-width separators", () => {
     splitEmails("John Doe <john@example.test>").join("|"),
     "John Doe <john@example.test>"
   )
+})
+
+// 联想生成的引号姓名用 `\"` 转义姓名里的引号。扫描器若把转义引号当成收尾
+// 引号，姓名里的逗号/分号就会被提前当成顶层分隔符，整串拆成多个地址；联想
+// 边界也会跟着错位。
+test("quoted display names with escaped quotes keep recipient boundaries", () => {
+  const value = replaceCurrentRecipient("", {
+    name: 'Doe "Bob, Jr"',
+    email: "bob@example.test",
+  })
+  assert.equal(value, '"Doe \\"Bob, Jr\\"" <bob@example.test>, ')
+  assert.equal(splitEmails(value).join("|"), '"Doe \\"Bob, Jr\\"" <bob@example.test>')
+
+  const next = `${value}Jane <jane@example.test>`
+  assert.equal(splitEmails(next).length, 2)
+  assert.equal(currentRecipientSegment(next).text.trim(), "Jane <jane@example.test>")
+
+  const withBackslash = replaceCurrentRecipient("", {
+    name: "A\\B, Inc",
+    email: "ab@example.test",
+  })
+  assert.equal(splitEmails(withBackslash).length, 1)
 })
 
 // To 用「张三 <a@x>」、Cc 用「A@x」是同一个人；分别发送按显示名原样去重会

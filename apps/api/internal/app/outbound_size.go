@@ -63,6 +63,23 @@ func draftMIMESizeEstimate(subject string, to, cc, bcc []string, bodyText, bodyH
 }
 
 func draftMIMESizeEstimateWithReferences(inReplyTo, references, subject string, to, cc, bcc []string, bodyText, bodyHTML string, attachmentBytes int64, attachmentCount int) int64 {
+	return draftMIMESizeEstimateWithAttachmentHeaders(inReplyTo, references, subject, to, cc, bcc, bodyText, bodyHTML, attachmentBytes, attachmentCount, 0)
+}
+
+// draftAttachmentHeaderBytes counts the client-controlled fields BuildMIME
+// writes into each attachment part. Content-Type has no storage-side length
+// cap, so the fixed framing allowance alone cannot bound the wire size.
+// Counting the raw values is safe: sanitising them only removes characters or
+// parameters, so the value BuildMIME writes is never longer.
+func draftAttachmentHeaderBytes(attachments []AttachmentInput) int64 {
+	var total int64
+	for i := range attachments {
+		total += int64(len(attachments[i].ContentType)) + int64(len(attachments[i].ContentID))
+	}
+	return total
+}
+
+func draftMIMESizeEstimateWithAttachmentHeaders(inReplyTo, references, subject string, to, cc, bcc []string, bodyText, bodyHTML string, attachmentBytes int64, attachmentCount int, attachmentHeaderBytes int64) int64 {
 	const headerAllowance = 8192
 	total := int64(headerAllowance) + rfc2047QEncodedLength(subject)
 	for _, group := range [][]string{to, cc, bcc} {
@@ -84,6 +101,7 @@ func draftMIMESizeEstimateWithReferences(inReplyTo, references, subject string, 
 	// non-ASCII Q-encoding can take three bytes per input byte, so 1024 was not
 	// enough for a long non-ASCII name.
 	total += int64(attachmentCount) * 4096
+	total += attachmentHeaderBytes
 	return total
 }
 
@@ -92,8 +110,12 @@ func validateDraftMIMESize(cfg Config, subject string, to, cc, bcc []string, bod
 }
 
 func validateDraftMIMESizeWithReferences(cfg Config, inReplyTo, references, subject string, to, cc, bcc []string, bodyText, bodyHTML string, attachmentBytes int64, attachmentCount int) error {
+	return validateDraftMIMESizeWithAttachmentHeaders(cfg, inReplyTo, references, subject, to, cc, bcc, bodyText, bodyHTML, attachmentBytes, attachmentCount, 0)
+}
+
+func validateDraftMIMESizeWithAttachmentHeaders(cfg Config, inReplyTo, references, subject string, to, cc, bcc []string, bodyText, bodyHTML string, attachmentBytes int64, attachmentCount int, attachmentHeaderBytes int64) error {
 	limit := outboundMessageSizeLimit(cfg)
-	if draftMIMESizeEstimateWithReferences(inReplyTo, references, subject, to, cc, bcc, bodyText, bodyHTML, attachmentBytes, attachmentCount) > limit {
+	if draftMIMESizeEstimateWithAttachmentHeaders(inReplyTo, references, subject, to, cc, bcc, bodyText, bodyHTML, attachmentBytes, attachmentCount, attachmentHeaderBytes) > limit {
 		return messageTooLargeError(limit)
 	}
 	return nil

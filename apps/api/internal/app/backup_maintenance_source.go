@@ -133,20 +133,19 @@ func openMaintenanceSourceDatabase(ctx context.Context, cfg Config) (*sql.DB, er
 // The existing importer leaves an activation guard and never starts services.
 func ImportVerifiedNativeStage(ctx context.Context, cfg Config, staged, reportSHA, sourceSHA, workspace string, limits backup.Limits) (result NativeImportResult, resultErr error) {
 	cfg = normalizeDatabaseConfig(cfg)
-	invalid := errors.New("verified private native stage and independent empty target required")
 	if cfg.DBDriver != "mysql" && cfg.DBDriver != "postgres" || cfg.DBDSN == "" || !maintenanceSourceDigest(reportSHA) || !maintenanceSourceDigest(sourceSHA) || limits.MaxBytes < 4096 || limits.MaxBytes > 1<<30 || limits.MaxEntries < 4 || limits.MaxEntries > 100000 {
-		return result, invalid
+		return result, errVerifiedNativeStageInvalid
 	}
 	prepared, err := install.PrepareNativeFiles(ctx, staged, workspace, cfg.DBDriver, reportSHA, limits, func(ctx context.Context, snapshot string, _ []byte) (json.RawMessage, error) {
 		var err error
 		result, err = importNativeSnapshot(ctx, cfg, snapshot, reportSHA, sourceSHA, limits)
 		if err != nil {
-			return nil, invalid
+			return nil, err
 		}
 		return json.RawMessage(`{"purpose":"guarded-native-import"}`), nil
 	})
 	if err != nil {
-		return result, invalid
+		return result, nativeImportFailure(ctx, err, errVerifiedNativeStageInvalid)
 	}
 	if prepared.Close() != nil {
 		return result, errors.New("native import private staging cleanup failed; inspect selected target before retry")

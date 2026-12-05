@@ -29,7 +29,7 @@ import (
 
 const (
 	manifestName         = "lanqin-backup.json"
-	onlineMarkerName     = "data/backup-online.json"
+	onlineMarkerName     = "data/" + RestoreOnlineReportName
 	maxOnlineMarkerBytes = 64 << 20
 )
 
@@ -94,38 +94,41 @@ func integrityCheckTimeout(size int64) time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
-func checkSnapshot(ctx context.Context, root *os.Root) error {
+// checkSnapshot returns the SHA-256 of the pinned database bytes so the export
+// walk can prove it archives exactly the content that passed quick_check.
+func checkSnapshot(ctx context.Context, root *os.Root) ([sha256.Size]byte, error) {
+	var digest [sha256.Size]byte
 	for _, name := range []string{"data", "mail", "dkim"} {
 		info, err := root.Lstat(name)
 		if err != nil || !info.IsDir() {
-			return errors.New("snapshot requires data, mail and dkim directories")
+			return digest, errors.New("snapshot requires data, mail and dkim directories")
 		}
 	}
 	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 		if _, err := root.Lstat("data/lanqin.db" + suffix); !errors.Is(err, fs.ErrNotExist) {
-			return errors.New("snapshot database must be closed and checkpointed without sidecar files")
+			return digest, errors.New("snapshot database must be closed and checkpointed without sidecar files")
 		}
 	}
 	info, err := root.Lstat("data/lanqin.db")
 	if err != nil || !info.Mode().IsRegular() {
-		return errors.New("snapshot requires a regular SQLite data/lanqin.db")
+		return digest, errors.New("snapshot requires a regular SQLite data/lanqin.db")
 	}
 	// Pin the file inside the snapshot root and bind its identity before the
 	// path is handed to the driver, which cannot open through *os.Root.
 	databaseFile, err := root.Open("data/lanqin.db")
 	if err != nil {
-		return errors.New("cannot open snapshot database")
+		return digest, errors.New("cannot open snapshot database")
 	}
 	defer databaseFile.Close()
 	opened, err := databaseFile.Stat()
 	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) || opened.Size() != info.Size() {
-		return errors.New("snapshot database changed during inspection")
+		return digest, errors.New("snapshot database changed during inspection")
 	}
 	// Read-only immutable mode is appropriate only for a prepared closed copy.
 	// Its use here is NOT evidence that the operator stopped the original writers.
 	databasePath, err := filepath.Abs(filepath.Join(root.Name(), "data", "lanqin.db"))
 	if err != nil {
-		return errors.New("cannot resolve snapshot database")
+		return digest, errors.New("cannot resolve snapshot database")
 	}
 	uriPath := filepath.ToSlash(databasePath)
 	if !strings.HasPrefix(uriPath, "/") {
@@ -134,76 +137,104 @@ func checkSnapshot(ctx context.Context, root *os.Root) error {
 	u := url.URL{Scheme: "file", Path: uriPath, RawQuery: "mode=ro&immutable=1"}
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
-		return errors.New("cannot inspect snapshot database")
+		return digest, errors.New("cannot inspect snapshot database")
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	ctx, cancel := context.WithTimeout(ctx, integrityCheckTimeout(opened.Size()))
+	checkCtx, cancel := context.WithTimeout(ctx, integrityCheckTimeout(opened.Size()))
 	defer cancel()
-	if _, err := db.ExecContext(ctx, "PRAGMA trusted_schema=OFF"); err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+	if _, err := db.ExecContext(checkCtx, "PRAGMA trusted_schema=OFF"); err != nil {
+		if ctxErr := checkCtx.Err(); ctxErr != nil {
+			return digest, ctxErr
 		}
-		return errors.New("cannot safely inspect snapshot schema")
+		return digest, errors.New("cannot safely inspect snapshot schema")
 	}
 	var result string
-	if err := db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&result); err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+	if err := db.QueryRowContext(checkCtx, "PRAGMA quick_check").Scan(&result); err != nil {
+		if ctxErr := checkCtx.Err(); ctxErr != nil {
+			return digest, ctxErr
 		}
-		return errors.New("snapshot database failed integrity check")
+		return digest, errors.New("snapshot database failed integrity check")
 	}
 	if result != "ok" {
-		return errors.New("snapshot database failed integrity check")
+		return digest, errors.New("snapshot database failed integrity check")
 	}
 	current, err := root.Lstat("data/lanqin.db")
 	if err != nil || !current.Mode().IsRegular() || !os.SameFile(opened, current) || current.Size() != opened.Size() {
-		return errors.New("snapshot database changed during inspection")
+		return digest, errors.New("snapshot database changed during inspection")
 	}
-	return nil
+	// Hash the pinned descriptor rather than the path so the digest describes
+	// the inode that was verified above.
+	if _, err := databaseFile.Seek(0, io.SeekStart); err != nil {
+		return digest, errors.New("cannot read snapshot database")
+	}
+	content := sha256.New()
+	if _, err := io.Copy(content, contextReader{ctx, databaseFile}); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return digest, ctxErr
+		}
+		return digest, errors.New("cannot read snapshot database")
+	}
+	final, err := databaseFile.Stat()
+	if err != nil || final.Size() != opened.Size() || !final.ModTime().Equal(opened.ModTime()) {
+		return digest, errors.New("snapshot database changed during inspection")
+	}
+	current, err = root.Lstat("data/lanqin.db")
+	if err != nil || !current.Mode().IsRegular() || !os.SameFile(opened, current) || current.Size() != opened.Size() {
+		return digest, errors.New("snapshot database changed during inspection")
+	}
+	copy(digest[:], content.Sum(nil))
+	return digest, nil
 }
 
-func checkSnapshotForDriver(ctx context.Context, root *os.Root, driver string, limits Limits) error {
+func checkSnapshotForDriver(ctx context.Context, root *os.Root, driver string, limits Limits) ([sha256.Size]byte, error) {
 	if driver == "sqlite" {
 		return checkSnapshot(ctx, root)
 	}
+	var digest [sha256.Size]byte
 	invalid := errors.New("native snapshot data is invalid or incomplete")
 	if driver != "postgres" && driver != "mysql" {
-		return invalid
+		return digest, invalid
 	}
 	for _, name := range []string{"data", "mail", "dkim"} {
 		info, err := root.Lstat(name)
 		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return invalid
+			return digest, invalid
 		}
 	}
 	if _, err := root.Lstat("data/lanqin.db"); !errors.Is(err, os.ErrNotExist) {
-		return invalid
+		return digest, invalid
 	}
 	info, err := root.Lstat(nativedb.Filename)
 	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > limits.MaxBytes {
-		return invalid
+		return digest, invalid
 	}
 	file, err := root.Open(nativedb.Filename)
 	if err != nil {
-		return invalid
+		return digest, invalid
 	}
 	defer file.Close()
 	opened, err := file.Stat()
 	if err != nil || !os.SameFile(info, opened) {
-		return invalid
+		return digest, invalid
 	}
 	nativeLimits := nativedb.DefaultLimits()
 	nativeLimits.MaxBytes = limits.MaxBytes
 	header, _, err := nativedb.Read(ctx, file, nativeLimits, nil, nil)
-	if err != nil || header.Driver != driver {
-		return invalid
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return digest, ctxErr
+		}
+		return digest, invalid
+	}
+	if header.Driver != driver {
+		return digest, invalid
 	}
 	final, err := file.Stat()
 	if err != nil || final.Size() != info.Size() || !final.ModTime().Equal(info.ModTime()) {
-		return invalid
+		return digest, invalid
 	}
-	return nil
+	return digest, nil
 }
 
 func onlineScope(scope string) bool { return scope == "online-data" || scope == "online-native-data" }
@@ -292,7 +323,8 @@ func writeSnapshotRecipient(ctx context.Context, snapshot string, dst io.Writer,
 		driver = drivers[0]
 		version = 2
 	}
-	if err := checkSnapshotForDriver(ctx, root, driver, limits); err != nil {
+	databaseDigest, err := checkSnapshotForDriver(ctx, root, driver, limits)
+	if err != nil {
 		return empty, err
 	}
 	var markerDigest [sha256.Size]byte
@@ -364,15 +396,21 @@ func writeSnapshotRecipient(ctx context.Context, snapshot string, dst io.Writer,
 		if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
 			return errors.New("snapshot changed during export")
 		}
-		var actualMarker hash.Hash
-		var target io.Writer = archive
+		var actualMarker, actualDatabase hash.Hash
+		targets := []io.Writer{archive}
 		if onlineScope(scope) && name == onlineMarkerName {
 			// Bind the preflight check to the marker bytes actually archived,
 			// rather than rechecking a potentially different file afterward.
 			actualMarker = sha256.New()
-			target = io.MultiWriter(archive, actualMarker)
+			targets = append(targets, actualMarker)
 		}
-		if _, err := io.CopyN(target, contextReader{ctx, file}, info.Size()); err != nil {
+		if driver == "sqlite" && name == "data/lanqin.db" {
+			// Bind the archive to the exact database bytes that passed
+			// quick_check before this function returned.
+			actualDatabase = sha256.New()
+			targets = append(targets, actualDatabase)
+		}
+		if _, err := io.CopyN(io.MultiWriter(targets...), contextReader{ctx, file}, info.Size()); err != nil {
 			return err
 		}
 		if actualMarker != nil {
@@ -380,6 +418,9 @@ func writeSnapshotRecipient(ctx context.Context, snapshot string, dst io.Writer,
 				return errors.New("online completion marker changed during export")
 			}
 			markerArchived = true
+		}
+		if actualDatabase != nil && !bytes.Equal(actualDatabase.Sum(nil), databaseDigest[:]) {
+			return errors.New("snapshot database changed during export")
 		}
 		final, err := file.Stat()
 		if err != nil || final.Size() != info.Size() || !final.ModTime().Equal(info.ModTime()) {
@@ -537,7 +578,7 @@ func restoreIdentity(ctx context.Context, src io.Reader, destination string, key
 	if hex.EncodeToString(digest.Sum(nil)) != strings.ToLower(expectedSHA256) {
 		return manifest, errors.New("backup does not match trusted receipt")
 	}
-	if err := checkSnapshotForDriver(ctx, stage, manifest.Driver, limits); err != nil {
+	if _, err := checkSnapshotForDriver(ctx, stage, manifest.Driver, limits); err != nil {
 		return manifest, err
 	}
 	if onlineScope(manifest.Scope) {
@@ -593,7 +634,13 @@ func checkOnlineMarker(ctx context.Context, root *os.Root, maxBytes int64, drive
 		return empty, invalid
 	}
 	data, err := io.ReadAll(io.LimitReader(contextReader{ctx, file}, limit+1))
-	if err != nil || int64(len(data)) != info.Size() || ctx.Err() != nil {
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return empty, ctxErr
+		}
+		return empty, invalid
+	}
+	if int64(len(data)) != info.Size() {
 		return empty, invalid
 	}
 	var marker struct {

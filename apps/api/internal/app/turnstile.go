@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -16,7 +17,18 @@ var (
 	errTurnstileRequired    = errors.New("turnstile verification required")
 	errTurnstileRejected    = errors.New("turnstile verification rejected")
 	errTurnstileUnavailable = errors.New("turnstile verification unavailable")
+
+	// siteverify 只回几十字节 JSON。限制响应体大小，避免异常上游撑爆解码器；
+	// 禁用重定向，防止含 secret 的表单体在 307/308 时被重放到别的主机。
+	turnstileHTTPClient = &http.Client{
+		Timeout: 8 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 )
+
+const turnstileResponseLimit = 16 << 10
 
 type turnstileVerifyResponse struct {
 	Success    bool     `json:"success"`
@@ -51,8 +63,7 @@ func (a *App) verifyTurnstile(ctx context.Context, token, remoteIP string) error
 		return fmt.Errorf("%w: %v", errTurnstileUnavailable, err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	client := &http.Client{Timeout: 8 * time.Second}
-	res, err := client.Do(req)
+	res, err := turnstileHTTPClient.Do(req)
 	if err != nil {
 		err = fmt.Errorf("%w: %v", errTurnstileUnavailable, err)
 		if a.log != nil {
@@ -69,7 +80,7 @@ func (a *App) verifyTurnstile(ctx context.Context, token, remoteIP string) error
 		return err
 	}
 	var out turnstileVerifyResponse
-	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(res.Body, turnstileResponseLimit)).Decode(&out); err != nil {
 		err = fmt.Errorf("%w: invalid response: %v", errTurnstileUnavailable, err)
 		if a.log != nil {
 			a.log.Warn("turnstile verification response failed", "error", err)

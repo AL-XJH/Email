@@ -1,6 +1,7 @@
 import { getInitialLanguage, uiText } from "@/lib/language"
 import type { PermissionInfo, PermissionLimits } from "@/lib/api"
 import type { PermissionKey } from "@/lib/api-types"
+import { numberFormatter } from "@/lib/utils"
 
 export type AdminSection =
   | "overview"
@@ -45,6 +46,9 @@ export const adminSectionPermissions: Record<AdminSection, PermissionKey[]> = {
   settings: ["admin.settings.view", "admin.templates.view"],
 }
 
+// 后端默认配额以 apps/api/internal/app/permissions.go 的 defaultPermissionLimits()
+// 为准，并通过 GET /api/admin/permission-limits/defaults 下发。这里仅作请求完成前
+// 的回退展示；修改后端默认值时必须同步更新，避免权限组编辑器预填过期配额。
 export const defaultPermissionLimits: PermissionLimits = {
   maxAttachmentMb: 25,
   smtpDailyLimit: 200,
@@ -68,19 +72,8 @@ export function groupPermissionCatalog(catalog: PermissionInfo[]) {
   return order.map((category) => ({ category, items: grouped.get(category)! }))
 }
 
-const numberFormatters = new Map<string, Intl.NumberFormat>()
-
-function getNumberFormatter(language: string) {
-  let formatter = numberFormatters.get(language)
-  if (!formatter) {
-    formatter = new Intl.NumberFormat(language)
-    numberFormatters.set(language, formatter)
-  }
-  return formatter
-}
-
 export function permissionLimitText(value: number, unit: string) {
   return value > 0
-    ? `${getNumberFormatter(getInitialLanguage()).format(value)} ${unit}`
+    ? `${numberFormatter(getInitialLanguage()).format(value)} ${unit}`
     : uiText("不限")
 }

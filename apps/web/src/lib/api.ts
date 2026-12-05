@@ -77,6 +77,7 @@ import type {
   BackupMaintenanceStatus,
   BackupDriveClientConfiguration,
   BackupDriveClientPayload,
+  BackupEncryptionConfiguration,
 } from "./api-types"
 
 let unauthorizedHandler: (() => void) | null = null
@@ -89,8 +90,9 @@ export function setUnauthorizedHandler(handler: (() => void) | null) {
 
 export * from "./api-types"
 
-const REQUEST_TIMEOUT_MS = 15_000
+export const REQUEST_TIMEOUT_MS = 15_000
 const MAIL_DELIVERY_TIMEOUT_MS = 60_000
+const BULK_ACTION_TIMEOUT_MS = 120_000
 
 async function request<T>(
   path: string,
@@ -515,9 +517,15 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   localDeliveryJobs: () =>
-    request<{ items: { id: string; targetMailboxId: string; status: string; attempts: number }[] }>(
-      "/api/admin/local-delivery-jobs"
-    ),
+    request<{
+      items: {
+        id: string
+        targetMailboxId: string
+        status: string
+        attempts: number
+        lastError: string
+      }[]
+    }>("/api/admin/local-delivery-jobs"),
   domains: () => request<ListResponse<Domain>>("/api/admin/domains"),
   createDomain: (name: string) =>
     request<Domain>("/api/admin/domains", { method: "POST", body: JSON.stringify({ name }) }),
@@ -648,7 +656,7 @@ export const api = {
     }),
   backupSchedules: () => request<BackupScheduleList>("/api/admin/backups/schedules"),
   backupEncryptionConfiguration: () =>
-    request<import("./api-types").BackupEncryptionConfiguration>("/api/admin/backups/encryption"),
+    request<BackupEncryptionConfiguration>("/api/admin/backups/encryption"),
   saveBackupEncryptionConfiguration: (payload: {
     revision: string
     mode: "password"
@@ -1075,7 +1083,7 @@ export const api = {
       "/api/mail/messages/bulk",
       {
         method: "POST",
-        timeoutMs: 120_000,
+        timeoutMs: BULK_ACTION_TIMEOUT_MS,
         body: JSON.stringify(
           externalAccountId ? { ids, action, externalAccountId } : { ids, action }
         ),

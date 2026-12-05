@@ -14,6 +14,8 @@ import (
 // 新邮件在入库时就走新策略，不依赖这张表。
 const dataURIImageBodiesRebuilt = "dataURIImageBodiesRebuilt"
 
+const dataURIImageMigrationBatchSize = 100
+
 // rebuildDataURIImageBodies 修复「旧清洗规则把 data: 内联图当外链删掉」的存量邮件。
 // 只重读原文里真的含 data:image 的信，避免全库重新解析 MIME；解析失败或文件
 // 已被清理的邮件跳过，不覆盖已经正确的正文。
@@ -26,62 +28,56 @@ func (a *App) rebuildDataURIImageBodies(ctx context.Context) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT id,raw_path FROM messages WHERE raw_path<>'' AND body_html<>''`)
-	if err != nil {
-		return err
-	}
 	type pendingMessage struct {
 		id, rawPath string
 	}
-	var pending []pendingMessage
-	for rows.Next() {
-		var item pendingMessage
-		if err := rows.Scan(&item.id, &item.rawPath); err != nil {
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	updated := 0
+	lastID := ""
+	for {
+		rows, err := a.db.QueryContext(ctx, `SELECT id,raw_path FROM messages
+			WHERE raw_path<>'' AND body_html<>'' AND id>? ORDER BY id LIMIT ?`, lastID, dataURIImageMigrationBatchSize)
+		if err != nil {
+			return err
+		}
+		batch := make([]pendingMessage, 0, dataURIImageMigrationBatchSize)
+		for rows.Next() {
+			var item pendingMessage
+			if err := rows.Scan(&item.id, &item.rawPath); err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, item)
+		}
+		if err := rows.Err(); err != nil {
 			rows.Close()
 			return err
 		}
-		pending = append(pending, item)
-	}
-	if err := rows.Err(); err != nil {
 		rows.Close()
-		return err
-	}
-	rows.Close()
-	type update struct {
-		id       string
-		bodyHTML string
-	}
-	var updates []update
-	for _, item := range pending {
-		raw, readErr := os.ReadFile(item.rawPath)
-		if readErr != nil || !bytes.Contains(bytes.ToLower(raw), []byte("data:image/")) {
-			continue
+		if len(batch) == 0 {
+			break
 		}
-		parsed, _, parseErr := a.parseMaildirMessage(raw, "")
-		if parseErr != nil || strings.TrimSpace(parsed.BodyHTML) == "" {
-			continue
+		for _, item := range batch {
+			lastID = item.id
+			raw, readErr := os.ReadFile(item.rawPath)
+			if readErr != nil || !bytes.Contains(bytes.ToLower(raw), []byte("data:image/")) {
+				continue
+			}
+			parsed, _, parseErr := a.parseMaildirMessage(raw, "")
+			if parseErr != nil || strings.TrimSpace(parsed.BodyHTML) == "" {
+				continue
+			}
+			if _, err := a.db.ExecContext(ctx, `UPDATE messages SET body_html=?,updated_at=? WHERE id=?`, parsed.BodyHTML, now, item.id); err != nil {
+				return err
+			}
+			updated++
 		}
-		updates = append(updates, update{id: item.id, bodyHTML: parsed.BodyHTML})
-	}
-	if len(updates) == 0 {
-		return a.markDataURIImageBodiesRebuilt(ctx)
-	}
-	now := a.now().UTC().Format(time.RFC3339Nano)
-	tx, err := a.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, item := range updates {
-		if _, err := tx.ExecContext(ctx, `UPDATE messages SET body_html=?,updated_at=? WHERE id=?`, item.bodyHTML, now, item.id); err != nil {
-			return err
+		if len(batch) < dataURIImageMigrationBatchSize {
+			break
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	if a.log != nil {
-		a.log.Info("rebuilt message bodies with inline data URI images", "messages", len(updates))
+	if updated > 0 && a.log != nil {
+		a.log.Info("rebuilt message bodies with inline data URI images", "messages", updated)
 	}
 	return a.markDataURIImageBodiesRebuilt(ctx)
 }

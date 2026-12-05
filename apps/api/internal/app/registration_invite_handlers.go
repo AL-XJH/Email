@@ -3,9 +3,11 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +20,16 @@ var errRegistrationInviteInvalid = errors.New("registration invite is invalid or
 // group it grants no longer exists, so honouring it would silently give the user
 // less than the code promised.
 var errRegistrationInviteGroupUnavailable = errors.New("registration invite permission group is unavailable")
+
+const (
+	registrationInviteDefaultPageSize = 200
+	registrationInviteMaxPageSize     = 500
+
+	// registration_invites.created_at/updated_at 是会被 ORDER BY 直接比较的文本列。
+	// time.RFC3339Nano 会裁掉尾部零，纳秒恰好为 0 时整行没有小数部分，按字典序会
+	// 排到同一秒内其它记录的错误一侧；因此统一使用定宽 9 位小数。
+	registrationInviteTimestampLayout = "2006-01-02T15:04:05.000000000Z07:00"
+)
 
 type RegistrationInvite struct {
 	ID                 string                   `json:"id"`
@@ -32,9 +44,11 @@ type RegistrationInvite struct {
 }
 
 func (a *App) handleListRegistrationInvites(w http.ResponseWriter, r *http.Request) {
+	limit, offset := registrationInvitePage(r)
 	rows, err := a.db.QueryContext(r.Context(), `SELECT i.id,i.code,i.max_uses,i.used_count,i.permission_group_ids_json,COALESCE(u.email,''),i.created_at
 		FROM registration_invites i LEFT JOIN users u ON u.id=i.created_by
-		ORDER BY i.created_at DESC`)
+		ORDER BY i.created_at DESC, i.id DESC
+		LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "无法加载邀请码")
 		return
@@ -49,7 +63,13 @@ func (a *App) handleListRegistrationInvites(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		item.RemainingUses = item.MaxUses - item.UsedCount
-		item.PermissionGroupIDs = jsonDecodeSlice(groupIDsJSON)
+		groupIDs, err := decodeRegistrationInviteGroupIDs(groupIDsJSON)
+		if err != nil {
+			a.log.Error("failed to decode registration invite permission groups", "inviteId", item.ID, "error", err)
+			respondError(w, http.StatusInternalServerError, "无法加载邀请码")
+			return
+		}
+		item.PermissionGroupIDs = groupIDs
 		item.CreatedAt = parseTime(createdAt)
 		items = append(items, item)
 	}
@@ -61,28 +81,85 @@ func (a *App) handleListRegistrationInvites(w http.ResponseWriter, r *http.Reque
 		respondError(w, http.StatusInternalServerError, "无法加载邀请码")
 		return
 	}
-	names, err := a.permissionGroupNamesByID(r.Context())
+	referenced := make([]string, 0)
+	seen := map[string]bool{}
+	for i := range items {
+		for _, id := range items[i].PermissionGroupIDs {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			referenced = append(referenced, id)
+		}
+	}
+	names, err := a.permissionGroupNamesByID(r.Context(), referenced)
 	if err != nil {
 		a.log.Error("failed to load permission group names for registration invites", "error", err)
 		respondError(w, http.StatusInternalServerError, "无法加载邀请码")
 		return
 	}
 	for i := range items {
-		items[i].PermissionGroups = make([]PermissionGroupSummary, 0, len(items[i].PermissionGroupIDs))
-		for _, id := range items[i].PermissionGroupIDs {
-			name := names[id]
-			if name == "" {
-				name = id + "（已删除）"
-			}
-			items[i].PermissionGroups = append(items[i].PermissionGroups, PermissionGroupSummary{ID: id, Name: name})
-		}
+		items[i].PermissionGroups = registrationInviteGroupSummaries(items[i].PermissionGroupIDs, names)
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
-func (a *App) permissionGroupNamesByID(ctx context.Context) (map[string]string, error) {
+func registrationInvitePage(r *http.Request) (limit, offset int) {
+	limit = registrationInviteDefaultPageSize
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	if limit > registrationInviteMaxPageSize {
+		limit = registrationInviteMaxPageSize
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("offset")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			offset = parsed
+		}
+	}
+	return limit, offset
+}
+
+func decodeRegistrationInviteGroupIDs(raw string) ([]string, error) {
+	if raw == "" {
+		return []string{}, nil
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+		return nil, err
+	}
+	if ids == nil {
+		ids = []string{}
+	}
+	return ids, nil
+}
+
+func registrationInviteGroupSummaries(ids []string, names map[string]string) []PermissionGroupSummary {
+	out := make([]PermissionGroupSummary, 0, len(ids))
+	for _, id := range ids {
+		name := names[id]
+		if name == "" {
+			name = id + "（已删除）"
+		}
+		out = append(out, PermissionGroupSummary{ID: id, Name: name})
+	}
+	return out
+}
+
+func (a *App) permissionGroupNamesByID(ctx context.Context, ids []string) (map[string]string, error) {
 	out := map[string]string{}
-	rows, err := a.db.QueryContext(ctx, `SELECT id,name FROM permission_groups`)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT id,name FROM permission_groups WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -140,8 +217,9 @@ func (a *App) handleCreateRegistrationInvite(w http.ResponseWriter, r *http.Requ
 		CreatedByEmail:     currentUser(r).Email,
 		CreatedAt:          now,
 	}
+	nowText := now.Format(registrationInviteTimestampLayout)
 	_, err = a.db.ExecContext(r.Context(), `INSERT INTO registration_invites(id,code,max_uses,used_count,permission_group_ids_json,created_by,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?)`, item.ID, item.Code, item.MaxUses, 0, jsonEncode(groupIDs), currentUser(r).ID, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+		VALUES(?,?,?,?,?,?,?,?)`, item.ID, item.Code, item.MaxUses, 0, jsonEncode(groupIDs), currentUser(r).ID, nowText, nowText)
 	if err != nil {
 		if isUniqueViolation(err) {
 			respondError(w, http.StatusConflict, "该邀请码已存在")
@@ -150,15 +228,13 @@ func (a *App) handleCreateRegistrationInvite(w http.ResponseWriter, r *http.Requ
 		respondError(w, http.StatusInternalServerError, "创建邀请码失败")
 		return
 	}
-	names, namesErr := a.permissionGroupNamesByID(r.Context())
+	names, namesErr := a.permissionGroupNamesByID(r.Context(), groupIDs)
 	if namesErr != nil {
 		// The invite is already stored; failing the response would make the client
 		// retry and hit the duplicate code conflict instead.
 		a.log.Warn("failed to load permission group names for created invite", "error", namesErr)
 	}
-	for _, id := range groupIDs {
-		item.PermissionGroups = append(item.PermissionGroups, PermissionGroupSummary{ID: id, Name: names[id]})
-	}
+	item.PermissionGroups = registrationInviteGroupSummaries(groupIDs, names)
 	respondJSON(w, http.StatusCreated, item)
 }
 
@@ -220,7 +296,7 @@ func (a *App) consumeRegistrationInviteTx(ctx context.Context, tx *sql.Tx, code 
 	if err != nil {
 		return nil, errRegistrationInviteInvalid
 	}
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	now := a.now().UTC().Format(registrationInviteTimestampLayout)
 	result, err := tx.ExecContext(ctx, `UPDATE registration_invites SET used_count=used_count+1,updated_at=?
 		WHERE code=? AND used_count<max_uses`, now, normalized)
 	if err != nil {
@@ -237,7 +313,11 @@ func (a *App) consumeRegistrationInviteTx(ctx context.Context, tx *sql.Tx, code 
 	if err := tx.QueryRowContext(ctx, `SELECT permission_group_ids_json FROM registration_invites WHERE code=?`, normalized).Scan(&groupIDsJSON); err != nil {
 		return nil, err
 	}
-	groupIDs := cleanIDList(jsonDecodeSlice(groupIDsJSON))
+	groupIDs, err := decodeRegistrationInviteGroupIDs(groupIDsJSON)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errRegistrationInviteGroupUnavailable, err)
+	}
+	groupIDs = cleanIDList(groupIDs)
 	// Re-validate: a group bound at creation time may have been deleted since.
 	// Failing loudly is deliberate — silently downgrading the user to the default
 	// group would leave them believing they hold rights they do not.

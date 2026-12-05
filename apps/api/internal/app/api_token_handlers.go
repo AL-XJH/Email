@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/crypto/bcrypt"
 )
 
 const defaultAPITokenTTL = 90 * 24 * time.Hour
@@ -73,7 +74,25 @@ func (a *App) reauthenticateForToken(w http.ResponseWriter, r *http.Request, use
 		return false
 	}
 	defer a.releaseReauthAttempt(user.Email, clientIP)
+	// 空口令与超过 bcrypt 输入上限的口令都不可能匹配，属于客户端输入错误：
+	// 保持既有 401 契约，但不写入与登录共享的失败计数。
+	if strings.TrimSpace(password) == "" {
+		respondError(w, http.StatusUnauthorized, "当前密码错误")
+		return false
+	}
 	if err := a.verifyCurrentPassword(r.Context(), user.ID, password); err != nil {
+		if errors.Is(err, bcrypt.ErrPasswordTooLong) {
+			respondError(w, http.StatusUnauthorized, "当前密码错误")
+			return false
+		}
+		// 只有真正的 bcrypt 不匹配才算一次凭证失败。查询失败、请求断连
+		// （context.Canceled）或存储的哈希损坏都是基础设施错误：记日志并
+		// 返回 500，绝不能占用登录锁定的计数窗口。
+		if !errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+			a.log.Warn("failed to verify current password", "stage", "api_token", "error", err)
+			respondError(w, http.StatusInternalServerError, "验证失败，请稍后重试")
+			return false
+		}
 		if recordErr := a.recordReauthFailure(stateCtx, user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
 			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
 			return false
@@ -318,13 +337,42 @@ func (a *App) handleUpdateAPIToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sets = append(sets, "updated_at=?")
-	args = append(args, a.now().UTC().Format(time.RFC3339Nano), id, user.ID)
-	res, err := a.db.ExecContext(r.Context(), `UPDATE api_tokens SET `+strings.Join(sets, ",")+` WHERE id=? AND user_id=?`, args...)
+	args = append(args, a.now().UTC().Format(time.RFC3339Nano))
+	// 再认证只对读到的快照成立；把决定所依赖的前置状态一并写进 WHERE，
+	// 否则并发禁用/降权后，本请求会按旧快照复活 token 或覆盖降权结果。
+	where := "id=? AND user_id=?"
+	whereArgs := []any{id, user.ID}
+	guarded := false
+	if req.Disabled != nil && !disabled {
+		where += " AND disabled=?"
+		whereArgs = append(whereArgs, boolInt(current.Disabled))
+		guarded = true
+	}
+	if req.Scopes != nil {
+		where += " AND scopes_json=?"
+		whereArgs = append(whereArgs, jsonEncode(current.Scopes))
+		guarded = true
+	}
+	if req.ExpiresAt != nil {
+		if current.ExpiresAt == nil {
+			where += " AND expires_at IS NULL"
+		} else {
+			where += " AND expires_at=?"
+			whereArgs = append(whereArgs, current.ExpiresAt.UTC().Format(time.RFC3339Nano))
+		}
+		guarded = true
+	}
+	args = append(args, whereArgs...)
+	res, err := a.db.ExecContext(r.Context(), `UPDATE api_tokens SET `+strings.Join(sets, ",")+` WHERE `+where, args...)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to update api token")
 		return
 	}
 	if affected, _ := res.RowsAffected(); affected == 0 {
+		if guarded {
+			respondError(w, http.StatusConflict, "api token changed concurrently; refresh and try again")
+			return
+		}
 		respondError(w, http.StatusNotFound, "api token not found")
 		return
 	}

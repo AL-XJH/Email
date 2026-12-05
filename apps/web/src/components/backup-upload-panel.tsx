@@ -2,9 +2,13 @@ import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Clock3, Download, Plus, RefreshCcw, Upload } from "lucide-react"
 import { api, type BackupDestination, type BackupUploadJob } from "@/lib/api"
-import { backupDestinationReady, backupRecipientUsesPassword } from "@/lib/backup-targets"
+import {
+  backupDestinationReady,
+  backupRecipientUsesPassword,
+  newBackupRequestId,
+} from "@/lib/backup-targets"
 import { uiText, useLanguage } from "@/lib/language"
-import { errorMessage } from "@/lib/ui-errors"
+import { ApiError, errorMessage } from "@/lib/ui-errors"
 import { BackupRestoreDialog } from "@/components/backup-restore-dialog"
 import { BackupMaintenancePanel } from "@/components/backup-maintenance-panel"
 import { BackupDiscoveryResults } from "@/components/backup-discovery-results"
@@ -279,14 +283,9 @@ export function BackupUploadPanel({
     void client.invalidateQueries({ queryKey: ["admin", "backup-artifacts", userId] })
   }, [client, userId, completion])
 
-  function nextRequestId() {
-    const nonce = crypto.getRandomValues(new Uint8Array(16))
-    return Array.from(nonce, (b) => b.toString(16).padStart(2, "0")).join("")
-  }
-
   function openUpload(kind: "upload" | "snapshot" = "upload") {
     setUpload({
-      requestId: nextRequestId(),
+      requestId: newBackupRequestId(),
       revision,
       kind,
       recipient: capabilities.data?.recipient || "",
@@ -331,8 +330,10 @@ export function BackupUploadPanel({
       client.setQueryData(["admin", "backup-job", userId, job.id], job)
       await client.invalidateQueries({ queryKey: ["admin", "backup-jobs", userId] })
     } catch (e) {
-      // 复用同一个 requestId 重试会命中上一次留下的终态 job（后端按 409 拒绝），换一个再让人重试。
-      setUpload((prev) => (prev ? { ...prev, requestId: nextRequestId() } : prev))
+      // 超时或网络中断时后端可能已入队；保留 requestId 让重试命中同一任务，避免重复上传和采集。
+      if (e instanceof ApiError && [400, 409, 422].includes(e.status)) {
+        setUpload((prev) => (prev ? { ...prev, requestId: newBackupRequestId() } : prev))
+      }
       setError(errorMessage(e))
     } finally {
       busy.current = false

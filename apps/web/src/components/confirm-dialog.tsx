@@ -1,4 +1,4 @@
-import { type UiText, uiText, useLanguage as useUiLanguage } from "@/lib/language"
+import { type UiText, uiText } from "@/lib/language"
 import * as React from "react"
 import { TriangleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -36,7 +36,6 @@ export function ConfirmDialog({
   onOpenChange,
   onConfirm,
 }: ConfirmDialogProps) {
-  useUiLanguage()
   const [password, setPassword] = React.useState("")
   React.useEffect(() => {
     if (!open) setPassword("")

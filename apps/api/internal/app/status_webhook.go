@@ -86,6 +86,11 @@ func (a *App) processDueStatusWebhooks(ctx context.Context) error {
 	if !a.statusWebhookConfigured() {
 		return nil
 	}
+	// 目标配置必须在 claim 之前校验：claim 会递增 attempt_count，非法 URL
+	// 或私网地址属于不会自行恢复的配置问题，不能按投递失败耗尽事件预算。
+	if _, err := a.validatedStatusWebhookURL(ctx); err != nil {
+		return fmt.Errorf("status webhook target is invalid: %w", err)
+	}
 	_, _ = a.db.ExecContext(ctx, `DELETE FROM status_webhook_outbox
 		WHERE updated_at<? AND (delivered_at IS NOT NULL OR attempt_count>=?)`, queueTimestamp(a.now().UTC().Add(-30*24*time.Hour)), statusWebhookMaxAttempts)
 	nowText := queueTimestamp(a.now().UTC())
@@ -118,7 +123,14 @@ func (a *App) processDueStatusWebhooks(ctx context.Context) error {
 			continue
 		}
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			// 单条 claim 失败不应阻断同一批其他已到期事件，下一轮仍可重试。
+			if a.log != nil {
+				a.log.Warn("failed to claim status webhook", "id", id, "error", err)
+			}
+			continue
 		}
 		if err := a.deliverStatusWebhook(ctx, value.id, []byte(value.payload)); err != nil {
 			now := a.now().UTC()
@@ -158,15 +170,8 @@ func (a *App) claimStatusWebhook(ctx context.Context, id string) (statusWebhookO
 	now := a.now().UTC()
 	nowText := queueTimestamp(now)
 	token := newID("lease")
-	res, err := a.db.ExecContext(ctx, `UPDATE status_webhook_outbox SET attempt_count=attempt_count+1,updated_at=?,lease_owner=?,lease_token=?,lease_until=? WHERE id=? AND delivered_at IS NULL AND attempt_count<? AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?)`, nowText, a.workerID, token, queueTimestamp(now.Add(outboxLeaseDuration)), id, statusWebhookMaxAttempts, nowText, nowText)
-	if err != nil {
-		return statusWebhookOutboxItem{}, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return statusWebhookOutboxItem{}, sql.ErrNoRows
-	}
 	var item statusWebhookOutboxItem
-	err = a.db.QueryRowContext(ctx, `SELECT id,payload_json,attempt_count,lease_token FROM status_webhook_outbox WHERE id=? AND lease_token=?`, id, token).Scan(&item.id, &item.payload, &item.attempt, &item.leaseToken)
+	err := a.db.QueryRowContext(ctx, `UPDATE status_webhook_outbox SET attempt_count=attempt_count+1,updated_at=?,lease_owner=?,lease_token=?,lease_until=? WHERE id=? AND delivered_at IS NULL AND attempt_count<? AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) RETURNING id,payload_json,attempt_count,lease_token`, nowText, a.workerID, token, queueTimestamp(now.Add(outboxLeaseDuration)), id, statusWebhookMaxAttempts, nowText, nowText).Scan(&item.id, &item.payload, &item.attempt, &item.leaseToken)
 	return item, err
 }
 
@@ -195,9 +200,14 @@ func (a *App) deliverStatusWebhook(ctx context.Context, eventID string, payload 
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// CheckRedirect 使用 ErrUseLastResponse，3xx 会以正常响应返回。重定向可能
+		// 只是对端迁移端点或升级到 HTTPS，按可重试处理，对端修复后自动恢复。
+		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+			return fmt.Errorf("status webhook returned redirect HTTP %d", resp.StatusCode)
+		}
 		// 401/403 按可重试处理：对端轮换密钥或临时鉴权故障期间，事件应保留在
 		// 队列里继续退避重试，鉴权恢复后自动投递，而不是直接报废只能改库重排。
-		if resp.StatusCode >= 300 && resp.StatusCode < 500 && resp.StatusCode != 401 && resp.StatusCode != 403 && resp.StatusCode != 408 && resp.StatusCode != 429 {
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 401 && resp.StatusCode != 403 && resp.StatusCode != 408 && resp.StatusCode != 429 {
 			return fmt.Errorf("%w: HTTP %d", errStatusWebhookPermanent, resp.StatusCode)
 		}
 		return fmt.Errorf("status webhook returned %d", resp.StatusCode)

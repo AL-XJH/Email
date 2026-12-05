@@ -35,6 +35,7 @@ type backupEncryptionConfiguration struct {
 	Password  string
 	Recipient string
 	Revision  string
+	raw       string
 }
 
 type backupEncryptionView struct {
@@ -68,12 +69,21 @@ func (a *App) backupEncryptionConfiguration(ctx context.Context) (backupEncrypti
 		return configuration, nil
 	}
 	if err != nil {
+		if raw != "" {
+			configuration.Revision = backupRevision(raw)
+			configuration.raw = raw
+		}
 		return configuration, errBackupEncryptionUnavailable
 	}
 	if record.Version != 1 || !backupEncryptionGeneration.MatchString(record.Generation) || record.Mode != "key" && record.Mode != "password" || record.Mode == "password" && !validStoredBackupPassword(record.Password) || record.Mode == "key" && record.Password != "" {
+		// Keep a damaged row addressable so a super administrator can replace
+		// it through the normal editor instead of editing the database directly.
+		configuration.Revision = backupRevision(raw)
+		configuration.raw = raw
 		return configuration, errBackupEncryptionUnavailable
 	}
 	configuration.Revision = backupRevision(raw)
+	configuration.raw = raw
 	if record.Mode == "password" {
 		configuration.Mode, configuration.Password, configuration.Recipient = "password", record.Password, "password:"+record.Generation
 	}
@@ -88,7 +98,7 @@ func (a *App) saveBackupEncryption(ctx context.Context, revision, mode, password
 		return errBackupEncryptionInvalid
 	}
 	current, err := a.backupEncryptionConfiguration(ctx)
-	if err != nil {
+	if err != nil && current.raw == "" {
 		return errBackupEncryptionUnavailable
 	}
 	if current.Revision != revision {
@@ -108,7 +118,9 @@ func (a *App) saveBackupEncryption(ctx context.Context, revision, mode, password
 	}
 	var old backupEncryptionRecord
 	previous, readErr := a.backupRead(ctx, backupEncryptionSetting, &old)
-	if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
+	if errors.Is(readErr, sql.ErrNoRows) {
+		previous = ""
+	} else if readErr != nil && previous == "" {
 		return errBackupEncryptionUnavailable
 	}
 	if backupRevision(previous) != revision {
@@ -139,8 +151,10 @@ func (a *App) handleBackupEncryption(w http.ResponseWriter, r *http.Request) {
 		}
 		current, err := a.backupEncryptionConfiguration(r.Context())
 		if err != nil {
-			backupEncryptionError(w, err)
-			return
+			if current.raw == "" {
+				backupEncryptionError(w, err)
+				return
+			}
 		}
 		respondJSON(w, http.StatusOK, backupEncryptionView{
 			Mode: current.Mode, Configured: current.Password != "", PasswordSet: current.Password != "",
@@ -159,12 +173,42 @@ func (a *App) handleBackupEncryption(w http.ResponseWriter, r *http.Request) {
 		backupEncryptionError(w, errBackupEncryptionInvalid)
 		return
 	}
+	user := currentUser(r)
+	if user == nil {
+		respondError(w, http.StatusUnauthorized, "登录状态已失效")
+		return
+	}
+	clientIP := r.RemoteAddr
+	if err := a.beginReauth(r.Context(), user.Email, clientIP); err != nil {
+		if errors.Is(err, errReauthRateLimited) {
+			a.auditLoginAttempt("backup_encryption", "rate_limited", user.Email, clientIP)
+			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+			return
+		}
+		respondError(w, http.StatusInternalServerError, "failed to check rate limit")
+		return
+	}
+	defer a.releaseReauthAttempt(user.Email, clientIP)
 	err := a.saveBackupEncryption(r.Context(), request.Revision, request.Mode, request.Password, request.ConfirmPassword, request.CurrentPassword)
-	request.Password, request.ConfirmPassword, request.CurrentPassword = "", "", ""
 	if err != nil {
+		if errors.Is(err, errBackupEncryptionCurrentPassword) {
+			stateCtx := context.WithoutCancel(r.Context())
+			if recordErr := a.recordReauthFailure(stateCtx, user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
+				a.auditLoginAttempt("backup_encryption", "rate_limited", user.Email, clientIP)
+				respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+				return
+			}
+			a.auditLoginAttempt("backup_encryption", "failed", user.Email, clientIP)
+		}
+		request.Password, request.ConfirmPassword, request.CurrentPassword = "", "", ""
 		backupEncryptionError(w, err)
 		return
 	}
+	a.auditLoginAttempt("backup_encryption", "success", user.Email, clientIP)
+	if request.CurrentPassword != "" {
+		_ = a.clearLoginAccountFailures(r.Context(), user.Email)
+	}
+	request.Password, request.ConfirmPassword, request.CurrentPassword = "", "", ""
 	respondJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

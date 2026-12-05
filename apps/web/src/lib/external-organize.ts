@@ -1,4 +1,10 @@
-import { isArchiveFolder, isSpamFolder, isTrashFolder } from "./mail-format"
+import {
+  EXTERNAL_MIRROR_PREFIX,
+  isArchiveFolder,
+  isSpamFolder,
+  isTrashFolder,
+  mailFolderParts,
+} from "./mail-format"
 
 // 外部导入件只能留在该账号的镜像文件夹里（后端 handleMove 会拒绝其它目标，
 // 否则外部视图按 folder_id 过滤后邮件直接“消失”）。前端能提供的移动目标是本地
@@ -6,6 +12,7 @@ import { isArchiveFolder, isSpamFolder, isTrashFolder } from "./mail-format"
 // \Archive），点了必然 400。这里统一按“该账号远端文件夹里真实存在的角色”判断，
 // 避免在菜单里摆一排必失败的动作。
 const externalMoveRoles = ["inbox", "archive", "spam", "trash"] as const
+const EXTERNAL_ACCOUNT_FALLBACK_NAME = "外部邮箱"
 
 export function externalRoleSet(items: { role?: string }[] | undefined): Set<string> {
   const roles = new Set<string>()
@@ -30,17 +37,13 @@ export function externalMoveTargetAllowed(
 }
 
 // externalMirrorRole 识别「外部 · Gmail · 收件箱」这类镜像文件夹的名字对应的
-// 系统角色。只认镜像名（必须含分隔符），普通本地文件夹交给名称比较处理。
+// 系统角色。只认规范镜像名（含 .134 之前的旧格式），普通本地文件夹交给名称比较处理。
 export function externalMirrorRole(folderName: string): string {
-  const name = (folderName || "").trim()
-  if (!name || !name.includes("·")) return ""
-  if (isTrashFolder(name)) return "trash"
-  if (isSpamFolder(name)) return "spam"
-  if (isArchiveFolder(name)) return "archive"
-  const leaf = name
-    .slice(name.lastIndexOf("·") + 1)
-    .trim()
-    .toLowerCase()
+  const { mirrored, leaf } = mailFolderParts(folderName)
+  if (!mirrored) return ""
+  if (isTrashFolder(folderName)) return "trash"
+  if (isSpamFolder(folderName)) return "spam"
+  if (isArchiveFolder(folderName)) return "archive"
   if (leaf === "inbox" || leaf === "收件箱") return "inbox"
   return ""
 }
@@ -78,8 +81,9 @@ export function externalBulkFolderName(
   }
   const role = (folder?.role || "").trim().toLowerCase()
   const leaf =
-    roleLeaf[role] ||
+    (Object.hasOwn(roleLeaf, role) ? roleLeaf[role] : "") ||
     (folder?.displayName || folder?.name || "").split("/").filter(Boolean).pop() ||
     ""
-  return `外部 · ${accountName.trim() || "外部邮箱"} · ${leaf}`
+  const account = accountName.trim() || EXTERNAL_ACCOUNT_FALLBACK_NAME
+  return `${EXTERNAL_MIRROR_PREFIX}${account} · ${leaf}`
 }

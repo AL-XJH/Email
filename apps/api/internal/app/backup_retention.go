@@ -32,8 +32,10 @@ type backupRetentionRequest struct {
 	Confirm  bool   `json:"confirm"`
 }
 
+const maxBackupKeepLast = 100
+
 func (a *App) saveBackupRetention(ctx context.Context, id string, req backupRetentionRequest) error {
-	if req.KeepLast < 0 || req.KeepLast > 100 || req.KeepLast > 0 && !req.Confirm {
+	if req.KeepLast < 0 || req.KeepLast > maxBackupKeepLast || req.KeepLast > 0 && !req.Confirm {
 		return errBackupInvalid
 	}
 	state, raw, err := a.loadBackupDestinationState(ctx)
@@ -56,11 +58,11 @@ func (a *App) handleSaveBackupRetention(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Cache-Control", "no-store")
 	var req backupRetentionRequest
 	if err := decodeBackupRequest(r, &req); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	if err := a.saveBackupRetention(r.Context(), chi.URLParam(r, "id"), req); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -175,7 +177,7 @@ func (a *App) backupRetentionCandidates(ctx context.Context, current backupJob, 
 				continue
 			}
 			pruned := job.Pruned[target.ID]
-			if pruned.State == "deleted" || pruned.State == "missing" {
+			if backupPrunedTerminal(pruned.State) {
 				continue
 			}
 			for _, r := range job.Results {
@@ -209,6 +211,10 @@ func backupJobTerminal(status string) bool {
 	return false
 }
 
+func backupPrunedTerminal(state string) bool {
+	return state == "deleted" || state == "missing"
+}
+
 // pruneBackupHistory 删除超过保留期的终态备份任务及其 discovery 分页。
 //
 // registry 里仍被引用的 ID（进行中、排队、幂等回执）一律保留；解密失败的行
@@ -231,7 +237,8 @@ func (a *App) pruneBackupHistory(ctx context.Context, cutoff time.Time) {
 		keep[id] = true
 	}
 	column := keyColumnSQL(a.config().DBDriver)
-	stale := []string{}
+	type staleBackupJob struct{ id, raw string }
+	stale := []staleBackupJob{}
 	cursor := ""
 	for {
 		// 先读完有界的一页并关闭游标，再逐行解密：SQLite 只有一条连接，边扫边
@@ -287,7 +294,7 @@ func (a *App) pruneBackupHistory(ctx context.Context, cutoff time.Time) {
 			// 记得「哪些远端工件还留着」的地方，记录一没，那些对象就再也找不回来。
 			prunePending := false
 			for _, receipt := range job.Pruned {
-				if receipt.State != "deleted" {
+				if !backupPrunedTerminal(receipt.State) {
 					prunePending = true
 					break
 				}
@@ -295,16 +302,48 @@ func (a *App) pruneBackupHistory(ctx context.Context, cutoff time.Time) {
 			if prunePending {
 				continue
 			}
-			stale = append(stale, id)
+			// 成功结果里的对象键和工件哈希是远端副本的唯一指针。只有每个成功
+			// 结果都拿到了终态删除回执，任务行才能随历史一起清理。
+			for _, result := range job.Results {
+				if result.State == "succeeded" && !backupPrunedTerminal(job.Pruned[result.DestinationID].State) {
+					prunePending = true
+					break
+				}
+			}
+			if prunePending {
+				continue
+			}
+			stale = append(stale, staleBackupJob{id: id, raw: raw})
 		}
 	}
-	for _, id := range stale {
-		if _, err := a.db.ExecContext(ctx, `DELETE FROM system_settings WHERE `+column+`=?`, backupJobPrefix+id); err != nil {
-			a.log.Warn("failed to prune backup job", "job", id, "error", err)
+	for _, old := range stale {
+		// discovery 分页先删、job 行按扫描时的值做 CAS，二者同事务提交。页删除
+		// 失败或进程中断时 job 行仍在，后续扫描还能重新找到并清理这些分页；
+		// 并发写入的 Pruned 回执也不会被无条件下删除。
+		tx, err := a.db.BeginTx(ctx, nil)
+		if err != nil {
+			a.log.Warn("failed to prune backup job", "job", old.id, "error", err)
 			return
 		}
-		if _, err := a.db.ExecContext(ctx, `DELETE FROM system_settings WHERE `+column+` LIKE ?`, backupDiscoveryPrefix+id+".%"); err != nil {
-			a.log.Warn("failed to prune backup discovery pages", "job", id, "error", err)
+		_, err = tx.ExecContext(ctx, `DELETE FROM system_settings WHERE `+column+` LIKE ?`, backupDiscoveryPrefix+old.id+".%")
+		if err == nil {
+			result, execErr := tx.ExecContext(ctx, `DELETE FROM system_settings WHERE `+column+`=? AND value=?`, backupJobPrefix+old.id, old.raw)
+			err = execErr
+			if err == nil {
+				var affected int64
+				affected, err = result.RowsAffected()
+				if err == nil && affected != 1 {
+					err = errBackupConflict
+				}
+			}
+		}
+		if err == nil {
+			err = tx.Commit()
+		} else {
+			tx.Rollback()
+		}
+		if err != nil {
+			a.log.Warn("failed to prune backup job", "job", old.id, "error", err)
 			return
 		}
 	}
@@ -319,7 +358,7 @@ func (a *App) backupRetentionRecord(ctx context.Context, target backupTarget, ke
 		return backupDestinationRecord{}, err
 	}
 	for _, record := range state.Items {
-		if record.Config.ID == target.ID && !record.Config.Disabled && record.KeepLast >= 1 && record.KeepLast <= 100 && (keep == 0 || record.KeepLast == keep) && backupTargetFingerprint(record) == target.Fingerprint {
+		if record.Config.ID == target.ID && !record.Config.Disabled && record.KeepLast >= 1 && record.KeepLast <= maxBackupKeepLast && (keep == 0 || record.KeepLast == keep) && backupTargetFingerprint(record) == target.Fingerprint {
 			return record, nil
 		}
 	}
@@ -400,13 +439,34 @@ func backupRetentionContextCode(ctx context.Context) string {
 	return ""
 }
 
+func backupRetentionFailureCode(ctx context.Context, fallback string) string {
+	if code := backupRetentionContextCode(ctx); code != "" {
+		return code
+	}
+	return fallback
+}
+
+// 读回使用独立的有界上下文；外层任务仍存活时，也要按内部超时/取消分类。
+func backupRetentionErrorCode(ctx context.Context, err error) string {
+	if code := backupRetentionContextCode(ctx); code != "" {
+		return code
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "retention_cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "retention_timeout"
+	}
+	return ""
+}
+
 func (a *App) pruneBackupDestination(ctx context.Context, lease backupLease, job backupJob, target backupTarget, result storage.Result) (int, string) {
 	if code := backupRetentionContextCode(ctx); code != "" {
 		return 0, code
 	}
 	record, err := a.backupRetentionRecord(ctx, target, 0)
 	if err != nil {
-		return 0, "retention_configuration_changed"
+		return 0, backupRetentionFailureCode(ctx, "retention_configuration_changed")
 	}
 	keep := record.KeepLast
 	items, err := a.backupRetentionCandidates(ctx, job, target)
@@ -451,7 +511,7 @@ func (a *App) pruneBackupDestination(ctx context.Context, lease backupLease, job
 		remove = storage.DeleteVerifiedGuarded
 	}
 	if err := verify(ctx, record.Config, result.ObjectKey, job.Artifact.SHA256, job.Artifact.Bytes, credentials); err != nil {
-		if code := backupRetentionContextCode(ctx); code != "" {
+		if code := backupRetentionErrorCode(ctx, err); code != "" {
 			return 0, code
 		}
 		return 0, "retention_verification_failed"
@@ -487,7 +547,7 @@ func (a *App) pruneBackupDestination(ctx context.Context, lease backupLease, job
 			return deleted, code
 		}
 		if _, err := a.backupRetentionRecord(ctx, target, keep); err != nil {
-			return deleted, "retention_configuration_changed"
+			return deleted, backupRetentionFailureCode(ctx, "retention_configuration_changed")
 		}
 		mark := func(state string) error {
 			return a.mutateBackupRetention(ctx, lease, item.JobID, func(old *backupJob) error {
@@ -499,7 +559,7 @@ func (a *App) pruneBackupDestination(ctx context.Context, lease backupLease, job
 			})
 		}
 		if err := mark("pending"); err != nil {
-			return deleted, "retention_history_unavailable"
+			return deleted, backupRetentionFailureCode(ctx, "retention_history_unavailable")
 		}
 		attempts++
 		if err := remove(ctx, record.Config, item.Object, item.SHA256, item.Bytes, credentials, guard); err != nil {
@@ -507,11 +567,11 @@ func (a *App) pruneBackupDestination(ctx context.Context, lease backupLease, job
 			// lost. A missing object is unavailable, not a confirmed new deletion.
 			if errors.Is(err, storage.ErrRemoteObjectMissing) {
 				if err := mark("missing"); err != nil {
-					return deleted, "retention_history_unavailable"
+					return deleted, backupRetentionFailureCode(ctx, "retention_history_unavailable")
 				}
 				continue
 			}
-			if code := backupRetentionContextCode(ctx); code != "" {
+			if code := backupRetentionErrorCode(ctx, err); code != "" {
 				return deleted, code
 			}
 			if errors.Is(err, errBackupConflict) {
@@ -524,7 +584,7 @@ func (a *App) pruneBackupDestination(ctx context.Context, lease backupLease, job
 			continue
 		}
 		if err := mark("deleted"); err != nil {
-			return deleted, "retention_history_unavailable"
+			return deleted, backupRetentionFailureCode(ctx, "retention_history_unavailable")
 		}
 		deleted++
 	}

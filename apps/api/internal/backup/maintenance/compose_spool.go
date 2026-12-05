@@ -126,14 +126,14 @@ func (c *ComposeController) inspectPostfixArchives(ctx context.Context, cfg Conf
 			continue
 		}
 		if container.Image != baseline.PostfixImages[postfixService(cfg)] {
-			return nil, nil, ErrPostfixQueue
+			return nil, nil, postfixInspectionError("verify Postfix container image", errors.New("container image differs from the original Compose baseline"))
 		}
 		environment, err := containerEnvironment(container.Config.Env)
 		if err != nil {
 			return nil, nil, postfixInspectionError("read Postfix container environment", err)
 		}
 		if environment["MAIL_CONFIG"] != "" && environment["MAIL_CONFIG"] != "/etc/postfix" {
-			return nil, nil, ErrPostfixQueue
+			return nil, nil, postfixInspectionError("verify Postfix container environment", errors.New("MAIL_CONFIG is not /etc/postfix"))
 		}
 		if strings.EqualFold(container.Config.Labels["com.docker.compose.oneoff"], "true") && (container.Config.Labels["lanqin.backup.maintenance"] != "verify-native" || len(container.Config.Entrypoint) != 1 || container.Config.Entrypoint[0] != "/usr/local/bin/lanqin-backup" || len(container.Config.Cmd) == 0 || container.Config.Cmd[0] != "verify-native") {
 			return nil, nil, ErrPostfixQueue
@@ -149,8 +149,11 @@ func (c *ComposeController) inspectPostfixArchives(ctx context.Context, cfg Conf
 		} else {
 			clear(archive)
 		}
-		if validationErr != nil || !empty && total > maxPostfixCaptureBytes {
-			return nil, nil, ErrPostfixQueue
+		if validationErr != nil {
+			return nil, nil, validationErr
+		}
+		if !empty && total > maxPostfixCaptureBytes {
+			return nil, nil, postfixInspectionError("capture Postfix spool archives", fmt.Errorf("captured archive size exceeds %d bytes", maxPostfixCaptureBytes))
 		}
 	}
 	if err := c.VerifyStopped(ctx, cfg); err != nil {
@@ -201,7 +204,7 @@ func validatePostfixArchive(ctx context.Context, data []byte, empty bool) error 
 	entries := 0
 	for {
 		if ctx.Err() != nil {
-			return ErrPostfixQueue
+			return ctx.Err()
 		}
 		before := reader.Len()
 		header, err := archive.Next()
@@ -260,6 +263,9 @@ func validatePostfixArchive(ctx context.Context, data []byte, empty bool) error 
 				return ErrPostfixQueue
 			}
 			if _, err := io.Copy(io.Discard, &postfixArchiveReader{ctx: ctx, reader: archive}); err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return ctxErr
+				}
 				return ErrPostfixQueue
 			}
 		} else {
@@ -273,6 +279,9 @@ func validatePostfixArchive(ctx context.Context, data []byte, empty bool) error 
 				return ErrPostfixQueue
 			}
 			if _, err := io.Copy(io.Discard, &postfixArchiveReader{ctx: ctx, reader: archive}); err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return ctxErr
+				}
 				return ErrPostfixQueue
 			}
 		}

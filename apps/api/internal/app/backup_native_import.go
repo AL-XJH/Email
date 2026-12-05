@@ -23,6 +23,34 @@ type NativeImportResult struct {
 	Activated    bool   `json:"activated"`
 }
 
+var (
+	errVerifiedNativeStageInvalid = errors.New("verified private native stage and independent empty target required")
+	errNativeImportInvalid        = errors.New("native import requires a verified same-engine archive, private workspace and empty target database")
+	errWebNativeImportInvalid     = errors.New("native Web import requires an authenticated task, separate empty target and private workspace")
+	errNativeImportSnapshot       = errors.New("native import snapshot validation failed; inspect selected target before retry")
+	errNativeTargetDatabase       = errors.New("selected native target database is unavailable, not empty, or incompatible")
+)
+
+func nativeImportFailure(ctx context.Context, err, invalid error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errNativeTargetDatabase) {
+		return err
+	}
+	return invalid
+}
+
+func nativeTargetDatabaseError(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return errNativeTargetDatabase
+}
+
 // ImportNativeBackup decrypts and validates a trusted archive into a private
 // temporary tree, then imports rows into an explicitly selected EMPTY target.
 // It leaves an activation guard in that database. It never starts services or
@@ -39,47 +67,46 @@ func ImportNativeBackupPassword(ctx context.Context, cfg Config, input, password
 
 func importNativeBackup(ctx context.Context, cfg Config, input, secret, expectedSHA256, workspace string, limits backup.Limits, passwordMode bool) (result NativeImportResult, resultErr error) {
 	cfg = normalizeDatabaseConfig(cfg)
-	invalid := errors.New("native import requires a verified same-engine archive, private workspace and empty target database")
 	want, err := hex.DecodeString(expectedSHA256)
 	if err != nil || len(want) != sha256.Size || cfg.DBDriver != "mysql" && cfg.DBDriver != "postgres" || limits.MaxBytes < 4096 || limits.MaxBytes > 1<<40 || limits.MaxEntries < 4 || limits.MaxEntries > 100000 {
-		return result, invalid
+		return result, errNativeImportInvalid
 	}
 	work, err := resolvedBackupDirectory(workspace)
 	if err != nil {
-		return result, invalid
+		return result, errNativeImportInvalid
 	}
 	info, err := os.Stat(work)
 	if err != nil || runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
-		return result, invalid
+		return result, errNativeImportInvalid
 	}
 	inputInfo, err := os.Lstat(input)
 	if err != nil || !inputInfo.Mode().IsRegular() || inputInfo.Size() > 2*limits.MaxBytes {
-		return result, invalid
+		return result, errNativeImportInvalid
 	}
 	file, err := os.Open(input)
 	if err != nil {
-		return result, invalid
+		return result, errNativeImportInvalid
 	}
 	defer file.Close()
 	opened, err := file.Stat()
 	if err != nil || !os.SameFile(inputInfo, opened) {
-		return result, invalid
+		return result, errNativeImportInvalid
 	}
 	directory, err := os.MkdirTemp(work, ".lanqin-native-import-")
 	if err != nil {
-		return result, invalid
+		return result, errNativeImportInvalid
 	}
 	ownedDirectory, err := os.Open(directory)
 	if err != nil {
 		// The newly allocated staging directory is still empty here.
 		_ = os.Remove(directory)
-		return result, invalid
+		return result, errNativeImportInvalid
 	}
 	owned, err := ownedDirectory.Stat()
 	closeDirectoryErr := ownedDirectory.Close()
 	if err != nil || closeDirectoryErr != nil {
 		_ = os.Remove(directory)
-		return result, invalid
+		return result, errNativeImportInvalid
 	}
 	defer func() {
 		current, err := os.Lstat(directory)
@@ -101,15 +128,18 @@ func importNativeBackup(ctx context.Context, cfg Config, input, secret, expected
 	} else {
 		manifest, err = backup.Restore(ctx, file, container, strings.TrimSpace(secret), expectedSHA256, limits)
 	}
-	if err != nil || manifest.Version != 2 || manifest.Scope != "online-native-data" || manifest.Driver != cfg.DBDriver {
-		return result, invalid
+	if err != nil {
+		return result, nativeImportFailure(ctx, err, errNativeImportInvalid)
+	}
+	if manifest.Version != 2 || manifest.Scope != "online-native-data" || manifest.Driver != cfg.DBDriver {
+		return result, errNativeImportInvalid
 	}
 	reportSHA, err := backup.StagedOnlineReportSHA256(ctx, container, cfg.DBDriver)
 	if err != nil {
-		return result, invalid
+		return result, nativeImportFailure(ctx, err, errNativeImportInvalid)
 	}
 	if _, err := install.VerifyNativeStaged(ctx, container, cfg.DBDriver, reportSHA, limits); err != nil {
-		return result, invalid
+		return result, nativeImportFailure(ctx, err, errNativeImportInvalid)
 	}
 	return importNativeSnapshot(ctx, cfg, filepath.Join(container, "snapshot"), reportSHA, strings.ToLower(expectedSHA256), limits)
 }
@@ -123,13 +153,12 @@ func ImportWebNativeBackup(ctx context.Context, cfg Config, stateDSN, recoveryRo
 
 func ImportWebNativeBackupAt(ctx context.Context, cfg Config, stateDSN, recoveryRoot, recordedRoot, masterKey, id, workspace string, limits backup.Limits) (result NativeImportResult, resultErr error) {
 	cfg = normalizeDatabaseConfig(cfg)
-	invalid := errors.New("native Web import requires an authenticated task, separate empty target and private workspace")
 	if stateDSN == "" || cfg.DBDSN == "" || stateDSN == cfg.DBDSN || limits.MaxBytes < 4096 || limits.MaxBytes > 1<<40 || limits.MaxEntries < 4 || limits.MaxEntries > 100000 {
-		return result, invalid
+		return result, errWebNativeImportInvalid
 	}
 	recovery, err := resolveWebNativeRestore(ctx, cfg.DBDriver, stateDSN, recoveryRoot, recordedRoot, masterKey, id)
 	if err != nil {
-		return result, invalid
+		return result, nativeImportFailure(ctx, err, errWebNativeImportInvalid)
 	}
 	prepared, err := install.PrepareNativeFiles(ctx, recovery.container, workspace, cfg.DBDriver, recovery.reportSHA256, limits, func(ctx context.Context, snapshot string, _ []byte) (json.RawMessage, error) {
 		var err error
@@ -140,7 +169,7 @@ func ImportWebNativeBackupAt(ctx context.Context, cfg Config, stateDSN, recovery
 		return json.RawMessage(`{"purpose":"guarded-native-import"}`), nil
 	})
 	if err != nil {
-		return result, invalid
+		return result, nativeImportFailure(ctx, err, errWebNativeImportInvalid)
 	}
 	if err := prepared.Close(); err != nil {
 		return result, errors.New("native Web import private copy cleanup failed; inspect selected target before retry")
@@ -149,18 +178,17 @@ func ImportWebNativeBackupAt(ctx context.Context, cfg Config, stateDSN, recovery
 }
 
 func importNativeSnapshot(ctx context.Context, cfg Config, snapshot, reportSHA, sourceSHA string, limits backup.Limits) (result NativeImportResult, resultErr error) {
-	invalid := errors.New("native import snapshot validation failed; inspect selected target before retry")
-	content, err := nativeFileBytes(filepath.Join(snapshot, "data", "backup-online.json"), 64<<20)
+	content, err := nativeFileBytes(filepath.Join(snapshot, "data", backup.RestoreOnlineReportName), 64<<20)
 	if err != nil {
-		return result, invalid
+		return result, errNativeImportSnapshot
 	}
 	actualReport := sha256.Sum256(content)
 	if hex.EncodeToString(actualReport[:]) != reportSHA {
-		return result, invalid
+		return result, errNativeImportSnapshot
 	}
 	var report OnlineBackupReport
 	if json.Unmarshal(content, &report) != nil {
-		return result, invalid
+		return result, errNativeImportSnapshot
 	}
 	databaseSHA := ""
 	for _, file := range report.Files {
@@ -169,11 +197,11 @@ func importNativeSnapshot(ctx context.Context, cfg Config, snapshot, reportSHA, 
 		}
 	}
 	if len(databaseSHA) != 64 {
-		return result, invalid
+		return result, errNativeImportSnapshot
 	}
 	_, rows, err := restoreNativeDatabaseRows(ctx, cfg, filepath.Join(snapshot, "data", "lanqin-native.jsonl"), limits.MaxBytes, databaseSHA)
 	if err != nil {
-		return result, invalid
+		return result, nativeImportFailure(ctx, err, errNativeImportSnapshot)
 	}
 	return NativeImportResult{Driver: cfg.DBDriver, Rows: rows, SourceSHA256: sourceSHA, ReportSHA256: reportSHA, Activated: false}, nil
 }

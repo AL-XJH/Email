@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Standard WebDAV has no interoperable byte-range append upload. Upload to an
@@ -20,7 +21,7 @@ func (w *webdavUploader) resume(ctx context.Context, a *artifact, store Checkpoi
 		return "", err
 	}
 	if transport, ok := w.client.Transport.(*restrictedTransport); ok {
-		transport.methods = map[string]bool{http.MethodGet: true, http.MethodPut: true}
+		transport.methods = map[string]bool{http.MethodGet: true, http.MethodPut: true, http.MethodDelete: true}
 	}
 	u := *w.base
 	u.Path = strings.TrimSuffix(u.Path, "/") + "/" + state.Name
@@ -31,11 +32,9 @@ func (w *webdavUploader) resume(ctx context.Context, a *artifact, store Checkpoi
 			if state.Phase != "uploading" || !errors.As(err, &failure) || failure.code != "remote_verification_failed" {
 				return "", err
 			}
-			var nonce [16]byte
-			if _, err := rand.Read(nonce[:]); err != nil {
-				return "", &uploadError{code: "random_source_failed"}
+			if err := w.rotateTransfer(ctx, state, store); err != nil {
+				return "", err
 			}
-			state.Name, state.ObjectKey = "lanqin-"+hex.EncodeToString(nonce[:])+".age", ""
 			u.Path = strings.TrimSuffix(w.base.Path, "/") + "/" + state.Name
 		}
 		if err == nil && found {
@@ -57,12 +56,56 @@ func (w *webdavUploader) resume(ctx context.Context, a *artifact, store Checkpoi
 	// can verify it, or rotate to a fresh name if only a partial object exists.
 	found, err := w.verifyTransferObject(ctx, u.String(), a)
 	if err != nil {
-		return "", err
+		var failure *uploadError
+		if !errors.As(err, &failure) || failure.code != "remote_verification_failed" {
+			return "", err
+		}
+		// 服务器可能写入截断/部分对象。旧名字已不可信，持久化轮换后的名字并
+		// 返回可重试错误，让下一次尝试使用全新对象而不是把目标永久判失败。
+		if err := w.rotateTransfer(ctx, state, store); err != nil {
+			return "", err
+		}
+		return "", &uploadError{code: "upload_completion_uncertain", retry: true}
 	}
 	if !found {
 		return "", &uploadError{code: "upload_completion_uncertain", retry: true}
 	}
 	return completeTransfer(ctx, store, w.destination.ID, state, state.Name)
+}
+
+// rotateTransfer persists a fresh exclusive object name before abandoning the
+// previous one. The old object has no receipt, so retention cannot reclaim it;
+// remove it on a best-effort basis and never turn cleanup failure into an upload
+// failure. The checkpoint lease serializes writers for this destination.
+func (w *webdavUploader) rotateTransfer(ctx context.Context, state *Checkpoint, store CheckpointStore) error {
+	abandoned := state.Name
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return &uploadError{code: "random_source_failed"}
+	}
+	state.Name, state.ObjectKey = "lanqin-"+hex.EncodeToString(nonce[:])+".age", ""
+	if err := saveTransfer(ctx, store, w.destination.ID, *state); err != nil {
+		return err
+	}
+	w.deleteAbandoned(ctx, abandoned)
+	return nil
+}
+
+func (w *webdavUploader) deleteAbandoned(ctx context.Context, name string) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	u := *w.base
+	u.Path = strings.TrimSuffix(u.Path, "/") + "/" + name
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u.String(), nil)
+	if err != nil {
+		return
+	}
+	req.SetBasicAuth(w.username, w.password)
+	r, err := w.client.Do(req)
+	if err != nil {
+		return
+	}
+	r.Body.Close()
 }
 
 func (w *webdavUploader) verifyTransferObject(ctx context.Context, endpoint string, a *artifact) (bool, error) {

@@ -39,20 +39,19 @@ func Restore(ctx context.Context, src io.Reader, out, identity, expectedCipherSH
 			return
 		}
 		if created == nil {
-			// The new directory is still empty before its identity is known.
-			if err := parent.Remove(base); err != nil && !errors.Is(err, os.ErrNotExist) {
-				retErr = errors.Join(retErr, errCleanup)
-			}
+			// Lstat failed before the new directory's identity was captured.
+			// Without os.SameFile proof, the name may refer to a replacement,
+			// so leave it in place rather than removing an unknown path.
 			return
 		}
 		current, err := parent.Lstat(base)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
-				retErr = errors.Join(retErr, errCleanup)
+				retErr = errors.Join(retErr, errCleanup, err)
 			}
 		} else if current.IsDir() && os.SameFile(created, current) {
 			if err := parent.RemoveAll(base); err != nil {
-				retErr = errors.Join(retErr, errCleanup)
+				retErr = errors.Join(retErr, errCleanup, err)
 			}
 		}
 	}()

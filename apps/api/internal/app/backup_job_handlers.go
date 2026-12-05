@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -20,13 +21,17 @@ func (a *App) handleBackupArtifacts(w http.ResponseWriter, r *http.Request) {
 	}
 	key, err := a.backupMasterKey()
 	if err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
-	items, err = catalog.List(r.Context(), a.config().BackupArtifactDir, key, backupMaxBytes)
+	var skipped int
+	items, skipped, err = catalog.ListWithSkipped(r.Context(), a.config().BackupArtifactDir, key, backupMaxBytes)
 	if err != nil {
-		backupError(w, errBackupExecution)
+		a.backupError(w, fmt.Errorf("%w: %w", errBackupExecution, err))
 		return
+	}
+	if skipped > 0 {
+		a.log.Warn("backup catalog descriptors skipped", "count", skipped)
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"available": true, "items": items, "maxBytes": backupMaxBytes})
 }
@@ -40,16 +45,16 @@ func (a *App) handleCreateBackupUpload(w http.ResponseWriter, r *http.Request) {
 		DestinationsRevision string   `json:"destinationsRevision"`
 	}
 	if err := decodeBackupRequest(r, &req); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	if req.DestinationsRevision == "" {
-		backupError(w, errBackupInvalid)
+		a.backupError(w, errBackupInvalid)
 		return
 	}
 	job, err := a.enqueueBackupUpload(r.Context(), currentUser(r).ID, req.RequestID, req.ArtifactID, req.DestinationIDs, req.DestinationsRevision)
 	if err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	respondJSON(w, http.StatusAccepted, backupJobResponse(job))
@@ -64,16 +69,16 @@ func (a *App) handleCreateBackupSnapshot(w http.ResponseWriter, r *http.Request)
 		ExpectedRecipient    string   `json:"expectedRecipient"`
 	}
 	if err := decodeBackupRequest(r, &req); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	if req.DestinationsRevision == "" || req.ExpectedRecipient == "" {
-		backupError(w, errBackupInvalid)
+		a.backupError(w, errBackupInvalid)
 		return
 	}
 	job, err := a.enqueueBackupSnapshot(r.Context(), currentUser(r).ID, req.RequestID, req.DestinationIDs, req.DestinationsRevision, req.ExpectedRecipient)
 	if err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	respondJSON(w, http.StatusAccepted, backupJobResponse(job))
@@ -83,7 +88,7 @@ func (a *App) handleGetBackupUpload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	job, _, err := a.backupReadJob(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	if r.URL.Query().Get("download") == "1" {
@@ -95,7 +100,7 @@ func (a *App) handleGetBackupUpload(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleCancelBackupUpload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if err := a.cancelBackupUpload(r.Context(), chi.URLParam(r, "id")); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	respondJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
@@ -113,18 +118,18 @@ func (a *App) handleListBackupUploads(w http.ResponseWriter, r *http.Request) {
 	args := []any{backupJobPrefix + "%"}
 	if raw := r.URL.Query().Get("cursor"); raw != "" {
 		if len(raw) > 256 {
-			backupError(w, errBackupInvalid)
+			a.backupError(w, errBackupInvalid)
 			return
 		}
 		var cursor backupJobCursor
 		data, err := base64.RawURLEncoding.DecodeString(raw)
 		if err != nil || json.Unmarshal(data, &cursor) != nil || !strings.HasPrefix(cursor.Key, backupJobPrefix) || !backupJobIDPattern.MatchString(strings.TrimPrefix(cursor.Key, backupJobPrefix)) {
-			backupError(w, errBackupInvalid)
+			a.backupError(w, errBackupInvalid)
 			return
 		}
 		stamp, err := time.Parse(time.RFC3339Nano, cursor.Time)
 		if err != nil || stamp.UTC().Format(backupSQLTime) != cursor.Time {
-			backupError(w, errBackupInvalid)
+			a.backupError(w, errBackupInvalid)
 			return
 		}
 		query += ` AND (updated_at<? OR (updated_at=? AND ` + column + `<?))`
@@ -133,7 +138,7 @@ func (a *App) handleListBackupUploads(w http.ResponseWriter, r *http.Request) {
 	query += ` ORDER BY updated_at DESC,` + column + ` DESC LIMIT 21`
 	rows, err := a.db.QueryContext(r.Context(), query, args...)
 	if err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	type row struct{ key, raw, stamp string }
@@ -142,7 +147,7 @@ func (a *App) handleListBackupUploads(w http.ResponseWriter, r *http.Request) {
 		var v row
 		if err := rows.Scan(&v.key, &v.raw, &v.stamp); err != nil {
 			rows.Close()
-			backupError(w, err)
+			a.backupError(w, err)
 			return
 		}
 		saved = append(saved, v)
@@ -150,7 +155,7 @@ func (a *App) handleListBackupUploads(w http.ResponseWriter, r *http.Request) {
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	items := []backupJobView{}

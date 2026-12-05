@@ -92,9 +92,9 @@ func (a *App) enqueueSend(ctx context.Context, in sendQueueInput) (string, error
 		return "", err
 	}
 	if strings.TrimSpace(messageID) != "" {
-		var existingID, status string
+		var existingID, status, updatedAt string
 		var attemptCount, maxAttempts int
-		if err := a.db.QueryRowContext(ctx, `SELECT id,status,attempt_count,max_attempts FROM send_queue WHERE mailbox_id=? AND source=? AND message_id=?`, in.MailboxID, in.Source, messageID).Scan(&existingID, &status, &attemptCount, &maxAttempts); err != nil {
+		if err := a.db.QueryRowContext(ctx, `SELECT id,status,attempt_count,max_attempts,updated_at FROM send_queue WHERE mailbox_id=? AND source=? AND message_id=?`, in.MailboxID, in.Source, messageID).Scan(&existingID, &status, &attemptCount, &maxAttempts, &updatedAt); err != nil {
 			return "", err
 		}
 		if existingID != id {
@@ -113,14 +113,20 @@ func (a *App) enqueueSend(ctx context.Context, in sendQueueInput) (string, error
 				// 一旦 UPDATE 先把 status 改成 queued，worker 可能立刻 claim 并发出去，
 				// 随后我们这条 DELETE 会把刚写的 delivery_events 抹掉，delivered 标记
 				// 也会被删掉，崩溃恢复读不到标记就再发一遍。
-				a.deleteSendQueueDeliveredMarker(existingID)
+				// 标记删不掉就不能重入队：claim 会看到残留标记直接标成 delivered
+				// 而不发送，调用方却拿到成功。这里必须失败退出，让用户重试。
+				if err := a.deleteSendQueueDeliveredMarker(existingID); err != nil {
+					return "", err
+				}
 				tx, err := a.db.BeginTx(ctx, nil)
 				if err != nil {
 					return "", err
 				}
 				defer tx.Rollback()
-				res, err := tx.ExecContext(ctx, `UPDATE send_queue SET user_id=?,sent_message_id=?,mail_from=?,header_from=?,recipients_json=?,mime_base64=?,status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status=?`,
-					in.UserID, in.SentMessageID, normalizeEmail(in.MailFrom), normalizeEmail(in.HeaderFrom), recipientsJSON, mimeBase64, sendQueueStatusQueued, queueTimestamp(now), queueTimestamp(now), existingID, status)
+				// updated_at 一起匹配：并发重投时双方读到的 status 都是 queued，
+				// 只比 status 的话两条 UPDATE 都会成功、后提交的载荷静默覆盖前者。
+				res, err := tx.ExecContext(ctx, `UPDATE send_queue SET user_id=?,sent_message_id=?,mail_from=?,header_from=?,recipients_json=?,mime_base64=?,status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status=? AND updated_at=?`,
+					in.UserID, in.SentMessageID, normalizeEmail(in.MailFrom), normalizeEmail(in.HeaderFrom), recipientsJSON, mimeBase64, sendQueueStatusQueued, queueTimestamp(now), queueTimestamp(now), existingID, status, updatedAt)
 				if err != nil {
 					return "", err
 				}
@@ -267,11 +273,14 @@ func (a *App) recoverStaleSendQueueItems(ctx context.Context) error {
 	for _, item := range items {
 		delivered, err := a.hasSendQueueDeliveredMarker(item.ID)
 		if err != nil {
-			return err
+			// 单行标记读不出来（比如权限错误）不能让整轮恢复失败：否则下面
+			// 到期的正常队列行每 10 秒都被跳过，和这行无关的信全部饿死。
+			a.log.Warn("failed to inspect send queue delivered marker", "id", item.ID, "error", err)
+			continue
 		}
 		if delivered {
 			if err := a.markSendQueueDelivered(ctx, item); err != nil {
-				return err
+				a.log.Warn("failed to mark recovered send delivered", "id", item.ID, "error", err)
 			}
 			continue
 		}
@@ -282,9 +291,13 @@ func (a *App) recoverStaleSendQueueItems(ctx context.Context) error {
 			a.failSendQueueRow(ctx, item, "send attempt interrupted after the last allowed attempt")
 			continue
 		}
-		res, err := a.db.ExecContext(ctx, `UPDATE send_queue SET status=?,next_attempt_at=?,last_error=?,updated_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status=? AND lease_token=?`, sendQueueStatusQueued, now, "send attempt interrupted", now, item.ID, sendQueueStatusSending, item.LeaseToken)
+		// 这里必须重新核对租约期限：SELECT 之后 worker 可能已经续租，续租只改
+		// lease_until/updated_at，lease_token 和 status 都不变。只比 token 会把
+		// 仍在 sendSMTP 的行重置成 queued，被另一个 worker 再投一次。
+		res, err := a.db.ExecContext(ctx, `UPDATE send_queue SET status=?,next_attempt_at=?,last_error=?,updated_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status=? AND lease_token=? AND (lease_until<=? OR (lease_until IS NULL AND updated_at<=?))`, sendQueueStatusQueued, now, "send attempt interrupted", now, item.ID, sendQueueStatusSending, item.LeaseToken, nowText, cutoff)
 		if err != nil {
-			return err
+			a.log.Warn("failed to recover stale send queue item", "id", item.ID, "error", err)
+			continue
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
 			a.recordSendAudit(ctx, sendAuditRetry, sendQueueStatusQueued, sendAuditInputFromQueue(item, "send attempt interrupted"))
@@ -406,7 +419,7 @@ func (a *App) processSendQueueItem(ctx context.Context, id string) {
 // the queue row is marked delivered and the status API reports every recipient as
 // relayed, even though one address was never accepted.
 func (a *App) recordRejectedSendRecipients(ctx context.Context, item sendQueueItem, rejected map[string]string) {
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	now := queueTimestamp(a.now().UTC())
 	for recipient, reason := range rejected {
 		externalID := "smtp-reject:" + item.ID + ":" + normalizeEmail(recipient)
 		_, err := a.db.ExecContext(ctx, `INSERT OR IGNORE INTO delivery_events(id,external_id,provider,queue_id,sent_message_id,rfc_message_id,recipient,status,reason,occurred_at,created_at)
@@ -426,7 +439,7 @@ func (a *App) markSendQueueDelivered(ctx context.Context, item sendQueueItem) er
 	if n, _ := res.RowsAffected(); n == 0 {
 		return sql.ErrNoRows
 	}
-	a.deleteSendQueueDeliveredMarker(item.ID)
+	_ = a.deleteSendQueueDeliveredMarker(item.ID)
 	a.recordSendAudit(ctx, sendAuditDelivered, sendQueueStatusDelivered, sendAuditInputFromQueue(item, ""))
 	return nil
 }
@@ -671,11 +684,13 @@ func (a *App) hasSendQueueDeliveredMarker(id string) (bool, error) {
 	return false, err
 }
 
-func (a *App) deleteSendQueueDeliveredMarker(id string) {
+func (a *App) deleteSendQueueDeliveredMarker(id string) error {
 	err := os.Remove(a.sendQueueDeliveredMarkerPath(id))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		a.log.Warn("failed to remove send queue delivered marker", "id", id, "error", err)
+		return err
 	}
+	return nil
 }
 
 func (a *App) authorizedSender(ctx context.Context, mb *Mailbox, from string) (string, string, error) {

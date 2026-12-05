@@ -287,7 +287,7 @@ func verifyPreservationFile(ctx context.Context, root *os.Root, name, identity, 
 	if err != nil || !info.Mode().IsRegular() || !privateInfo(info) || info.Size() < 1 || info.Size() > maximum {
 		return "", 0, ErrPreservation
 	}
-	file, err := root.OpenFile(name, os.O_RDWR, 0)
+	file, err := root.OpenFile(name, os.O_RDONLY, 0)
 	if err != nil {
 		return "", 0, ErrPreservation
 	}
@@ -306,7 +306,7 @@ func verifyPreservationFile(ctx context.Context, root *os.Root, name, identity, 
 		return "", 0, ErrPreservation
 	}
 	after, err := file.Stat()
-	if err != nil || after.Size() != opened.Size() || !after.ModTime().Equal(opened.ModTime()) || file.Sync() != nil {
+	if err != nil || after.Size() != opened.Size() || !after.ModTime().Equal(opened.ModTime()) {
 		return "", 0, ErrPreservation
 	}
 	return digest, n, nil

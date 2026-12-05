@@ -21,7 +21,7 @@ function dateFormatter(language: Language, options: Intl.DateTimeFormatOptions) 
   return formatter
 }
 
-function numberFormatter(language: Language, options: Intl.NumberFormatOptions) {
+export function numberFormatter(language: Language, options: Intl.NumberFormatOptions = {}) {
   const key = `${language}|${JSON.stringify(options)}`
   let formatter = numberFormatters.get(key)
   if (!formatter) {

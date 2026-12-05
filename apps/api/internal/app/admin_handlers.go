@@ -327,7 +327,7 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			} else {
 				permissions, err := a.effectivePermissionsForUserGroups(r.Context(), nil, permissionGroupIDs)
 				if err != nil {
-					badRequest(w, err)
+					a.respondInternalError(w, err)
 					return
 				}
 				next.Permissions = permissions
@@ -477,6 +477,17 @@ func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		respondCollectionGuardError(w, err)
 		return
 	}
+	// 先解码请求体并校验当前口令，再拿集合锁：bcrypt 很慢，慢客户端也可能
+	// 迟迟不发完 body，不能让这段等待占着全局锁卡住所有集合变更。
+	// 但受保护账号的拒绝必须排在校验口令之前：否则管理员会先被要求输口令，
+	// 口令不对时还会误报成「当前密码错误」，而删除本来就不该发生。
+	if target, err := a.userByID(r.Context(), id); err == nil && a.isDefaultAdminUser(target) {
+		badRequest(w, errors.New("default administrator cannot be deleted"))
+		return
+	}
+	if !a.adminDeleteReauth(w, r) {
+		return
+	}
 	a.collectionMu.Lock()
 	collectionLocked := true
 	defer func() {
@@ -503,9 +514,6 @@ func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
-	if !a.adminDeleteReauth(w, r) {
-		return
-	}
 	if err := a.collectionTargetInUse(r.Context(), "user", id); err != nil {
 		respondCollectionGuardError(w, err)
 		return
@@ -526,6 +534,83 @@ func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 
 // errMailboxOwnerChanged 表示归属检查通过后邮箱被改派给了别人。
 var errMailboxOwnerChanged = errors.New("mailbox owner changed concurrently")
+
+// quarantinedMaildir 记录被挪到隔离路径的 maildir 目录，事务失败时可以放回。
+type quarantinedMaildir struct {
+	base       string
+	quarantine string
+}
+
+// quarantineMaildir 在邮箱行仍存在、集合锁仍持有时，把 maildir 目录整体挪到
+// maildir 根下的唯一隔离路径。这样同地址的新邮箱只能新建自己的目录，旧文件
+// 即使残留也不会被新邮箱导入，更不会被清理回调里的 RemoveAll 连坐删除。
+// 目录不存在或挪动失败时返回空的隔离路径：宁可不删，也不能删到新邮箱。
+func (a *App) quarantineMaildir(base string) quarantinedMaildir {
+	item := quarantinedMaildir{base: base}
+	root := strings.TrimSpace(a.config().MaildirRoot)
+	if root == "" {
+		return item
+	}
+	cleanRoot := filepath.Clean(root)
+	rel, err := filepath.Rel(cleanRoot, filepath.Clean(base))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || !strings.Contains(rel, string(filepath.Separator)) {
+		a.log.Warn("refusing to quarantine maildir outside root", "path", base)
+		return item
+	}
+	info, err := os.Lstat(base)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			a.log.Warn("failed to inspect maildir before quarantine", "path", base, "error", err)
+		}
+		return item
+	}
+	if !info.IsDir() {
+		return item
+	}
+	dir := filepath.Join(root, ".purged")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		a.log.Warn("failed to prepare maildir quarantine", "path", dir, "error", err)
+		return item
+	}
+	target := filepath.Join(dir, newID("purge"))
+	if err := os.Rename(base, target); err != nil {
+		a.log.Warn("failed to quarantine maildir", "path", base, "error", err)
+		return item
+	}
+	item.quarantine = target
+	return item
+}
+
+// restoreQuarantinedMaildirs 在删库事务失败时把隔离目录放回原位。
+func (a *App) restoreQuarantinedMaildirs(items []quarantinedMaildir) {
+	for _, item := range items {
+		if item.quarantine == "" {
+			continue
+		}
+		if _, err := os.Lstat(item.base); err == nil {
+			a.log.Warn("maildir path recreated before restore; keeping quarantined copy", "path", item.base, "quarantine", item.quarantine)
+			continue
+		} else if !os.IsNotExist(err) {
+			a.log.Warn("failed to inspect maildir restore target", "path", item.base, "error", err)
+			continue
+		}
+		if err := os.Rename(item.quarantine, item.base); err != nil {
+			a.log.Warn("failed to restore quarantined maildir", "path", item.base, "error", err)
+		}
+	}
+}
+
+// removeQuarantinedMaildirs 删除隔离目录；调用方应在释放集合锁后执行。
+func (a *App) removeQuarantinedMaildirs(items []quarantinedMaildir) {
+	for _, item := range items {
+		if item.quarantine == "" {
+			continue
+		}
+		if err := os.RemoveAll(item.quarantine); err != nil {
+			a.log.Warn("failed to remove quarantined mailbox directory", "path", item.quarantine, "error", err)
+		}
+	}
+}
 
 // deleteMailboxRecord 先收集文件路径，再删邮箱行（级联清库），最后返回删磁盘的回调。
 // 反过来的话 DELETE 失败时邮箱还在、邮件已经没了。调用方可在释放集合锁后再执行回调。
@@ -559,6 +644,16 @@ func (a *App) deleteMailboxRecord(ctx context.Context, mailboxID, expectedUserID
 		return nil, err
 	}
 	rows.Close()
+	// 删行前先把目录挪走：此时旧邮箱行还在，同地址不可能已经建出新邮箱；
+	// 事务失败再把目录放回，避免出现「邮箱还在、邮件却不见了」。
+	base := filepath.Join(strings.TrimSpace(a.config().MaildirRoot), domain, localPart)
+	quarantined := a.quarantineMaildir(base)
+	committed := false
+	defer func() {
+		if !committed {
+			a.restoreQuarantinedMaildirs([]quarantinedMaildir{quarantined})
+		}
+	}()
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -592,6 +687,7 @@ func (a *App) deleteMailboxRecord(ctx context.Context, mailboxID, expectedUserID
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	committed = true
 	return func() {
 		for _, item := range artifacts {
 			if item.rawPath != "" {
@@ -607,10 +703,7 @@ func (a *App) deleteMailboxRecord(ctx context.Context, mailboxID, expectedUserID
 				}
 			}
 		}
-		base := filepath.Join(strings.TrimSpace(a.config().MaildirRoot), domain, localPart)
-		if rmErr := os.RemoveAll(base); rmErr != nil && !os.IsNotExist(rmErr) {
-			a.log.Warn("failed to remove mailbox directory", "path", base, "error", rmErr)
-		}
+		a.removeQuarantinedMaildirs([]quarantinedMaildir{quarantined})
 	}, nil
 }
 
@@ -669,6 +762,19 @@ func (a *App) purgeUserMailDataRecord(ctx context.Context, userID string) (func(
 		}
 		msgRows.Close()
 	}
+	// 删用户前先把每个 mailbox 目录挪到唯一隔离路径：此时这些邮箱行还在，
+	// 同地址的新邮箱无法提前占住旧目录；事务失败时再整体放回。
+	quarantined := make([]quarantinedMaildir, 0, len(mailboxes))
+	for _, mb := range mailboxes {
+		base := filepath.Join(strings.TrimSpace(a.config().MaildirRoot), mb.domain, mb.localPart)
+		quarantined = append(quarantined, a.quarantineMaildir(base))
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			a.restoreQuarantinedMaildirs(quarantined)
+		}
+	}()
 	// 先删用户（外键级联清库），成功后再删磁盘。反过来一旦 DELETE 失败，
 	// 账号还在但邮件已被清空，用户看到的是一个空邮箱。
 	tx, err := a.db.BeginTx(ctx, nil)
@@ -692,6 +798,7 @@ func (a *App) purgeUserMailDataRecord(ctx context.Context, userID string) (func(
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	committed = true
 	return func() {
 		if path := a.avatarPath(userID); path != "" {
 			if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
@@ -712,12 +819,7 @@ func (a *App) purgeUserMailDataRecord(ctx context.Context, userID string) (func(
 				}
 			}
 		}
-		for _, mb := range mailboxes {
-			base := filepath.Join(strings.TrimSpace(a.config().MaildirRoot), mb.domain, mb.localPart)
-			if rmErr := os.RemoveAll(base); rmErr != nil && !os.IsNotExist(rmErr) {
-				a.log.Warn("failed to remove purged mailbox directory", "path", base, "error", rmErr)
-			}
-		}
+		a.removeQuarantinedMaildirs(quarantined)
 	}, nil
 }
 
@@ -915,6 +1017,11 @@ func (a *App) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 		quotaMB = *req.QuotaMB
 	}
 	address := local + "@" + domain.Name
+	// 别名创建/更新路由由 collectionMutationLock 串行化；建邮箱必须拿同一把
+	// 锁，否则下面的 COUNT 与 INSERT 之间能插进一个同址别名，造成同一地址
+	// 既是邮箱又是别名（重复投递，并可用该地址伪造 From）。
+	a.collectionMu.Lock()
+	defer a.collectionMu.Unlock()
 	// 反向检查：地址已被某个别名当来源时也不能建邮箱——入站会先投邮箱再展开
 	// 同名别名（一封信投两份），且别名主人能拿这个地址当 From 发信。
 	var aliasSourceCount int
@@ -977,13 +1084,6 @@ func (a *App) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	a.collectionMu.Lock()
-	collectionLocked := true
-	defer func() {
-		if collectionLocked {
-			a.collectionMu.Unlock()
-		}
-	}()
 	// 部分更新：只改请求里出现的字段。以前省略 quotaMb/status 会被写回 1024/active，
 	// 省略 userId 直接 400——「只改显示名」会把停用邮箱重新启用、把配额重置。
 	var req struct {
@@ -996,6 +1096,14 @@ func (a *App) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
+	// 请求体解码放在锁外：慢客户端不能一边发 body 一边占着全局集合锁。
+	a.collectionMu.Lock()
+	collectionLocked := true
+	defer func() {
+		if collectionLocked {
+			a.collectionMu.Unlock()
+		}
+	}()
 	existingMailbox, checkErr := a.mailboxByID(r.Context(), id)
 	if checkErr != nil {
 		respondError(w, 404, "mailbox not found")
@@ -1071,7 +1179,7 @@ func (a *App) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 	}
 	// 换了主人就把邮箱密码换掉：mailboxes.password_hash 是 SMTP/IMAP 认证用的，
 	// 不换的话前主人还能用这个地址继续发信、读信。
-	stamp := a.now().UTC().Format(time.RFC3339Nano)
+	stamp := queueTimestamp(a.now())
 	query := `UPDATE mailboxes SET user_id=?,display_name=?,quota_mb=?,status=?,updated_at=? WHERE id=?`
 	args := []any{userID, displayName, quotaMB, status, stamp, id}
 	tx, err := a.db.BeginTx(r.Context(), nil)
@@ -1130,6 +1238,11 @@ func (a *App) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
 		respondCollectionGuardError(w, err)
 		return
 	}
+	// 解码 DELETE body 与 bcrypt 校验放在集合锁之外；锁只保护归属校验、
+	// 行删除与 maildir 隔离，慢客户端不能借此阻塞全部集合变更。
+	if !a.adminDeleteReauth(w, r) {
+		return
+	}
 	a.collectionMu.Lock()
 	collectionLocked := true
 	defer func() {
@@ -1156,9 +1269,6 @@ func (a *App) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
 			badRequest(w, errors.New("cannot delete your last mailbox"))
 			return
 		}
-	}
-	if !a.adminDeleteReauth(w, r) {
-		return
 	}
 	if err := a.collectionTargetInUse(r.Context(), "mailbox", id); err != nil {
 		respondCollectionGuardError(w, err)
@@ -1837,8 +1947,12 @@ type detachedMailboxFiles struct {
 // 待发邮件和共享全删了。
 func (a *App) handleMailboxTransferImpact(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if _, err := a.mailboxByID(r.Context(), id); err != nil {
+	mailbox, err := a.mailboxByID(r.Context(), id)
+	if err != nil {
 		respondError(w, http.StatusNotFound, "mailbox not found")
+		return
+	}
+	if !a.adminTargetGuard(w, r, mailbox.UserID) {
 		return
 	}
 	impact := struct {

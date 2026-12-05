@@ -129,7 +129,7 @@ func (a *App) handleMyMailboxes(w http.ResponseWriter, r *http.Request) {
 		LEFT JOIN mailbox_shares ms ON ms.mailbox_id=mb.id AND ms.owner_user_id=mb.user_id AND ms.shared_with_user_id=?
 			AND ms.revoked_at IS NULL AND ms.left_at IS NULL AND (ms.expires_at IS NULL OR ms.expires_at>?)
 		WHERE (mb.user_id=? OR (?=0 AND ms.id IS NOT NULL)) AND mb.status='active' AND d.status='active'
-		ORDER BY CASE WHEN mb.user_id=? THEN 0 ELSE 1 END,mb.address`, user.ID, user.ID, user.ID, a.now().UTC().Format(time.RFC3339Nano), user.ID, ownedOnly, user.ID)
+		ORDER BY CASE WHEN mb.user_id=? THEN 0 ELSE 1 END,mb.address`, user.ID, user.ID, user.ID, queueTimestamp(a.now()), user.ID, ownedOnly, user.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load mailboxes")
 		return
@@ -289,12 +289,19 @@ func (a *App) handleCreateMailFolder(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
+	// normalizeCustomFolderName 已经用 reservedSystemFolderName（isSystemFolderName
+	// 的超集）拒绝过系统文件夹名，这里正常路径下不可达，仅作为 normalize 将来放宽
+	// 校验时的防御性检查。
 	if isSystemFolderName(name) {
 		badRequest(w, errors.New("system folder already exists"))
 		return
 	}
 	var externalFolder int
-	if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM external_imap_folder_states efs JOIN folders f ON f.id=efs.local_folder_id WHERE f.mailbox_id=? AND lower(f.name)=lower(?)`, mb.ID, name).Scan(&externalFolder); err != nil || externalFolder > 0 {
+	switch err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM external_imap_folder_states efs JOIN folders f ON f.id=efs.local_folder_id WHERE f.mailbox_id=? AND lower(f.name)=lower(?)`, mb.ID, name).Scan(&externalFolder); {
+	case err != nil:
+		respondError(w, http.StatusInternalServerError, "failed to check folder")
+		return
+	case externalFolder > 0:
 		badRequest(w, errors.New("folder name is reserved"))
 		return
 	}
@@ -414,42 +421,51 @@ func (a *App) handleRenameMailFolder(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// 回滚目录改名失败时，磁盘目录已经改名而 folders.name / messages.raw_path
+	// 仍指向旧路径，只记日志会留下无从诊断的长期不一致；这里把回滚失败写进
+	// 日志并返回可区分的错误，提示该邮箱需要人工修复。
+	rollbackDir := func() error {
+		if !movedDir {
+			return nil
+		}
+		if err := os.Rename(newDir, oldDir); err != nil {
+			a.log.Error("failed to roll back folder directory rename; filesystem and database may diverge", "old_path", oldDir, "new_path", newDir, "error", err)
+			return err
+		}
+		return nil
+	}
+	respondRenameFailure := func(message string, rollbackErr error) {
+		if rollbackErr != nil {
+			respondError(w, http.StatusInternalServerError, message+"; folder directory rollback failed, filesystem and database paths may diverge")
+			return
+		}
+		respondError(w, http.StatusInternalServerError, message)
+	}
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
-		if movedDir {
-			_ = os.Rename(newDir, oldDir)
-		}
-		respondError(w, http.StatusInternalServerError, "failed to rename folder")
+		respondRenameFailure("failed to rename folder", rollbackDir())
 		return
 	}
-	rollback := func() {
+	rollback := func() error {
 		_ = tx.Rollback()
-		if movedDir {
-			_ = os.Rename(newDir, oldDir)
-		}
+		return rollbackDir()
 	}
 	if _, err := tx.ExecContext(r.Context(), `UPDATE folders SET name=?,role=? WHERE id=? AND mailbox_id=?`, name, strings.ToLower(name), folderID, mb.ID); err != nil {
-		rollback()
-		respondError(w, http.StatusInternalServerError, "failed to rename folder")
+		respondRenameFailure("failed to rename folder", rollback())
 		return
 	}
 	if movedDir {
 		if _, err := tx.ExecContext(r.Context(), `UPDATE messages SET raw_path=replace(raw_path,?,?) WHERE mailbox_id=? AND folder_id=?`, oldDir, newDir, mb.ID, folderID); err != nil {
-			rollback()
-			respondError(w, http.StatusInternalServerError, "failed to update folder paths")
+			respondRenameFailure("failed to update folder paths", rollback())
 			return
 		}
 	}
 	if _, err := a.bumpFolderModSeqWithDB(r.Context(), tx, folderID); err != nil {
-		rollback()
-		respondError(w, http.StatusInternalServerError, "failed to update folder metadata")
+		respondRenameFailure("failed to update folder metadata", rollback())
 		return
 	}
 	if err := tx.Commit(); err != nil {
-		if movedDir {
-			_ = os.Rename(newDir, oldDir)
-		}
-		respondError(w, http.StatusInternalServerError, "failed to rename folder")
+		respondRenameFailure("failed to rename folder", rollbackDir())
 		return
 	}
 	folder, err := a.folderByID(r.Context(), folderID, mb.ID)
@@ -824,8 +840,17 @@ func (a *App) respondMailMessageListInternal(w http.ResponseWriter, r *http.Requ
 	// 本地会话里混入外部导入件时行上的「会话 N 封」会比详情页多。
 	threadCountExpr, threadCountArgs := a.localThreadCountExpr(access, "m")
 	if includeExternal {
-		threadCountExpr = `(CASE WHEN m.thread_id='' THEN 0 ELSE (SELECT COUNT(*) FROM messages mtt WHERE mtt.mailbox_id=m.mailbox_id AND mtt.thread_id=m.thread_id AND EXISTS (SELECT 1 FROM external_imap_messages emt WHERE emt.local_message_id=mtt.id AND emt.account_id IN (SELECT em2.account_id FROM external_imap_messages em2 WHERE em2.local_message_id=m.id))) END)`
-		threadCountArgs = nil
+		if externalAccountID != "" {
+			threadCountExpr = `(CASE WHEN m.thread_id='' THEN 0 ELSE (SELECT COUNT(*) FROM messages mtt WHERE mtt.mailbox_id=m.mailbox_id AND mtt.thread_id=m.thread_id AND EXISTS (SELECT 1 FROM external_imap_messages emt WHERE emt.local_message_id=mtt.id AND emt.account_id IN (SELECT em2.account_id FROM external_imap_messages em2 WHERE em2.local_message_id=m.id))) END)`
+			threadCountArgs = nil
+		} else {
+			// 星标视图是本地行与外部导入镜像混在一起的：纯本地星标行没有 em2
+			// 映射，沿用外部口径会把会话数数成 0。这里按行是否带导入镜像二选一：
+			// 带镜像只数同一账号的副本，不带镜像按本地口径数（排除导入件）。
+			shareClause, shareArgs := a.mailShareVisibilitySQL(access, "mtt")
+			threadCountExpr = `(CASE WHEN m.thread_id='' THEN 0 ELSE (SELECT COUNT(*) FROM messages mtt WHERE mtt.mailbox_id=m.mailbox_id AND mtt.thread_id=m.thread_id` + shareClause + ` AND ((EXISTS (SELECT 1 FROM external_imap_messages em2 WHERE em2.local_message_id=m.id) AND EXISTS (SELECT 1 FROM external_imap_messages emt WHERE emt.local_message_id=mtt.id AND emt.account_id IN (SELECT em2.account_id FROM external_imap_messages em2 WHERE em2.local_message_id=m.id))) OR (NOT EXISTS (SELECT 1 FROM external_imap_messages em2 WHERE em2.local_message_id=m.id) AND NOT EXISTS (SELECT 1 FROM external_imap_messages emt WHERE emt.local_message_id=mtt.id)))) END)`
+			threadCountArgs = shareArgs
+		}
 	}
 	query := `SELECT m.id,m.mailbox_id,m.folder_id,COALESCE(f.name,''),m.message_uid,m.imap_uid,m.imap_modseq,m.message_id,COALESCE(m.thread_id,''),m.subject,m.from_addr,COALESCE(m.from_name,''),m.to_addrs,m.cc_addrs,m.bcc_addrs,m.sent_at,m.received_at,m.snippet,m.is_read,m.is_starred,m.has_attachments,m.size_bytes,substr(COALESCE(m.body_text,''),1,8000),` + threadCountExpr + `
 		FROM messages m LEFT JOIN folders f ON f.id=m.folder_id WHERE ` + where + ` ORDER BY m.received_at DESC,m.id DESC LIMIT ?`
@@ -1187,7 +1212,13 @@ func (a *App) handleMailMessage(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "message not found")
 		return
 	}
-	access, _ := a.mailboxReadAccessWithID(r, msg.MailboxID)
+	access, err := a.mailboxReadAccessWithID(r, msg.MailboxID)
+	if err != nil {
+		// 权限查询失败时不能落进下面的「无限制」分支：那样会把共享明确禁止的
+		// 附件文件名/大小/cid 照样返回。
+		respondError(w, http.StatusNotFound, "message not found")
+		return
+	}
 	// 共享里关掉附件下载（allowAttachments=false）时，详情也不能回附件
 	// 文件名/大小/cid：文件名经常就是合同号、账单号这些敏感信息，下载 404
 	// 但元数据照发等于把「里面有这些文件」也给了对方。
@@ -1356,7 +1387,7 @@ func (a *App) handleMailSend(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusRequestEntityTooLarge, err.Error())
 			return
 		}
-		if errors.Is(err, errNoRecipients) || errors.Is(err, errTooManyRecipients) {
+		if errors.Is(err, errNoRecipients) || errors.Is(err, errTooManyRecipients) || errors.Is(err, errInvalidRecipient) {
 			badRequest(w, err)
 			return
 		}
@@ -1432,7 +1463,19 @@ func (a *App) sendMailWithSource(ctx context.Context, user *User, mb *Mailbox, r
 	if err := validateAttachmentLimit(req.Attachments, userLimits(user)); err != nil {
 		return nil, err
 	}
-	req.To, req.CC, req.BCC = dedupeEmails(req.To), dedupeEmails(req.CC), dedupeEmails(req.BCC)
+	to, err := dedupeRecipientAddressesStrict(req.To)
+	if err != nil {
+		return nil, err
+	}
+	cc, err := dedupeRecipientAddressesStrict(req.CC)
+	if err != nil {
+		return nil, err
+	}
+	bcc, err := dedupeRecipientAddressesStrict(req.BCC)
+	if err != nil {
+		return nil, err
+	}
+	req.To, req.CC, req.BCC = to, cc, bcc
 	allRecipients := append(append([]string{}, req.To...), append(req.CC, req.BCC...)...)
 	if len(allRecipients) == 0 {
 		return nil, errNoRecipients
@@ -1482,24 +1525,27 @@ func (a *App) sendMailWithSource(ctx context.Context, user *User, mb *Mailbox, r
 		return nil, fmt.Errorf("failed to store sent message: %w", err)
 	}
 	if err := a.writeRawMessageToMaildir(ctx, sentID, privateMIMECopy(mimeBytes, req.BCC), false); err != nil {
-		a.deleteMessage(ctx, sentID)
+		a.deleteMessage(context.WithoutCancel(ctx), sentID)
 		return nil, fmt.Errorf("failed to store sent message in maildir: %w", err)
 	}
 	// 配额在真的存下来之后才扣：以前先扣再建 MIME，配额已满的尝试也会烧掉
 	// 一次每日额度，几次之后连正常发信都被限速挡住。
 	chargeID, err := a.recordSMTPRate(ctx, user, mb, len(allRecipients))
 	if err != nil {
-		a.deleteMessage(ctx, sentID)
+		a.deleteMessage(context.WithoutCancel(ctx), sentID)
 		return nil, err
 	}
+	// 补偿步骤不能绑在请求 ctx 上：客户端在扣额度/写入 Sent 之后断开时 ctx 已取消，
+	// 按 ctx 回滚会静默失败，额度被白扣、Sent 副本和重试重复都留了下来。
+	cleanupCtx := context.WithoutCancel(ctx)
 	// 先入队再发 send.accepted：反过来的话 enqueue 失败时，外部消费者已经
 	// 收到「已接受」却永远等不到终态事件。
 	queueID, err := a.enqueueSend(ctx, sendQueueInput{UserID: user.ID, MailboxID: mb.ID, SentMessageID: sentID, MessageID: messageID, Source: source, MailFrom: fromAddress, HeaderFrom: fromAddress, Recipients: allRecipients, MIMEBytes: mimeBytes, Now: now})
 	if err != nil {
 		// 信根本没进队列，这次额度也退回去，否则重试几次就把当天额度烧光。
-		a.releaseSMTPRateCharge(ctx, chargeID)
-		a.deleteMessage(ctx, sentID)
-		a.recordSendAudit(ctx, sendAuditFailed, sendQueueStatusFailed, sendAuditInput{UserID: user.ID, MailboxID: mb.ID, SentMessageID: sentID, Source: source, MailFrom: fromAddress, HeaderFrom: fromAddress, Recipients: allRecipients, Error: "failed to enqueue delivery"})
+		a.releaseSMTPRateCharge(cleanupCtx, chargeID)
+		a.deleteMessage(cleanupCtx, sentID)
+		a.recordSendAudit(cleanupCtx, sendAuditFailed, sendQueueStatusFailed, sendAuditInput{UserID: user.ID, MailboxID: mb.ID, SentMessageID: sentID, Source: source, MailFrom: fromAddress, HeaderFrom: fromAddress, Recipients: allRecipients, Error: "failed to enqueue delivery"})
 		return nil, fmt.Errorf("failed to enqueue delivery: %w", err)
 	}
 	a.recordSendAudit(ctx, sendAuditAccepted, sendQueueStatusQueued, sendAuditInput{QueueID: queueID, UserID: user.ID, MailboxID: mb.ID, SentMessageID: sentID, Source: source, MailFrom: fromAddress, HeaderFrom: fromAddress, Recipients: allRecipients})
@@ -1959,7 +2005,7 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		}
 		// 存得下不等于发得出去：以前 2×22 MiB 附件草稿返回 201，同一内容
 		// /mail/send 却是 413，草稿永远发不出。落库前按编码后的整封大小预检。
-		if err := validateDraftMIMESizeWithReferences(*a.config(), compose.InReplyTo, compose.References, subject, compose.To, compose.CC, compose.BCC, compose.Text, compose.HTML, attachmentBytes, len(attachments)); err != nil {
+		if err := validateDraftMIMESizeWithAttachmentHeaders(*a.config(), compose.InReplyTo, compose.References, subject, compose.To, compose.CC, compose.BCC, compose.Text, compose.HTML, attachmentBytes, len(attachments), draftAttachmentHeaderBytes(attachments)); err != nil {
 			respondError(w, http.StatusRequestEntityTooLarge, err.Error())
 			return
 		}
@@ -1975,7 +2021,12 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 				a.deleteMessage(r.Context(), draftID)
 				var existingID string
 				if queryErr := a.db.QueryRowContext(r.Context(), `SELECT id FROM messages WHERE mailbox_id=? AND draft_token=? LIMIT 1`, mb.ID, clientToken).Scan(&existingID); queryErr == nil {
-					msg, _ := a.messageByID(r.Context(), existingID, true)
+					msg, err := a.messageByID(r.Context(), existingID, true)
+					if err != nil {
+						a.log.Warn("failed to reload existing draft", "draft", existingID, "error", err)
+						respondError(w, http.StatusInternalServerError, "failed to load saved draft")
+						return
+					}
 					respondJSON(w, http.StatusOK, msg)
 					return
 				}
@@ -1988,7 +2039,14 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusInternalServerError, "failed to save draft")
 			return
 		}
-		msg, _ := a.messageByID(r.Context(), draftID, true)
+		msg, err := a.messageByID(r.Context(), draftID, true)
+		if err != nil {
+			// 草稿已经落库，读回失败不能让 201 带 null 响应；500 让客户端重试，
+			// 带 clientToken 的重试会落到更新分支，不会产生第二份草稿。
+			a.log.Warn("failed to reload saved draft", "draft", draftID, "error", err)
+			respondError(w, http.StatusInternalServerError, "failed to load saved draft")
+			return
+		}
 		respondJSON(w, http.StatusCreated, msg)
 		return
 	}
@@ -2002,6 +2060,7 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	hasAttachments := existing.HasAttachments
 	var replacedAttachments []attachmentFileRef
 	var attachmentBytes int64
+	var attachmentHeaderBytes int64
 	attachmentCount := 0
 	if req.Attachments != nil {
 		// 先记住旧附件，不要立刻删：新附件或正文任何一步失败，旧附件都还在，
@@ -2025,6 +2084,7 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		rows.Close()
 		hasAttachments = len(*req.Attachments) > 0
 		attachmentCount = len(*req.Attachments)
+		attachmentHeaderBytes = draftAttachmentHeaderBytes(*req.Attachments)
 		for _, att := range *req.Attachments {
 			if decoded, err := base64.StdEncoding.DecodeString(att.ContentBase64); err == nil {
 				size += int64(len(decoded))
@@ -2034,7 +2094,7 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var storedAttachmentBytes int64
 		var storedAttachmentCount int
-		_ = a.db.QueryRowContext(r.Context(), `SELECT COALESCE(SUM(size_bytes),0), COUNT(*) FROM attachments WHERE message_id=?`, draftID).Scan(&storedAttachmentBytes, &storedAttachmentCount)
+		_ = a.db.QueryRowContext(r.Context(), `SELECT COALESCE(SUM(size_bytes),0), COUNT(*), COALESCE(SUM(length(CAST(COALESCE(content_type,'') AS BLOB)) + length(CAST(COALESCE(content_id,'') AS BLOB))),0) FROM attachments WHERE message_id=?`, draftID).Scan(&storedAttachmentBytes, &storedAttachmentCount, &attachmentHeaderBytes)
 		attachmentBytes = storedAttachmentBytes
 		attachmentCount = storedAttachmentCount
 		size += attachmentBytes
@@ -2042,7 +2102,7 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	// 草稿存得下不等于发得出去。旧版本已经存下的超限草稿（附件在库里、没动附件
 	// 只改正文）不能因为这次预检就再也保存不了，所以「不增长」时放行；一旦要
 	// 继续变大就必须先删附件，避免又生成一份永远发不出的草稿。
-	if err := validateDraftMIMESizeWithReferences(*a.config(), compose.InReplyTo, compose.References, subject, compose.To, compose.CC, compose.BCC, compose.Text, compose.HTML, attachmentBytes, attachmentCount); err != nil {
+	if err := validateDraftMIMESizeWithAttachmentHeaders(*a.config(), compose.InReplyTo, compose.References, subject, compose.To, compose.CC, compose.BCC, compose.Text, compose.HTML, attachmentBytes, attachmentCount, attachmentHeaderBytes); err != nil {
 		if !errors.Is(err, errMessageTooLarge) || size > existing.SizeBytes {
 			respondError(w, http.StatusRequestEntityTooLarge, err.Error())
 			return
@@ -2164,7 +2224,12 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "草稿已保存，但定时发送内容刷新失败，请重新保存或取消排期")
 		return
 	}
-	msg, _ := a.messageByID(r.Context(), draftID, true)
+	msg, err := a.messageByID(r.Context(), draftID, true)
+	if err != nil {
+		a.log.Warn("failed to reload saved draft", "draft", draftID, "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to load saved draft")
+		return
+	}
 	respondJSON(w, http.StatusOK, msg)
 }
 
@@ -2174,17 +2239,25 @@ func (a *App) handleDeleteDraft(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "draft not found")
 		return
 	}
-	if err := a.deleteMessageMaildirFile(r.Context(), msg.ID); err != nil {
-		respondError(w, http.StatusInternalServerError, "failed to delete draft file")
+	// raw_path 只能在行还在时读取：先删行再删文件，DELETE 失败时邮件和附件都还
+	// 在，不会再留下「行还在、文件已经没了」的坏邮件。
+	var rawPath string
+	if err := a.db.QueryRowContext(r.Context(), `SELECT COALESCE(raw_path,'') FROM messages WHERE id=?`, msg.ID).Scan(&rawPath); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load draft")
 		return
 	}
-	a.deleteMessageFiles(r.Context(), msg.ID)
 	// 删除草稿就取消它的定时发送；必须在 DELETE 之前，否则外键先把 draft_id 置空。
 	a.cancelScheduledSendsForDeletedDraft(r.Context(), msg.ID)
 	if _, err := a.db.ExecContext(r.Context(), `DELETE FROM messages WHERE id=?`, msg.ID); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to delete draft")
 		return
 	}
+	// 行已经删掉，文件清理不再依赖请求 ctx，也不能因为清理失败回滚成 500。
+	cleanupCtx := context.WithoutCancel(r.Context())
+	if err := a.removeMaildirPath(cleanupCtx, rawPath); err != nil {
+		a.log.Warn("failed to delete draft maildir file", "message_id", msg.ID, "error", err)
+	}
+	a.deleteMessageFiles(cleanupCtx, msg.ID)
 	_, _ = a.bumpFolderModSeq(r.Context(), msg.FolderID)
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -2431,7 +2504,7 @@ func (a *App) handleRetrySendQueue(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "send queue item not found")
 		return
 	}
-	a.deleteSendQueueDeliveredMarker(id)
+	_ = a.deleteSendQueueDeliveredMarker(id)
 	a.recordSendAudit(r.Context(), sendAuditRetry, sendQueueStatusQueued, sendAuditInput{
 		QueueID:       item.ID,
 		UserID:        user.ID,
@@ -2475,7 +2548,7 @@ func (a *App) handleCancelSendQueue(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "send queue item not found")
 		return
 	}
-	a.deleteSendQueueDeliveredMarker(id)
+	_ = a.deleteSendQueueDeliveredMarker(id)
 	a.recordSendAudit(r.Context(), sendAuditCanceled, sendQueueStatusCanceled, sendAuditInput{
 		QueueID:       item.ID,
 		UserID:        user.ID,
@@ -2669,7 +2742,7 @@ func (a *App) refreshPendingScheduledSendContent(ctx context.Context, userID, dr
 	if len(ids) == 0 {
 		return nil
 	}
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	now := queueTimestamp(a.now())
 	for _, id := range ids {
 		var raw string
 		if err := a.db.QueryRowContext(ctx, `SELECT payload_json FROM scheduled_sends WHERE id=? AND status='pending'`, id).Scan(&raw); err != nil {
@@ -2768,7 +2841,22 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to schedule send")
 		return
 	}
-	compose.To, compose.CC, compose.BCC = dedupeEmails(compose.To), dedupeEmails(compose.CC), dedupeEmails(compose.BCC)
+	to, err := dedupeRecipientAddressesStrict(compose.To)
+	if err != nil {
+		badRequest(w, err)
+		return
+	}
+	cc, err := dedupeRecipientAddressesStrict(compose.CC)
+	if err != nil {
+		badRequest(w, err)
+		return
+	}
+	bcc, err := dedupeRecipientAddressesStrict(compose.BCC)
+	if err != nil {
+		badRequest(w, err)
+		return
+	}
+	compose.To, compose.CC, compose.BCC = to, cc, bcc
 	compose.InReplyTo = formatMessageIDHeader(compose.InReplyTo)
 	compose.References = normalizeReferencesHeader(compose.References)
 	recipientCount := len(append(append([]string{}, compose.To...), append(compose.CC, compose.BCC...)...))
@@ -2829,7 +2917,7 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	now := queueTimestamp(a.now())
 	payload := scheduledSendPayload{MailboxID: compose.MailboxID, From: compose.From, FromName: compose.FromName, To: compose.To, CC: compose.CC, BCC: compose.BCC, Subject: compose.Subject, Text: compose.Text, HTML: compose.HTML, InReplyTo: compose.InReplyTo, References: compose.References, Attachments: compose.Attachments, DraftID: draftID, BatchID: batchID}
 	item := ScheduledSend{ID: newID("sched"), MailboxID: mb.ID, DraftID: draftID, Subject: payload.Subject, To: payload.To, Snippet: snippetFrom(payload.Text, payload.HTML), SendAt: sendAt.UTC(), Status: "pending", CreatedAt: parseTime(now), UpdatedAt: parseTime(now)}
 	payloadJSON := jsonEncode(payload)
@@ -2838,7 +2926,7 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 	// 算出来，靠唯一约束挡第二条——原来的 SELECT-then-INSERT 在并发下两条都能插进去。
 	digest := sha256.Sum256([]byte(strings.Join([]string{currentUser(r).ID, mb.ID, item.SendAt.Format(time.RFC3339Nano), payloadJSON}, "\x00")))
 	item.ID = "sched_" + hex.EncodeToString(digest[:12])
-	scheduleAt := item.SendAt.Format(time.RFC3339Nano)
+	scheduleAt := queueTimestamp(item.SendAt)
 	result, err := a.db.ExecContext(r.Context(), insertIgnoreSQL(databaseDriverSQLite, `INSERT INTO scheduled_sends(id,user_id,mailbox_id,draft_id,batch_id,payload_json,send_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, `(id)`), item.ID, currentUser(r).ID, mb.ID, nullableString(draftID), batchID, payloadJSON, scheduleAt, item.Status, now, now)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to schedule send")
@@ -2898,7 +2986,7 @@ func (a *App) handleCancelScheduledSend(w http.ResponseWriter, r *http.Request) 
 	// 带上状态条件：SELECT 之后、UPDATE 之前，发送循环可能已经把它推进到
 	// sending/sent，无条件覆盖会把已发出的信改成「已取消」。
 	// 取消后这份 payload 永远不会再被用到，里面还压着完整附件；立刻清掉。
-	res, err := a.db.ExecContext(r.Context(), `UPDATE scheduled_sends SET status='canceled',payload_json='{}',updated_at=? WHERE id=? AND user_id=? AND status IN ('pending','failed')`, a.now().UTC().Format(time.RFC3339Nano), id, user.ID)
+	res, err := a.db.ExecContext(r.Context(), `UPDATE scheduled_sends SET status='canceled',payload_json='{}',updated_at=? WHERE id=? AND user_id=? AND status IN ('pending','failed')`, queueTimestamp(a.now()), id, user.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to cancel scheduled send")
 		return
@@ -2957,7 +3045,7 @@ func (a *App) cleanupStaleEvents(ctx context.Context) {
 	// 两种写法（发送循环写前一种、手动取消与管理端换主人写后一种），清理必须两种都
 	// 认，否则另一种永远留库。failed 行以前不在清理范围内，会永久累积。
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM scheduled_sends WHERE status IN ('sent','canceled','cancelled','failed') AND updated_at<?`,
-		a.now().UTC().Add(-30*24*time.Hour).Format(time.RFC3339Nano)); err != nil {
+		queueTimestamp(a.now().UTC().Add(-30 * 24 * time.Hour))); err != nil {
 		a.log.Warn("scheduled send cleanup failed", "error", err)
 	}
 }
@@ -2971,7 +3059,7 @@ const staleScheduledSendGrace = 10 * time.Minute
 // 不处理就是永久静默丢失。这里统一标 failed 并写清原因，让用户在列表里看得见；
 // 不自动重投，是因为无法确认上一次 SMTP 到底发出去了没有，重投可能重复发信。
 func (a *App) recoverStaleScheduledSends(ctx context.Context) {
-	cutoff := a.now().UTC().Add(-staleScheduledSendGrace).Format(time.RFC3339Nano)
+	cutoff := queueTimestamp(a.now().UTC().Add(-staleScheduledSendGrace))
 	// 先取 id 并关掉游标：SQLite 单连接下边读边写会自锁，而且下面要逐行
 	// 读回 payload 才能剥掉附件。旧实现一条 UPDATE 把 sending 改成 failed，
 	// payload 里几百 KB 到几十 MB 的附件 base64 原样留在库里，失败行又不在
@@ -3002,7 +3090,7 @@ func (a *App) recoverStaleScheduledSends(ctx context.Context) {
 
 func (a *App) processDueScheduledSends(ctx context.Context) error {
 	a.recoverStaleScheduledSends(ctx)
-	rows, err := a.db.QueryContext(ctx, `SELECT id,mailbox_id,draft_id FROM scheduled_sends WHERE status='pending' AND send_at<=? ORDER BY send_at LIMIT 20`, a.now().UTC().Format(time.RFC3339Nano))
+	rows, err := a.db.QueryContext(ctx, `SELECT id,mailbox_id,draft_id FROM scheduled_sends WHERE status='pending' AND send_at<=? ORDER BY send_at LIMIT 20`, queueTimestamp(a.now()))
 	if err != nil {
 		return err
 	}
@@ -3031,7 +3119,7 @@ func (a *App) processDueScheduledSends(ctx context.Context) error {
 		var payloadJSON string
 		if err := a.db.QueryRowContext(ctx, `SELECT payload_json FROM scheduled_sends WHERE id=?`, item.id).Scan(&payloadJSON); err != nil {
 			a.log.Warn("failed to load scheduled send payload", "id", item.id, "error", err)
-			_, _ = a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='failed',error=?,updated_at=? WHERE id=? AND status='pending'`, "定时内容读取失败，请重发", a.now().UTC().Format(time.RFC3339Nano), item.id)
+			_, _ = a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='failed',error=?,updated_at=? WHERE id=? AND status='pending'`, "定时内容读取失败，请重发", queueTimestamp(a.now()), item.id)
 			continue
 		}
 		a.processScheduledSend(ctx, item.id, item.mailboxID, item.draftID, payloadJSON)
@@ -3040,7 +3128,7 @@ func (a *App) processDueScheduledSends(ctx context.Context) error {
 }
 
 func (a *App) processScheduledSend(ctx context.Context, id, mailboxID, draftID, payloadJSON string) {
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	now := queueTimestamp(a.now())
 	res, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='sending',updated_at=? WHERE id=? AND status='pending'`, now, id)
 	if err != nil {
 		a.log.Warn("failed to claim scheduled send", "id", id, "error", err)
@@ -3098,7 +3186,7 @@ func (a *App) processScheduledSend(ctx context.Context, id, mailboxID, draftID, 
 			a.log.Warn("failed to remove draft after scheduled send", "draft_id", draftID, "error", err)
 		}
 	}
-	sentAt := a.now().UTC().Format(time.RFC3339Nano)
+	sentAt := queueTimestamp(a.now())
 	// 发完就把 payload 清掉：附件 base64 一封几十 MB，sent 行不会再被重发，
 	// 留着只是把邮件正文和附件在库里再存一份。
 	if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='sent',sent_at=?,updated_at=?,error='',payload_json='' WHERE id=?`, sentAt, sentAt, id); err != nil {
@@ -3115,7 +3203,7 @@ func (a *App) markScheduledSendFailed(ctx context.Context, id, message string) {
 	// 一封已经发出去的信改回 failed（并发重试或收尾顺序颠倒时就会发生）。
 	// 但 worker 领取时会把行标成 'sending'，失败路径必须还能改它，否则会卡在
 	// 'sending' 上永不回收。
-	result, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='failed',error=?,payload_json=?,updated_at=? WHERE id=? AND status IN ('pending','sending')`, message, payload, a.now().UTC().Format(time.RFC3339Nano), id)
+	result, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='failed',error=?,payload_json=?,updated_at=? WHERE id=? AND status IN ('pending','sending')`, message, payload, queueTimestamp(a.now()), id)
 	if err != nil {
 		a.log.Warn("failed to mark scheduled send failed", "id", id, "error", err)
 		return
@@ -3141,7 +3229,7 @@ func (a *App) scheduledSendFailurePayload(ctx context.Context, id string) string
 }
 
 func (a *App) markScheduledSendCanceled(ctx context.Context, id, message string) {
-	if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='canceled',error=?,payload_json='',updated_at=? WHERE id=? AND status IN ('pending','sending')`, message, a.now().UTC().Format(time.RFC3339Nano), id); err != nil {
+	if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='canceled',error=?,payload_json='',updated_at=? WHERE id=? AND status IN ('pending','sending')`, message, queueTimestamp(a.now()), id); err != nil {
 		a.log.Warn("failed to mark scheduled send canceled", "id", id, "error", err)
 	}
 }
@@ -3170,7 +3258,7 @@ func (a *App) cancelScheduledSendsForDeletedDraft(ctx context.Context, draftID s
 	if draftID == "" {
 		return
 	}
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	now := queueTimestamp(a.now())
 	const message = "草稿已删除，定时发送已取消"
 	// 先取出该草稿所属的批次并关闭游标：SQLite 单连接下边读边写会自锁。
 	batchIDs := []string{}
@@ -3611,7 +3699,9 @@ func (a *App) handleEvents(w http.ResponseWriter, r *http.Request) {
 	// 只清除当前连接的写截止时间，其他请求仍受超时保护。
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	flusher, _ := w.(http.Flusher)
-	fmt.Fprintf(w, "event: sync\ndata: {\"status\":\"connected\"}\n\n")
+	if _, err := fmt.Fprintf(w, "event: sync\ndata: {\"status\":\"connected\"}\n\n"); err != nil {
+		return
+	}
 	if flusher != nil {
 		flusher.Flush()
 	}
@@ -3624,12 +3714,18 @@ func (a *App) handleEvents(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-syncEvents:
-			fmt.Fprint(w, "event: sync\ndata: {\"status\":\"updated\"}\n\n")
+			// 写截止时间已清空，写错误是发现客户端失联的唯一信号：写失败必须退出，
+			// 否则心跳会一直往死连接里写，白占一个 SSE 槽位和 goroutine。
+			if _, err := fmt.Fprint(w, "event: sync\ndata: {\"status\":\"updated\"}\n\n"); err != nil {
+				return
+			}
 			if flusher != nil {
 				flusher.Flush()
 			}
 		case t := <-ticker.C:
-			fmt.Fprintf(w, "event: heartbeat\ndata: {\"time\":\"%s\"}\n\n", t.UTC().Format(time.RFC3339))
+			if _, err := fmt.Fprintf(w, "event: heartbeat\ndata: {\"time\":\"%s\"}\n\n", t.UTC().Format(time.RFC3339)); err != nil {
+				return
+			}
 			if flusher != nil {
 				flusher.Flush()
 			}
@@ -3741,7 +3837,7 @@ func (a *App) publishSyncEventForMailboxes(ctx context.Context, mailboxIDs []str
 
 func (a *App) usersForMailboxes(ctx context.Context, mailboxIDs []string) (map[string]struct{}, error) {
 	users := map[string]struct{}{}
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	now := queueTimestamp(a.now())
 	for _, mailboxID := range mailboxIDs {
 		var owner string
 		if err := a.db.QueryRowContext(ctx, `SELECT user_id FROM mailboxes WHERE id=?`, mailboxID).Scan(&owner); err != nil {
@@ -3899,7 +3995,11 @@ func (a *App) insertMessageWithDB(ctx context.Context, db dbExecutor, msg stored
 	auth := normalizeMailAuthentication(msg.Authentication)
 	threadID := msg.ThreadID
 	if threadID == "" {
-		threadID = a.resolveThreadIDWithDB(ctx, db, msg.MailboxID, msg.MessageID, msg.InReplyTo, msg.References)
+		resolvedThreadID, err := a.resolveThreadIDWithDB(ctx, db, msg.MailboxID, msg.MessageID, msg.InReplyTo, msg.References)
+		if err != nil {
+			return "", err
+		}
+		threadID = resolvedThreadID
 	}
 	// 未知 charset 的邮件会原样带出非 UTF-8 字节。SQLite 无所谓，但
 	// Postgres/MySQL 的 TEXT 会直接拒绝，导致这封信每一轮同步都导入失败。
@@ -4259,20 +4359,25 @@ func (a *App) deleteMessageAfterScheduledSend(ctx context.Context, messageID str
 }
 
 func (a *App) deleteMessageWithScheduledCancel(ctx context.Context, messageID string, cancelScheduled bool) error {
-	var folderID sql.NullString
-	_ = a.db.QueryRowContext(ctx, `SELECT folder_id FROM messages WHERE id=?`, messageID).Scan(&folderID)
-	if err := a.deleteMessageMaildirFile(ctx, messageID); err != nil {
-		return err
-	}
+	var folderID, rawPath sql.NullString
+	_ = a.db.QueryRowContext(ctx, `SELECT folder_id,raw_path FROM messages WHERE id=?`, messageID).Scan(&folderID, &rawPath)
 	// 外部导入件：先记远端 UID 墓碑并摘掉映射，防止同步把删掉的信拉回来。
 	a.recordExternalIMAPDeletion(ctx, messageID)
-	a.deleteMessageFiles(ctx, messageID)
 	if cancelScheduled {
 		a.cancelScheduledSendsForDeletedDraft(ctx, messageID)
 	}
+	// 行删除成功后才删文件：反过来的话 DELETE 失败会留下 raw_path 指向已删文件
+	// 的坏邮件和孤儿附件行，调用方只收到 500 且不会重试。
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM messages WHERE id=?`, messageID); err != nil {
 		return err
 	}
+	cleanupCtx := context.WithoutCancel(ctx)
+	if rawPath.Valid {
+		if err := a.removeMaildirPath(cleanupCtx, rawPath.String); err != nil {
+			a.log.Warn("failed to delete message maildir file", "message_id", messageID, "error", err)
+		}
+	}
+	a.deleteMessageFiles(cleanupCtx, messageID)
 	if folderID.Valid && folderID.String != "" {
 		_, _ = a.bumpFolderModSeq(ctx, folderID.String)
 	}

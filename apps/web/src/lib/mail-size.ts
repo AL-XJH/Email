@@ -1,8 +1,22 @@
 // Preflight budget; the server checks the exact serialized MIME length.
 export const MAX_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024
+// 服务端上限可通过 LANQIN_SUBMISSION_MAX_MESSAGE_MB 调整（并以 Postfix 的
+// 37748736 字节封顶）。这里只是拿不到公开配置时的回退值；发送前应优先使用
+// /api/public/settings 返回的 maxOutboundMessageBytes。
 export const MAX_ENCODED_MESSAGE_BYTES = 35 * 1024 * 1024
 // 与后端 maxAttachmentsPerMessage 对齐（apps/api/internal/app/mail_handlers.go）。
 export const MAX_ATTACHMENT_COUNT = 20
+
+export function resolveMaxEncodedMessageBytes(serverLimitBytes?: number | null) {
+  if (
+    typeof serverLimitBytes === "number" &&
+    Number.isFinite(serverLimitBytes) &&
+    serverLimitBytes > 0
+  ) {
+    return serverLimitBytes
+  }
+  return MAX_ENCODED_MESSAGE_BYTES
+}
 
 export type AttachmentLimitProblem = "count" | "file-size" | "total-size" | null
 

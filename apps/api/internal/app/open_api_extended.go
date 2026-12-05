@@ -181,7 +181,7 @@ func (a *App) storeDeliveryEvent(r *http.Request, tx *sql.Tx, event deliveryWebh
 	reason := strings.TrimSpace(event.Reason)
 	query := insertIgnoreSQL(databaseDriverSQLite, `INSERT INTO delivery_events(id,external_id,provider,queue_id,sent_message_id,rfc_message_id,recipient,status,reason,occurred_at,created_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, `(provider,external_id)`)
-	res, err := tx.ExecContext(r.Context(), query, id, event.ID, event.Provider, queueID, sentMessageID, rfcMessageID, event.Recipient, event.Status, reason, occurredAt.UTC().Format(time.RFC3339Nano), createdAt.Format(time.RFC3339Nano))
+	res, err := tx.ExecContext(r.Context(), query, id, event.ID, event.Provider, queueID, sentMessageID, rfcMessageID, event.Recipient, event.Status, reason, queueTimestamp(occurredAt.UTC()), queueTimestamp(createdAt))
 	if err != nil {
 		return false, err
 	}
@@ -279,54 +279,83 @@ func (a *App) handleOpenAPIListSends(w http.ResponseWriter, r *http.Request) {
 }
 
 // applyDeliveryStatusBatch 批量填充一页发送记录的收件人回执状态，避免逐行查询
-// delivery_events。空 sent_message_id 是转发/验证类队列行的默认值，不能参与
-// IN 查询，否则会把其它账号的回执混进结果。
+// delivery_events。空 sent_message_id 是转发/验证类队列行的默认值，这类行
+// 改按 queue_id 查询；两个标识都为空时才跳过，避免混入其它账号的回执。
 func (a *App) applyDeliveryStatusBatch(ctx context.Context, statuses []openAPISendStatus) error {
 	if len(statuses) == 0 {
 		return nil
 	}
-	seenIDs := make(map[string]bool, len(statuses))
-	ids := make([]string, 0, len(statuses))
+	messageIDs := make([]string, 0, len(statuses))
+	queueIDs := make([]string, 0, len(statuses))
+	seenMessages := make(map[string]bool, len(statuses))
+	seenQueues := make(map[string]bool, len(statuses))
 	for i := range statuses {
-		messageID := statuses[i].MessageID
-		if strings.TrimSpace(messageID) == "" || seenIDs[messageID] {
+		messageID := strings.TrimSpace(statuses[i].MessageID)
+		if messageID != "" {
+			if !seenMessages[messageID] {
+				seenMessages[messageID] = true
+				messageIDs = append(messageIDs, messageID)
+			}
 			continue
 		}
-		seenIDs[messageID] = true
-		ids = append(ids, messageID)
+		queueID := strings.TrimSpace(statuses[i].QueueID)
+		if queueID != "" && !seenQueues[queueID] {
+			seenQueues[queueID] = true
+			queueIDs = append(queueIDs, queueID)
+		}
 	}
-	if len(ids) == 0 {
+	if len(messageIDs) == 0 && len(queueIDs) == 0 {
 		return nil
 	}
-	placeholders := make([]string, len(ids))
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		placeholders[i] = "?"
-		args[i] = id
+	where := make([]string, 0, 2)
+	args := make([]any, 0, len(messageIDs)+len(queueIDs))
+	if len(messageIDs) > 0 {
+		placeholders := make([]string, len(messageIDs))
+		for i, id := range messageIDs {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		where = append(where, `sent_message_id IN (`+strings.Join(placeholders, ",")+`)`)
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT sent_message_id,recipient,status,reason,provider,occurred_at FROM delivery_events
-		WHERE sent_message_id IN (`+strings.Join(placeholders, ",")+`) ORDER BY occurred_at DESC,id DESC`, args...)
+	if len(queueIDs) > 0 {
+		placeholders := make([]string, len(queueIDs))
+		for i, id := range queueIDs {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		where = append(where, `queue_id IN (`+strings.Join(placeholders, ",")+`)`)
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT sent_message_id,queue_id,recipient,status,reason,provider,occurred_at FROM delivery_events
+		WHERE `+strings.Join(where, " OR ")+` ORDER BY occurred_at DESC,id DESC`, args...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	events := make(map[string][]openAPIRecipientStatus, len(ids))
+	events := make(map[string][]openAPIRecipientStatus, len(messageIDs)+len(queueIDs))
 	for rows.Next() {
-		var messageID string
+		var messageID, queueID string
 		var item openAPIRecipientStatus
 		var occurredAt string
-		if err := rows.Scan(&messageID, &item.Recipient, &item.Status, &item.Reason, &item.Provider, &occurredAt); err != nil {
+		if err := rows.Scan(&messageID, &queueID, &item.Recipient, &item.Status, &item.Reason, &item.Provider, &occurredAt); err != nil {
 			return err
 		}
 		item.OccurredAt = parseTime(occurredAt)
-		events[messageID] = append(events[messageID], item)
+		key := messageID
+		if strings.TrimSpace(key) == "" {
+			key = queueID
+		}
+		events[key] = append(events[key], item)
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	for i := range statuses {
-		if strings.TrimSpace(statuses[i].MessageID) != "" {
-			applyDeliveryStatusEvents(&statuses[i], events[statuses[i].MessageID])
+		key := statuses[i].MessageID
+		if strings.TrimSpace(key) == "" {
+			key = statuses[i].QueueID
+		}
+		if strings.TrimSpace(key) != "" {
+			applyDeliveryStatusEvents(&statuses[i], events[key])
 		}
 	}
 	return nil
@@ -363,7 +392,7 @@ func applyDeliveryStatusEvents(status *openAPISendStatus, events []openAPIRecipi
 func (a *App) handleOpenAPISendEvents(w http.ResponseWriter, r *http.Request) {
 	item, err := a.resolveOpenAPISendQueue(r, chi.URLParam(r, "id"))
 	if err != nil {
-		respondError(w, http.StatusNotFound, "send item not found")
+		respondOpenAPISendQueueLookupError(w, err)
 		return
 	}
 	audit, err := a.sendAuditEvents(r, item.ID)
@@ -371,7 +400,7 @@ func (a *App) handleOpenAPISendEvents(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to load send events")
 		return
 	}
-	delivery, err := a.deliveryEvents(r, item.SentMessageID)
+	delivery, err := a.deliveryEvents(r, item.SentMessageID, item.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load delivery events")
 		return
@@ -382,7 +411,7 @@ func (a *App) handleOpenAPISendEvents(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleOpenAPIRetrySend(w http.ResponseWriter, r *http.Request) {
 	item, err := a.resolveOpenAPISendQueue(r, chi.URLParam(r, "id"))
 	if err != nil {
-		respondError(w, http.StatusNotFound, "send item not found")
+		respondOpenAPISendQueueLookupError(w, err)
 		return
 	}
 	if item.Status != sendQueueStatusFailed {
@@ -404,7 +433,7 @@ func (a *App) handleOpenAPIRetrySend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := queueTimestamp(a.now().UTC())
-	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL WHERE id=? AND status=?`, sendQueueStatusQueued, now, now, item.ID, sendQueueStatusFailed)
+	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL WHERE id=? AND status=? AND EXISTS (SELECT 1 FROM mailboxes mb WHERE mb.id=send_queue.mailbox_id AND mb.user_id=?)`, sendQueueStatusQueued, now, now, item.ID, sendQueueStatusFailed, currentUser(r).ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to retry send item")
 		return
@@ -424,7 +453,7 @@ func (a *App) handleOpenAPIRetrySend(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleOpenAPICancelSend(w http.ResponseWriter, r *http.Request) {
 	item, err := a.resolveOpenAPISendQueue(r, chi.URLParam(r, "id"))
 	if err != nil {
-		respondError(w, http.StatusNotFound, "send item not found")
+		respondOpenAPISendQueueLookupError(w, err)
 		return
 	}
 	if item.Status != sendQueueStatusQueued && item.Status != sendQueueStatusFailed {
@@ -432,7 +461,7 @@ func (a *App) handleOpenAPICancelSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := queueTimestamp(a.now().UTC())
-	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,mime_base64='',last_error='',updated_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status IN (?,?)`, sendQueueStatusCanceled, now, item.ID, sendQueueStatusQueued, sendQueueStatusFailed)
+	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,mime_base64='',last_error='',updated_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status IN (?,?) AND EXISTS (SELECT 1 FROM mailboxes mb WHERE mb.id=send_queue.mailbox_id AND mb.user_id=?)`, sendQueueStatusCanceled, now, item.ID, sendQueueStatusQueued, sendQueueStatusFailed, currentUser(r).ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to cancel send item")
 		return
@@ -467,10 +496,25 @@ func sendAuditInputFromEntry(item SendQueueEntry, userID, errorText string) send
 
 func (a *App) resolveOpenAPISendQueue(r *http.Request, id string) (SendQueueEntry, error) {
 	user := currentUser(r)
-	if item, err := a.loadSendQueueEntryForUser(r.Context(), strings.TrimSpace(id), user.ID); err == nil {
+	id = strings.TrimSpace(id)
+	item, err := a.loadSendQueueEntryForUser(r.Context(), id, user.ID)
+	if err == nil {
 		return item, nil
 	}
-	return a.loadLatestSendQueueForMessage(r.Context(), strings.TrimSpace(id), user.ID)
+	// 只有首查确实没命中时才按 sent_message_id 回退；数据库、请求取消或
+	// 拒收回执查询失败必须原样上报，否则会被调用方当成 404 掩盖服务端错误。
+	if !errors.Is(err, sql.ErrNoRows) {
+		return SendQueueEntry{}, err
+	}
+	return a.loadLatestSendQueueForMessage(r.Context(), id, user.ID)
+}
+
+func respondOpenAPISendQueueLookupError(w http.ResponseWriter, err error) {
+	if errors.Is(err, sql.ErrNoRows) {
+		respondError(w, http.StatusNotFound, "send item not found")
+		return
+	}
+	respondError(w, http.StatusInternalServerError, "failed to load send item")
 }
 
 func (a *App) handleOpenAPIMessage(w http.ResponseWriter, r *http.Request) {
@@ -559,13 +603,21 @@ func (a *App) sendAuditEvents(r *http.Request, queueID string) ([]SendAuditEvent
 	return items, rows.Err()
 }
 
-func (a *App) deliveryEvents(r *http.Request, sentMessageID string) ([]DeliveryEvent, error) {
-	if strings.TrimSpace(sentMessageID) == "" {
-		// 与 applyDeliveryStatus 同理：空 sent_message_id 是转发/验证类队列行的
-		// 默认值，按它会返回所有人的拒收回执。
+func (a *App) deliveryEvents(r *http.Request, sentMessageID, queueID string) ([]DeliveryEvent, error) {
+	sentMessageID = strings.TrimSpace(sentMessageID)
+	queueID = strings.TrimSpace(queueID)
+	if sentMessageID == "" && queueID == "" {
+		// 空 sent_message_id 是转发/验证类队列行的默认值，两个标识都为空时
+		// 无法定位回执，按空串查询会返回所有人的拒收回执。
 		return []DeliveryEvent{}, nil
 	}
-	rows, err := a.db.QueryContext(r.Context(), `SELECT id,external_id,provider,queue_id,sent_message_id,rfc_message_id,recipient,status,reason,occurred_at,created_at FROM delivery_events WHERE sent_message_id=? ORDER BY occurred_at,id`, sentMessageID)
+	query := `SELECT id,external_id,provider,queue_id,sent_message_id,rfc_message_id,recipient,status,reason,occurred_at,created_at FROM delivery_events WHERE sent_message_id=? ORDER BY occurred_at,id`
+	arg := sentMessageID
+	if sentMessageID == "" {
+		query = `SELECT id,external_id,provider,queue_id,sent_message_id,rfc_message_id,recipient,status,reason,occurred_at,created_at FROM delivery_events WHERE queue_id=? ORDER BY occurred_at,id`
+		arg = queueID
+	}
+	rows, err := a.db.QueryContext(r.Context(), query, arg)
 	if err != nil {
 		return nil, err
 	}

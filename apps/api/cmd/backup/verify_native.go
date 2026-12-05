@@ -40,6 +40,9 @@ func runVerifyNativeWithVerifier(ctx context.Context, args []string, stdout io.W
 		return errors.New("runtime database connection environment reference unavailable")
 	}
 	if err := verify(ctx, app.Config{DBDriver: *driver, DBDSN: dsn, DataDir: *data, MaildirRoot: *mail}, hex.EncodeToString(digest)); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return errors.New("runtime native database and installed files do not form the verified activated restore pair")
 	}
 	if _, err := fmt.Fprintln(stdout, "Verified native runtime database and installed plan; no migrations, services or workers started."); err != nil {

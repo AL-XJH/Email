@@ -3,10 +3,24 @@ import { RefreshCcw, TriangleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 
+function renderSidebarSection(titleWidth: string, className = "space-y-1.5 px-3") {
+  return (
+    <div className={className}>
+      <Skeleton className={`mb-2 h-3 ${titleWidth} bg-muted/60`} />
+      <Skeleton className="h-7 w-full bg-muted/50" />
+      <Skeleton className="h-7 w-full bg-muted/50" />
+    </div>
+  )
+}
+
 export function AuthLoading() {
   return (
-    <div className="flex h-screen bg-background">
-      <div className="hidden w-[255px] shrink-0 flex-col border-r border-border/70 bg-sidebar md:flex">
+    <div className="flex h-screen bg-background" role="status" aria-busy="true">
+      <span className="sr-only">{uiText("加载中...")}</span>
+      <div
+        className="hidden w-[255px] shrink-0 flex-col border-r border-border/70 bg-sidebar md:flex"
+        aria-hidden="true"
+      >
         <div className="border-b border-border/70 px-3 py-3">
           <div className="flex items-center gap-2">
             <Skeleton className="h-8 w-8" />
@@ -26,21 +40,13 @@ export function AuthLoading() {
             <Skeleton key={index} className="h-8 w-full bg-muted/70" />
           ))}
         </div>
-        <div className="space-y-1.5 px-3">
-          <Skeleton className="mb-2 h-3 w-12 bg-muted/60" />
-          <Skeleton className="h-7 w-full bg-muted/50" />
-          <Skeleton className="h-7 w-full bg-muted/50" />
-        </div>
-        <div className="mt-4 space-y-1.5 px-3">
-          <Skeleton className="mb-2 h-3 w-10 bg-muted/60" />
-          <Skeleton className="h-7 w-full bg-muted/50" />
-          <Skeleton className="h-7 w-full bg-muted/50" />
-        </div>
+        {renderSidebarSection("w-12")}
+        {renderSidebarSection("w-10", "mt-4 space-y-1.5 px-3")}
         <div className="mt-auto border-t border-border/70 px-3 py-3">
           <Skeleton className="h-8 w-24 bg-muted/60" />
         </div>
       </div>
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main className="flex min-w-0 flex-1 flex-col" aria-hidden="true">
         <div className="flex items-center gap-3 border-b border-border/70 px-4 py-3 md:px-6">
           <Skeleton className="h-8 w-8 md:hidden" />
           <Skeleton className="h-4 w-28" />
@@ -69,8 +75,14 @@ export function AuthLoading() {
 export function AuthError({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-muted/20 px-4 py-10">
-      <div className="auth-card w-full max-w-sm rounded-lg border border-border/80 bg-card p-6 text-center">
-        <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-lg border border-destructive/25 bg-destructive/10 text-destructive">
+      <div
+        className="auth-card w-full max-w-sm rounded-lg border border-border/80 bg-card p-6 text-center"
+        role="alert"
+      >
+        <div
+          className="mx-auto mb-4 flex size-12 items-center justify-center rounded-lg border border-destructive/25 bg-destructive/10 text-destructive"
+          aria-hidden="true"
+        >
           <TriangleAlert className="h-6 w-6" />
         </div>
         <div className="text-base font-semibold">{uiText("无法连接后端服务")}</div>

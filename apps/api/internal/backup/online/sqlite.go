@@ -33,7 +33,10 @@ func SnapshotSQLite(ctx context.Context, source, destination string, maxBytes in
 	return snapshotSQLite(ctx, source, destination, maxBytes, nil)
 }
 
-func sqliteURI(name, query string) (string, error) {
+// SQLiteURI converts a filesystem path into a SQLite file URI. Keeping this
+// conversion in one place preserves its Windows drive, UNC path, and escaping
+// handling for every caller.
+func SQLiteURI(name, query string) (string, error) {
 	abs, err := filepath.Abs(name)
 	if err != nil {
 		return "", err
@@ -46,12 +49,27 @@ func sqliteURI(name, query string) (string, error) {
 	return u.String(), nil
 }
 
+// sqliteSnapshotTimeout scales with the maximum export size. Each online backup
+// step copies 64 pages and sleeps 2ms, so a fixed five-minute deadline rejects
+// legitimate multi-gigabyte exports on ordinary disks. Allow 30ms per step for
+// that sleep plus destination writes and fsyncs, with five minutes of overhead.
+func sqliteSnapshotTimeout(maxBytes, pageSize, pages int64) time.Duration {
+	const (
+		stepPages     = 64
+		stepBudget    = 30 * time.Millisecond
+		fixedOverhead = 5 * time.Minute
+	)
+	if limitPages := maxBytes / pageSize; pages > limitPages {
+		pages = limitPages
+	}
+	steps := (pages + stepPages - 1) / stepPages
+	return fixedOverhead + time.Duration(steps)*stepBudget
+}
+
 func snapshotSQLite(ctx context.Context, source, destination string, maxBytes int64, afterStep func()) error {
 	if maxBytes < 4096 {
 		return errors.New("invalid SQLite export size limit")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -77,7 +95,7 @@ func snapshotSQLite(ctx context.Context, source, destination string, maxBytes in
 	if err := f.Close(); err != nil {
 		return err
 	}
-	srcURI, err := sqliteURI(source, "mode=ro&_pragma=busy_timeout(100)&_pragma=trusted_schema(OFF)")
+	srcURI, err := SQLiteURI(source, "mode=ro&_pragma=busy_timeout(100)&_pragma=trusted_schema(OFF)")
 	if err != nil {
 		return errors.New("cannot resolve SQLite source")
 	}
@@ -132,7 +150,9 @@ func snapshotSQLite(ctx context.Context, source, destination string, maxBytes in
 	if err := conn.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); err != nil || pageSize < 512 || pageSize > 65536 || pages > maxBytes/pageSize {
 		return errors.New("SQLite export exceeds size limit")
 	}
-	dstURI, err := sqliteURI(copyPath, "mode=rw")
+	ctx, cancel := context.WithTimeout(ctx, sqliteSnapshotTimeout(maxBytes, pageSize, pages))
+	defer cancel()
+	dstURI, err := SQLiteURI(copyPath, "mode=rw")
 	if err != nil {
 		return errors.New("cannot resolve SQLite export")
 	}
@@ -205,8 +225,14 @@ func snapshotSQLite(ctx context.Context, source, destination string, maxBytes in
 		err = check.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&integrity)
 	}
 	closeErr := check.Close()
-	if err != nil || closeErr != nil || integrity != "ok" {
-		return errors.New("SQLite export failed integrity validation")
+	if err != nil || closeErr != nil {
+		if err == nil {
+			err = closeErr
+		}
+		return fmt.Errorf("SQLite export failed validation: %w", err)
+	}
+	if integrity != "ok" {
+		return fmt.Errorf("SQLite export failed integrity validation: %s", integrity)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -223,6 +249,10 @@ func snapshotSQLite(ctx context.Context, source, destination string, maxBytes in
 	}
 	if err := os.Link(copyPath, destination); err != nil {
 		return errors.New("cannot publish SQLite export without replacement")
+	}
+	if err := syncSQLiteDirectory(filepath.Dir(destination)); err != nil {
+		os.Remove(destination)
+		return errors.New("cannot flush SQLite export directory")
 	}
 	return nil
 }

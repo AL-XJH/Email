@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/emersion/go-sasl"
@@ -81,15 +82,54 @@ func LoadServerTLSConfig(cfg Config) (*tls.Config, error) {
 	if certFile == "" || keyFile == "" {
 		return nil, errors.New("LANQIN_TLS_CERT_FILE and LANQIN_TLS_KEY_FILE are required when SMTP submission is enabled")
 	}
-	return &tls.Config{
-		MinVersion: tls.VersionTLS12,
-		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-			cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-			if err != nil {
-				return nil, err
-			}
+	// GetCertificate 每次 TLS 握手都会调用。证书启动时先读一次，之后只在
+	// 证书或私钥文件的 mtime/大小变化时重新读取，避免每个连接都解析一遍。
+	certInfo, err := os.Stat(certFile)
+	if err != nil {
+		return nil, err
+	}
+	keyInfo, err := os.Stat(keyFile)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, err
+	}
+	var certMu sync.Mutex
+	cachedCert := cert
+	certModTime, keyModTime := certInfo.ModTime(), keyInfo.ModTime()
+	certSize, keySize := certInfo.Size(), keyInfo.Size()
+	getCertificate := func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		certMu.Lock()
+		defer certMu.Unlock()
+		nextCertInfo, err := os.Stat(certFile)
+		if err != nil {
+			return nil, err
+		}
+		nextKeyInfo, err := os.Stat(keyFile)
+		if err != nil {
+			return nil, err
+		}
+		if nextCertInfo.ModTime().Equal(certModTime) && nextCertInfo.Size() == certSize &&
+			nextKeyInfo.ModTime().Equal(keyModTime) && nextKeyInfo.Size() == keySize {
+			cert := cachedCert
 			return &cert, nil
-		},
+		}
+		next, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return nil, err
+		}
+		cachedCert = next
+		certModTime, keyModTime = nextCertInfo.ModTime(), nextKeyInfo.ModTime()
+		certSize, keySize = nextCertInfo.Size(), nextKeyInfo.Size()
+		cert := cachedCert
+		return &cert, nil
+	}
+	return &tls.Config{
+		MinVersion:     tls.VersionTLS12,
+		Certificates:   []tls.Certificate{cert},
+		GetCertificate: getCertificate,
 	}, nil
 }
 
@@ -269,6 +309,42 @@ func (s *submissionSession) Rcpt(to string, _ *smtpserver.RcptOptions) error {
 // 进程顶到 OOM，连带 webmail/IMAP/发信 worker 一起挂掉。
 var submissionSlots = make(chan struct{}, 8)
 
+// 一个已认证账号再单独限流，避免同一客户端开多个慢连接占满全局提交槽位。
+const submissionUserSlotLimit = 2
+
+var (
+	submissionUserSlotsMu sync.Mutex
+	submissionUserSlots   = map[string]int{}
+)
+
+func acquireSubmissionSlot(userID string) bool {
+	select {
+	case submissionSlots <- struct{}{}:
+	default:
+		return false
+	}
+	submissionUserSlotsMu.Lock()
+	if submissionUserSlots[userID] >= submissionUserSlotLimit {
+		submissionUserSlotsMu.Unlock()
+		<-submissionSlots
+		return false
+	}
+	submissionUserSlots[userID]++
+	submissionUserSlotsMu.Unlock()
+	return true
+}
+
+func releaseSubmissionSlot(userID string) {
+	submissionUserSlotsMu.Lock()
+	if submissionUserSlots[userID] <= 1 {
+		delete(submissionUserSlots, userID)
+	} else {
+		submissionUserSlots[userID]--
+	}
+	submissionUserSlotsMu.Unlock()
+	<-submissionSlots
+}
+
 func (s *submissionSession) Data(r io.Reader) error {
 	if s.user == nil || s.mailbox == nil {
 		return smtpserver.ErrAuthRequired
@@ -276,12 +352,10 @@ func (s *submissionSession) Data(r io.Reader) error {
 	if s.mailFrom == "" || len(s.recipients) == 0 {
 		return smtpError(503, smtpserver.EnhancedCode{5, 5, 1}, "missing sender or recipients")
 	}
-	select {
-	case submissionSlots <- struct{}{}:
-		defer func() { <-submissionSlots }()
-	default:
+	if !acquireSubmissionSlot(s.user.ID) {
 		return smtpError(452, smtpserver.EnhancedCode{4, 7, 0}, "too many concurrent submissions, retry later")
 	}
+	defer releaseSubmissionSlot(s.user.ID)
 	ctx, cancel := submissionContext()
 	defer cancel()
 	body := io.Reader(r)
@@ -378,7 +452,9 @@ func (a *App) submitSMTPMessage(ctx context.Context, user *User, mb *Mailbox, ma
 	if msg.MessageID != "" {
 		existingID := ""
 		sentCopyID := ""
-		if sentFolderID, ferr := a.ensureFolder(ctx, mb.ID, "Sent"); ferr == nil {
+		sentFolderID := ""
+		if id, ferr := a.ensureFolder(ctx, mb.ID, "Sent"); ferr == nil {
+			sentFolderID = id
 			if id, qerr := sentMessageIDByMessageID(ctx, a.db, mb.ID, sentFolderID, msg.MessageID); qerr == nil {
 				existingID = id
 				sentCopyID = id
@@ -404,6 +480,14 @@ func (a *App) submitSMTPMessage(ctx context.Context, user *User, mb *Mailbox, ma
 			if needRequeue && sentCopyID != "" {
 				resubmitSentCopyID = sentCopyID
 			}
+		} else if strings.TrimSpace(a.config().SMTPHost) == "" {
+			// 纯本地投递不写 send_queue：Sent 副本被移动/删除后，只能查
+			// local_delivery_jobs，否则重投会重复扣额度和重复投递。
+			handled, lerr := localDeliveryAlreadySentForMessage(ctx, a.db, mb.ID, sentFolderID, msg.MessageID)
+			if lerr != nil {
+				return lerr
+			}
+			duplicateSubmission = handled
 		}
 	}
 	// 配额只在内容真的可发送之后才扣：以前先扣再解析，From 不匹配/超限的
@@ -632,6 +716,21 @@ func (a *App) insertSentMessageOnce(ctx context.Context, msg storedMessage, atta
 				committed = true
 				return sentID, false, nil
 			}
+			if strings.TrimSpace(a.config().SMTPHost) == "" {
+				// 本地投递没有 send_queue 行：已投递/排队中的 job 说明这封信
+				// 已经发出，不能再插一份 Sent 并让调用方重新投递。
+				handled, lerr := localDeliveryAlreadySentForMessage(ctx, tx, msg.MailboxID, sentFolderID, msg.MessageID)
+				if lerr != nil {
+					return "", false, lerr
+				}
+				if handled {
+					if err := tx.Commit(); err != nil {
+						return "", false, err
+					}
+					committed = true
+					return "", false, nil
+				}
+			}
 			// 队列里也没有：把孤儿键刷新后继续，否则这个 Message-ID
 			// 会永久返回 451，用户再也发不出这封信。
 			if _, insErr := tx.ExecContext(ctx, `INSERT INTO sent_message_dedupe_keys(mailbox_id,folder_id,message_id,created_at) VALUES(?,?,?,?)
@@ -731,7 +830,10 @@ func (a *App) refreshSentCopyForResubmission(ctx context.Context, sentID string,
 			return storeErr
 		}
 	}
-	threadID := a.resolveThreadIDWithDB(ctx, tx, msg.MailboxID, msg.MessageID, msg.InReplyTo, msg.References)
+	threadID, err := a.resolveThreadIDWithDB(ctx, tx, msg.MailboxID, msg.MessageID, msg.InReplyTo, msg.References)
+	if err != nil {
+		return err
+	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	if _, err := tx.ExecContext(ctx, `UPDATE messages SET subject=?,from_addr=?,from_name=?,to_addrs=?,cc_addrs=?,bcc_addrs=?,sent_at=?,received_at=?,snippet=?,body_text=?,body_html=?,has_attachments=?,size_bytes=?,reply_to=?,in_reply_to=?,msg_references=?,thread_id=?,is_read=1,updated_at=? WHERE id=?`,
 		validUTF8(msg.Subject), validUTF8(msg.From), validUTF8(msg.FromName), jsonEncode(msg.To), jsonEncode(msg.CC), jsonEncode(msg.BCC),
@@ -807,6 +909,39 @@ func sendQueueStateForMessage(ctx context.Context, db dbQueryer, mailboxID, mess
 		return "", "", "", err
 	}
 	return sentID, status, lastError, nil
+}
+
+// localDeliveryAlreadySentForMessage 判断纯本地投递部署下这个 Message-ID
+// 是否已经有投递任务（已投递/排队/发送中）。没有任务按已发出处理：与
+// localDeliveryNeedsRequeue 的口径一致，重复投递比丢一次重投更糟。
+func localDeliveryAlreadySentForMessage(ctx context.Context, db dbQueryer, mailboxID, folderID, messageID string) (bool, error) {
+	if strings.TrimSpace(messageID) == "" || strings.TrimSpace(folderID) == "" {
+		return false, nil
+	}
+	var exists int
+	err := db.QueryRowContext(ctx, `SELECT 1 FROM sent_message_dedupe_keys WHERE mailbox_id=? AND folder_id=? AND message_id=? LIMIT 1`, mailboxID, folderID, messageID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var active, total int
+	err = db.QueryRowContext(ctx, `SELECT
+			COALESCE(SUM(CASE WHEN status IN ('failed','canceled') THEN 0 ELSE 1 END),0),
+			COUNT(*)
+		FROM local_delivery_jobs
+		WHERE source_id IN (SELECT id FROM messages WHERE mailbox_id=? AND message_id=?)
+		   OR EXISTS (SELECT 1 FROM messages m WHERE m.id=local_delivery_jobs.message_id AND m.message_id=? AND m.mailbox_id=local_delivery_jobs.target_mailbox_id)
+		   OR (json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END,'$.Message.MailboxID')=?
+		       AND json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END,'$.Message.MessageID')=?)`,
+		mailboxID, messageID, messageID, mailboxID, messageID).Scan(&active, &total)
+	if err != nil {
+		return false, err
+	}
+	// 队列/本地投递里没有任何行：说明这封信没有发出过（只有孤儿去重键），
+	// 应当让调用方重新存下 Sent 副本，否则这个 Message-ID 永久 451。
+	return active > 0, nil
 }
 
 func (a *App) deleteSentDedupeKey(ctx context.Context, mailboxID, folderID, messageID string) {

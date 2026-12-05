@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -223,13 +224,25 @@ func copyPinnedFile(ctx context.Context, source, output *os.Root, in *os.File, b
 		return empty, created, ErrSourceChanged
 	}
 	if err := checkFileParents(source, item.Source); err != nil {
-		return empty, created, ErrSourceChanged
+		if errors.Is(err, ErrSourceMissing) || errors.Is(err, ErrUnsafePath) {
+			return empty, created, ErrSourceChanged
+		}
+		return empty, created, err
 	}
 	pathInfo, err := source.Lstat(item.Source)
-	if err != nil || !sameStableFile(opened, pathInfo) {
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return empty, created, ErrSourceChanged
+		}
+		return empty, created, ErrFileIO
+	}
+	if !sameStableFile(opened, pathInfo) {
 		return empty, created, ErrSourceChanged
 	}
 	if err := checkFileParents(output, item.Destination); err != nil {
+		if errors.Is(err, ErrUnsafePath) {
+			return empty, created, ErrUnsafePath
+		}
 		return empty, created, ErrFileIO
 	}
 	pathInfo, err = output.Lstat(item.Destination)
@@ -248,6 +261,9 @@ func copyPinnedFile(ctx context.Context, source, output *os.Root, in *os.File, b
 func validFilePath(name string) bool {
 	if len(name) >= 2 && name[1] == ':' && ((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z')) {
 		return false // Reject Windows drive forms even when collecting on Unix.
+	}
+	if runtime.GOOS == "windows" && strings.Contains(name, ":") {
+		return false // Reject NTFS alternate data streams in every path component.
 	}
 	return name != "" && name != "." && len(name) <= 4096 && strings.Count(name, "/") <= 64 &&
 		utf8.ValidString(name) && !strings.ContainsAny(name, "\\\x00") && strings.IndexFunc(name, unicode.IsControl) < 0 &&

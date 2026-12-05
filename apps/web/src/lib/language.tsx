@@ -95,6 +95,33 @@ export function uiMessage(key: string, values?: readonly UiValue[]): UiMessage {
   return { key, values }
 }
 
+const numberFormatters = new Map<Language, Intl.NumberFormat>()
+const dateTimeFormatters = new Map<Language, Intl.DateTimeFormat>()
+
+function getNumberFormatter(language: Language): Intl.NumberFormat {
+  let formatter = numberFormatters.get(language)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(language)
+    numberFormatters.set(language, formatter)
+  }
+  return formatter
+}
+
+function getDateTimeFormatter(language: Language): Intl.DateTimeFormat {
+  let formatter = dateTimeFormatters.get(language)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(language, {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    })
+    dateTimeFormatters.set(language, formatter)
+  }
+  return formatter
+}
+
 export function uiText(
   value: UiText,
   values?: readonly UiValue[],
@@ -109,19 +136,11 @@ export function uiText(
     ? translated.replace(/\{(\d+)\}/g, (match, index: string) => {
         if (!(Number(index) in parameters)) return match
         const parameter = parameters[Number(index)]
-        if (typeof parameter === "number") return new Intl.NumberFormat(language).format(parameter)
+        if (typeof parameter === "number") return getNumberFormatter(language).format(parameter)
         if (parameter && typeof parameter === "object") {
           if ("key" in parameter) return uiText(parameter, undefined, language)
           const date = new Date(parameter.date)
-          return Number.isNaN(date.getTime())
-            ? ""
-            : new Intl.DateTimeFormat(language, {
-                year: "numeric",
-                month: "2-digit",
-                day: "2-digit",
-                hour: "2-digit",
-                minute: "2-digit",
-              }).format(date)
+          return Number.isNaN(date.getTime()) ? "" : getDateTimeFormatter(language).format(date)
         }
         return String(parameter ?? "")
       })

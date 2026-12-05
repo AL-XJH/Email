@@ -34,7 +34,7 @@ func TestPrepareIndependentlyExcludesRestoredBackupRuntime(t *testing.T) {
 	}
 	db.Close()
 	f.rehashDatabase(t)
-	p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits())
+	p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits(), f.digest(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +183,16 @@ func (f materializeFixture) writeReport(t *testing.T) {
 	}
 }
 
+func (f materializeFixture) digest(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.stage, filepath.FromSlash(reportName)))
+	if err != nil {
+		return strings.Repeat("0", 64)
+	}
+	hash := sha256.Sum256(data)
+	return hex.EncodeToString(hash[:])
+}
+
 func (f *materializeFixture) rehashDatabase(t *testing.T) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(f.stage, "data", "lanqin.db"))
@@ -242,7 +252,7 @@ func (f *materializeFixture) addRuntimeTables(t *testing.T) {
 func TestPrepareRevokesAuthenticationAndHoldsRuntimeWork(t *testing.T) {
 	f := newMaterializeFixture(t)
 	f.addRuntimeTables(t)
-	p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits())
+	p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits(), f.digest(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +370,7 @@ func TestPrepareRuntimeTablesRejectUnknownTriggersWithoutWrites(t *testing.T) {
 			if err != nil || !bytes.Equal(before, after) {
 				t.Fatal("rejected schema executed a write")
 			}
-			if p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits()); err == nil {
+			if p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits(), f.digest(t)); err == nil {
 				p.Close()
 				t.Fatal("unsafe runtime trigger accepted")
 			}
@@ -381,7 +391,7 @@ func TestPrepareRuntimeTablesRejectUnknownLocalStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.rehashDatabase(t)
-	if p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits()); err == nil {
+	if p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits(), f.digest(t)); err == nil {
 		p.Close()
 		t.Fatal("unknown local-delivery status accepted")
 	}
@@ -402,7 +412,11 @@ func TestPrepareAuthenticatedOnlineArchive(t *testing.T) {
 	if _, err := backup.Restore(t.Context(), bytes.NewReader(encrypted.Bytes()), container, identity.String(), hex.EncodeToString(receipt[:]), backup.DefaultLimits()); err != nil {
 		t.Fatal(err)
 	}
-	prepared, err := Prepare(t.Context(), container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits())
+	reportSHA, err := backup.StagedOnlineReportSHA256(t.Context(), container)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := Prepare(t.Context(), container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits(), reportSHA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +500,7 @@ func TestPrepareAuthenticatedOnlineArchive(t *testing.T) {
 func TestPrepareBudgetsNewMetadataAndRejectsImportedActivationFiles(t *testing.T) {
 	t.Run("metadata-limits", func(t *testing.T) {
 		f := newMaterializeFixture(t)
-		p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits())
+		p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits(), f.digest(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -516,7 +530,7 @@ func TestPrepareBudgetsNewMetadataAndRejectsImportedActivationFiles(t *testing.T
 			t.Fatal(err)
 		}
 		for _, limits := range []backup.Limits{{MaxBytes: total - 1, MaxEntries: backup.DefaultLimits().MaxEntries}, {MaxBytes: backup.DefaultLimits().MaxBytes, MaxEntries: entries - 1}} {
-			p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", limits)
+			p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", limits, f.digest(t))
 			if err == nil {
 				p.Close()
 				t.Fatal("new activation metadata exceeded budget")
@@ -539,7 +553,7 @@ func TestPrepareBudgetsNewMetadataAndRejectsImportedActivationFiles(t *testing.T
 			if err := os.WriteFile(filepath.Join(f.stage, filepath.FromSlash(name)), []byte("must-not-overwrite"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits()); err == nil {
+			if p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits(), f.digest(t)); err == nil {
 				p.Close()
 				t.Fatal("imported activation metadata accepted")
 			}
@@ -630,7 +644,7 @@ func TestPrepareRejectsUnsafeOrIncompleteStaging(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newMaterializeFixture(t)
 			change(t, &f)
-			p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits())
+			p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits(), f.digest(t))
 			if err == nil {
 				p.Close()
 				t.Fatal("unsafe staging accepted")
@@ -646,20 +660,20 @@ func TestPrepareRejectsUnsafeOrIncompleteStaging(t *testing.T) {
 func TestPrepareRuntimeRootsLimitsAndCancellation(t *testing.T) {
 	f := newMaterializeFixture(t)
 	for _, root := range []string{"relative", "/", "C:/data", "/runtime/../data", "/runtime//data", "/data/", "/data\n", "/runtime\\data"} {
-		if p, err := Prepare(t.Context(), f.container, f.workspace, root, "/runtime/mail", backup.DefaultLimits()); err == nil {
+		if p, err := Prepare(t.Context(), f.container, f.workspace, root, "/runtime/mail", backup.DefaultLimits(), f.digest(t)); err == nil {
 			p.Close()
 			t.Fatalf("unsafe runtime root accepted: %q", root)
 		}
 	}
 	for _, limits := range []backup.Limits{{MaxBytes: 1, MaxEntries: 100}, {MaxBytes: 1 << 30, MaxEntries: 3}} {
-		if p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", limits); err == nil {
+		if p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", limits, f.digest(t)); err == nil {
 			p.Close()
 			t.Fatal("limits ignored")
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := Prepare(ctx, f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits()); err != context.Canceled {
+	if _, err := Prepare(ctx, f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits(), f.digest(t)); err != context.Canceled {
 		t.Fatalf("cancellation: %v", err)
 	}
 }
@@ -670,7 +684,7 @@ func TestPrepareRejectsSymlinksAndMaterializesHardlinksAsBytes(t *testing.T) {
 		if err := os.Symlink(filepath.Join(f.stage, "data", "lanqin.db"), filepath.Join(f.stage, "data", "link")); err != nil {
 			t.Skipf("symlink unavailable: %v", err)
 		}
-		if p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits()); err == nil {
+		if p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits(), f.digest(t)); err == nil {
 			p.Close()
 			t.Fatal("symlink accepted")
 		}
@@ -682,7 +696,7 @@ func TestPrepareRejectsSymlinksAndMaterializesHardlinksAsBytes(t *testing.T) {
 		if err := os.Link(source, outside); err != nil {
 			t.Skipf("hardlink unavailable: %v", err)
 		}
-		p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits())
+		p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits(), f.digest(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -703,7 +717,7 @@ func TestPrepareRejectsSymlinksAndMaterializesHardlinksAsBytes(t *testing.T) {
 
 func TestPreparedCloseDoesNotFollowMutablePath(t *testing.T) {
 	f := newMaterializeFixture(t)
-	p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits())
+	p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits(), f.digest(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -725,7 +739,7 @@ func TestPreparedCloseDoesNotFollowMutablePath(t *testing.T) {
 
 func TestPreparedCloseRefusesReplacedDirectory(t *testing.T) {
 	f := newMaterializeFixture(t)
-	p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits())
+	p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits(), f.digest(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -759,7 +773,7 @@ func TestPrepareUnixPrivatePermissions(t *testing.T) {
 			if err := os.Chmod(name, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits()); err == nil {
+			if p, err := Prepare(t.Context(), f.container, f.workspace, "/runtime/data", "/runtime/mail", backup.DefaultLimits(), f.digest(t)); err == nil {
 				p.Close()
 				t.Fatal("non-private tree accepted")
 			}
@@ -818,10 +832,17 @@ func TestSourceRootMappingIsLexicalAndPlatformIndependent(t *testing.T) {
 			t.Fatalf("mapping %q: %q %v", tc.name, got, err)
 		}
 	}
-	for _, name := range []string{"/data-other/a", "/data/../a", "/data/a\\b", "/data/a:stream"} {
+	for _, name := range []string{"/data-other/a", "/data/../a", "/data/a\\b", "/data/C:/a", "/data/c:/a"} {
 		if _, err := sourceRelative("/data", name); err == nil {
 			t.Fatalf("unsafe mapping: %s", name)
 		}
+	}
+	// 普通冒号只在 Windows 上是 ADS 语法；Linux 上附件名常带冒号
+	// （"Report: 2024.pdf"），备份侧允许，恢复侧也必须允许。
+	if rel, err := sourceRelative("/data", "/data/a:stream"); err != nil || (runtime.GOOS == "windows" && rel != "") {
+		t.Fatalf("colon mapping on %s: %q %v", runtime.GOOS, rel, err)
+	} else if runtime.GOOS != "windows" && rel != "a:stream" {
+		t.Fatalf("colon mapping = %q, want a:stream", rel)
 	}
 	// 受影响列必须从实际定义里取：写死列清单会在搜索列集变更后悄悄失效。
 	au := knownTriggers["messages_fts_au"]

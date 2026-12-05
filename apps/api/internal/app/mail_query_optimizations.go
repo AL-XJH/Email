@@ -14,8 +14,12 @@ import (
 //
 // 去重（DISTINCT）是必须的：local_message_id 上只是普通索引，同一封本地邮件
 // 理论上可能被多条外部映射引用，直接 JOIN 会把计数放大。
+// 派生表必须先经 messages 收窄到当前邮箱，否则每次统计都会物化全表的映射，
+// 成本随所有租户的导入量增长。
 
-const externalLocalMessageJoin = ` LEFT JOIN (SELECT DISTINCT local_message_id FROM external_imap_messages WHERE local_message_id<>'') ex ON ex.local_message_id=m.id`
+const externalLocalMessageJoinByMailbox = ` LEFT JOIN (SELECT DISTINCT em.local_message_id
+	FROM external_imap_messages em JOIN messages mm ON mm.id=em.local_message_id
+	WHERE mm.mailbox_id=? AND em.local_message_id<>'') ex ON ex.local_message_id=m.id`
 
 func (a *App) loadMailFolderCounts(ctx context.Context, mailboxID, shareID string, customScope bool) ([]MailFolder, error) {
 	where := `f.mailbox_id=?`
@@ -82,8 +86,8 @@ func (a *App) loadMailboxTotals(ctx context.Context, mailboxID string) (mailboxT
 		COALESCE(SUM(CASE WHEN ex.local_message_id IS NULL AND m.is_read=0 THEN 1 ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN m.is_starred=1 THEN 1 ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN ex.local_message_id IS NULL THEN m.size_bytes ELSE 0 END),0)
-		FROM messages m`+externalLocalMessageJoin+`
-		WHERE m.mailbox_id=?`, mailboxID).
+		FROM messages m`+externalLocalMessageJoinByMailbox+`
+		WHERE m.mailbox_id=?`, mailboxID, mailboxID).
 		Scan(&t.TotalMessages, &t.UnreadMessages, &t.StarredMessages, &t.StorageBytes)
 	return t, err
 }
@@ -91,8 +95,8 @@ func (a *App) loadMailboxTotals(ctx context.Context, mailboxID string) (mailboxT
 // 附件统计（条数/字节）同样排除外部账号导入件。
 func (a *App) loadMailboxAttachmentTotals(ctx context.Context, mailboxID string) (count, bytes int64, err error) {
 	err = a.db.QueryRowContext(ctx, `SELECT COUNT(a.id),COALESCE(SUM(a.size_bytes),0)
-		FROM attachments a JOIN messages m ON m.id=a.message_id`+externalLocalMessageJoin+`
-		WHERE m.mailbox_id=? AND ex.local_message_id IS NULL`, mailboxID).Scan(&count, &bytes)
+		FROM attachments a JOIN messages m ON m.id=a.message_id`+externalLocalMessageJoinByMailbox+`
+		WHERE m.mailbox_id=? AND ex.local_message_id IS NULL`, mailboxID, mailboxID).Scan(&count, &bytes)
 	return count, bytes, err
 }
 

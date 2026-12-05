@@ -4,7 +4,8 @@
 const PADDING = /(?:^|;)\s*padding(?:-(left|right))?\s*:\s*([^;]+)/gi
 
 // 邮件里的 padding 常用 em/rem/pt 写，百分比和 calc() 无法在解析阶段换算成
-// 像素；这类值返回 NaN，由调用方跳过，避免拿「2rem」当「2px」误判。
+// 像素；em 依赖元素自身字号、rem 依赖根字号，邮件可覆盖字体大小，同样无法
+// 在解析阶段确定，这类值返回 NaN，由调用方跳过，避免拿「2rem」当「32px」误判。
 const LENGTH = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|pt|pc|in|cm|mm|q|em|rem)?$/i
 const UNIT_TO_PX: Record<string, number> = {
   px: 1,
@@ -14,8 +15,6 @@ const UNIT_TO_PX: Record<string, number> = {
   cm: 96 / 2.54,
   mm: 96 / 25.4,
   q: 96 / 101.6,
-  em: 16,
-  rem: 16,
 }
 
 function paddingLengthToPx(token: string): number {
@@ -24,6 +23,7 @@ function paddingLengthToPx(token: string): number {
   const amount = Number.parseFloat(match[1])
   const unit = (match[2] || "").toLowerCase()
   if (!unit) return amount === 0 ? 0 : Number.NaN
+  if (unit === "em" || unit === "rem") return Number.NaN
   return amount * UNIT_TO_PX[unit]
 }
 
@@ -61,15 +61,32 @@ const SIMPLE_SELECTOR = /^(?:[.#][A-Za-z0-9_-]+|[a-zA-Z][A-Za-z0-9]*)$/
 
 // 从 <style> 里挑出「横向留白 > 阈值」的简单选择器。媒体查询、
 // @font-face 之类整块跳过：它们的生效条件由邮件自己控制，不该被我们重写。
+// 只有顶层的 `@` 才是 at-rule 起点：字符串里的 `content: "@"`、data URI 里的
+// `@` 都不是，否则下面的深度扫描会把后面合法的规则整块吞掉。
+function isAtRuleStart(css: string, at: number): boolean {
+  if (at === 0) return true
+  for (let i = at - 1; i >= 0; i--) {
+    const char = css[i]
+    if (/\s/.test(char)) continue
+    return char === "}" || char === ";"
+  }
+  return true
+}
+
 export function mobileFlushSelectors(css: string, threshold = 24): string[] {
   const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, "")
   let scannable = ""
   let index = 0
+  let searchFrom = 0
   while (index < withoutComments.length) {
-    const at = withoutComments.indexOf("@", index)
+    const at = withoutComments.indexOf("@", searchFrom)
     if (at < 0) {
       scannable += withoutComments.slice(index)
       break
+    }
+    if (!isAtRuleStart(withoutComments, at)) {
+      searchFrom = at + 1
+      continue
     }
     scannable += withoutComments.slice(index, at)
     const open = withoutComments.indexOf("{", at)
@@ -78,6 +95,7 @@ export function mobileFlushSelectors(css: string, threshold = 24): string[] {
     if (semicolon >= 0 && semicolon < open) {
       // @import / @charset 这类无块语句，只跳过分号，别把后面的规则一起吞掉。
       index = semicolon + 1
+      searchFrom = index
       continue
     }
     let depth = 1
@@ -88,6 +106,7 @@ export function mobileFlushSelectors(css: string, threshold = 24): string[] {
       cursor++
     }
     index = cursor
+    searchFrom = index
   }
   const selectors: string[] = []
   for (const rule of scannable.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {

@@ -81,12 +81,12 @@ func (a *App) handleCreateBackupDiscovery(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Cache-Control", "no-store")
 	var req backupDiscoveryRequest
 	if err := decodeBackupRequest(r, &req); err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	job, err := a.enqueueBackupDiscovery(r.Context(), currentUser(r).ID, req)
 	if err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	respondJSON(w, http.StatusAccepted, backupJobResponse(job))
@@ -409,28 +409,28 @@ func (a *App) handleBackupDiscoveryResults(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Cache-Control", "no-store")
 	job, _, err := a.backupReadJob(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
-		backupError(w, err)
+		a.backupError(w, err)
 		return
 	}
 	if job.Kind != "discover" || job.Status != "succeeded" || job.Discovery == nil || !job.Discovery.Ready || job.CancelRequested {
-		backupError(w, errBackupConflict)
+		a.backupError(w, errBackupConflict)
 		return
 	}
 	page := 0
 	if cursor := r.URL.Query().Get("cursor"); cursor != "" {
 		if len(cursor) > 256 {
-			backupError(w, errBackupInvalid)
+			a.backupError(w, errBackupInvalid)
 			return
 		}
 		decoded, decodeErr := base64.RawURLEncoding.Strict().DecodeString(cursor)
 		parts := strings.Split(string(decoded), ":")
 		if decodeErr != nil || len(parts) != 2 || parts[0] != job.ID {
-			backupError(w, errBackupInvalid)
+			a.backupError(w, errBackupInvalid)
 			return
 		}
 		page, err = strconv.Atoi(parts[1])
 		if err != nil || page < 1 || page >= job.Discovery.Pages {
-			backupError(w, errBackupInvalid)
+			a.backupError(w, errBackupInvalid)
 			return
 		}
 	}
@@ -439,7 +439,7 @@ func (a *App) handleBackupDiscoveryResults(w http.ResponseWriter, r *http.Reques
 	if job.Discovery.Count > 0 {
 		result, err := a.readBackupDiscoveryPage(r.Context(), job, page)
 		if err != nil {
-			backupError(w, err)
+			a.backupError(w, err)
 			return
 		}
 		for _, entry := range result.value.Entries {

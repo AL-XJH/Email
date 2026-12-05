@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -99,7 +100,10 @@ func (s *s3Uploader) resume(ctx context.Context, a *artifact, store CheckpointSt
 	maxParts := int32((a.size + transferPartBytes - 1) / transferPartBytes)
 	remote, err := listTransferParts(ctx, api, s.bucket, key, state.UploadID, maxParts)
 	if err != nil {
-		if state.Phase == "completing" {
+		// 仅在列举本身是瞬时失败时才把完成结果视为不确定；会话已不存在等
+		// 确定性失败必须原样上报，让调用方中止并重建会话，而不是反复重放。
+		var classified *uploadError
+		if state.Phase == "completing" && errors.As(err, &classified) && classified.retry {
 			return "", &uploadError{code: "upload_completion_uncertain", retry: true}
 		}
 		return "", err
@@ -111,6 +115,7 @@ func (s *s3Uploader) resume(ctx context.Context, a *artifact, store CheckpointSt
 		}
 		known[p.Number] = p
 	}
+	sort.Slice(state.Parts, func(i, j int) bool { return state.Parts[i].Number < state.Parts[j].Number })
 	completed := []types.CompletedPart{}
 	for number := int32(1); number <= maxParts; number++ {
 		start := int64(number-1) * transferPartBytes
@@ -135,11 +140,13 @@ func (s *s3Uploader) resume(ctx context.Context, a *artifact, store CheckpointSt
 			part = CheckpointPart{Number: number, Bytes: size, MD5: checksum, ETag: *uploaded.ETag}
 		}
 		known[number] = part
-		state.Parts = nil
-		for n := int32(1); n <= maxParts; n++ {
-			if saved, ok := known[n]; ok {
-				state.Parts = append(state.Parts, saved)
-			}
+		at := sort.Search(len(state.Parts), func(i int) bool { return state.Parts[i].Number >= number })
+		if at < len(state.Parts) && state.Parts[at].Number == number {
+			state.Parts[at] = part
+		} else {
+			state.Parts = append(state.Parts, CheckpointPart{})
+			copy(state.Parts[at+1:], state.Parts[at:])
+			state.Parts[at] = part
 		}
 		state.Phase = "uploading"
 		state.Offset = start + size

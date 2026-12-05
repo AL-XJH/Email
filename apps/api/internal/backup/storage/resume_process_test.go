@@ -109,7 +109,7 @@ type processProtocolServer struct {
 	parts                                        map[int]int
 	offset                                       int64
 	completed, blocked                           bool
-	creates, completes                           int
+	creates, completes, deletes                  int
 	started                                      chan struct{}
 	release                                      chan struct{}
 	releaseOnce                                  sync.Once
@@ -164,6 +164,17 @@ func (s *processProtocolServer) webdav(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Write(s.data[:s.offset])
+		return
+	}
+	if r.Method == http.MethodDelete {
+		if name != s.name || s.completed {
+			s.t.Error("WebDAV deleted the wrong object")
+			w.WriteHeader(409)
+			return
+		}
+		s.name, s.offset, s.completed = "", 0, false
+		s.deletes++
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if r.Method != http.MethodPut || r.Header.Get("If-None-Match") != "*" || name == s.name && s.offset > 0 || name == s.name && s.completed {
@@ -476,11 +487,11 @@ func TestResumableUploadsSurviveActualProcessDeath(t *testing.T) {
 				protocol.mu.Lock()
 				defer protocol.mu.Unlock()
 				if kind == "webdav" {
-					wantCreates, wantParts := 1, 1
+					wantCreates, wantParts, wantDeletes := 1, 1, 0
 					if scenario == "partial" {
-						wantCreates, wantParts = 2, 2
+						wantCreates, wantParts, wantDeletes = 2, 2, 1
 					}
-					if protocol.creates != wantCreates || protocol.completes != 1 || protocol.parts[1] != wantParts {
+					if protocol.creates != wantCreates || protocol.completes != 1 || protocol.parts[1] != wantParts || protocol.deletes != wantDeletes {
 						t.Fatal("WebDAV retry overwrote or duplicated an object")
 					}
 					return
