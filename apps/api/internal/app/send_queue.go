@@ -109,7 +109,17 @@ func (a *App) enqueueSend(ctx context.Context, in sendQueueInput) (string, error
 			// queued/failed 也要刷新载荷：用户改了收件人或正文再提交同一个
 			// Message-ID 时，不能继续拿旧的 MIME 和旧的收件人发出去。
 			if status == sendQueueStatusDelivered || status == sendQueueStatusCanceled || status == sendQueueStatusQueued || status == sendQueueStatusFailed {
-				res, err := a.db.ExecContext(ctx, `UPDATE send_queue SET user_id=?,sent_message_id=?,mail_from=?,header_from=?,recipients_json=?,mime_base64=?,status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status=?`,
+				// 先清旧痕迹，再把行放回 queued —— 顺序反了就是重复投递：
+				// 一旦 UPDATE 先把 status 改成 queued，worker 可能立刻 claim 并发出去，
+				// 随后我们这条 DELETE 会把刚写的 delivery_events 抹掉，delivered 标记
+				// 也会被删掉，崩溃恢复读不到标记就再发一遍。
+				a.deleteSendQueueDeliveredMarker(existingID)
+				tx, err := a.db.BeginTx(ctx, nil)
+				if err != nil {
+					return "", err
+				}
+				defer tx.Rollback()
+				res, err := tx.ExecContext(ctx, `UPDATE send_queue SET user_id=?,sent_message_id=?,mail_from=?,header_from=?,recipients_json=?,mime_base64=?,status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status=?`,
 					in.UserID, in.SentMessageID, normalizeEmail(in.MailFrom), normalizeEmail(in.HeaderFrom), recipientsJSON, mimeBase64, sendQueueStatusQueued, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), existingID, status)
 				if err != nil {
 					return "", err
@@ -122,11 +132,14 @@ func (a *App) enqueueSend(ctx context.Context, in sendQueueInput) (string, error
 				}
 				// 上一轮按收件人写的拒收回执（delivery_events 按 queue_id 关联）
 				// 已经描述不了这封信：留着会让状态接口把已全部投递的重投报成
-				// partial，也会给新收件人显示旧的拒收原因。
-				if _, err := a.db.ExecContext(ctx, `DELETE FROM delivery_events WHERE queue_id=?`, existingID); err != nil {
+				// partial，也会给新收件人显示旧的拒收原因。与上面的 UPDATE 同事务，
+				// 否则 worker 会看到「已重新入队、还挂着旧回执」的中间态。
+				if _, err := tx.ExecContext(ctx, `DELETE FROM delivery_events WHERE queue_id=?`, existingID); err != nil {
 					return "", err
 				}
-				a.deleteSendQueueDeliveredMarker(existingID)
+				if err := tx.Commit(); err != nil {
+					return "", err
+				}
 				a.recordSendAudit(ctx, sendAuditQueued, sendQueueStatusQueued, sendAuditInput{
 					QueueID:       existingID,
 					UserID:        in.UserID,
@@ -295,9 +308,12 @@ func (a *App) renewSendQueueLease(item sendQueueItem) (bool, error) {
 	return true, nil
 }
 
-// startSendLeaseRenewal 在投递期间定期续租，返回停止函数。
-func (a *App) startSendLeaseRenewal(item sendQueueItem) func() {
+// startSendLeaseRenewal 在投递期间定期续租，返回停止函数和「租约已丢」信号。
+// 信号必须在投递结束后被检查：租约在 SMTP 对话中途丢失时，另一个 worker 可能
+// 已经接管这一行并重新投递，本次发送的结果无论成功失败都不能再当作唯一真相。
+func (a *App) startSendLeaseRenewal(item sendQueueItem) (func(), <-chan struct{}) {
 	done := make(chan struct{})
+	lost := make(chan struct{})
 	go func() {
 		ticker := time.NewTicker(sendQueueLeaseRenewalInterval)
 		defer ticker.Stop()
@@ -313,18 +329,33 @@ func (a *App) startSendLeaseRenewal(item sendQueueItem) func() {
 				}
 				if !ok {
 					// 已被接管/已终态：继续续租只会拖住别人的恢复逻辑。
+					close(lost)
 					return
 				}
 			}
 		}
 	}()
-	return func() {
+	stop := func() {
 		select {
 		case <-done:
 		default:
 			close(done)
 		}
 	}
+	return stop, lost
+}
+
+// sendQueueLeaseHeld 在真正开始 SMTP 对话前再确认一次租约仍在自己手上。
+// 续租走的是每分钟一次的后台协程，最长有 1 分钟的空窗：如果这段时间里本行被
+// 取消/重排/接管，接着投递就是一次重复投递。
+func (a *App) sendQueueLeaseHeld(ctx context.Context, item sendQueueItem) bool {
+	var n int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM send_queue WHERE id=? AND status=? AND lease_token=?`, item.ID, sendQueueStatusSending, item.LeaseToken).Scan(&n); err != nil {
+		// 查不出来时宁可照常投递：用户等的是信，不是租约的完美。
+		a.log.Warn("failed to confirm send queue lease", "id", item.ID, "error", err)
+		return true
+	}
+	return n > 0
 }
 
 func (a *App) processSendQueueItem(ctx context.Context, id string) {
@@ -335,9 +366,19 @@ func (a *App) processSendQueueItem(ctx context.Context, id string) {
 		}
 		return
 	}
-	stopRenewal := a.startSendLeaseRenewal(item)
+	stopRenewal, leaseLost := a.startSendLeaseRenewal(item)
 	defer stopRenewal()
+	if !a.sendQueueLeaseHeld(ctx, item) {
+		a.log.Warn("send queue lease changed before delivery; skipping", "id", item.ID)
+		return
+	}
 	result, err := a.sendSMTP(item.MailFrom, item.Recipients, item.MIMEBytes)
+	leaseGone := false
+	select {
+	case <-leaseLost:
+		leaseGone = true
+	default:
+	}
 	// 即使整封最终失败（比如所有收件人都是 5xx），5xx 的地址也要留回执；
 	// 只记 queue.last_error 的话状态接口仍然看不到哪个地址被永久拒绝。
 	if len(result.Rejected) > 0 {
@@ -349,6 +390,11 @@ func (a *App) processSendQueueItem(ctx context.Context, id string) {
 	}
 	if err := a.writeSendQueueDeliveredMarker(item.ID); err != nil {
 		a.log.Warn("failed to persist send queue delivered marker", "id", item.ID, "error", err)
+	}
+	if leaseGone {
+		// 租约在对话中途丢了：信可能已经投出去，但这一行已归别人。写下的
+		// delivered 标记是唯一能阻止对方重复投递的依据，必须留下来。
+		a.log.Error("send queue lease lost during delivery; delivered marker written to prevent duplicate send", "id", item.ID, "message", item.SentMessageID)
 	}
 	if err := a.markSendQueueDelivered(ctx, item); err != nil {
 		a.log.Warn("failed to mark send queue delivered", "id", item.ID, "error", err)
@@ -404,6 +450,14 @@ func (a *App) claimSendQueueItem(ctx context.Context, id string) (sendQueueItem,
 		return sendQueueItem{}, err
 	}
 	item.Recipients = jsonDecodeSlice(recipientsJSON)
+	// 上一次投递其实已经成功、只是没来得及把行标成 delivered：这时不能重发。
+	// 标记按 queue id 存，与 lease_token 无关，接管者也能看见。
+	if delivered, markerErr := a.hasSendQueueDeliveredMarker(item.ID); markerErr == nil && delivered {
+		if err := a.markSendQueueDelivered(ctx, item); err != nil {
+			a.log.Warn("failed to mark recovered send delivered", "id", item.ID, "error", err)
+		}
+		return sendQueueItem{}, sql.ErrNoRows
+	}
 	if strings.TrimSpace(mimeBase64) == "" {
 		// 报文被清理（或写坏）的行仍可能被 claim（failed + 重试）：这时发出去
 		// 就是一封空信，直接判失败，等用户重新发送。

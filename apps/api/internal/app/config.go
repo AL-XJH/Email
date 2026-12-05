@@ -1,7 +1,10 @@
 package app
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -235,8 +238,16 @@ func resolveAuthPolicySecret(dataDir string) string {
 	if path == "" {
 		path = filepath.Join(dataDir, "auth-policy-secret")
 	}
-	if data, err := os.ReadFile(path); err == nil {
+	data, err := os.ReadFile(path)
+	if err == nil {
 		return strings.TrimSpace(string(data))
+	}
+	// 读不出来就是空密钥：SMTP 提交与 IMAP 认证会被全部拒绝（fail-closed），
+	// 而这种故障只在启动时取一次值，不报出来就只能靠「谁都登不上」去猜。
+	// 文件不存在是正常的开发态（entrypoint 才生成），其余的读失败要喊出来。
+	if !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("auth policy secret is unreadable; submissions and IMAP authentication will be rejected",
+			"path", path, "error", err)
 	}
 	return ""
 }

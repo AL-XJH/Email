@@ -314,7 +314,13 @@ func (a *App) externalIMAPMoveManyOnServer(ctx context.Context, messages []*Mail
 	groups := map[string]*group{}
 	for _, msg := range messages {
 		mappings, err := a.externalIMAPMappingsForMessage(ctx, msg.ID)
-		if err != nil || len(mappings) == 0 {
+		if err != nil {
+			// 读映射失败不等于「这封是纯本地邮件」：静默跳过会让调用方以为
+			// 远端已移好、照常做本地移动，UI 报成功而服务器上原地不动。
+			failed[msg.ID] = externalIMAPRemoteError("读取外部邮件同步状态失败：%v", err)
+			continue
+		}
+		if len(mappings) == 0 {
 			continue
 		}
 		primary := a.externalIMAPPrimaryMapping(ctx, msg, mappings)

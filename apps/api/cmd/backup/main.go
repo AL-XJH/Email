@@ -150,7 +150,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 		relative, err := filepath.Rel(source, parent)
-		if err == nil && filepath.IsLocal(relative) {
+		// parent == source 时 Rel 返回 "."，而 IsLocal(".") 是 false——旧写法
+		// 只判 IsLocal 会把「直接把输出放在快照里」放过去。
+		if err == nil && (relative == "." || filepath.IsLocal(relative)) {
 			return errors.New("backup output must be outside the source snapshot")
 		}
 		digest := sha256.New()

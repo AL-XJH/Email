@@ -511,7 +511,23 @@ func (a *App) claimBackupUpload(ctx context.Context) (*backupLease, error) {
 		}
 		job, jobRaw, err := a.backupReadJob(ctx, registry.Active.ID)
 		if err != nil {
-			return nil, err
+			// 读不出这条 job 就永远清不掉 Active：worker 每次 claim 都在这里
+			// 同一个错误上返回，备份队列从此永久卡死（后面排队的 job 全不发）。
+			// 坏掉的记录没法标成 interrupted，但可以先让 registry 放手。
+			a.log.Warn("clearing unreadable expired backup lease", "job", registry.Active.ID, "error", err)
+			registry.Active = nil
+			tx, txErr := a.db.BeginTx(ctx, nil)
+			if txErr != nil {
+				return nil, txErr
+			}
+			defer tx.Rollback()
+			if err := a.backupCAS(ctx, tx, backupRegistryKey, raw, registry); err != nil {
+				return nil, err
+			}
+			if txErr = tx.Commit(); txErr != nil {
+				return nil, txErr
+			}
+			return nil, nil
 		}
 		now := a.now().UTC()
 		job.Status, job.ErrorCode, job.CompletedAt, job.WorkerToken = "interrupted", "lease_expired", &now, ""

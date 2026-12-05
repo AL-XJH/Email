@@ -653,12 +653,14 @@ export function TranslatableMailBody({
       )}
       {translatedText && showTranslated ? (
         <MailHtmlFrame
+          key={`${message.id}:translated`}
           bodyHtml={translatedMessage.bodyHtml}
           bodyText={translatedMessage.bodyText}
           cidImages={cidImages}
         />
       ) : (
         <MailHtmlFrame
+          key={message.id}
           bodyHtml={message.bodyHtml}
           bodyText={message.bodyText}
           cidImages={cidImages}

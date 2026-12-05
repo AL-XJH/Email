@@ -174,6 +174,31 @@ func BuildMIME(m MIMEMessage) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// safeOutboundAttachmentContentType 把客户端传来的 Content-Type 收敛成可以
+// 安全写进 MIME 头的值：它是请求体里的普通字段，带 CR/LF 就能在附件部件里
+// 插出额外头部。参数部分（charset/name 等）一律丢弃，只保留 type/subtype。
+// 与 util.go 的 safeAttachmentContentType 区别在于这里是「写出去的信」而不是
+// 「读回来的响应」，所以额外做可见 ASCII 白名单。
+func safeOutboundAttachmentContentType(raw string) string {
+	const fallback = "application/octet-stream"
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return fallback
+	}
+	for _, r := range raw {
+		// 只允许可见 ASCII：任何控制字符（含 \r \n \t）都可能改变头结构，
+		// 非 ASCII 也没必要出现在 media type 里。
+		if r < 0x20 || r == 0x7f || r > 0x7e {
+			return fallback
+		}
+	}
+	mediaType, _, err := mime.ParseMediaType(raw)
+	if err != nil || !strings.Contains(mediaType, "/") {
+		return fallback
+	}
+	return mediaType
+}
+
 // writeMIMEAttachmentPart 写一个附件部件。inline 为真时带 Content-ID 与
 // inline 处置，供正文 cid: 引用；否则是普通附件。
 func writeMIMEAttachmentPart(w *multipart.Writer, att *AttachmentInput, inline bool) error {
@@ -181,10 +206,7 @@ func writeMIMEAttachmentPart(w *multipart.Writer, att *AttachmentInput, inline b
 	if err != nil {
 		return err
 	}
-	contentType := att.ContentType
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
+	contentType := safeOutboundAttachmentContentType(att.ContentType)
 	filename := mime.QEncoding.Encode("utf-8", att.Filename)
 	// QEncoding leaves printable ASCII unchanged. Escape quoted-string
 	// delimiters so a legitimate quote/backslash remains part of the name.
@@ -311,8 +333,10 @@ func (w *base64LineWriter) close() error {
 }
 
 // smtpSendResult records per-recipient failures that did not abort the whole
-// message. A 5xx RCPT rejection is permanent for that address only; the caller
-// must persist it instead of reporting the send as fully delivered.
+// message. That covers a permanent 5xx RCPT rejection, and also a temporary
+// refusal that arrives after some other recipient was already accepted — the
+// message is sent either way, so retrying would duplicate it for the accepted
+// addresses. The caller must persist these instead of reporting a clean delivery.
 type smtpSendResult struct {
 	Rejected map[string]string
 }
@@ -395,21 +419,27 @@ func sendSMTPMessage(client *smtp.Client, auth smtp.Auth, from string, recipient
 	if err := client.Mail(from); err != nil {
 		return result, err
 	}
-	// 一个收件人被拒（拼错的地址、对方域 550）不能拖垮整封信：
-	// 跳过 5xx 的收件人，4xx 视为整封可重试；一个都没接受才算失败。
+	// 一个收件人被拒（拼错的地址、对方域 550）不能拖垮整封信：跳过 5xx 的收件人，
+	// 一个都没接受才算失败。已经有人被接受（250）之后出现的临时性 4xx 也不能让整封
+	// 变成「可重试」—— 重发会让已经收信的人再收一封。这类地址记进 Rejected，信照发，
+	// 但对账时能看到哪几个地址这次没送到。
 	accepted := 0
 	var firstErr error
+	reject := func(rcpt string, err error) {
+		if result.Rejected == nil {
+			result.Rejected = map[string]string{}
+		}
+		result.Rejected[rcpt] = err.Error()
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
 	for _, rcpt := range recipients {
 		if err := client.Rcpt(rcpt); err != nil {
 			var smtpErr *textproto.Error
-			if errors.As(err, &smtpErr) && smtpErr.Code >= 500 && smtpErr.Code < 600 {
-				if result.Rejected == nil {
-					result.Rejected = map[string]string{}
-				}
-				result.Rejected[rcpt] = err.Error()
-				if firstErr == nil {
-					firstErr = err
-				}
+			permanent := errors.As(err, &smtpErr) && smtpErr.Code >= 500 && smtpErr.Code < 600
+			if permanent || accepted > 0 {
+				reject(rcpt, err)
 				continue
 			}
 			return result, err

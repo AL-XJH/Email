@@ -77,6 +77,7 @@ const ToastClose = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <ToastPrimitives.Close
     ref={ref}
+    {...props}
     onClick={(event) => {
       event.stopPropagation()
       props.onClick?.(event)

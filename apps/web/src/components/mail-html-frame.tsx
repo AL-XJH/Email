@@ -134,6 +134,14 @@ export function MailHtmlFrame({
   const [height, setHeight] = React.useState(260)
   const defaultShowRemote = me.data?.preferences?.showRemoteImages === true
   const [showRemote, setShowRemote] = React.useState(defaultShowRemote)
+  // 详情面板复用同一个 iframe 实例切邮件（mail-detail.tsx:655/661），所以
+  // 「允许远程图片」必须在切换的那一帧就归位。以前放在 effect 里，第一帧会
+  // 把上一封的放行状态套到这一封上。
+  const loadedBody = React.useRef(bodyHtml)
+  if (loadedBody.current !== bodyHtml) {
+    loadedBody.current = bodyHtml
+    setShowRemote(defaultShowRemote)
+  }
   // Stripping parses the whole message with DOMParser. Skip it entirely while
   // remote images are allowed: the result is only used for the "显示远程图片"
   // button and the blocked HTML, and that button never renders in this state.
@@ -141,7 +149,8 @@ export function MailHtmlFrame({
     () => (showRemote ? { html: bodyHtml || "", count: 0 } : stripRemoteContent(bodyHtml || "")),
     [bodyHtml, showRemote]
   )
-  React.useEffect(() => setShowRemote(defaultShowRemote), [bodyHtml, defaultShowRemote])
+  // 偏好（showRemoteImages）可能在打开邮件之后才加载回来，那一路仍要跟随。
+  React.useEffect(() => setShowRemote(defaultShowRemote), [defaultShowRemote])
   const activeHtml = showRemote ? bodyHtml || "" : blocked.html
   const srcDoc = React.useMemo(() => {
     const built = buildMailFrameSrcDoc(activeHtml, bodyText || "", language, cidImages || {})

@@ -279,6 +279,14 @@ export function BackupMaintenancePanel({
   const [attempt, setAttempt] = React.useState<MaintenanceAttempt | null>(() =>
     savedAttempt(userId)
   )
+  // 这个面板挂在后台页里，换账号时不会被卸载。attempt 只在挂载时按当时的
+  // userId 读了一次，换人后会继续带着上一个人的记录去轮询/取消，写回时还会
+  // 存到新账号的 storage key 下。
+  const attemptOwner = React.useRef(userId)
+  if (attemptOwner.current !== userId) {
+    attemptOwner.current = userId
+    setAttempt(savedAttempt(userId))
+  }
   React.useEffect(() => {
     try {
       if (attempt) window.sessionStorage.setItem(pendingStorageKey(userId), JSON.stringify(attempt))

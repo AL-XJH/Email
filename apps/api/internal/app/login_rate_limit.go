@@ -96,9 +96,6 @@ func (a *App) checkLoginRateLimit(ctx context.Context, account, clientIP string)
 
 func (a *App) recordLoginFailure(ctx context.Context, account, clientIP string) (time.Duration, error) {
 	now := a.now().UTC()
-	cutoff := now.Add(-loginRateLimitWindow).Format(time.RFC3339Nano)
-	blockedUntil := now.Add(loginRateLimitLockDuration).Format(time.RFC3339Nano)
-	nowValue := now.Format(time.RFC3339Nano)
 
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -107,7 +104,7 @@ func (a *App) recordLoginFailure(ctx context.Context, account, clientIP string) 
 	defer tx.Rollback()
 
 	for _, subject := range loginRateLimitSubjects(account, clientIP) {
-		if err := a.upsertLoginFailure(ctx, tx, subject, nowValue, cutoff, blockedUntil); err != nil {
+		if err := a.upsertLoginFailure(ctx, tx, subject, now); err != nil {
 			return 0, err
 		}
 	}
@@ -120,20 +117,39 @@ func (a *App) recordLoginFailure(ctx context.Context, account, clientIP string) 
 	return a.checkLoginRateLimit(ctx, account, clientIP)
 }
 
-func (a *App) upsertLoginFailure(ctx context.Context, tx *sql.Tx, subject loginRateLimitSubject, nowValue, cutoff, blockedUntil string) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO login_rate_limits(scope,subject_hash,failure_count,window_started_at,blocked_until,updated_at)
-		VALUES(?,?,1,?,'',?)
-		ON CONFLICT(scope,subject_hash) DO UPDATE SET
-		blocked_until=CASE
-			WHEN login_rate_limits.window_started_at<? THEN ''
-			WHEN login_rate_limits.failure_count+1>=? THEN ?
-			ELSE login_rate_limits.blocked_until
-		END,
-		failure_count=CASE WHEN login_rate_limits.window_started_at<? THEN 1 ELSE login_rate_limits.failure_count+1 END,
-		window_started_at=CASE WHEN login_rate_limits.window_started_at<? THEN excluded.window_started_at ELSE login_rate_limits.window_started_at END,
-		updated_at=excluded.updated_at`,
-		subject.scope, subject.hash, nowValue, nowValue,
-		cutoff, subject.limit, blockedUntil, cutoff, cutoff)
+func (a *App) upsertLoginFailure(ctx context.Context, tx *sql.Tx, subject loginRateLimitSubject, now time.Time) error {
+	nowValue := now.Format(time.RFC3339Nano)
+	var count int
+	var windowRaw, blockedRaw string
+	err := tx.QueryRowContext(ctx, `SELECT failure_count,window_started_at,blocked_until FROM login_rate_limits WHERE scope=? AND subject_hash=?`, subject.scope, subject.hash).
+		Scan(&count, &windowRaw, &blockedRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		_, err = tx.ExecContext(ctx, `INSERT INTO login_rate_limits(scope,subject_hash,failure_count,window_started_at,blocked_until,updated_at) VALUES(?,?,1,?,'',?)`,
+			subject.scope, subject.hash, nowValue, nowValue)
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	// 在 Go 里算窗口与锁定，而不是一条 CASE 语句：原先的 SQL 把「窗口过期」
+	// 放在第一条分支，5 次失败落在窗口末尾时锁会延续到窗口之后，而窗口一过期
+	// 同一次失败又把这把仍生效的锁清掉——枚举者在锁定期间试一次就能解锁并
+	// 重置计数。时间戳是小数位可变的 RFC3339Nano，SQL 里做时间比较也不可靠。
+	windowStart := parseTime(windowRaw)
+	if windowStart.IsZero() || now.Sub(windowStart) >= loginRateLimitWindow {
+		count = 0
+		windowStart = now
+	}
+	count++
+	// 已有锁定优先于窗口计时：两个计时器相互独立，窗口到期不代表可以提前放行。
+	if blocked := parseTime(blockedRaw); !blocked.After(now) {
+		blockedRaw = ""
+		if count >= subject.limit {
+			blockedRaw = now.Add(loginRateLimitLockDuration).Format(time.RFC3339Nano)
+		}
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE login_rate_limits SET failure_count=?,window_started_at=?,blocked_until=?,updated_at=? WHERE scope=? AND subject_hash=?`,
+		count, windowStart.Format(time.RFC3339Nano), blockedRaw, nowValue, subject.scope, subject.hash)
 	return err
 }
 

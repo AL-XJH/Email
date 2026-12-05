@@ -318,7 +318,10 @@ func (a *App) handleOpenAPIRetrySend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.recordSendAudit(r.Context(), sendAuditRetry, sendQueueStatusQueued, sendAuditInputFromEntry(item, currentUser(r).ID, ""))
-	updated, _ := a.loadSendQueueEntryForUser(r.Context(), item.ID, currentUser(r).ID)
+	updated, ok := a.reloadSendQueueEntry(w, r, item.ID)
+	if !ok {
+		return
+	}
 	respondJSON(w, http.StatusOK, openAPISendStatusFromQueue(updated, sendQueueMailboxAddress(updated)))
 }
 
@@ -343,8 +346,23 @@ func (a *App) handleOpenAPICancelSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.recordSendAudit(r.Context(), sendAuditCanceled, sendQueueStatusCanceled, sendAuditInputFromEntry(item, currentUser(r).ID, ""))
-	updated, _ := a.loadSendQueueEntryForUser(r.Context(), item.ID, currentUser(r).ID)
+	updated, ok := a.reloadSendQueueEntry(w, r, item.ID)
+	if !ok {
+		return
+	}
 	respondJSON(w, http.StatusOK, openAPISendStatusFromQueue(updated, sendQueueMailboxAddress(updated)))
+}
+
+// reloadSendQueueEntry 读回刚改过状态的队列行。读不出来时不能回 200 带一条
+// 零值记录：调用方会以为信已被取消/重排，实际是不知道。
+func (a *App) reloadSendQueueEntry(w http.ResponseWriter, r *http.Request, id string) (SendQueueEntry, bool) {
+	updated, err := a.loadSendQueueEntryForUser(r.Context(), id, currentUser(r).ID)
+	if err != nil {
+		a.log.Warn("failed to reload send queue entry after status change", "id", id, "error", err)
+		respondError(w, http.StatusInternalServerError, "send item state changed but could not be reloaded")
+		return SendQueueEntry{}, false
+	}
+	return updated, true
 }
 
 func sendAuditInputFromEntry(item SendQueueEntry, userID, errorText string) sendAuditInput {

@@ -216,8 +216,10 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		// 缺省（nil）表示「不动显示名」：列表里的快捷操作只该改它明说的字段，
 		// 否则一个管理员点「停用」会把另一个管理员刚改的显示名按旧快照写回去。
-		DisplayName        *string   `json:"displayName"`
-		Role               string    `json:"role"`
+		DisplayName *string `json:"displayName"`
+		// 缺省（nil）表示「不动角色」：只改显示名/状态的请求不该顺手把角色
+		// 重写成默认值 user，否则一次改名就把管理员降级并清空权限组。
+		Role               *string   `json:"role"`
 		Disabled           *bool     `json:"disabled"`
 		PermissionGroupIDs *[]string `json:"permissionGroupIds"`
 	}
@@ -234,18 +236,18 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		displayNameOverride = &trimmed
 	}
-	role := strings.TrimSpace(req.Role)
-	if role == "" {
-		role = "user"
-	}
-	if role != "admin" && role != "user" {
-		badRequest(w, errors.New("invalid role"))
-		return
-	}
 	existing, err := a.userByID(r.Context(), id)
 	if err != nil {
 		respondError(w, http.StatusNotFound, "user not found")
 		return
+	}
+	role := existing.Role
+	if req.Role != nil {
+		role = strings.TrimSpace(*req.Role)
+		if role != "admin" && role != "user" {
+			badRequest(w, errors.New("invalid role"))
+			return
+		}
 	}
 	displayName := existing.DisplayName
 	if displayNameOverride != nil {
@@ -284,7 +286,13 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
-	shouldUpdatePermissionGroups := role == "admin" || existing.Role == "admin" || req.PermissionGroupIDs != nil
+	// 只有请求显式改了角色或权限组才重算权限：旧条件是「目标现在/曾经是管理员
+	// 就重算」，于是管理员改别人的显示名时也会按 permissionGroupIDs 的零值
+	// 把权限组清空。
+	// 角色只在真的变了才算改动：前端常把当前 role 原样带回来，那种「改名」
+	// 不该被当成改权限组（否则委派管理员改同级账号的昵称会被判成越权）。
+	roleChanged := req.Role != nil && role != existing.Role
+	shouldUpdatePermissionGroups := roleChanged || req.PermissionGroupIDs != nil
 	var permissionGroupIDs []string
 	if role == "user" {
 		if req.PermissionGroupIDs != nil {

@@ -269,7 +269,13 @@ func (a *App) handleDeleteForwardAddress(w http.ResponseWriter, r *http.Request)
 	}
 	// 删掉仍被规则引用的转发地址，等于让那些规则悄悄失效：enqueueRuleForward
 	// 找不到验证记录就 return nil，邮件照收，转发永远不发，而且没有任何提示。
-	if rules := a.forwardAddressReferencedRules(r.Context(), user.ID, state.Email); len(rules) > 0 {
+	rules, err := a.forwardAddressReferencedRules(r.Context(), user.ID, state.Email)
+	if err != nil {
+		// 查不到规则就不能断言「没人用」：放行删除会把引用它的规则变哑巴。
+		respondError(w, http.StatusInternalServerError, "failed to check forward address references")
+		return
+	}
+	if len(rules) > 0 {
 		respondError(w, http.StatusConflict, "该转发地址仍被收件规则使用："+strings.Join(rules, "、")+"。请先修改或删除这些规则。")
 		return
 	}
@@ -281,15 +287,17 @@ func (a *App) handleDeleteForwardAddress(w http.ResponseWriter, r *http.Request)
 }
 
 // forwardAddressReferencedRules 返回 actions 中包含该转发地址的规则名。
-func (a *App) forwardAddressReferencedRules(ctx context.Context, userID, email string) []string {
+// 查询失败必须返回错误：调用方拿它当「能不能删」的依据，把错误当成
+// 「没有规则引用」会让删除放行、引用它的规则静默失效。
+func (a *App) forwardAddressReferencedRules(ctx context.Context, userID, email string) ([]string, error) {
 	target := normalizeRuleForwardAddress(email)
 	if target == "" {
-		return nil
+		return nil, nil
 	}
 	rows, err := a.db.QueryContext(ctx, `SELECT name,actions_json,action FROM mail_rules WHERE user_id=? ORDER BY created_at,id`, userID)
 	if err != nil {
 		a.log.Warn("failed to load rules for forward address", "user", userID, "error", err)
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	names := []string{}
@@ -305,7 +313,7 @@ func (a *App) forwardAddressReferencedRules(ctx context.Context, userID, email s
 			}
 		}
 	}
-	return names
+	return names, rows.Err()
 }
 
 func (a *App) enqueueForwardVerification(ctx context.Context, user *User, mb *Mailbox, email, code string) error {

@@ -78,8 +78,10 @@ func TestBackupRequiresAdministratorPasswordDespiteEnvironmentOrLegacyKey(t *tes
 				t.Fatal(err)
 			}
 			state, _, err := a.loadBackupSchedules(t.Context())
-			if err != nil || state.Items[0].Enabled || state.Items[0].LastErrorCode == "" {
-				t.Fatal("existing schedule ran without administrator password", err)
+			// R2-175：采集能力不可用不再永久停用计划，而是推进到下一个周期并记错误码，
+			// 配置修好后计划仍能自动跑。这里只要求没落后台任务、错误码可见。
+			if err != nil || !state.Items[0].Enabled || state.Items[0].LastErrorCode != "configuration_unavailable" {
+				t.Fatal("existing schedule did not record missing capture configuration", err, state.Items[0])
 			}
 			lease, err := a.claimBackupUpload(t.Context())
 			if err != nil || lease == nil || lease.ID != queued.ID {

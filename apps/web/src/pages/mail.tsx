@@ -324,6 +324,9 @@ export function MailPage() {
   const me = useMe()
   const [folder, setFolder] = React.useState("Inbox")
   const [mailView, setMailView] = React.useState<MailView>("folder")
+  // 通知闭包（toast 是模块级稳定函数）读不到最新 mailView，用 ref 同步一份。
+  const mailViewRef = React.useRef<MailView>(mailView)
+  mailViewRef.current = mailView
   const [selectedLabelId, setSelectedLabelId] = React.useState("")
   const [query, setQuery] = React.useState("")
   // 搜索框输入即时回显，但只有停顿 300ms 才真的去请求，避免每敲一个字符打一次接口。
@@ -1613,7 +1616,10 @@ export function MailPage() {
         ? uiMessage("{0} 等发来新邮件", [firstSender])
         : uiMessage("{0}", [`${firstSender}${first.snippet ? ` · ${first.snippet}` : ""}`])
     const openFirstMessage = () => {
-      pendingOpenIdRef.current = first.id
+      // 已经在 folder 视图时 setMailView("folder") 是 no-op，消费 pending 的
+      // effect 不会重跑 —— 这个 id 会留到下一次切视图，把上一封通知的邮件重开，
+      // 还会因提前 return 跳过 setMailFilter("all") 留下旧筛选。
+      if (mailViewRef.current !== "folder") pendingOpenIdRef.current = first.id
       setMailView("folder")
       setFolder("Inbox")
       // 无条件选中：toast 是模块级稳定函数，闭包里的 mailView 可能还是通知创建时的值，

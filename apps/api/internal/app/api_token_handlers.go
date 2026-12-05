@@ -56,6 +56,52 @@ func (a *App) handleListAPITokens(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+// reauthenticateForToken 是签发/加强 API token 前的统一再认证：密码 + 开了
+// 两步验证时的动态码，共用改密/2FA 的失败计数与锁定。只验密码等于给 2FA 用户
+// 留一条 90 天的绕过路径——偷到会话的人可以签一枚 token 然后彻底不需要 2FA。
+func (a *App) reauthenticateForToken(w http.ResponseWriter, r *http.Request, user *User, password, code string) bool {
+	clientIP := r.RemoteAddr
+	if err := a.beginReauth(r.Context(), user.Email, clientIP); err != nil {
+		if errors.Is(err, errReauthRateLimited) {
+			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+			return false
+		}
+		respondError(w, http.StatusInternalServerError, "failed to check rate limit")
+		return false
+	}
+	if err := a.verifyCurrentPassword(r.Context(), user.ID, password); err != nil {
+		if recordErr := a.recordReauthFailure(r.Context(), user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
+			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+			return false
+		}
+		respondError(w, http.StatusUnauthorized, "当前密码错误")
+		return false
+	}
+	current, secret, err := a.loadUserAuthByID(r.Context(), user.ID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load user")
+		return false
+	}
+	if current.TwoFactorEnabled && strings.TrimSpace(secret) != "" {
+		if strings.TrimSpace(code) == "" {
+			respondError(w, http.StatusUnauthorized, "该账号已开启两步验证，请填写动态验证码")
+			return false
+		}
+		if !a.consumeTOTP(r.Context(), user.ID, secret, code) {
+			if recordErr := a.recordReauthFailure(r.Context(), user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
+				respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+				return false
+			}
+			respondError(w, http.StatusUnauthorized, "动态验证码错误")
+			return false
+		}
+	}
+	if err := a.clearLoginAccountFailures(r.Context(), user.Email); err != nil {
+		a.log.Warn("failed to clear reauthentication failures", "error", err)
+	}
+	return true
+}
+
 func (a *App) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	var req struct {
@@ -63,6 +109,7 @@ func (a *App) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt       string          `json:"expiresAt"`
 		Scopes          json.RawMessage `json:"scopes"`
 		CurrentPassword string          `json:"currentPassword"`
+		TwoFactorCode   string          `json:"twoFactorCode"`
 	}
 	if err := decodeAuthJSON(r, &req); err != nil {
 		badRequest(w, err)
@@ -70,25 +117,10 @@ func (a *App) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 	}
 	// API token 绕过 2FA 且默认活 90 天：只凭会话就能签发，等于给被盗会话
 	// （同站子域 XSS、未锁屏的浏览器）留一条比改密更长寿的全权后门。
-	// 签发必须再认证，并沿用 2FA/改密的同一套限速。
-	clientIP := r.RemoteAddr
-	if err := a.beginReauth(r.Context(), user.Email, clientIP); err != nil {
-		if errors.Is(err, errReauthRateLimited) {
-			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
-			return
-		}
-		respondError(w, http.StatusInternalServerError, "failed to check rate limit")
+	// 签发必须再认证（密码 + 开了 2FA 时的动态码），并沿用 2FA/改密的同一套限速。
+	if !a.reauthenticateForToken(w, r, user, req.CurrentPassword, req.TwoFactorCode) {
 		return
 	}
-	if err := a.verifyCurrentPassword(r.Context(), user.ID, req.CurrentPassword); err != nil {
-		if recordErr := a.recordReauthFailure(r.Context(), user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
-			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
-			return
-		}
-		respondError(w, http.StatusUnauthorized, "当前密码错误")
-		return
-	}
-	_ = a.clearLoginAccountFailures(r.Context(), user.Email)
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		badRequest(w, errors.New("name is required"))
@@ -154,6 +186,7 @@ func (a *App) handleUpdateAPIToken(w http.ResponseWriter, r *http.Request) {
 		Disabled        *bool     `json:"disabled"`
 		Scopes          *[]string `json:"scopes"`
 		CurrentPassword string    `json:"currentPassword"`
+		TwoFactorCode   string    `json:"twoFactorCode"`
 	}
 	if err := decodeAuthJSON(r, &req); err != nil {
 		badRequest(w, err)
@@ -231,27 +264,42 @@ func (a *App) handleUpdateAPIToken(w http.ResponseWriter, r *http.Request) {
 		needsReauth = true
 	}
 	if needsReauth {
-		clientIP := r.RemoteAddr
-		if err := a.beginReauth(r.Context(), user.Email, clientIP); err != nil {
-			if errors.Is(err, errReauthRateLimited) {
-				respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
-				return
-			}
-			respondError(w, http.StatusInternalServerError, "failed to check rate limit")
+		if !a.reauthenticateForToken(w, r, user, req.CurrentPassword, req.TwoFactorCode) {
 			return
 		}
-		if err := a.verifyCurrentPassword(r.Context(), user.ID, req.CurrentPassword); err != nil {
-			if recordErr := a.recordReauthFailure(r.Context(), user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
-				respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
-				return
-			}
-			respondError(w, http.StatusUnauthorized, "当前密码错误")
-			return
-		}
-		_ = a.clearLoginAccountFailures(r.Context(), user.Email)
 	}
-	res, err := a.db.ExecContext(r.Context(), `UPDATE api_tokens SET name=?,expires_at=?,disabled=?,scopes_json=?,updated_at=? WHERE id=? AND user_id=?`,
-		name, expiresValue, boolInt(disabled), jsonEncode(scopes), a.now().UTC().Format(time.RFC3339Nano), id, user.ID)
+	// 只写请求里真的带来的列。以前按 current 快照全列重写，别人刚禁用的 token
+	// 会被这次「改个名字」顺带复活，并发更新之间也会互相覆盖。
+	sets := make([]string, 0, 5)
+	args := make([]any, 0, 6)
+	if req.Name != nil {
+		sets = append(sets, "name=?")
+		args = append(args, name)
+	}
+	if req.ExpiresAt != nil {
+		sets = append(sets, "expires_at=?")
+		args = append(args, expiresValue)
+	}
+	if req.Disabled != nil {
+		sets = append(sets, "disabled=?")
+		args = append(args, boolInt(disabled))
+	}
+	if req.Scopes != nil {
+		sets = append(sets, "scopes_json=?")
+		args = append(args, jsonEncode(scopes))
+	}
+	if len(sets) == 0 {
+		item, err := a.apiTokenByID(r.Context(), user.ID, id)
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to load api token")
+			return
+		}
+		respondJSON(w, http.StatusOK, item)
+		return
+	}
+	sets = append(sets, "updated_at=?")
+	args = append(args, a.now().UTC().Format(time.RFC3339Nano), id, user.ID)
+	res, err := a.db.ExecContext(r.Context(), `UPDATE api_tokens SET `+strings.Join(sets, ",")+` WHERE id=? AND user_id=?`, args...)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to update api token")
 		return

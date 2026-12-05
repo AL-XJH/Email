@@ -22,10 +22,13 @@ export function useMe(
     enabled: !session.expired && options?.enabled,
   })
   // React Query retains successful data after a failed refetch; never expose it
-  // to auth consumers after an error or a session-wide cache reset.
+  // to auth consumers after an error or a session-wide cache reset. 首屏在
+  // refetch 之前也可能拿到 localStorage 水合的 ["me"]（最长 24h 前、可能是
+  // 上一个账号），因此只有本轮挂载后取回的数据才算数。
+  const staleRestore = !query.isFetchedAfterMount && options?.enabled !== false
   return {
     ...query,
-    data: query.isError || session.expired ? undefined : query.data,
+    data: query.isError || session.expired || staleRestore ? undefined : query.data,
     isUnauthorized: session.expired,
   }
 }

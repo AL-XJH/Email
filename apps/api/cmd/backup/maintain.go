@@ -208,8 +208,14 @@ func newMaintenanceInstallActions(cfg maintenance.Config, verifyRuntime func(con
 	return maintenance.Actions{
 		Install: func(ctx context.Context) (install.JournalInfo, error) {
 			unchanged := func() (install.JournalInfo, error) { return install.JournalInfo{}, maintenance.ErrInstallUnchanged }
+			// 只有「环境已经是目标状态」才算 unchanged。读状态失败、取源失败、
+			// 准备失败都是真错误：折成 ErrInstallUnchanged 会让 coordinator 把
+			// 一次失败的安装当成「无事可做」，直接推进到 validate。
 			status, err := maintenance.EnvironmentStatus(cfg)
-			if err != nil || status != "original" {
+			if err != nil {
+				return install.JournalInfo{}, err
+			}
+			if status != "original" {
 				return unchanged()
 			}
 			if checkQueue(ctx) != nil {
@@ -217,7 +223,7 @@ func newMaintenanceInstallActions(cfg maintenance.Config, verifyRuntime func(con
 			}
 			staged, reportSHA, err := resolveMaintenanceSource(ctx, cfg)
 			if err != nil {
-				return unchanged()
+				return install.JournalInfo{}, err
 			}
 			var prepared *install.Prepared
 			if cfg.Driver == "sqlite" {
@@ -226,12 +232,12 @@ func newMaintenanceInstallActions(cfg maintenance.Config, verifyRuntime func(con
 				prepared, err = app.PrepareNativeInstallation(ctx, target, staged, cfg.Workspace, cfg.RuntimeDataRoot, cfg.RuntimeMailRoot, cfg.Targets, reportSHA, limits)
 			}
 			if err != nil {
-				return unchanged()
+				return install.JournalInfo{}, err
 			}
 			defer prepared.Close()
 			plan, err := readMaintenanceFile(filepath.Join(prepared.Path, "data", "restore-install-plan.json"), 32<<10)
 			if err != nil {
-				return unchanged()
+				return install.JournalInfo{}, err
 			}
 			digest := sha256.Sum256(plan)
 			configSHA, _ := maintenance.ConfigHash(cfg)
@@ -239,11 +245,11 @@ func newMaintenanceInstallActions(cfg maintenance.Config, verifyRuntime func(con
 			if cfg.Driver == "sqlite" {
 				binding.DatabaseSHA256, err = maintenanceFileSHA256(ctx, filepath.Join(prepared.Path, "data", "lanqin.db"), limits.MaxBytes)
 				if err != nil {
-					return unchanged()
+					return install.JournalInfo{}, err
 				}
 			}
 			if err := writeMaintenanceBinding(cfg, binding); err != nil {
-				return unchanged()
+				return install.JournalInfo{}, err
 			}
 			info, err := install.Apply(ctx, prepared.Path, cfg.Targets, cfg.Owners, cfg.StateDir, true, install.Access{SQLiteGroupRead: cfg.SQLiteGroupRead})
 			cleanupErr := prepared.Close()

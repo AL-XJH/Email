@@ -79,7 +79,7 @@ export function DomainCollectionDialog({
               {uiText("重试")}
             </Button>
           </div>
-        ) : !settings.data || !targets.data || settings.isFetching || targets.isFetching ? (
+        ) : !settings.data || !targets.data ? (
           <div role="status" className="py-6 text-sm text-muted-foreground">
             {uiText("加载中...")}
           </div>

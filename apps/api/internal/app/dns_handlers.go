@@ -174,6 +174,8 @@ func spfCheckStatus(ctx context.Context, lookups *spfLookup, records []string, l
 }
 
 // spfAuthorizes 顺着 include/redirect 链判断本机地址是否被授权。
+// 限定符（+ - ~ ?）必须参与判定：`-ip4:1.2.3.4` 的意思是「命中即 Fail」，
+// 剥掉限定符只按机制类型判授权，会把一条本该判伪造的记录当成已授权。
 // unresolved=true 表示遇到了无法静态求值的机制，结论只能算「不知道」。
 func spfAuthorizes(ctx context.Context, lookups *spfLookup, record, domain string, localIPs []net.IP) (bool, bool) {
 	unresolved := false
@@ -183,27 +185,34 @@ func spfAuthorizes(ctx context.Context, lookups *spfLookup, record, domain strin
 			continue
 		}
 		qualified := term
+		qualifier := byte('+')
 		if len(qualified) > 0 && strings.ContainsRune("+-~?", rune(qualified[0])) {
+			qualifier = qualified[0]
 			qualified = qualified[1:]
 		}
 		lower = strings.ToLower(qualified)
+		matched := false
+		evaluated := true
 		switch {
 		case lower == "all" || strings.HasSuffix(lower, ":all"):
-			continue
+			matched = true
 		case strings.HasPrefix(lower, "include:"):
 			target := strings.TrimSpace(qualified[len("include:"):])
 			if target == "" {
 				unresolved = true
-				continue
+				evaluated = false
+				break
 			}
 			if !lookups.spend() {
 				unresolved = true
-				continue
+				evaluated = false
+				break
 			}
 			txt, err := lookups.txt(ctx, target)
 			if err != nil {
 				unresolved = true
-				continue
+				evaluated = false
+				break
 			}
 			for _, item := range txt {
 				if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(item)), "v=spf1") {
@@ -211,14 +220,13 @@ func spfAuthorizes(ctx context.Context, lookups *spfLookup, record, domain strin
 				}
 				ok, bad := spfAuthorizes(ctx, lookups, item, target, localIPs)
 				if ok {
-					return true, false
+					matched = true
+					break
 				}
 				unresolved = unresolved || bad
 			}
 		case strings.HasPrefix(lower, "ip4:") || strings.HasPrefix(lower, "ip6:"):
-			if spfIPMatches(qualified[4:], localIPs) {
-				return true, false
-			}
+			matched = spfIPMatches(qualified[4:], localIPs)
 		case lower == "a" || strings.HasPrefix(lower, "a:") || strings.HasPrefix(lower, "a/"):
 			host := domain
 			if strings.HasPrefix(lower, "a:") {
@@ -226,16 +234,16 @@ func spfAuthorizes(ctx context.Context, lookups *spfLookup, record, domain strin
 			}
 			if !lookups.spend() {
 				unresolved = true
-				continue
+				evaluated = false
+				break
 			}
 			ips, err := lookups.ips(ctx, host)
 			if err != nil {
 				unresolved = true
-				continue
+				evaluated = false
+				break
 			}
-			if spfIPsIntersect(ips, localIPs) {
-				return true, false
-			}
+			matched = spfIPsIntersect(ips, localIPs)
 		case lower == "mx" || strings.HasPrefix(lower, "mx:") || strings.HasPrefix(lower, "mx/"):
 			host := domain
 			if strings.HasPrefix(lower, "mx:") {
@@ -243,12 +251,14 @@ func spfAuthorizes(ctx context.Context, lookups *spfLookup, record, domain strin
 			}
 			if !lookups.spend() {
 				unresolved = true
-				continue
+				evaluated = false
+				break
 			}
 			mxs, err := lookups.mx(ctx, host)
 			if err != nil {
 				unresolved = true
-				continue
+				evaluated = false
+				break
 			}
 			for _, entry := range mxs {
 				if !lookups.spend() {
@@ -261,31 +271,58 @@ func spfAuthorizes(ctx context.Context, lookups *spfLookup, record, domain strin
 					continue
 				}
 				if spfIPsIntersect(ips, localIPs) {
-					return true, false
+					matched = true
+					break
 				}
 			}
 		case strings.HasPrefix(lower, "redirect="):
-			if !lookups.spend() {
+			// redirect 没有限定符，命中即等于子记录的结果。
+			target := strings.TrimSpace(qualified[len("redirect="):])
+			if !lookups.spend() || target == "" {
 				unresolved = true
-				continue
+				evaluated = false
+				break
 			}
-			txt, err := lookups.txt(ctx, qualified[len("redirect="):])
+			txt, err := lookups.txt(ctx, target)
 			if err != nil {
 				unresolved = true
-				continue
+				evaluated = false
+				break
 			}
 			for _, item := range txt {
 				if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(item)), "v=spf1") {
 					continue
 				}
-				if ok, _ := spfAuthorizes(ctx, lookups, item, qualified[len("redirect="):], localIPs); ok {
-					return true, false
+				if ok, _ := spfAuthorizes(ctx, lookups, item, target, localIPs); ok {
+					matched = true
+					break
 				}
 			}
-			unresolved = true
+			if !matched {
+				// redirect 未命中按 permerror 处理：结论仍是「不知道」。
+				unresolved = true
+				evaluated = false
+			}
 		default:
 			// exists:/ptr/exp= 这类机制无法在不查真实解析器的情况下求值。
 			unresolved = true
+			evaluated = false
+		}
+		if !evaluated {
+			continue
+		}
+		if !matched {
+			continue
+		}
+		switch qualifier {
+		case '+':
+			return true, false
+		case '-':
+			// Fail：明确不授权。继续往后扫只会再把这句话说一遍。
+			return false, false
+		default:
+			// ~ softfail / ? neutral 命中也不是 pass，结论确定：未授权。
+			continue
 		}
 	}
 	return false, unresolved

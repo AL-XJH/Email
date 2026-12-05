@@ -24,6 +24,8 @@ func TestResolveSenderLogoSlug(t *testing.T) {
 		{name: "adspower", domain: "adspower.com", from: "AdsPower", want: "adspower"},
 		// 显示名回退会让任意域名冒充品牌徽标，现已禁用（LQ-071）。
 		{name: "no logo without domain match", domain: "example.com", from: "Microsoft Account Team", want: ""},
+		// 有域名但解析不出合法主机名时也不能退回显示名匹配（R2-169）。
+		{name: "malformed domain does not fall back", domain: "microsoft.com:25", from: "Microsoft Account Team", want: ""},
 		{name: "free mailbox", domain: "gmail.com", from: "Google", want: ""},
 		{name: "personal", domain: "example.com", from: "Hang Huang", want: ""},
 	}

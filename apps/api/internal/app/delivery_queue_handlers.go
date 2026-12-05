@@ -119,6 +119,13 @@ func (a *App) handleAdminDeliveryQueue(w http.ResponseWriter, r *http.Request) {
 
 	// 分页不再用 OFFSET 扫全表：每个来源只取前 page*limit 条（有上限），
 	// 在 Go 里按 (updated_at,id) 归并后切片。三张表都走 (updated_at,id) 索引。
+	// page 由调用方任意给：page*limit 溢出成负数时 need 会绕过下面的钳制，
+	// 变成 LIMIT -1（整表扫）和 make([]T, 负数) 直接 panic。先把页数压在
+	// 扫描上限之内，溢出就不可能发生。
+	if page-1 > deliveryQueueMaxScan/limit {
+		badRequest(w, errors.New("page out of range"))
+		return
+	}
 	need := page * limit
 	if need > deliveryQueueMaxScan {
 		need = deliveryQueueMaxScan

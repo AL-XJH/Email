@@ -133,7 +133,18 @@ async function request<T>(
       }
       throw new ApiError(res.status, message)
     }
-    const data = (await res.json()) as T
+    // 204 No Content / 空 body 是合法响应（大量 DELETE 接口），不能当 JSON 解析失败。
+    const text = await res.text()
+    let data: T
+    if (text.trim() === "") {
+      data = undefined as T
+    } else {
+      try {
+        data = JSON.parse(text) as T
+      } catch {
+        throw new ApiError(res.status, "响应内容格式错误")
+      }
+    }
     if (generation !== authSessionGeneration() && !path.startsWith("/api/auth/")) {
       throw new ApiError(401, "unauthorized")
     }
@@ -213,6 +224,7 @@ export const api = {
     expiresAt?: string
     scopes: string[]
     currentPassword: string
+    twoFactorCode?: string
   }) =>
     request<{ token: string; item: APIToken }>("/api/me/api-tokens", {
       method: "POST",
@@ -226,6 +238,7 @@ export const api = {
       disabled?: boolean
       scopes?: string[]
       currentPassword?: string
+      twoFactorCode?: string
     }
   ) =>
     request<APIToken>(`/api/me/api-tokens/${id}`, {

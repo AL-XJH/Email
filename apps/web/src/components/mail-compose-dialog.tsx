@@ -627,6 +627,10 @@ export function ComposeDialog({
     if (!open) return
     sendStartedRef.current = false
     preparingRef.current = false
+    // 「分别发送」中途失败后这批收件人键会留在 ref 里，用来在同一个对话框内
+    // 重试时跳过已发出的。换了新对话框（重新打开）就是新一次发送，必须清空，
+    // 否则前几个收件人会被当成「已发送」静默跳过。
+    sentRecipientsRef.current.clear()
     const nextShowCc = Boolean(draft?.cc)
     const nextShowBcc = Boolean(draft?.bcc)
     const nextSplit = splitQuotedComposerHtml(draft?.html || "")

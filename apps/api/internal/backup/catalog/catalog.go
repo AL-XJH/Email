@@ -172,11 +172,16 @@ func Prune(ctx context.Context, directory string, keep int, key []byte, maxBytes
 		at time.Time
 	}
 	items := []published{}
+	broken := []published{}
 	for _, file := range entries {
 		if file.Type().IsRegular() && strings.HasSuffix(file.Name(), ".json") && ValidID(strings.TrimSuffix(file.Name(), ".json")) {
 			id := strings.TrimSuffix(file.Name(), ".json")
 			handle, entry, err := Open(directory, id, key, maxBytes)
 			if err != nil {
+				// 坏描述符记下修改时间，等下面和正常条目一起按时间回收。
+				if info, statErr := file.Info(); statErr == nil {
+					broken = append(broken, published{id: id, at: info.ModTime()})
+				}
 				continue
 			}
 			handle.Close()
@@ -190,6 +195,23 @@ func Prune(ctx context.Context, directory string, keep int, key []byte, maxBytes
 		return items[i].at.After(items[j].at)
 	})
 	removed := 0
+	// 打不开的描述符不参与保留计数，但过了保留窗口也要清掉：否则一次崩溃留下的
+	// 半截 .json 会永久占位，既不能列举也不能回收，只能登机器手工删。
+	if len(items) > keep {
+		oldestKept := items[keep].at
+		for _, item := range broken {
+			if !item.at.Before(oldestKept) {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return removed, err
+			}
+			if err := root.Remove(item.id + ".json"); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return removed, err
+			}
+			removed++
+		}
+	}
 	for _, item := range items[min(keep, len(items)):] {
 		if err := ctx.Err(); err != nil {
 			return removed, err
@@ -288,7 +310,8 @@ func List(ctx context.Context, directory string, key []byte, maxBytes int64) ([]
 		}
 		file, entry, err := Open(directory, strings.TrimSuffix(name, ".json"), key, maxBytes)
 		if err != nil {
-			return nil, ErrInvalid
+			// 单个坏描述符不能拖垮整页：跳过它并在 Prune 里按时间回收。
+			continue
 		}
 		file.Close()
 		entries = append(entries, entry)

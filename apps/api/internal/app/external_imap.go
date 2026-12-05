@@ -2355,8 +2355,9 @@ func (a *App) syncExternalIMAPAccount(ctx context.Context, accountID string) (Ex
 	hidden, hiddenErr := a.externalIMAPHiddenFolderSet(ctx, account.ID)
 	if hiddenErr != nil {
 		// 同步必须 fail-closed：读不到隐藏列表就中止本轮，绝不能把用户隐藏的
-		// 文件夹当成可见文件夹导入。
-		return ExternalIMAPSyncRun{}, fmt.Errorf("external imap %s: %w", account.ID, hiddenErr)
+		// 文件夹当成可见文件夹导入。同时 run 行已经写成 running，必须收尾，
+		// 否则它会永远停在 running，账号状态也不再更新（其它错误路径都走 finish）。
+		return a.finishExternalIMAPRun(ctx, run, "failed", fmt.Errorf("external imap %s: %w", account.ID, hiddenErr))
 	}
 	for _, folder := range folders {
 		if hidden[folder.Name] {
@@ -4107,13 +4108,27 @@ func (c *goExternalIMAPClient) FetchSummaries(ctx context.Context, folder string
 	}
 	var set imap.UIDSet
 	set.AddNum(uids...)
-	bodySection := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, Peek: true}
-	messages, err := collectFetchBuffersLimited(c.client.Fetch(set, &imap.FetchOptions{UID: true, Flags: true, Envelope: true, InternalDate: true, RFC822Size: true, BodySection: []*imap.FetchItemBodySection{bodySection}}), c.maxMessageBytes)
+	// headerOnly 的服务商（qq.com/163.com/126.com/yeah.net）的 ENVELOPE 里带
+	// 未转义引号与控制字符，go-imap 会报 `expected ')'` 并废掉整条连接，所以
+	// 这里和 FetchNew/FetchRaw 一样改取 HEADER.FIELDS，并且把抓回的 header
+	// 交给解析器，别再丢掉。
+	headerSection := &imap.FetchItemBodySection{Peek: true, Specifier: imap.PartSpecifierHeader, HeaderFields: []string{"From", "To", "Cc", "Subject", "Date", "Message-ID"}}
+	fetchOptions := &imap.FetchOptions{UID: true, Flags: true, InternalDate: true, RFC822Size: true}
+	if c.headerOnly {
+		fetchOptions.BodySection = []*imap.FetchItemBodySection{headerSection}
+	} else {
+		fetchOptions.Envelope = true
+	}
+	messages, err := collectFetchBuffersLimited(c.client.Fetch(set, fetchOptions), c.maxMessageBytes)
 	if err != nil {
 		return nil, "", 0, err
 	}
 	out := []externalIMAPRemoteMessage{}
 	for _, message := range messages {
+		if c.headerOnly {
+			out = append(out, fetchBufferHeadersToExternalMessage(folder, selected.UIDValidity, message, message.FindBodySection(headerSection)))
+			continue
+		}
 		out = append(out, fetchBufferToExternalMessage(folder, selected.UIDValidity, message, nil))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UID > out[j].UID })

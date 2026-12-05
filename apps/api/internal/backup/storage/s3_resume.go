@@ -64,10 +64,13 @@ func (s *s3Uploader) resume(ctx context.Context, a *artifact, store CheckpointSt
 			return "", &uploadError{code: "remote_verification_failed"}
 		}
 	}
-	if state.Phase == "creating" || state.UploadID == "" && state.Phase != "prepared" {
+	if state.UploadID == "" && state.Phase != "prepared" && state.Phase != "creating" {
 		return "", &uploadError{code: "upload_session_uncertain"}
 	}
-	if state.Phase == "prepared" {
+	if state.Phase == "prepared" || state.Phase == "creating" {
+		// creating 且 UploadID 为空 = 上次在 CreateMultipartUpload 落地之前退出，
+		// 既没对象也没会话 ID。此时重开一个会话是安全的（旧会话从未建立，或建立后
+		// 未落盘无法 Abort —— 由存储端生命周期规则回收），否则这个目标永久卡死。
 		state.Phase = "creating"
 		if err := saveTransfer(ctx, store, s.destination.ID, *state); err != nil {
 			return "", err

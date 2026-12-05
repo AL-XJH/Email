@@ -19,7 +19,7 @@ func productionEnvironmentOps() environmentOps {
 		}
 		defer file.Close()
 		return file.Sync()
-	}}
+	}, remove: os.Remove}
 }
 func environmentOwned(info os.FileInfo) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)

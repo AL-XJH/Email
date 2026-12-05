@@ -152,10 +152,24 @@ export function firstRecipientOutsideSelf(
 // 「归档」、点下去移动目标等于当前文件夹，什么都不发生。
 // 只认镜像名的最后一段；裸的「归档」「存档」可能是用户自建文件夹，不能按系统
 // 归档处理（与后端 reservedSystemFolderName/isTrashFolderName 的口径一致）。
+const EXTERNAL_MIRROR_PREFIX = "外部 · "
+// .134 之前写下的镜像名：「External <账号键> <远端文件夹哈希>」
+const LEGACY_EXTERNAL_MIRROR = /^external [a-z0-9_-]+ [0-9a-f]{12}(\/|$)/
+
 function mailFolderParts(folder: string) {
-  const name = (folder || "").trim().toLowerCase()
-  const idx = name.lastIndexOf("·")
-  return { mirrored: idx >= 0, leaf: idx >= 0 ? name.slice(idx + 1).trim() : name }
+  const name = (folder || "").trim()
+  const lowered = name.toLowerCase()
+  // 只有真正带「外部 · 」前缀（或 .134 之前的旧镜像名）才是镜像文件夹。
+  // 光凭名字里有「·」会把用户自建的「账单 · 已删除」判成回收站，
+  // 列表和批量菜单于是给出「彻底删除」（与后端 maildirFolderIsExternalMirror 同口径）。
+  if (lowered.startsWith(EXTERNAL_MIRROR_PREFIX)) {
+    const idx = lowered.lastIndexOf("·")
+    return { mirrored: true, leaf: lowered.slice(idx + 1).trim() }
+  }
+  if (LEGACY_EXTERNAL_MIRROR.test(lowered)) {
+    return { mirrored: true, leaf: lowered.split("/").pop()!.trim() }
+  }
+  return { mirrored: false, leaf: lowered }
 }
 
 export function isArchiveFolder(folder: string) {

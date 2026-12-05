@@ -21,6 +21,7 @@ var ErrEnvironment = errors.New("maintenance environment transaction unavailable
 type environmentOps struct {
 	rename        func(string, string) error
 	syncDirectory func(string) error
+	remove        func(string) error
 }
 
 type environmentJournal struct {
@@ -140,11 +141,14 @@ func applyEnvironment(ctx context.Context, cfg Config, ops environmentOps) error
 		return err
 	}
 	if _, err := readEnvironmentJournal(paths, cfg); err == nil {
-		status, statusErr := EnvironmentStatus(cfg)
-		if statusErr == nil && status == "next" {
-			return nil
+		// 上一轮留下的 journal：先判断它到底走到哪一步，能安全收尾就收尾，
+		// 否则一次中断就把这个状态目录变成永久路障（apply 必失败、重跑也不自愈）。
+		if done, finishErr := finalizeEnvironmentInstall(paths, cfg, ops); done || finishErr != nil {
+			return finishErr
 		}
-		return ErrEnvironment
+		if recovered, recoverErr := discardEnvironmentResidue(paths, cfg, ops); !recovered || recoverErr != nil {
+			return ErrEnvironment
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return ErrEnvironment
 	}
@@ -267,6 +271,61 @@ func rollbackEnvironment(ctx context.Context, cfg Config, ops environmentOps) er
 		return ErrEnvironment
 	}
 	return appendEnvironmentEvent(paths, cfg, "original-restored")
+}
+
+// finalizeEnvironmentInstall 处理「交换已经完成、只差最后一条 journal 事件」的
+// 中断：live 是新环境、old 是原环境、没有 staged/nextSaved 残留，补上
+// next-installed 即可，不需要重新执行整个事务。
+func finalizeEnvironmentInstall(paths environmentPaths, cfg Config, ops environmentOps) (bool, error) {
+	if environmentKnownFile(paths.live, cfg) != "next" || environmentKnownFile(paths.old, cfg) != "original" {
+		return false, nil
+	}
+	if saved := environmentKnownFile(paths.nextSaved, cfg); saved != "absent" || !environmentAbsent(paths.staged) {
+		return false, nil
+	}
+	journal, err := readEnvironmentJournal(paths, cfg)
+	if err != nil {
+		return false, ErrEnvironment
+	}
+	if len(journal.Events) > 0 && journal.Events[len(journal.Events)-1] == "next-installed" {
+		return true, nil
+	}
+	if err := appendEnvironmentEvent(paths, cfg, "next-installed"); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// discardEnvironmentResidue 处理「交换还没开始」的中断：live 仍是原环境、
+// old 不存在，.new/.next/journal 只是上一轮的残留。三者都验证过内容后可以
+// 删掉再从头执行一次完整事务。
+func discardEnvironmentResidue(paths environmentPaths, cfg Config, ops environmentOps) (bool, error) {
+	if environmentKnownFile(paths.live, cfg) != "original" || environmentKnownFile(paths.old, cfg) != "absent" {
+		return false, nil
+	}
+	if saved := environmentKnownFile(paths.nextSaved, cfg); saved != "absent" && saved != "next" {
+		return false, nil
+	}
+	for _, name := range []string{paths.staged, paths.nextSaved} {
+		if environmentAbsent(name) {
+			continue
+		}
+		if ops.remove == nil || ops.remove(name) != nil {
+			return false, ErrEnvironment
+		}
+	}
+	if !environmentAbsent(paths.journal) {
+		if ops.remove == nil || ops.remove(paths.journal) != nil {
+			return false, ErrEnvironment
+		}
+	}
+	if ops.syncDirectory(paths.parent) != nil {
+		return false, ErrEnvironment
+	}
+	if !environmentAbsent(paths.staged) || !environmentAbsent(paths.nextSaved) || !environmentAbsent(paths.journal) {
+		return false, ErrEnvironment
+	}
+	return true, nil
 }
 
 func environmentAbsent(name string) bool {

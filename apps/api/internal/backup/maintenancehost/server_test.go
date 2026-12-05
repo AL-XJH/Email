@@ -229,8 +229,12 @@ func TestHostRestartQuarantinesInterruptedRecordsWithoutAutomaticExecution(t *te
 				t.Fatal(err)
 			}
 			got := after.records[r.ID].Status
-			if got.State != "needsRecovery" || got.Phase != "interrupted" || got.ErrorCode != "interrupted" || !after.active || len(after.wake) != 0 {
-				t.Fatalf("restart replayed or trusted an incomplete operation: %+v", got)
+			// R2-436：重启不再把 needsRecovery 记录当「有活正在干」。清 active 的唯一路径
+			// 是 worker 的最终 update，而它只为新入队请求运行，入队又在 active 为真时
+			// 直接 409 —— 一次维护被中断就永久拒单，重启还把这个状态写回。恢复判定交给
+			// 执行器 preflight（状态不完整时以 maintenance_failed 失败，可见可重试）。
+			if got.State != "needsRecovery" || got.Phase != "interrupted" || got.ErrorCode != "interrupted" || len(after.wake) != 0 || after.active {
+				t.Fatalf("restart replayed or trusted an incomplete operation: %+v active=%v", got, after.active)
 			}
 			var calls atomic.Int32
 			after.execute = func(context.Context, Request, ApprovedPlan, func(string) error) (Outcome, error) {

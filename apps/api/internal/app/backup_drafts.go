@@ -193,7 +193,9 @@ func backupDraftAttachmentPath(dataDir, storagePath, messageID string) (string, 
 		return "", errBackupDraftInvalid
 	}
 	parts := strings.Split(filepath.ToSlash(relative), "/")
-	if len(parts) != 3 || parts[0] != "attachments" || parts[1] != messageID || parts[2] == "" || strings.ContainsAny(parts[2], "\\:") {
+	// 只排除反斜杠：它是路径分隔符的另一半。冒号在 Unix 文件名里完全合法
+	// （`Report: 2024.pdf`），以前把它一起拒掉，一封这样的附件就让整次备份失败。
+	if len(parts) != 3 || parts[0] != "attachments" || parts[1] != messageID || parts[2] == "" || strings.ContainsRune(parts[2], '\\') {
 		return "", errBackupDraftInvalid
 	}
 	return relative, nil

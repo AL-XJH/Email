@@ -398,6 +398,14 @@ func (a *App) handleOpenAPIUpdateMailbox(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer tx.Rollback()
+	// 乐观并发：user_id/display_name/quota_mb/status 全字段写，读与写之间若
+	// 另一个管理员改过这一行，直接覆盖会把对方刚改的配额/状态/归属一起退回。
+	// 用 updated_at 做 CAS，冲突时让客户端重新读取再提交。
+	var expectedUpdatedAt string
+	if err := tx.QueryRowContext(r.Context(), `SELECT updated_at FROM mailboxes WHERE id=?`, id).Scan(&expectedUpdatedAt); err != nil {
+		respondError(w, http.StatusNotFound, "mailbox not found")
+		return
+	}
 	if ownerChanged {
 		// 换主必须同时换掉邮箱口令：password_hash 是 SMTP/IMAP 认证用的。
 		// 用新主人的登录口令，新旧主人都不会落在「邮箱存在但谁也认证不了」的状态。
@@ -409,13 +417,22 @@ func (a *App) handleOpenAPIUpdateMailbox(w http.ResponseWriter, r *http.Request)
 		query = `UPDATE mailboxes SET user_id=?,display_name=?,quota_mb=?,status=?,password_hash=?,updated_at=? WHERE id=?`
 		args = []any{userID, displayName, quotaMB, status, ownerHash, stamp, id}
 	}
+	query = strings.Replace(query, " WHERE id=?", " WHERE id=? AND updated_at=?", 1)
+	args = append(args, expectedUpdatedAt)
 	res, err := tx.ExecContext(r.Context(), query, args...)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to update mailbox")
 		return
 	}
 	if affected, _ := res.RowsAffected(); affected == 0 {
-		respondError(w, http.StatusNotFound, "mailbox not found")
+		// 行还在但 updated_at 变了（或在此之间被删）。前者是可重试冲突，
+		// 后者是 404，用一次查询区分。
+		var stillThere int
+		if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(1) FROM mailboxes WHERE id=?`, id).Scan(&stillThere); err != nil || stillThere == 0 {
+			respondError(w, http.StatusNotFound, "mailbox not found")
+			return
+		}
+		respondError(w, http.StatusConflict, "mailbox was modified by another request; reload and retry")
 		return
 	}
 	var detached detachedMailboxFiles
@@ -586,9 +603,24 @@ func (a *App) handleOpenAPISendMail(w http.ResponseWriter, r *http.Request) {
 	}
 	a.applyDeliveryStatus(r.Context(), &status)
 	if idempotencyKey != "" {
-		_, _ = a.db.ExecContext(r.Context(), `UPDATE send_idempotency_keys SET sent_message_id=?,queue_id=? WHERE user_id=? AND idempotency_key=?`, status.MessageID, status.QueueID, currentUser(r).ID, idempotencyKey)
+		a.finalizeOpenAPISendIdempotency(r.Context(), currentUser(r).ID, idempotencyKey, status.MessageID, status.QueueID)
 	}
 	respondJSON(w, http.StatusCreated, status)
+}
+
+// finalizeOpenAPISendIdempotency 回写幂等键的最终结果。
+// 这次写失败不能让错误消失：行会停在「已预留、sent_message_id 为空」，
+// 客户端用同一个 Idempotency-Key 重试只会拿到 409，而邮件其实已经发出去了
+// （该行要到 24 小时后才被清理语句删掉）。此时唯一能救场的线索是日志。
+func (a *App) finalizeOpenAPISendIdempotency(ctx context.Context, userID, key, messageID, queueID string) {
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if _, err = a.db.ExecContext(ctx, `UPDATE send_idempotency_keys SET sent_message_id=?,queue_id=? WHERE user_id=? AND idempotency_key=?`, messageID, queueID, userID, key); err == nil {
+			return
+		}
+	}
+	a.log.Warn("failed to finalize send idempotency key",
+		"user", userID, "idempotency_key", key, "message", messageID, "queue", queueID, "error", err)
 }
 
 func (a *App) handleOpenAPISendStatus(w http.ResponseWriter, r *http.Request) {

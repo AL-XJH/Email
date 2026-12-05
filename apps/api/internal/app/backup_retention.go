@@ -262,6 +262,18 @@ func (a *App) pruneBackupHistory(ctx context.Context, cutoff time.Time) {
 		if at.IsZero() || at.After(cutoff) {
 			continue
 		}
+		// 远端对象还在删（pending/unknown）的 job 不能删记录：这条 job 是唯一
+		// 记得「哪些远端工件还留着」的地方，记录一没，那些对象就再也找不回来。
+		prunePending := false
+		for _, receipt := range job.Pruned {
+			if receipt.State != "deleted" {
+				prunePending = true
+				break
+			}
+		}
+		if prunePending {
+			continue
+		}
 		stale = append(stale, id)
 	}
 	err = rows.Err()

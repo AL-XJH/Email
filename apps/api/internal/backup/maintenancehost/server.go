@@ -148,9 +148,11 @@ func (s *service) load() error {
 			}
 			s.records[id] = r
 		}
-		if r.Status.State == "needsRecovery" {
-			s.active = true
-		}
+		// needsRecovery 不再把宿主永久锁死：清 active 的唯一路径是 worker 的最终
+		// update，而它只为新入队请求运行，入队又在 active 为真时直接 409 —— 一次
+		// 维护被中断后（且重启后同一段代码又设回 true）就再也发不出任何请求，
+		// 只能手工改状态文件。恢复判定留给执行器的 preflight：状态仍不完整时它会
+		// 以 maintenance_failed 失败，可见且可重试。
 	}
 	return nil
 }

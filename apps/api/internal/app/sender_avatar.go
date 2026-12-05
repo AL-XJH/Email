@@ -84,9 +84,13 @@ var genericSenderNameTokens = map[string]bool{
 	"site": true, "shop": true,
 }
 
+// <style> 必须整块丢掉：它的内容走的是 CharData 分支，会被原样写回，
+// 而 ElementHandler 只过滤属性、不看文本 —— 一张 SVG 里塞
+// `@import url(...)` 或 `rect{background:url(javascript:...)}` 就能绕过属性过滤。
+// 丢掉样式只会让图标回退到默认填充，安全上值得。
 var dangerousSVGElements = map[string]bool{
 	"script": true, "foreignobject": true, "iframe": true,
-	"object": true, "embed": true, "handler": true,
+	"object": true, "embed": true, "handler": true, "style": true,
 }
 
 func isFreeMailDomain(domain string) bool {
@@ -156,7 +160,12 @@ func resolveSenderLogoSlug(domain, name string) string {
 	}
 	host := normalizeSenderDomain(domain)
 	if host == "" {
-		// 只有拿不到域名时才退回显示名匹配。
+		// 只有「确实没有域名」才退回显示名匹配。有域名但解析不出合法主机名
+		// （畸形、带端口、IDN 转写失败）时直接停止：退回去等于让畸形域名
+		// 借显示名冒充品牌。
+		if strings.TrimSpace(domain) != "" {
+			return ""
+		}
 		return senderLogoByName(m, name)
 	}
 	if isFreeMailDomain(host) {

@@ -66,7 +66,7 @@ func runMaintenanceHostMode(ctx context.Context, mode string, args []string, std
 	})
 }
 
-func executeHostMaintenance(ctx context.Context, host maintenancehost.Config, req maintenancehost.Request, plan maintenancehost.ApprovedPlan, phase func(string) error) (maintenancehost.Outcome, error) {
+func executeHostMaintenance(ctx context.Context, host maintenancehost.Config, req maintenancehost.Request, plan maintenancehost.ApprovedPlan, phase func(string) error) (outcome maintenancehost.Outcome, err error) {
 	failure := func(code string) (maintenancehost.Outcome, error) {
 		return maintenancehost.Outcome{State: "failed", ErrorCode: code}, maintenancehost.ErrUnavailable
 	}
@@ -97,6 +97,7 @@ func executeHostMaintenance(ctx context.Context, host maintenancehost.Config, re
 	if os.Mkdir(operation, 0o700) != nil {
 		return failure("preparation_failed")
 	}
+	defer cleanupHostOperation(operation, outcome.State)
 	for _, name := range []string{"state", "workspace"} {
 		if os.Mkdir(filepath.Join(operation, name), 0o700) != nil {
 			return failure("preparation_failed")
@@ -166,6 +167,20 @@ func executeHostMaintenance(ctx context.Context, host maintenancehost.Config, re
 		return maintenancehost.Outcome{State: "needsRecovery", ErrorCode: "maintenance_failed"}, maintenancehost.ErrUnavailable
 	}
 	return maintenancehost.Outcome{State: "succeeded"}, nil
+}
+
+// cleanupHostOperation：每个请求都会在 StateDir 下建一个 operation-<id>/，
+// 里面最多堆 1 GiB 的 recovered/ 暂存副本。成功或终态失败之后没人会再读它，
+// 留着就按请求数一直涨。needsRecovery 必须原样保留 —— Resolve 要靠这里的
+// maintenance-plan.json 与 state/journal 复核配置哈希。
+func cleanupHostOperation(operation, state string) {
+	switch state {
+	case "succeeded":
+		_ = os.RemoveAll(filepath.Join(operation, "recovered"))
+		_ = os.RemoveAll(filepath.Join(operation, "workspace"))
+	case "failed":
+		_ = os.RemoveAll(operation)
+	}
 }
 
 func hostMaintenanceStep(state maintenance.State) string {

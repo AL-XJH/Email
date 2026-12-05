@@ -1209,7 +1209,9 @@ func (a *App) dropOppositeSenderRule(ctx context.Context, table, userID, mailbox
 	if table != "blocked_senders" && table != "allowed_senders" {
 		return false, errors.New("invalid sender rule table")
 	}
-	res, err := a.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE user_id=? AND mailbox_id=? AND email=?`, userID, mailboxID, email)
+	// 读取侧的匹配范围是「账号级（mailbox_id=''）或本邮箱」，删除必须同范围：
+	// 只删本邮箱那条，会把同地址的账号级相反条目留下继续生效。
+	res, err := a.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE user_id=? AND (mailbox_id='' OR mailbox_id=?) AND email=?`, userID, mailboxID, email)
 	if err != nil {
 		return false, err
 	}
@@ -1224,7 +1226,10 @@ func (a *App) dropOppositeSenderRule(ctx context.Context, table, userID, mailbox
 func (a *App) messageAuthAllFailed(ctx context.Context, messageID string) bool {
 	var spf, dkim, dmarc string
 	if err := a.db.QueryRowContext(ctx, `SELECT LOWER(COALESCE(auth_spf,'')),LOWER(COALESCE(auth_dkim,'')),LOWER(COALESCE(auth_dmarc,'')) FROM messages WHERE id=?`, messageID).Scan(&spf, &dkim, &dmarc); err != nil {
-		return false
+		// 读不到认证结果时不能给白名单开绿灯：白名单只是「允许绕过黑名单」，
+		// 不是「允许伪造 From」。数据库错误按「无法证明认证通过」处理。
+		a.log.Warn("failed to read message auth results for allowlist check", "message", messageID, "error", err)
+		return true
 	}
 	failed := 0
 	for _, value := range []string{spf, dkim, dmarc} {
@@ -1417,7 +1422,13 @@ func (a *App) ruleMessageByID(ctx context.Context, messageID string) (ruleMessag
 	}
 	msg = ruleMessageWithAddressFields(msg, fromAddr, fromName, toAddrs, ccAddrs)
 	msg.ReceivedAt = parseTime(receivedAt)
-	msg.AttachmentValues = a.ruleAttachmentValues(ctx, messageID)
+	attachmentValues, err := a.ruleAttachmentValues(ctx, messageID)
+	if err != nil {
+		// 附件读不出来就别评估这条规则：空附件列表会让 not-equals 恒真。
+		a.log.Warn("failed to load attachment values for rule evaluation", "message", messageID, "error", err)
+		return ruleMessage{}, false
+	}
+	msg.AttachmentValues = attachmentValues
 	msg.AttachmentNames = strings.Join(msg.AttachmentValues, " ")
 	return msg, true
 }
@@ -1473,17 +1484,20 @@ func ruleAddressText(raw string) string {
 	return raw
 }
 
-func (a *App) ruleAttachmentValues(ctx context.Context, messageID string) []string {
+// 查询失败必须返回错误：调用方把空切片当成「这封邮件没有附件」，
+// 而 attachment not-equals 在空候选上对每一封都成立——一条
+// 「附件名不等于 X → 移入回收站」的规则会把整个邮箱搬空。
+func (a *App) ruleAttachmentValues(ctx context.Context, messageID string) ([]string, error) {
 	rows, err := a.db.QueryContext(ctx, `SELECT filename,content_type FROM attachments WHERE message_id=? ORDER BY filename`, messageID)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	values := []string{}
 	for rows.Next() {
 		var filename, contentType string
 		if err := rows.Scan(&filename, &contentType); err != nil {
-			return values
+			return nil, err
 		}
 		if filename != "" {
 			values = append(values, filename)
@@ -1492,7 +1506,7 @@ func (a *App) ruleAttachmentValues(ctx context.Context, messageID string) []stri
 			values = append(values, contentType)
 		}
 	}
-	return values
+	return values, rows.Err()
 }
 
 func normalizeRuleConditions(items []MailRuleCondition, legacyFrom, legacySubject string) []MailRuleCondition {

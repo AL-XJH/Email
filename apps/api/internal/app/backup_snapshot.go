@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/url"
@@ -648,8 +649,15 @@ func collectBackupMessages(ctx context.Context, frozen backupSnapshotQuery, cfg 
 		}
 		owner := ""
 		if item.mailbox != "" {
-			if !backupSnapshotComponent(item.domain) || !backupSnapshotComponent(item.local) || item.mailbox != item.folderMailbox {
+			if !backupSnapshotComponent(item.domain) || !backupSnapshotComponent(item.local) {
 				return errBackupSnapshotInvalid
+			}
+			// folder_id 可空（收信入站先写 messages、后归文件夹），NULL 时左连接
+			// 给出空 folderMailbox —— 这不代表数据有错，只有两处都存在且不一致
+			// 才是真的错位。以前这里无条件比较，一封没有文件夹的信会让整次在线
+			// 备份失败，而且报错里连是哪封都看不出。
+			if item.folderMailbox != "" && item.mailbox != item.folderMailbox {
+				return fmt.Errorf("%w: message %s belongs to mailbox %s but its folder belongs to %s", errBackupSnapshotInvalid, item.id, item.mailbox, item.folderMailbox)
 			}
 			owner = item.domain + "/" + item.local + "/Maildir"
 		} else {

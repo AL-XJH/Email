@@ -177,16 +177,26 @@ export function BackupDestinationsSection() {
     const previousIds = new Set(data?.items.map((item) => item.id))
     try {
       await action()
-      closeEditor()
-      setDeletion(null)
+    } catch (e) {
+      // 动作本身失败：保留编辑器与它的 revision（用户改完可以直接重试），
+      // 只报错；顺手刷新一次，让他看到别人刚改了什么。
+      setError(errorMessage(e)) // Safe source text is translated when rendered.
+      void destinations.refetch()
+      busy.current = false
+      setPending(false)
+      return
+    }
+    closeEditor()
+    setDeletion(null)
+    try {
       const refreshed = await destinations.refetch()
       if (selectNew) {
         const added = refreshed.data?.items.find((item) => !previousIds.has(item.id))
         if (added) setSelectedId(added.id)
       }
     } catch (e) {
-      setError(errorMessage(e)) // Safe source text is translated when rendered.
-      void destinations.refetch()
+      // 动作已经成功，刷新失败不能报成「保存失败」。
+      setError(errorMessage(e))
     } finally {
       busy.current = false
       setPending(false)

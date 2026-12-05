@@ -138,15 +138,18 @@ func validateMessageSearchQuery(query string) error {
 
 func messageFTSLiteralQuery(query, columns string) string {
 	terms := messageFTSTerms(query)
+	// 退回整串短语时必须用「去掉引号后的词串」：原始 query 里的引号会在
+	// messageFTSPhrase 里被写成 `"""foo bar"""`，trigram 分词器下永远 0 命中
+	// （实测：`{a} : "foo bar"` 命中，`{a} : """foo bar"""` 不命中）。
 	if len(terms) < 2 {
-		return messageFTSPhrase(query, columns)
+		return messageFTSPhrase(strings.Join(terms, " "), columns)
 	}
 	phrases := make([]string, 0, len(terms))
 	for _, term := range terms {
 		// trigram 分词器对 <3 rune 的短语必然 0 命中；这种查询退回整串短语，
 		// 保持旧语义而不是悄悄丢词。
 		if utf8.RuneCountInString(term) < 3 {
-			return messageFTSPhrase(query, columns)
+			return messageFTSPhrase(strings.Join(terms, " "), columns)
 		}
 		phrases = append(phrases, messageFTSPhrase(term, columns))
 	}
@@ -154,7 +157,9 @@ func messageFTSLiteralQuery(query, columns string) string {
 }
 
 func messageFTSPhrase(text, columns string) string {
-	literal := strings.ReplaceAll(text, `"`, `""`)
+	// 双引号一并去掉：词本身不需要它，而 FTS5 字符串里的转义双引号在
+	// trigram 分词器下会变成被索引的字符序列，让整条查询 0 命中。
+	literal := strings.Join(strings.Fields(strings.ReplaceAll(text, `"`, " ")), " ")
 	return "{" + columns + `} : "` + literal + `"`
 }
 

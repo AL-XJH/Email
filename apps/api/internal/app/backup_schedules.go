@@ -272,6 +272,7 @@ func (a *App) runDueBackupSchedules(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var firstErr error
 	for _, p := range state.Items {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -279,11 +280,18 @@ func (a *App) runDueBackupSchedules(ctx context.Context) error {
 		if !p.Enabled || p.NextRunAt == nil || p.NextRunAt.After(a.now()) {
 			continue
 		}
-		if err := a.enqueueDueBackupSchedule(ctx, p.DestinationID); err != nil && !errors.Is(err, errBackupConflict) && !errors.Is(err, errBackupQueue) {
-			return err
+		if err := a.enqueueDueBackupSchedule(ctx, p.DestinationID); err != nil {
+			if errors.Is(err, errBackupConflict) || errors.Is(err, errBackupQueue) {
+				continue
+			}
+			// 一个计划失败不能拖住后面所有计划：记下来继续跑完这一轮。
+			if firstErr == nil {
+				firstErr = err
+			}
+			a.log.Warn("failed to enqueue due backup schedule", "destination", p.DestinationID, "error", err)
 		}
 	}
-	return nil
+	return firstErr
 }
 
 func (a *App) enqueueDueBackupSchedule(ctx context.Context, id string) error {
@@ -323,9 +331,18 @@ func (a *App) enqueueDueBackupSchedule(ctx context.Context, id string) error {
 	}
 	recipient, capErr := a.backupCaptureConfiguration()
 	if code == "" && capErr != nil {
-		code = "configuration_unavailable"
+		// 采集能力不可用（主密钥缺失、网络策略没配、执行器没启动）不算「用户改了
+		// 配置」：跳过这一次，但保留计划、推进到下一个周期。以前直接停用，配置
+		// 修好之后这个计划也再不会跑了。
+		next, nextErr := nextBackupSchedulePeriod(now, plan)
+		if nextErr != nil {
+			return nextErr
+		}
+		state.Items[index].NextRunAt = &next
+		state.Items[index].LastErrorCode = "configuration_unavailable"
+		return a.backupCAS(ctx, a.db, backupSchedulesKey, raw, state)
 	}
-	if code == "" && recipient != plan.Recipient {
+	if recipient != plan.Recipient {
 		code = "capture_configuration_changed"
 	}
 	if code != "" {

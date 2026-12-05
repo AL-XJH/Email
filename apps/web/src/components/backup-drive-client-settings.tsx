@@ -79,7 +79,6 @@ export function BackupDriveClientSettings({ userId }: { userId: string }) {
     setError("")
     const secret = clientSecret
     const payload = { revision: editor.revision, clientId: clientId.trim(), clientSecret: secret }
-    setClientSecret("")
     try {
       await api.saveBackupDriveClientConfiguration(payload)
       await Promise.all([
@@ -91,12 +90,18 @@ export function BackupDriveClientSettings({ userId }: { userId: string }) {
       clearForm()
     } catch (cause) {
       setError(errorMessage(cause))
+      // 409 = 别人在这期间改过配置，我们手里的 revision 已经过期。重新取一次
+      // 并把编辑器刷到新快照，这样用户再点保存不会拿着旧 revision 反复撞。
       if (cause instanceof ApiError && cause.status === 409) {
-        await queryClient.invalidateQueries({ queryKey })
+        const fresh = await configuration.refetch()
+        if (fresh.data?.editable) {
+          setEditor(fresh.data)
+          setClientId(fresh.data.clientId)
+          setClientSecret("")
+        }
       }
     } finally {
       payload.clientSecret = ""
-      setClientSecret("")
       busy.current = false
       setPending(false)
     }

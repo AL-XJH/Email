@@ -194,18 +194,30 @@ func (s *FileCheckpointStore) Save(ctx context.Context, id string, value Checkpo
 		return errCheckpointFile
 	}
 	defer clear(plain)
-	if !s.known[id] {
+	first := !s.known[id]
+	if first {
 		if len(s.known) >= 64 {
 			return errCheckpointFile
-		}
-		s.known[id] = true
-		if err := s.saveIndex(ctx); err != nil {
-			return err
 		}
 	} else if _, err := s.root.Lstat(name); err != nil {
 		return errCheckpointFile // A recorded checkpoint must not silently restart.
 	}
-	return s.writePlain(ctx, name, aad, plain)
+	// 先落密文再登记索引。反过来一旦 writePlain 失败（或进程崩溃），索引里就留下
+	// 一个没有文件的 id，Load 会永久返回 errCheckpointFile，这个目标的上传从此失败。
+	if err := s.writePlain(ctx, name, aad, plain); err != nil {
+		return err
+	}
+	if !first {
+		return nil
+	}
+	s.known[id] = true
+	if err := s.saveIndex(ctx); err != nil {
+		// 索引没记住就不能留文件：Load 见到「有文件没索引」同样判损坏。
+		delete(s.known, id)
+		_ = s.root.Remove(name)
+		return err
+	}
+	return nil
 }
 
 func (s *FileCheckpointStore) writePlain(ctx context.Context, name string, aad, plain []byte) error {

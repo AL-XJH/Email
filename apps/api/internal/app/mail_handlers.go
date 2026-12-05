@@ -1384,7 +1384,11 @@ func (a *App) handleMailSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if reserved {
-		_, _ = a.db.ExecContext(r.Context(), `UPDATE send_idempotency_keys SET sent_message_id=?,queue_id=COALESCE((SELECT id FROM send_queue WHERE sent_message_id=? ORDER BY created_at DESC,id DESC LIMIT 1),'') WHERE user_id=? AND idempotency_key=?`, msg.ID, msg.ID, currentUser(r).ID, idempotencyKey)
+		var queueID string
+		if err := a.db.QueryRowContext(r.Context(), `SELECT COALESCE((SELECT id FROM send_queue WHERE sent_message_id=? ORDER BY created_at DESC,id DESC LIMIT 1),'')`, msg.ID).Scan(&queueID); err != nil {
+			a.log.Warn("failed to resolve send queue for idempotency key", "message", msg.ID, "error", err)
+		}
+		a.finalizeOpenAPISendIdempotency(r.Context(), currentUser(r).ID, idempotencyKey, msg.ID, queueID)
 		committed = true
 	}
 	respondJSON(w, http.StatusCreated, msg)
@@ -3122,7 +3126,16 @@ func (a *App) cancelScheduledSendsForDeletedDraft(ctx context.Context, draftID s
 	const message = "草稿已删除，定时发送已取消"
 	// 先取出该草稿所属的批次并关闭游标：SQLite 单连接下边读边写会自锁。
 	batchIDs := []string{}
-	rows, err := a.db.QueryContext(ctx, `SELECT DISTINCT batch_id FROM scheduled_sends WHERE draft_id=? AND batch_id<>''`, draftID)
+	// batch_id 由客户端提供，不同用户的批次可能撞名。取消动作必须限定在草稿
+	// 所属用户内：否则删自己的草稿会连带取消别人的排期（UPDATE 只按 batch_id）。
+	var ownerID string
+	if err := a.db.QueryRowContext(ctx, `SELECT mb.user_id FROM messages m JOIN mailboxes mb ON mb.id=m.mailbox_id WHERE m.id=?`, draftID).Scan(&ownerID); err != nil || ownerID == "" {
+		if err != nil {
+			a.log.Warn("failed to resolve draft owner for scheduled send cancel", "draft_id", draftID, "error", err)
+		}
+		return
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT DISTINCT batch_id FROM scheduled_sends WHERE user_id=? AND draft_id=? AND batch_id<>''`, ownerID, draftID)
 	if err != nil {
 		a.log.Warn("failed to read scheduled send batches for deleted draft", "draft_id", draftID, "error", err)
 	} else {
@@ -3138,11 +3151,11 @@ func (a *App) cancelScheduledSendsForDeletedDraft(ctx context.Context, draftID s
 		rows.Close()
 	}
 	for _, batchID := range batchIDs {
-		if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='canceled',error=?,payload_json='',updated_at=? WHERE batch_id=? AND status='pending'`, message, now, batchID); err != nil {
+		if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='canceled',error=?,payload_json='',updated_at=? WHERE user_id=? AND batch_id=? AND status='pending'`, message, now, ownerID, batchID); err != nil {
 			a.log.Warn("failed to cancel scheduled send batch for deleted draft", "draft_id", draftID, "batch_id", batchID, "error", err)
 		}
 	}
-	if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='canceled',error=?,payload_json='',updated_at=? WHERE draft_id=? AND status='pending'`, message, now, draftID); err != nil {
+	if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='canceled',error=?,payload_json='',updated_at=? WHERE user_id=? AND draft_id=? AND status='pending'`, message, now, ownerID, draftID); err != nil {
 		a.log.Warn("failed to cancel scheduled sends for deleted draft", "draft_id", draftID, "error", err)
 	}
 }

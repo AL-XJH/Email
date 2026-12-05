@@ -253,15 +253,23 @@ func uploadDestination(ctx context.Context, d Destination, data *artifact, opts 
 					}
 					return nil
 				}
+				// 索引发布不能共用整次尝试的预算：大对象传完后 attemptCtx 往往已耗尽，
+				// 而 publishRecoveryIndex 还要先下载并重验整份远端密文，必然超时。
+				indexTimeout := opts.AttemptTimeout
+				if indexTimeout <= 0 {
+					indexTimeout = 5 * time.Minute
+				}
+				indexCtx, indexCancel := context.WithTimeout(ctx, indexTimeout)
 				publisher, ok := client.(recoveryIndexPublisher)
 				if !ok {
 					result.RecoveryIndexErrorCode = "recovery_index_unavailable"
-				} else if guard(attemptCtx) == nil && publisher.publishRecoveryIndex(attemptCtx, result.ObjectKey, data.sha256, data.size, now, opts.RecoveryIndexKey, guard) == nil {
+				} else if guard(indexCtx) == nil && publisher.publishRecoveryIndex(indexCtx, result.ObjectKey, data.sha256, data.size, now, opts.RecoveryIndexKey, guard) == nil {
 					result.RecoveryIndexState, result.RecoveryIndexErrorCode = "succeeded", ""
 				}
-				if attemptCtx.Err() != nil && result.RecoveryIndexState != "succeeded" {
+				if indexCtx.Err() != nil && result.RecoveryIndexState != "succeeded" {
 					result.RecoveryIndexErrorCode = "recovery_index_interrupted"
 				}
+				indexCancel()
 			}
 			cancel()
 			return result

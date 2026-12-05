@@ -76,11 +76,21 @@ func isSpamFolderName(name string) bool {
 // 没有镜像前缀时返回 false，调用方不能把普通自定义文件夹当成系统文件夹。
 func externalIMAPMirrorFolderLeaf(name string) (string, bool) {
 	name = strings.TrimSpace(name)
+	// 必须是本产品命名的镜像文件夹（「外部 · 账号 · 名字」或 .134 之前的
+	// 「External …」）。只判断「含 ❯ · ❯」会把用户自建的「账单 · 已删除」
+	// 当成镜像，进而被 isTrashFolderName 判成回收站走永久删除。
+	if !maildirFolderIsExternalMirror(name) {
+		return "", false
+	}
 	idx := strings.LastIndex(name, "·")
 	if idx < 0 {
 		return "", false
 	}
-	return strings.TrimSpace(name[idx+len("·"):]), true
+	leaf := strings.TrimSpace(name[idx+len("·"):])
+	if leaf == "" || leaf == name {
+		return "", false
+	}
+	return leaf, true
 }
 
 // 单封与批量操作共用同一套动作实现，避免两处逻辑走偏。

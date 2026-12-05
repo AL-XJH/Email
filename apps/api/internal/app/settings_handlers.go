@@ -327,6 +327,26 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	if !req.has("externalImapOutlookClientId") {
 		req.ExternalIMAPOutlookClientID = next.ExternalIMAPOutlookClientID
 	}
+	// 翻译相关字段同样要回退：任何只改其它设置的部分 POST 都不能把翻译开关
+	// 写成 false、把引擎写回 builtin，否则站点会无声退回内置引擎。
+	if !req.has("mailTranslateEnabled") {
+		req.MailTranslateEnabled = next.MailTranslateEnabled
+	}
+	if !req.has("telegramTranslateEnabled") {
+		req.TelegramTranslateEnabled = next.TelegramTranslateEnabled
+	}
+	if !req.has("translateProvider") {
+		req.TranslateProvider = next.TranslateProvider
+	}
+	if !req.has("translateAiBaseUrl") {
+		req.TranslateAIBaseURL = next.TranslateAIBaseURL
+	}
+	if !req.has("translateAiModel") {
+		req.TranslateAIModel = next.TranslateAIModel
+	}
+	if !req.has("translateAiPrompt") {
+		req.TranslateAIPrompt = next.TranslateAIPrompt
+	}
 	next.PublicHostname = normalizeHostname(req.PublicHostname)
 	if next.PublicHostname == "" {
 		badRequest(w, errors.New("publicHostname is required"))
@@ -462,9 +482,18 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	// 传输安全与出站身份同样是实例级边界：allowInsecureHttp 会让会话 cookie
 	// 失去 Secure、把 http 源放进 CORS/CSRF 白名单；publicBaseUrl/publicHostname
 	// 决定登录跳转、出站 EHLO/Message-ID 与 DNS 记录页。委派管理员不能改。
+	// 比较前把当前值也归一化：库里/环境变量里的 publicBaseUrl 可能带尾斜杠、
+	// publicHostname 可能大写或带端口，原样重存一遍不该被判成「修改」。
+	currentPublicHostname := normalizeHostname(a.config().PublicHostname)
+	currentPublicBaseURL := strings.TrimSpace(a.config().PublicBaseURL)
+	if currentPublicBaseURL != "" {
+		if parsed, parseErr := url.Parse(currentPublicBaseURL); parseErr == nil && parsed != nil {
+			currentPublicBaseURL = publicBaseURLOrigin(parsed)
+		}
+	}
 	if next.AllowInsecureHTTP != a.config().AllowInsecureHTTP ||
-		next.PublicBaseURL != strings.TrimSpace(a.config().PublicBaseURL) ||
-		next.PublicHostname != strings.TrimSpace(a.config().PublicHostname) {
+		next.PublicBaseURL != currentPublicBaseURL ||
+		next.PublicHostname != currentPublicHostname {
 		actor := currentUser(r)
 		if actor == nil || actor.Role != "admin" {
 			respondError(w, http.StatusForbidden, "只有超级管理员可以修改传输安全与站点域名设置")
@@ -480,10 +509,11 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	// 注册入口或关闭 Turnstile。与下面 Linux.do 注册组的既有约束同一口径。
 	if next.OpenRegistration != a.config().OpenRegistration ||
 		next.InviteRegistrationEnabled != a.config().InviteRegistrationEnabled ||
+		next.TwoFactorEnabled != a.config().TwoFactorEnabled ||
 		next.TurnstileEnabled != a.config().TurnstileEnabled {
 		actor := currentUser(r)
 		if actor == nil || actor.Role != "admin" {
-			respondError(w, http.StatusForbidden, "只有超级管理员可以修改注册入口与人机验证开关")
+			respondError(w, http.StatusForbidden, "只有超级管理员可以修改注册入口、二次验证与人机验证开关")
 			return
 		}
 	}
@@ -561,6 +591,23 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	}
 	next.TranslateAIModel = strings.TrimSpace(req.TranslateAIModel)
 	next.TranslateAIPrompt = strings.TrimSpace(req.TranslateAIPrompt)
+	// 三条实例级边界，只持 admin.settings.update 的委派管理员不能碰：
+	//  1) externalImapAllowPrivateHosts 打开后任何用户都能用 IMAP 探内网主机；
+	//  2) translateAiBaseUrl 决定把已存的 AI key 作为 Authorization 发到哪，
+	//     改基址而不换 key 等于把令牌交给对方控制的端点；
+	//  3) Linux.do 的 OAuth 应用凭据就是登录身份源，换掉它可以让组 ID 门禁失效。
+	currentTranslateBaseURL := strings.TrimSpace(a.config().TranslateAIBaseURL)
+	if next.ExternalIMAPAllowPrivateHosts != a.config().ExternalIMAPAllowPrivateHosts ||
+		next.TranslateAIBaseURL != currentTranslateBaseURL ||
+		(req.has("translateAiKey") && strings.TrimSpace(req.TranslateAIKey) != "") ||
+		next.LinuxDoClientID != strings.TrimSpace(a.config().LinuxDoClientID) ||
+		(req.has("linuxDoClientSecret") && strings.TrimSpace(req.LinuxDoClientSecret) != "") {
+		actor := currentUser(r)
+		if actor == nil || actor.Role != "admin" {
+			respondError(w, http.StatusForbidden, "只有超级管理员可以修改外部邮箱私网访问、AI 翻译端点与 Linux.do 应用凭据")
+			return
+		}
+	}
 	if next.TranslateProvider == translateProviderAI && (strings.TrimSpace(next.TranslateAIKey) == "" || next.TranslateAIModel == "") {
 		badRequest(w, errors.New("AI 翻译需要 API Key 和模型名；只想用内置引擎请把引擎切回「内置免费接口」"))
 		return
@@ -583,6 +630,12 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	if next.SMTPUsername != "" && strings.TrimSpace(next.SMTPPassword) == "" &&
 		!strings.EqualFold(next.SMTPHost, "localhost") && next.SMTPHost != "127.0.0.1" && next.SMTPHost != "::1" {
 		badRequest(w, errors.New("中继用户名已设置，清空密码会导致发信认证失败；请同时清空中继用户名"))
+		return
+	}
+	// 清除后再校验一次：同一次请求里既把引擎切到 AI、又清掉 AI key 时，
+	// 前面的校验看到的是清除前的 key，运行时会静默退回内置引擎。
+	if next.TranslateProvider == translateProviderAI && (strings.TrimSpace(next.TranslateAIKey) == "" || next.TranslateAIModel == "") {
+		badRequest(w, errors.New("AI 翻译需要 API Key 和模型名；只想用内置引擎请把引擎切回「内置免费接口」"))
 		return
 	}
 	if next.ExternalIMAPEnabled && strings.TrimSpace(next.ExternalIMAPSecretKey) == "" {

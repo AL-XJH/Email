@@ -5,7 +5,7 @@ package maintenance
 import "os"
 
 func productionEnvironmentOps() environmentOps {
-	return environmentOps{rename: func(string, string) error { return ErrUnsupported }, syncDirectory: func(string) error { return ErrUnsupported }}
+	return environmentOps{rename: func(string, string) error { return ErrUnsupported }, syncDirectory: func(string) error { return ErrUnsupported }, remove: func(string) error { return ErrUnsupported }}
 }
 
 // Tests may exercise actual temporary file moves on Windows with explicit

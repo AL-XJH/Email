@@ -2989,6 +2989,7 @@ function ApiTokensSection({
     expiresAt?: string
     scopes: string[]
     currentPassword: string
+    twoFactorCode?: string
   }) => Promise<{ token: string; item: APIToken }>
   onUpdate: (
     id: string,
@@ -2998,6 +2999,7 @@ function ApiTokensSection({
       disabled?: boolean
       scopes?: string[]
       currentPassword?: string
+      twoFactorCode?: string
     }
   ) => void
   onDelete: (id: string) => void
@@ -3011,8 +3013,10 @@ function ApiTokensSection({
   const [editingToken, setEditingToken] = React.useState<APIToken | null>(null)
   const [editingScopes, setEditingScopes] = React.useState<string[]>([])
   const [editingPassword, setEditingPassword] = React.useState("")
+  const [editingCode, setEditingCode] = React.useState("")
   const [enablingToken, setEnablingToken] = React.useState<APIToken | null>(null)
   const [enablePassword, setEnablePassword] = React.useState("")
+  const [enableCode, setEnableCode] = React.useState("")
   const editingScopesChanged = React.useMemo(
     () =>
       editingToken
@@ -3039,6 +3043,7 @@ function ApiTokensSection({
         expiresAt,
         scopes,
         currentPassword: String(form.get("currentPassword") || ""),
+        twoFactorCode: String(form.get("twoFactorCode") || ""),
       })
       setCreatedToken(res.token)
       target.reset()
@@ -3078,7 +3083,7 @@ function ApiTokensSection({
           )}
 
           <form className="space-y-4" onSubmit={submit}>
-            <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_200px_200px] md:items-end">
+            <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_160px_180px_180px] md:items-end">
               <Field label={uiText("名称")}>
                 <Input name="name" required maxLength={80} placeholder="billing-system" />
               </Field>
@@ -3097,6 +3102,15 @@ function ApiTokensSection({
                   type="password"
                   required
                   autoComplete="current-password"
+                />
+              </Field>
+              <Field label={uiText("动态验证码")}>
+                <Input
+                  name="twoFactorCode"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={8}
+                  placeholder={uiText("未开启两步验证可留空")}
                 />
               </Field>
             </div>
@@ -3282,6 +3296,16 @@ function ApiTokensSection({
               onChange={(event) => setEditingPassword(event.target.value)}
             />
           </Field>
+          <Field label={uiText("动态验证码")}>
+            <Input
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={8}
+              placeholder={uiText("未开启两步验证可留空")}
+              value={editingCode}
+              onChange={(event) => setEditingCode(event.target.value)}
+            />
+          </Field>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setEditingToken(null)}>
               {uiText("取消")}
@@ -3296,9 +3320,11 @@ function ApiTokensSection({
                   onUpdate(editingToken.id, {
                     scopes: editingScopes,
                     currentPassword: editingPassword,
+                    twoFactorCode: editingCode,
                   })
                 setEditingToken(null)
                 setEditingPassword("")
+                setEditingCode("")
               }}
             >
               {uiText("保存权限")}
@@ -3328,6 +3354,16 @@ function ApiTokensSection({
               onChange={(event) => setEnablePassword(event.target.value)}
             />
           </Field>
+          <Field label={uiText("动态验证码")}>
+            <Input
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={8}
+              placeholder={uiText("未开启两步验证可留空")}
+              value={enableCode}
+              onChange={(event) => setEnableCode(event.target.value)}
+            />
+          </Field>
           <DialogFooter>
             <Button
               type="button"
@@ -3335,6 +3371,7 @@ function ApiTokensSection({
               onClick={() => {
                 setEnablingToken(null)
                 setEnablePassword("")
+                setEnableCode("")
               }}
             >
               {uiText("取消")}
@@ -3347,9 +3384,11 @@ function ApiTokensSection({
                   onUpdate(enablingToken.id, {
                     disabled: false,
                     currentPassword: enablePassword,
+                    twoFactorCode: enableCode,
                   })
                 setEnablingToken(null)
                 setEnablePassword("")
+                setEnableCode("")
               }}
             >
               {uiText("启用")}
@@ -4095,17 +4134,22 @@ function RuleDialog({
   })
   const availableLabels = selectedMailboxId ? labelQuery.data?.items || [] : labels
 
+  // 只在对话框打开时重置。调用方传的是 `labelQuery.data?.items || []`，
+  // 标签查询加载中/失败/重新拉取都会给出新数组；放进依赖数组会把用户正在填的
+  // 规则名、条件、动作全部重置回默认。
+  const labelsRef = React.useRef(labels)
+  labelsRef.current = labels
   React.useEffect(() => {
     if (!open) return
     setName("我的规则")
     setMailboxId("all")
     setMatchMode("all")
     setConditions([{ field: "from", operator: "contains", value: "" }])
-    setActions([{ type: "label", value: labels[0]?.name || "" }])
+    setActions([{ type: "label", value: labelsRef.current[0]?.name || "" }])
     setEnabled(true)
     setApplyToExisting(false)
     setStopProcessing(false)
-  }, [open, labels])
+  }, [open])
 
   function updateCondition(index: number, patch: Partial<MailRuleCondition>) {
     setConditions((items) =>
