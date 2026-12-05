@@ -119,26 +119,53 @@ func (a *App) handleSetDomainCollection(w http.ResponseWriter, r *http.Request) 
 		respondError(w, 500, "failed to lock domain")
 		return
 	}
-	var exists int
-	if err := tx.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM domains WHERE id=?", id).Scan(&exists); err != nil {
-		respondError(w, 500, "failed to load domain")
-		return
-	}
-	if exists == 0 {
-		respondError(w, 404, "domain not found")
+	var sourceStatus string
+	if err := tx.QueryRowContext(r.Context(), "SELECT status FROM domains WHERE id=?", id).Scan(&sourceStatus); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			respondError(w, 404, "domain not found")
+		} else {
+			respondError(w, 500, "failed to load domain")
+		}
 		return
 	}
 	if req.Enabled {
-		var count int
-		if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM domains s,mailboxes m
-    JOIN domains d ON d.id=m.domain_id JOIN users u ON u.id=m.user_id
-    WHERE s.id=? AND s.status='active' AND m.id=? AND m.status='active' AND d.status='active' AND u.disabled=0
-    AND NOT EXISTS (SELECT 1 FROM aliases al WHERE LOWER(al.source)=LOWER(m.address) AND al.enabled=1 AND LOWER(al.destination)<>LOWER(m.address))`, id, req.TargetMailboxID).Scan(&count); err != nil {
+		if sourceStatus != "active" {
+			respondError(w, 400, "collection source domain must be active")
+			return
+		}
+		var targetStatus, targetDomainStatus, targetAddress string
+		var targetOwnerDisabled int
+		err := tx.QueryRowContext(r.Context(), `SELECT m.status,d.status,u.disabled,m.address
+    FROM mailboxes m JOIN domains d ON d.id=m.domain_id JOIN users u ON u.id=m.user_id
+    WHERE m.id=?`, req.TargetMailboxID).Scan(&targetStatus, &targetDomainStatus, &targetOwnerDisabled, &targetAddress)
+		if errors.Is(err, sql.ErrNoRows) {
+			respondError(w, 400, "collection target mailbox not found")
+			return
+		}
+		if err != nil {
 			respondError(w, 500, "failed to validate collection target")
 			return
 		}
-		if count != 1 {
-			respondError(w, 400, "collection target must be an active local mailbox without a forwarding alias")
+		if targetStatus != "active" {
+			respondError(w, 400, "collection target mailbox must be active")
+			return
+		}
+		if targetDomainStatus != "active" {
+			respondError(w, 400, "collection target domain must be active")
+			return
+		}
+		if targetOwnerDisabled != 0 {
+			respondError(w, 400, "collection target owner must be active")
+			return
+		}
+		var aliasCount int
+		if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM aliases
+    WHERE LOWER(source)=LOWER(?) AND enabled=1 AND LOWER(destination)<>LOWER(?)`, targetAddress, targetAddress).Scan(&aliasCount); err != nil {
+			respondError(w, 500, "failed to validate collection target")
+			return
+		}
+		if aliasCount > 0 {
+			respondError(w, 400, "collection target cannot be a forwarding alias")
 			return
 		}
 	}

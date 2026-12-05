@@ -153,28 +153,31 @@ func (s *processProtocolServer) webdav(w http.ResponseWriter, r *http.Request) {
 		s.t.Error("WebDAV credentials crossed boundary")
 	}
 	name := strings.TrimPrefix(r.URL.Path, "/existing/resume/")
-	if !backupObjectName.MatchString(name) || s.name != "" && s.name != name {
+	if !backupObjectName.MatchString(name) || s.name != "" && s.name != name && (s.scenario != "partial" || s.completed || s.creates != 1 || r.Method != http.MethodPut) {
 		s.t.Error("WebDAV checkpoint object changed")
 		w.WriteHeader(400)
 		return
 	}
 	if r.Method == http.MethodGet {
-		if s.offset == 0 {
+		if name != s.name || s.offset == 0 {
 			w.WriteHeader(404)
 			return
 		}
 		w.Write(s.data[:s.offset])
 		return
 	}
-	if r.Method != http.MethodPut || r.Header.Get("If-None-Match") != "*" || s.offset > 0 {
+	if r.Method != http.MethodPut || r.Header.Get("If-None-Match") != "*" || name == s.name && s.offset > 0 || name == s.name && s.completed {
 		s.t.Error("WebDAV attempted an unsafe overwrite")
 		w.WriteHeader(412)
 		return
 	}
+	if name != s.name {
+		s.offset, s.completed = 0, false
+	}
 	s.name = name
 	s.creates++
 	s.parts[1]++
-	if s.scenario == "partial" {
+	if s.scenario == "partial" && s.creates == 1 {
 		prefix := make([]byte, 8<<20)
 		if _, err := io.ReadFull(r.Body, prefix); err != nil || !bytes.Equal(prefix, s.data[:len(prefix)]) {
 			s.t.Error("WebDAV partial source differs")
@@ -464,11 +467,7 @@ func TestResumableUploadsSurviveActualProcessDeath(t *testing.T) {
 					t.Fatal(err)
 				}
 				var report Report
-				wantState := "succeeded"
-				if kind == "webdav" && scenario == "partial" {
-					wantState = "failed"
-				}
-				if json.Unmarshal(value, &report) != nil || len(report.Destinations) != 1 || report.Destinations[0].State != wantState || report.SHA256 != receipt {
+				if json.Unmarshal(value, &report) != nil || len(report.Destinations) != 1 || report.Destinations[0].State != "succeeded" || report.SHA256 != receipt {
 					t.Fatal("resumed report not successful", string(value))
 				}
 				if bytes.Contains(value, []byte("sensitive")) || bytes.Contains(value, []byte("upload_id")) {
@@ -477,14 +476,11 @@ func TestResumableUploadsSurviveActualProcessDeath(t *testing.T) {
 				protocol.mu.Lock()
 				defer protocol.mu.Unlock()
 				if kind == "webdav" {
-					wantComplete := 1
+					wantCreates, wantParts := 1, 1
 					if scenario == "partial" {
-						wantComplete = 0
-						if report.Destinations[0].ErrorCode != "remote_verification_failed" {
-							t.Fatal("partial WebDAV object was not explicitly rejected")
-						}
+						wantCreates, wantParts = 2, 2
 					}
-					if protocol.creates != 1 || protocol.completes != wantComplete || protocol.parts[1] != 1 {
+					if protocol.creates != wantCreates || protocol.completes != 1 || protocol.parts[1] != wantParts {
 						t.Fatal("WebDAV retry overwrote or duplicated an object")
 					}
 					return

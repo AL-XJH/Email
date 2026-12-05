@@ -25,7 +25,10 @@ func (a *App) backupCaptureCapabilityFor(ctx context.Context) (string, string) {
 		return "", "database_unsupported"
 	}
 	encryption, err := a.backupEncryptionConfiguration(ctx)
-	if err != nil || encryption.Mode != "password" || !validStoredBackupPassword(encryption.Password) || !passwordDescriptor(encryption.Recipient) || a.config().BackupWorkspace == "" || a.config().BackupArtifactDir == "" {
+	if err != nil {
+		return "", "configuration_unavailable"
+	}
+	if encryption.Mode != "password" || !validStoredBackupPassword(encryption.Password) || !passwordDescriptor(encryption.Recipient) || a.config().BackupWorkspace == "" || a.config().BackupArtifactDir == "" {
 		return "", "configuration_required"
 	}
 	if _, err := a.backupMasterKey(); err != nil {
@@ -54,14 +57,18 @@ func (a *App) backupCaptureCapabilityFor(ctx context.Context) (string, string) {
 	return encryption.Recipient, ""
 }
 
-func (a *App) backupCaptureConfiguration() (string, error) {
-	return a.backupCaptureConfigurationFor(context.Background())
-}
+// backupCaptureConfigurationError keeps the safe capability reason so callers
+// can distinguish an unavailable workspace or store from a changed recipient
+// configuration. It is still an errBackupExecution for HTTP error mapping.
+type backupCaptureConfigurationError struct{ reason string }
+
+func (e backupCaptureConfigurationError) Error() string { return e.reason }
+func (e backupCaptureConfigurationError) Unwrap() error { return errBackupExecution }
 
 func (a *App) backupCaptureConfigurationFor(ctx context.Context) (string, error) {
 	recipient, reason := a.backupCaptureCapabilityFor(ctx)
 	if reason != "" {
-		return "", errBackupExecution
+		return "", backupCaptureConfigurationError{reason: reason}
 	}
 	return recipient, nil
 }
@@ -127,11 +134,42 @@ func (a *App) updateBackupCapture(ctx context.Context, lease backupLease, phase 
 	return backupJob{}, errBackupConflict
 }
 
+// backupProtectedArtifacts returns the artifact IDs still referenced by queued
+// jobs. An unreadable queue returns an error so retention is skipped rather than
+// deleting a source that a later claim may still need.
+func (a *App) backupProtectedArtifacts(ctx context.Context, extra string) (map[string]struct{}, error) {
+	protected := map[string]struct{}{extra: struct{}{}}
+	registry, _, err := a.backupRegistry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range registry.Pending {
+		job, _, err := a.backupReadJob(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if job.Artifact.ID != "" {
+			protected[job.Artifact.ID] = struct{}{}
+		}
+	}
+	return protected, nil
+}
+
 // Returns only safe stage codes. The prepared private report with paths and
 // message IDs is never persisted in task JSON or returned by HTTP.
 func (a *App) createBackupArtifact(ctx context.Context, lease backupLease, job backupJob) (backupJob, string) {
 	recipient, err := a.backupCaptureConfigurationFor(ctx)
-	if err != nil || recipient != job.Recipient {
+	if err != nil {
+		var failure backupCaptureConfigurationError
+		if errors.As(err, &failure) {
+			switch failure.reason {
+			case "database_unsupported", "workspace_unavailable", "configuration_unavailable":
+				return job, failure.reason
+			}
+		}
+		return job, "capture_configuration_changed"
+	}
+	if recipient != job.Recipient {
 		return job, "capture_configuration_changed"
 	}
 	encryption, err := a.backupEncryptionConfiguration(ctx)
@@ -203,9 +241,15 @@ func (a *App) createBackupArtifact(ctx context.Context, lease backupLease, job b
 	}
 	// Local artifact copies are capped independently of remote retention. A
 	// prune failure must not invalidate the just-published verified artifact.
-	// 保留份数必须大于备份队列允许的 pending 数（backup_jobs.go 里是 16），
-	// 否则排队中的 job 可能先被 Prune 删掉源 artifact，claim 时报 artifact_unavailable。
-	catalog.Prune(ctx, a.config().BackupArtifactDir, 20, key, backupMaxBytes)
+	// 排队中的 upload job 仍可能引用较旧的 artifact，因此按引用保护，不能只靠
+	// 保留份数大于 pending 上限（16）来避免 claim 时报 artifact_unavailable。
+	protected, err := a.backupProtectedArtifacts(ctx, entry.ID)
+	if err != nil {
+		// 读不出队列时宁可不清理，也不能删掉之后可能需要 claim 的源文件。
+		a.log.Warn("backup artifact retention skipped", "error", err)
+	} else {
+		catalog.PruneExcept(ctx, a.config().BackupArtifactDir, 20, protected, key, backupMaxBytes)
+	}
 	job, err = a.updateBackupCapture(ctx, lease, "uploading", &entry, nil)
 	if err != nil {
 		return job, "capture_interrupted"

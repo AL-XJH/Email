@@ -20,6 +20,15 @@ import { useToast } from "@/hooks/use-toast"
 import { uiText, useLanguage as useUiLanguage } from "@/lib/language"
 import { cn } from "@/lib/utils"
 
+// 输入框只精确到分钟，最小可选时间按分钟向上取整，
+// 避免原生 min 允许的时间落在提交校验的拒绝区间里。
+function minimumSendTime() {
+  const date = new Date(Date.now() + 60_000)
+  date.setSeconds(0, 0)
+  date.setMinutes(date.getMinutes() + 1)
+  return date
+}
+
 export function ComposeField({
   label,
   children,
@@ -58,11 +67,24 @@ export function ScheduleSendDialog({
   useUiLanguage()
 
   const [value, setValue] = React.useState("")
+  const [presetLabel, setPresetLabel] = React.useState("")
   const { toast } = useToast()
-  const presets = React.useMemo(() => (open ? scheduledSendPresets() : []), [open])
+  // 对话框可能长时间开着，预设与最小可选时间需要随当前时间刷新，
+  // 否则「30 分钟后」会变成过去时间。
+  const [, setNow] = React.useState(Date.now)
+  React.useEffect(() => {
+    if (!open) return
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000)
+    return () => window.clearInterval(timer)
+  }, [open])
+  const presets = open ? scheduledSendPresets() : []
+  const minimumSendAt = minimumSendTime()
 
   React.useEffect(() => {
-    if (open) setValue(defaultScheduledSendValue())
+    if (open) {
+      setValue(defaultScheduledSendValue())
+      setPresetLabel("")
+    }
   }, [open])
 
   function submit(event: React.FormEvent<HTMLFormElement>) {
@@ -72,7 +94,7 @@ export function ScheduleSendDialog({
       toast({ title: "请选择发送时间" })
       return
     }
-    if (date.getTime() <= Date.now() + 30_000) {
+    if (date.getTime() < minimumSendAt.getTime() || date.getTime() <= Date.now()) {
       toast({ title: "发送时间需要晚于当前时间" })
       return
     }
@@ -91,9 +113,13 @@ export function ScheduleSendDialog({
               <Button
                 type="button"
                 key={preset.label}
-                variant={value === preset.value ? "secondary" : "outline"}
+                variant={presetLabel === preset.label ? "secondary" : "outline"}
                 className="justify-start font-normal"
-                onClick={() => setValue(preset.value)}
+                onClick={() => {
+                  const fresh = scheduledSendPresets().find((item) => item.label === preset.label)
+                  setValue(fresh ? fresh.value : preset.value)
+                  setPresetLabel(preset.label)
+                }}
               >
                 <Clock3 className="h-4 w-4" />
                 {uiText(preset.label)}
@@ -106,8 +132,11 @@ export function ScheduleSendDialog({
               id="schedule-send-at"
               type="datetime-local"
               value={value}
-              min={toDateTimeLocalValue(new Date(Date.now() + 60_000))}
-              onChange={(event) => setValue(event.target.value)}
+              min={toDateTimeLocalValue(minimumSendAt)}
+              onChange={(event) => {
+                setValue(event.target.value)
+                setPresetLabel("")
+              }}
             />
           </div>
           <DialogFooter>
@@ -193,6 +222,7 @@ export function InsertContentDialog({
   const [url, setUrl] = React.useState("")
   const [text, setText] = React.useState("")
   const [alt, setAlt] = React.useState("")
+  const { toast } = useToast()
 
   React.useEffect(() => {
     if (!state) return
@@ -203,7 +233,10 @@ export function InsertContentDialog({
 
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!url.trim()) return
+    if (!url.trim()) {
+      toast({ title: kind === "link" ? "请输入链接地址" : "请输入图片地址" })
+      return
+    }
     onConfirm({ url, text, alt })
     onOpenChange(false)
   }

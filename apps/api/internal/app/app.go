@@ -73,6 +73,7 @@ func newAppWithConfigOnly(cfg Config) *App {
 
 type App struct {
 	collectionMu                   sync.Mutex
+	settingsUpdateMu               sync.Mutex
 	cfgPtr                         atomic.Pointer[Config]
 	db                             *sql.DB
 	log                            *slog.Logger
@@ -96,18 +97,25 @@ type App struct {
 	linuxDoOAuth                   linuxDoOAuthClient
 	telegramAPIBaseURL             string
 	messageSearchFTS               bool
+	reauthInFlightMu               sync.Mutex
+	reauthInFlight                 map[string]*reauthInFlight
 	workerID                       string
 	backupWake                     chan struct{}
 	backupRestoreRequests          chan backupRestoreExecution
 	backupDownloadFile             func(context.Context, storage.Destination, string, string, string, storage.Options, storage.Credentials) (storage.DownloadReceipt, error)
 	backupDiscoverIndexes          func(context.Context, storage.Destination, []byte, storage.Credentials) ([]storage.RecoveryIndexEntry, error)
 	backupDriveOAuthClient         *http.Client
+	statusWebhookClientMu          sync.Mutex
+	statusWebhookClient            *http.Client
 	backupPrepareSnapshot          func(context.Context, Config, string, OnlineBackupOptions) (*PreparedOnlineBackup, error)
 	backupUploadFile               func(context.Context, *os.File, string, storage.Config, storage.Options, func(string) (storage.Credentials, error)) (storage.Report, error)
 	backupVerifyRemote             func(context.Context, storage.Destination, string, string, int64, storage.Credentials) error
 	backupDeleteRemote             func(context.Context, storage.Destination, string, string, int64, storage.Credentials, func(context.Context) error) error
 	backupAbortTransfer            func(context.Context, storage.Destination, storage.Checkpoint, string, int64, storage.Credentials) error
 	backupMaintenanceClientFactory func(string) backupMaintenanceClient
+	backupMaintenanceClientMu      sync.Mutex
+	backupMaintenanceSocket        string
+	backupMaintenanceCached        backupMaintenanceClient
 }
 
 // maildirMessageLock 是按邮件 ID 的可重入引用计数锁的节点：几处 maildir 改动
@@ -202,8 +210,11 @@ func New(cfg Config, logger *slog.Logger) (*App, error) {
 			db.Close()
 			return nil, err
 		}
-	}
-	if err := a.migrate(context.Background()); err != nil {
+		if err := a.migrate(context.Background()); err != nil {
+			db.Close()
+			return nil, err
+		}
+	} else if err := initializeExternalSchema(context.Background(), db, cfg.DBDriver); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -219,6 +230,7 @@ func New(cfg Config, logger *slog.Logger) (*App, error) {
 		return nil, err
 	}
 	if err := a.loadPersistedSystemSettings(context.Background()); err != nil {
+		db.Close()
 		return nil, err
 	}
 	if err := a.sealPersistedSettingSecrets(context.Background()); err != nil {
@@ -2592,8 +2604,12 @@ func (a *App) createMailboxWithPasswordHashTx(ctx context.Context, tx *sql.Tx, u
 	if err := a.recordMailboxCreationTx(ctx, tx, userID, id, now); err != nil {
 		return "", err
 	}
+	uidValidity, err := a.newUIDValidity(ctx, tx)
+	if err != nil {
+		return "", err
+	}
 	for _, f := range defaultFolderDefs() {
-		_, err = tx.ExecContext(ctx, `INSERT INTO folders(id,mailbox_id,name,role,sort_order,uid_validity,uid_next,highest_modseq,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, newID("fld"), id, f.name, f.role, 0, a.newUIDValidity(), 1, 1, now)
+		_, err = tx.ExecContext(ctx, `INSERT INTO folders(id,mailbox_id,name,role,sort_order,uid_validity,uid_next,highest_modseq,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, newID("fld"), id, f.name, f.role, 0, uidValidity, 1, 1, now)
 		if err != nil {
 			return "", err
 		}

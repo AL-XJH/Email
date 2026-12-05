@@ -107,7 +107,6 @@ function normalizeCharset(charset: string): string {
     gb2312: "gbk",
     "x-gbk": "gbk",
     "euc-cn": "gbk",
-    "hz-gb-2312": "gbk",
     "shift-jis": "shift_jis",
     sjis: "shift_jis",
     "windows-31j": "shift_jis",
@@ -153,6 +152,10 @@ export function decodeMimeHeader(value: string): string {
         }
         const bytes = new Uint8Array(Array.from(decoded, (ch) => ch.charCodeAt(0)))
         const normalized = normalizeCharset(charset) || "utf-8"
+        // HZ is a 7-bit escape encoding (~{...~}); decoding it as GBK would leak
+        // the markers into the text. TextDecoder maps this label to the
+        // "replacement" encoding, so treat it as unsupported and keep the raw word.
+        if (normalized === "hz-gb-2312") return _match
         const decoder = new TextDecoder(normalized)
         return decoder.decode(bytes)
       } catch {

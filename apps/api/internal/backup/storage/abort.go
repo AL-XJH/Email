@@ -54,7 +54,17 @@ func (s *s3Uploader) abort(ctx context.Context, state Checkpoint) error {
 		if errors.As(err, &classified) && classified.code == "object_missing" {
 			return nil
 		}
-		return &uploadError{code: "multipart_cleanup_failed"}
+		return err
 	}
 	return nil
+}
+
+// CleanupErrorCode exposes only the sanitized classification of a failed
+// multipart abort. Unexpected errors keep the generic cleanup failure code.
+func CleanupErrorCode(err error) string {
+	var classified *uploadError
+	if errors.As(err, &classified) && classified.code != "" {
+		return classified.code
+	}
+	return "multipart_cleanup_failed"
 }

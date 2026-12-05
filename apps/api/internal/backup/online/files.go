@@ -159,7 +159,10 @@ func copyFiles(ctx context.Context, source, output *os.Root, files []FileMapping
 func copyPinnedFile(ctx context.Context, source, output *os.Root, in *os.File, before os.FileInfo, item FileMapping, afterCopy func()) (_ CollectedFile, created os.FileInfo, result error) {
 	var empty CollectedFile
 	opened, err := in.Stat()
-	if err != nil || !sameStableFile(before, opened) || (item.ExpectedInfo != nil && !sameStableFile(item.ExpectedInfo, opened)) {
+	if err != nil {
+		return empty, nil, sourceFileError(err)
+	}
+	if !sameStableFile(before, opened) || (item.ExpectedInfo != nil && !sameStableFile(item.ExpectedInfo, opened)) {
 		return empty, nil, ErrSourceChanged
 	}
 	out, err := output.OpenFile(item.Destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -213,7 +216,10 @@ func copyPinnedFile(ctx context.Context, source, output *os.Root, in *os.File, b
 		return empty, created, ErrSourceChanged
 	}
 	after, err := in.Stat()
-	if err != nil || !sameStableFile(opened, after) || (item.ExpectedInfo != nil && !sameStableFile(item.ExpectedInfo, after)) {
+	if err != nil {
+		return empty, created, sourceFileError(err)
+	}
+	if !sameStableFile(opened, after) || (item.ExpectedInfo != nil && !sameStableFile(item.ExpectedInfo, after)) {
 		return empty, created, ErrSourceChanged
 	}
 	if err := checkFileParents(source, item.Source); err != nil {

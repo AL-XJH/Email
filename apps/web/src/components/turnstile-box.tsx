@@ -1,5 +1,7 @@
 import * as React from "react"
 
+const TURNSTILE_SCRIPT_URL = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
+
 declare global {
   interface Window {
     turnstile?: {
@@ -55,15 +57,13 @@ export function TurnstileBox({
     if (window.turnstile) {
       render()
     } else {
-      const existing = document.querySelector(
-        'script[src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"]'
-      )
+      const existing = document.querySelector(`script[src="${TURNSTILE_SCRIPT_URL}"]`)
       if (existing) {
         existing.addEventListener("load", render, { once: true })
         existing.addEventListener("error", fail, { once: true })
       } else {
         const script = document.createElement("script")
-        script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
+        script.src = TURNSTILE_SCRIPT_URL
         script.async = true
         script.defer = true
         script.addEventListener("load", render, { once: true })

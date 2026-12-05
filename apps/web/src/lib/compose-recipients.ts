@@ -5,6 +5,12 @@ import type { Contact, ScheduleSendPayload, SendPayload } from "./api-types"
 // 地址时才分隔。
 const recipientSeparators = new Set([",", ";", "，", "；", "、"])
 
+// 完整地址后的空白也算分隔：与 splitEmails 共用这一判断，避免联想片段和
+// 实际提交的收件人边界不一致（`a@b.com b` 两处必须都从 `b` 开始）。
+function whitespaceEndsRecipient(current: string): boolean {
+  return current.includes("@") && (current.includes(">") || !current.includes("<"))
+}
+
 export function splitEmails(s: string): string[] {
   const out: string[] = []
   let current = ""
@@ -30,7 +36,7 @@ export function splitEmails(s: string): string[] {
     if (!quote && angle === 0 && /\s/.test(ch)) {
       if (!current.includes("@")) {
         current += " "
-      } else if (current.includes(">") || !current.includes("<")) {
+      } else if (whitespaceEndsRecipient(current)) {
         push()
       } else {
         current += " "
@@ -51,6 +57,29 @@ export function recipientKey(address: string): string {
   const close = trimmed.lastIndexOf(">")
   const inside = open >= 0 && close > open ? trimmed.slice(open + 1, close) : trimmed
   return inside.trim().toLowerCase()
+}
+
+// 服务端 Idempotency-Key 上限 128 字节。正常键保留可读的规范化地址；
+// 超长时退回地址哈希，避免合法发送被 400 拒绝，同时保证重试键稳定。
+function separatedClientToken(clientToken: string, address: string): string {
+  const normalized = recipientKey(address).replace(/[\r\n]/g, "")
+  const readable = `${clientToken}:${normalized}`
+  if (utf8ByteLength(readable) <= 128) return readable
+  let hash = 0x811c9dc5
+  for (let i = 0; i < normalized.length; i += 1) {
+    hash ^= normalized.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return `${clientToken}:${hash.toString(16).padStart(8, "0")}`
+}
+
+function utf8ByteLength(value: string): number {
+  let bytes = 0
+  for (const ch of value) {
+    const code = ch.codePointAt(0) || 0
+    bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4
+  }
+  return bytes
 }
 
 // 「分别发送」= 每个收件人单独一封、彼此看不到地址。立即发送与定时发送
@@ -76,7 +105,7 @@ export function separateRecipientPayloads(
     cc: [],
     bcc: [],
     // 每个收件人独立幂等键，否则第二个人会被服务端当成重放。
-    clientToken: `${clientToken}:${recipient}`,
+    clientToken: separatedClientToken(clientToken, recipient),
   }))
 }
 
@@ -120,7 +149,10 @@ export function currentRecipientSegment(value: string): { start: number; text: s
       angle -= 1
       continue
     }
-    if (!quote && angle === 0 && recipientSeparators.has(ch)) start = i + 1
+    if (!quote && angle === 0) {
+      if (recipientSeparators.has(ch)) start = i + 1
+      else if (/\s/.test(ch) && whitespaceEndsRecipient(value.slice(start, i))) start = i + 1
+    }
   }
   return { start, text: value.slice(start) }
 }
@@ -172,7 +204,7 @@ export function replaceCurrentRecipient(value: string, contact: Contact): string
   let address = email
   if (name && name.toLowerCase() !== email.toLowerCase()) {
     const quoted =
-      /[",;<>\r\n]/.test(name) || recipientSeparators.has(name[0] || "")
+      /[",;<>\r\n]/.test(name) || [...name].some((ch) => recipientSeparators.has(ch))
         ? `"${name.replace(/"/g, '\\"')}"`
         : name
     address = `${quoted} <${email}>`

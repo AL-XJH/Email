@@ -29,6 +29,7 @@ var (
 	hexID          = regexp.MustCompile(`^[a-f0-9]{32}$`)
 	hexSHA         = regexp.MustCompile(`^[a-f0-9]{64}$`)
 	webJob         = regexp.MustCompile(`^bkj_[a-f0-9]{32}$`)
+	actorPattern   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 )
 
 type Plan struct {
@@ -107,7 +108,7 @@ type Outcome struct{ State, ErrorCode string }
 type Executor func(context.Context, Request, ApprovedPlan, func(string) error) (Outcome, error)
 
 func ValidRequest(r Request) bool {
-	return hexID.MatchString(r.ID) && planPattern.MatchString(r.PlanID) && hexSHA.MatchString(r.TemplateSHA256) && webJob.MatchString(r.WebJob) && hexSHA.MatchString(r.ReportSHA256) && len(r.Actor) > 0 && len(r.Actor) <= 128 && regexp.MustCompile(`^[A-Za-z0-9_-]+$`).MatchString(r.Actor)
+	return hexID.MatchString(r.ID) && planPattern.MatchString(r.PlanID) && hexSHA.MatchString(r.TemplateSHA256) && webJob.MatchString(r.WebJob) && hexSHA.MatchString(r.ReportSHA256) && len(r.Actor) > 0 && len(r.Actor) <= 128 && actorPattern.MatchString(r.Actor)
 }
 
 func DecodeConfig(reader io.Reader) (Config, error) {
@@ -116,7 +117,7 @@ func DecodeConfig(reader io.Reader) (Config, error) {
 	var explicit struct {
 		APIUID *int `json:"apiUid"`
 	}
-	if err != nil || len(data) > 64<<10 || json.Unmarshal(data, &explicit) != nil || explicit.APIUID == nil || decode(bytes.NewReader(data), &cfg, 64<<10) != nil || cfg.Version != 1 || cfg.APIUID < 0 || int64(cfg.APIUID) > 2147483647 || len(cfg.Plans) < 1 || len(cfg.Plans) > 16 || !absolute(cfg.Socket) || runtime.GOOS == "linux" && len(cfg.Socket) > 100 || !absolute(cfg.StateDir) || filepath.Dir(cfg.Socket) == cfg.StateDir || !trustedPath(cfg.StateDir, true, true) || !trustedPath(filepath.Dir(cfg.Socket), true, false) {
+	if err != nil || len(data) > 64<<10 || json.Unmarshal(data, &explicit) != nil || explicit.APIUID == nil || decode(bytes.NewReader(data), &cfg, 64<<10) != nil || cfg.Version != 1 || cfg.APIUID < 0 || int64(cfg.APIUID) > 2147483647 || len(cfg.Plans) < 1 || len(cfg.Plans) > 16 || !absolute(cfg.Socket) || runtime.GOOS == "linux" && len(cfg.Socket) > 100 || !absolute(cfg.StateDir) || overlap(cfg.StateDir, filepath.Dir(cfg.Socket)) || !trustedPath(cfg.StateDir, true, true) || !trustedPath(filepath.Dir(cfg.Socket), true, false) {
 		return Config{}, ErrUnavailable
 	}
 	seen := map[string]bool{}

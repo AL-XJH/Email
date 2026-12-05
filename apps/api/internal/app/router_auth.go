@@ -19,6 +19,12 @@ type contextKey string
 const userContextKey contextKey = "user"
 const apiTokenScopesContextKey contextKey = "api_token_scopes"
 
+// errAuthenticationFailed marks requests whose credentials are absent, expired,
+// ambiguous, or belong to a disabled account. Middleware maps it to 401; any
+// other error means authentication could not be evaluated and must not be
+// reported to the client as an expired session.
+var errAuthenticationFailed = errors.New("authentication failed")
+
 func (a *App) Router() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
@@ -185,7 +191,7 @@ func (a *App) Router() http.Handler {
 			r.With(a.requirePermission(PermissionUsersUpdate), a.collectionMutationLock).Post("/admin/users/{id}", a.handleUpdateUser)
 			r.With(a.requirePermission(PermissionUsersResetPassword)).Post("/admin/users/{id}/password", a.handleResetUserPassword)
 			r.With(a.requirePermission(PermissionUsersResetPassword)).Post("/admin/users/{id}/two-factor/reset", a.handleAdminResetTwoFactor)
-			r.With(a.requirePermission(PermissionUsersDelete), a.collectionMutationLock).Delete("/admin/users/{id}", a.handleDeleteUser)
+			r.With(a.requirePermission(PermissionUsersDelete)).Delete("/admin/users/{id}", a.handleDeleteUser)
 			r.With(a.requireAnyPermission(PermissionGroupsView, PermissionUsersView)).Get("/admin/permission-limits/defaults", a.handleDefaultPermissionLimits)
 			r.With(a.requireAnyPermission(PermissionGroupsView, PermissionUsersView)).Get("/admin/permissions", a.handlePermissionCatalog)
 			r.With(a.requireAnyPermission(PermissionGroupsView, PermissionUsersView)).Get("/admin/permission-groups", a.handleListPermissionGroups)
@@ -203,8 +209,8 @@ func (a *App) Router() http.Handler {
 			r.With(a.requireAnyPermission(PermissionMailboxesView, PermissionMessagesView)).Get("/admin/mailboxes", a.handleListMailboxes)
 			r.With(a.requirePermission(PermissionMailboxesCreate)).Post("/admin/mailboxes", a.handleCreateMailbox)
 			r.With(a.requirePermission(PermissionMailboxesUpdate)).Get("/admin/mailboxes/{id}/transfer-impact", a.handleMailboxTransferImpact)
-			r.With(a.requirePermission(PermissionMailboxesUpdate), a.collectionMutationLock).Post("/admin/mailboxes/{id}", a.handleUpdateMailbox)
-			r.With(a.requirePermission(PermissionMailboxesDelete), a.collectionMutationLock).Delete("/admin/mailboxes/{id}", a.handleDeleteMailbox)
+			r.With(a.requirePermission(PermissionMailboxesUpdate)).Post("/admin/mailboxes/{id}", a.handleUpdateMailbox)
+			r.With(a.requirePermission(PermissionMailboxesDelete)).Delete("/admin/mailboxes/{id}", a.handleDeleteMailbox)
 			r.With(a.requirePermission(PermissionAliasesView)).Get("/admin/aliases", a.handleListAliases)
 			r.With(a.requirePermission(PermissionAliasesCreate), a.collectionMutationLock).Post("/admin/aliases", a.handleCreateAlias)
 			r.With(a.requirePermission(PermissionAliasesUpdate), a.collectionMutationLock).Post("/admin/aliases/{id}", a.handleUpdateAlias)
@@ -285,9 +291,9 @@ func (a *App) registerOpenAPIRoutes(r chi.Router) {
 	r.With(a.requireAPITokenScope("mailboxes:read"), a.requireAdminAccess, a.requireAnyPermission(PermissionMailboxesView, PermissionMessagesView)).Get("/mailboxes", a.handleOpenAPIListMailboxes)
 	r.With(a.requireAPITokenScope("mailboxes:write"), a.requireAdminAccess, a.requirePermission(PermissionMailboxesCreate)).Post("/mailboxes", a.handleOpenAPICreateMailbox)
 	r.With(a.requireAPITokenScope("mailboxes:read"), a.requireAdminAccess, a.requireAnyPermission(PermissionMailboxesView, PermissionMessagesView)).Get("/mailboxes/{id}", a.handleOpenAPIGetMailbox)
-	r.With(a.requireAPITokenScope("mailboxes:write"), a.requireAdminAccess, a.requirePermission(PermissionMailboxesUpdate), a.collectionMutationLock).Post("/mailboxes/{id}", a.handleOpenAPIUpdateMailbox)
+	r.With(a.requireAPITokenScope("mailboxes:write"), a.requireAdminAccess, a.requirePermission(PermissionMailboxesUpdate)).Post("/mailboxes/{id}", a.handleOpenAPIUpdateMailbox)
 	r.With(a.requireAPITokenScope("users:reset-password"), a.requireAdminAccess, a.requirePermission(PermissionUsersResetPassword)).Post("/mailboxes/{id}/password", a.handleOpenAPIResetMailboxPassword)
-	r.With(a.requireAPITokenScope("mailboxes:write"), a.requireAdminAccess, a.requirePermission(PermissionMailboxesDelete), a.collectionMutationLock).Delete("/mailboxes/{id}", a.handleOpenAPIDeleteMailbox)
+	r.With(a.requireAPITokenScope("mailboxes:write"), a.requireAdminAccess, a.requirePermission(PermissionMailboxesDelete)).Delete("/mailboxes/{id}", a.handleOpenAPIDeleteMailbox)
 	r.With(a.requireAPITokenScope("messages:send"), a.requirePermission(PermissionMailSend)).Post("/send", a.handleOpenAPISendMail)
 	r.With(a.requireAPITokenScope("messages:read"), a.requirePermission(PermissionMailRead)).Get("/send", a.handleOpenAPIListSends)
 	r.With(a.requireAPITokenScope("messages:read"), a.requirePermission(PermissionMailRead)).Get("/send/{id}", a.handleOpenAPISendStatus)
@@ -473,6 +479,11 @@ func (a *App) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, err := a.authenticateRequest(r)
 		if err != nil {
+			if !errors.Is(err, errAuthenticationFailed) {
+				a.log.Error("failed to authenticate request", "error", err)
+				respondError(w, http.StatusInternalServerError, "authentication unavailable")
+				return
+			}
 			w.Header().Set("X-Lanqin-Session", "expired")
 			respondError(w, http.StatusUnauthorized, "authentication required")
 			return
@@ -489,6 +500,11 @@ func (a *App) requireAPIToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, scopes, err := a.authenticateAPIToken(r)
 		if err != nil {
+			if !errors.Is(err, errAuthenticationFailed) {
+				a.log.Error("failed to authenticate api token", "error", err)
+				respondError(w, http.StatusInternalServerError, "authentication unavailable")
+				return
+			}
 			respondError(w, http.StatusUnauthorized, "api token required")
 			return
 		}
@@ -527,27 +543,37 @@ func (a *App) authenticateRequest(r *http.Request) (*User, error) {
 			continue
 		}
 		if sessionCookie != nil {
-			return nil, errors.New("duplicate session cookie")
+			return nil, errAuthenticationFailed
 		}
 		sessionCookie = cookie
 	}
 	if sessionCookie == nil || sessionCookie.Value == "" {
-		return nil, errors.New("no session")
+		return nil, errAuthenticationFailed
 	}
-	row := a.db.QueryRowContext(r.Context(), `SELECT u.id,u.email,u.display_name,u.role,u.disabled,u.two_factor_enabled,u.created_at
+	row := a.db.QueryRowContext(r.Context(), `SELECT u.id,u.email,u.display_name,u.role,u.disabled,u.two_factor_enabled,u.created_at,s.expires_at
 		FROM sessions s JOIN users u ON u.id=s.user_id
-		WHERE s.token_hash=? AND s.expires_at > ?`, hashToken(sessionCookie.Value), a.now().UTC().Format(time.RFC3339Nano))
+		WHERE s.token_hash=?`, hashToken(sessionCookie.Value))
 	var u User
 	var disabled, twoFactorEnabled int
-	var created string
-	if err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &disabled, &twoFactorEnabled, &created); err != nil {
+	var created, expiresAt string
+	if err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &disabled, &twoFactorEnabled, &created, &expiresAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errAuthenticationFailed
+		}
 		return nil, err
+	}
+	// expires_at is TEXT and stored with RFC3339Nano, which omits trailing
+	// fractional zeros. Comparing those strings puts "...:45Z" after
+	// "...:45.5Z", so parse the timestamp and compare actual instants instead.
+	expires := parseTime(expiresAt)
+	if expires.IsZero() || !expires.After(a.now().UTC()) {
+		return nil, errAuthenticationFailed
 	}
 	u.Disabled = intBool(disabled)
 	u.TwoFactorEnabled = intBool(twoFactorEnabled)
 	u.CreatedAt = parseTime(created)
 	if u.Disabled {
-		return nil, errors.New("disabled")
+		return nil, errAuthenticationFailed
 	}
 	if err := a.attachUserAuthorization(r.Context(), &u); err != nil {
 		return nil, err
@@ -558,26 +584,34 @@ func (a *App) authenticateRequest(r *http.Request) (*User, error) {
 func (a *App) authenticateAPIToken(r *http.Request) (*User, map[string]bool, error) {
 	token := bearerToken(r)
 	if token == "" {
-		return nil, nil, errors.New("no api token")
+		return nil, nil, errAuthenticationFailed
 	}
 	nowTime := a.now().UTC()
 	now := nowTime.Format(time.RFC3339Nano)
-	row := a.db.QueryRowContext(r.Context(), `SELECT at.id,at.scopes_json,at.last_used_at,u.id,u.email,u.display_name,u.role,u.disabled,u.two_factor_enabled,u.created_at
+	row := a.db.QueryRowContext(r.Context(), `SELECT at.id,at.scopes_json,at.last_used_at,u.id,u.email,u.display_name,u.role,u.disabled,u.two_factor_enabled,u.created_at,at.expires_at
 		FROM api_tokens at JOIN users u ON u.id=at.user_id
-		WHERE at.token_hash=? AND at.disabled=0 AND at.expires_at > ?`, hashToken(token), now)
+		WHERE at.token_hash=? AND at.disabled=0`, hashToken(token))
 	var tokenID, scopesJSON string
 	var lastUsedAt sql.NullString
 	var u User
 	var disabled, twoFactorEnabled int
-	var created string
-	if err := row.Scan(&tokenID, &scopesJSON, &lastUsedAt, &u.ID, &u.Email, &u.DisplayName, &u.Role, &disabled, &twoFactorEnabled, &created); err != nil {
+	var created, expiresAt string
+	if err := row.Scan(&tokenID, &scopesJSON, &lastUsedAt, &u.ID, &u.Email, &u.DisplayName, &u.Role, &disabled, &twoFactorEnabled, &created, &expiresAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, errAuthenticationFailed
+		}
 		return nil, nil, err
+	}
+	// 与 sessions.expires_at 相同：RFC3339Nano 文本的字典序不等于时间顺序。
+	expires := parseTime(expiresAt)
+	if expires.IsZero() || !expires.After(nowTime) {
+		return nil, nil, errAuthenticationFailed
 	}
 	u.Disabled = intBool(disabled)
 	u.TwoFactorEnabled = intBool(twoFactorEnabled)
 	u.CreatedAt = parseTime(created)
 	if u.Disabled {
-		return nil, nil, errors.New("disabled")
+		return nil, nil, errAuthenticationFailed
 	}
 	if err := a.attachUserAuthorization(r.Context(), &u); err != nil {
 		return nil, nil, err

@@ -1956,7 +1956,7 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		}
 		// 存得下不等于发得出去：以前 2×22 MiB 附件草稿返回 201，同一内容
 		// /mail/send 却是 413，草稿永远发不出。落库前按编码后的整封大小预检。
-		if err := validateDraftMIMESize(*a.config(), subject, compose.To, compose.CC, compose.BCC, compose.Text, compose.HTML, attachmentBytes, len(attachments)); err != nil {
+		if err := validateDraftMIMESizeWithReferences(*a.config(), compose.InReplyTo, compose.References, subject, compose.To, compose.CC, compose.BCC, compose.Text, compose.HTML, attachmentBytes, len(attachments)); err != nil {
 			respondError(w, http.StatusRequestEntityTooLarge, err.Error())
 			return
 		}
@@ -2039,7 +2039,7 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	// 草稿存得下不等于发得出去。旧版本已经存下的超限草稿（附件在库里、没动附件
 	// 只改正文）不能因为这次预检就再也保存不了，所以「不增长」时放行；一旦要
 	// 继续变大就必须先删附件，避免又生成一份永远发不出的草稿。
-	if err := validateDraftMIMESize(*a.config(), subject, compose.To, compose.CC, compose.BCC, compose.Text, compose.HTML, attachmentBytes, attachmentCount); err != nil {
+	if err := validateDraftMIMESizeWithReferences(*a.config(), compose.InReplyTo, compose.References, subject, compose.To, compose.CC, compose.BCC, compose.Text, compose.HTML, attachmentBytes, attachmentCount); err != nil {
 		if !errors.Is(err, errMessageTooLarge) || size > existing.SizeBytes {
 			respondError(w, http.StatusRequestEntityTooLarge, err.Error())
 			return
@@ -2417,7 +2417,7 @@ func (a *App) handleRetrySendQueue(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusConflict, "原始报文已清理，无法重试；请重新发送这封邮件")
 		return
 	}
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	now := queueTimestamp(a.now().UTC())
 	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL WHERE id=? AND status=? AND EXISTS (SELECT 1 FROM mailboxes mb WHERE mb.id=send_queue.mailbox_id AND mb.user_id=?)`,
 		sendQueueStatusQueued, now, now, id, sendQueueStatusFailed, user.ID)
 	if err != nil {
@@ -2459,7 +2459,7 @@ func (a *App) handleCancelSendQueue(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("send queue item cannot be canceled"))
 		return
 	}
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	now := queueTimestamp(a.now().UTC())
 	// 取消后这封信不会再投递：把 mime_base64 一起清掉。以前只改状态，带 30 MB
 	// 附件的整封 base64 会躺到 30 天清理窗口，既占库也进备份。
 	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,last_error='',mime_base64='',lease_owner='',lease_token='',lease_until=NULL,updated_at=? WHERE id=? AND status IN (?,?) AND EXISTS (SELECT 1 FROM mailboxes mb WHERE mb.id=send_queue.mailbox_id AND mb.user_id=?)`,
@@ -3604,6 +3604,9 @@ func (a *App) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	// 事件流会持续到客户端关闭，server 级的 WriteTimeout 不能套在它身上；
+	// 只清除当前连接的写截止时间，其他请求仍受超时保护。
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	flusher, _ := w.(http.Flusher)
 	fmt.Fprintf(w, "event: sync\ndata: {\"status\":\"connected\"}\n\n")
 	if flusher != nil {

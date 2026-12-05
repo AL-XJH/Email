@@ -72,6 +72,7 @@ func (a *App) reauthenticateForToken(w http.ResponseWriter, r *http.Request, use
 		respondError(w, http.StatusInternalServerError, "failed to check rate limit")
 		return false
 	}
+	defer a.releaseReauthAttempt(user.Email, clientIP)
 	if err := a.verifyCurrentPassword(r.Context(), user.ID, password); err != nil {
 		if recordErr := a.recordReauthFailure(stateCtx, user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
 			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
@@ -225,6 +226,7 @@ func (a *App) handleUpdateAPIToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var nextExpiresAt *time.Time
 	var expiresValue any
 	if current.ExpiresAt != nil {
 		expiresValue = current.ExpiresAt.UTC().Format(time.RFC3339Nano)
@@ -239,6 +241,7 @@ func (a *App) handleUpdateAPIToken(w http.ResponseWriter, r *http.Request) {
 			badRequest(w, err)
 			return
 		}
+		nextExpiresAt = expiresAt
 		expiresValue = nil
 		if expiresAt != nil {
 			expiresValue = expiresAt.UTC().Format(time.RFC3339Nano)
@@ -260,19 +263,20 @@ func (a *App) handleUpdateAPIToken(w http.ResponseWriter, r *http.Request) {
 	// 只凭会话就能做等于绕过 .171 给创建路径加的再认证：被盗会话可以把
 	// 一枚已泄露的低权 token 升成 "*" 或让已撤销的 token 复活。降权、
 	// 改名、禁用是纯收敛操作，不要求密码。
-	expiryChanged := false
+	// 只有把有效期往后推才要求再认证；缩短有效期、给永久 token 加期限都是
+	// 收敛操作，和降权一样不该额外索要密码。
+	expiryExtended := false
 	if req.ExpiresAt != nil {
-		currentExpiry := ""
-		if current.ExpiresAt != nil {
-			currentExpiry = current.ExpiresAt.UTC().Format(time.RFC3339Nano)
+		switch {
+		case nextExpiresAt == nil:
+			expiryExtended = current.ExpiresAt != nil
+		case current.ExpiresAt == nil:
+			expiryExtended = false
+		default:
+			expiryExtended = nextExpiresAt.After(*current.ExpiresAt)
 		}
-		nextExpiry := ""
-		if expiresValue != nil {
-			nextExpiry = expiresValue.(string)
-		}
-		expiryChanged = currentExpiry != nextExpiry
 	}
-	needsReauth := expiryChanged
+	needsReauth := expiryExtended
 	if req.Scopes != nil && !sameAPITokenScopeSet(scopes, current.Scopes) {
 		needsReauth = true
 	}

@@ -49,11 +49,15 @@ func (a *App) reconcileExternalIMAPFolders(ctx context.Context, account external
 	if len(states) == 0 {
 		return
 	}
-	live := make(map[string]string, len(folders)) // 大写名字 -> 远端原名
+	// 身份必须按原样字符串比较：external_imap_messages / external_imap_folder_states
+	// 里的 remote_folder 都是原样存的，SQLite 的 = 也区分大小写。这里如果按大写
+	// 归一，服务器把 Archive 改成 archive 时会被当成「没变」，状态行不跟着挪，
+	// 之后按新名字查不到映射，星标 / 已读回写全部静默失效。
+	live := make(map[string]string, len(folders)) // 远端原名 -> 远端原名
 	liveValidity := make(map[string]uint32, len(folders))
 	for _, folder := range folders {
-		key := strings.ToUpper(strings.TrimSpace(folder.Name))
-		if key == "" {
+		key := folder.Name
+		if strings.TrimSpace(key) == "" {
 			continue
 		}
 		live[key] = folder.Name
@@ -61,12 +65,12 @@ func (a *App) reconcileExternalIMAPFolders(ctx context.Context, account external
 	}
 	known := make(map[string]bool, len(states))
 	for _, state := range states {
-		known[strings.ToUpper(strings.TrimSpace(state.RemoteFolder))] = true
+		known[state.RemoteFolder] = true
 	}
 	var gone []externalIMAPFolderStateRow
 	var fresh []externalIMAPRemoteFolder
 	for _, state := range states {
-		if _, ok := live[strings.ToUpper(strings.TrimSpace(state.RemoteFolder))]; !ok {
+		if _, ok := live[state.RemoteFolder]; !ok {
 			gone = append(gone, state)
 		}
 	}
@@ -74,7 +78,7 @@ func (a *App) reconcileExternalIMAPFolders(ctx context.Context, account external
 		return
 	}
 	for _, folder := range folders {
-		key := strings.ToUpper(strings.TrimSpace(folder.Name))
+		key := folder.Name
 		if known[key] {
 			continue
 		}
@@ -266,7 +270,13 @@ func (a *App) renameExternalIMAPFolderState(ctx context.Context, account externa
 func (a *App) detachExternalIMAPFolder(ctx context.Context, account externalIMAPAccountRecord, state externalIMAPFolderStateRow) {
 	var localName string
 	if state.LocalFolderID != "" {
-		_ = a.db.QueryRowContext(ctx, `SELECT name FROM folders WHERE id=? AND mailbox_id=?`, state.LocalFolderID, account.MailboxID).Scan(&localName)
+		err := a.db.QueryRowContext(ctx, `SELECT name FROM folders WHERE id=? AND mailbox_id=?`, state.LocalFolderID, account.MailboxID).Scan(&localName)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			// 名字读不出来时不能继续：状态行一旦删掉就再也没有机会给镜像文件夹改名，
+			// 用户只会看到它停在外部名字下、怎么点都没有反应。留给下一轮重试。
+			a.log.Warn("external imap folder detach skipped", "account", account.ID, "folder", state.RemoteFolder, "error", err)
+			return
+		}
 	}
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -309,8 +319,22 @@ func (a *App) markDetachedExternalIMAPFolder(ctx context.Context, mailboxID, fol
 	if strings.HasSuffix(base, externalIMAPDetachedFolderSuffix) {
 		return
 	}
-	candidate := base + externalIMAPDetachedFolderSuffix
-	for attempt := 2; attempt < 20; attempt++ {
+	var candidate string
+	for attempt := 1; ; attempt++ {
+		switch {
+		case attempt == 1:
+			candidate = base + externalIMAPDetachedFolderSuffix
+		case attempt <= 20:
+			candidate = fmt.Sprintf("%s%s %d", base, externalIMAPDetachedFolderSuffix, attempt)
+		case attempt == 21:
+			// 20 个「…（远端已删除） N」都被占了，退回带文件夹 ID 的名字：
+			// 不能再拿一个没查重过的候选去 UPDATE，撞 UNIQUE(mailbox_id,name)
+			// 的话状态行已经清掉，名称却还是外部名字。
+			candidate = fmt.Sprintf("%s%s %s", base, externalIMAPDetachedFolderSuffix, folderID)
+		default:
+			a.log.Warn("failed to rename detached external imap folder: no free name", "folder", folderID)
+			return
+		}
 		var clash string
 		err := a.db.QueryRowContext(ctx, `SELECT id FROM folders WHERE mailbox_id=? AND name=? AND id<>?`, mailboxID, candidate, folderID).Scan(&clash)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -320,7 +344,6 @@ func (a *App) markDetachedExternalIMAPFolder(ctx context.Context, mailboxID, fol
 			a.log.Warn("failed to rename detached external imap folder", "folder", folderID, "error", err)
 			return
 		}
-		candidate = fmt.Sprintf("%s%s %d", base, externalIMAPDetachedFolderSuffix, attempt)
 	}
 	if _, err := a.db.ExecContext(ctx, `UPDATE folders SET name=? WHERE id=? AND mailbox_id=?`, candidate, folderID, mailboxID); err != nil {
 		a.log.Warn("failed to rename detached external imap folder", "folder", folderID, "error", err)

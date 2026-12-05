@@ -70,10 +70,16 @@ func rebuildBackupDraft(ctx context.Context, frozen backupSnapshotQuery, message
 		return nil, errBackupDraftInvalid
 	}
 	// storedMessageByIDWithQuery 是给旧 schema 用的公共查询，不带 .177 之后新增的
-	// 线程头与 Reply-To。单独取一次并允许失败：旧冻结库没有这些列时只是不写这几个
-	// 头，不能因此把整份草稿判无效。不补齐会让从备份恢复的回复草稿丢掉会话线索。
+	// 线程头与 Reply-To。单独取一次：旧冻结库没有这些列时只是不写这几个头，不能因此
+	// 把整份草稿判无效；但列存在时查询或扫描失败必须报错，不能静默丢掉会话线索。
 	var replyTo, inReplyTo, references string
-	if err := frozen.QueryRowContext(ctx, `SELECT COALESCE(reply_to,''),COALESCE(in_reply_to,''),COALESCE(msg_references,'') FROM messages WHERE id=?`, messageID).Scan(&replyTo, &inReplyTo, &references); err == nil {
+	if err := frozen.QueryRowContext(ctx, `SELECT COALESCE(reply_to,''),COALESCE(in_reply_to,''),COALESCE(msg_references,'') FROM messages WHERE id=?`, messageID).Scan(&replyTo, &inReplyTo, &references); err != nil {
+		// 只有确认旧 schema 缺少这些列时才跳过；其他错误仍应让备份失败。
+		var threadColumns int
+		if schemaErr := frozen.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name IN ('reply_to','in_reply_to','msg_references')`).Scan(&threadColumns); schemaErr != nil || threadColumns == 3 {
+			return nil, errBackupDraftInvalid
+		}
+	} else {
 		msg.ReplyTo, msg.InReplyTo, msg.References = replyTo, inReplyTo, references
 	}
 	// The normal getter deliberately tolerates malformed address JSON. A backup

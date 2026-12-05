@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,8 +21,10 @@ import (
 // source read locks between steps. WAL writers remain enabled. Heavy concurrent
 // WAL read snapshot stays pinned across batches so mail writes and the backup's
 // own lease heartbeat cannot perpetually restart copying. Writers continue, but
-// WAL checkpoint truncation may be delayed for up to the bounded export deadline.
-// The existing source's journal mode is never changed.
+// the snapshot is released immediately after copying, before standalone
+// conversion, integrity validation, fsync, and publication, so those later steps
+// do not delay WAL checkpoint truncation. The existing source's journal mode is
+// never changed.
 //
 // destination must be absent, with an existing private parent directory. Only a
 // completed, integrity-checked, closed database is published. Callers must still
@@ -90,7 +93,13 @@ func snapshotSQLite(ctx context.Context, source, destination string, maxBytes in
 	}
 	defer conn.Close()
 	var mode string
-	if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil || !strings.EqualFold(mode, "wal") {
+	if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return fmt.Errorf("cannot inspect SQLite source journal mode: %w", err)
+	}
+	if !strings.EqualFold(mode, "wal") {
 		return errors.New("online SQLite export requires an existing WAL source; no source settings were changed")
 	}
 	// Pin a read generation BEFORE copying. Without this, a write on another
@@ -99,7 +108,19 @@ func snapshotSQLite(ctx context.Context, source, destination string, maxBytes in
 	if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
 		return errors.New("cannot begin SQLite read snapshot")
 	}
-	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
+	snapshotPinned := true
+	defer func() {
+		if snapshotPinned {
+			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+	}()
+	releaseSnapshot := func() error {
+		_, err := conn.ExecContext(context.Background(), "ROLLBACK")
+		if err == nil {
+			snapshotPinned = false
+		}
+		return err
+	}
 	var schemas int64
 	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&schemas); err != nil {
 		return errors.New("cannot pin SQLite read snapshot")
@@ -161,8 +182,12 @@ func snapshotSQLite(ctx context.Context, source, destination string, maxBytes in
 			}
 		}
 	})
+	releaseErr := releaseSnapshot()
 	if err != nil {
 		return err
+	}
+	if releaseErr != nil {
+		return errors.New("cannot release SQLite read snapshot")
 	}
 	// Convert only the new destination to DELETE mode and close its connection,
 	// so consumers receive a standalone file with no required WAL/SHM sidecars.

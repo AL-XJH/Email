@@ -40,14 +40,23 @@ func (a *App) backupMaintenanceClient() (backupMaintenanceClient, error) {
 	if socket == "" || !filepath.IsAbs(socket) || filepath.Clean(socket) != socket || len(socket) > 4096 || strings.IndexFunc(socket, unicode.IsControl) >= 0 {
 		return nil, maintenancehost.ErrUnavailable
 	}
-	if a.backupMaintenanceClientFactory != nil {
-		client := a.backupMaintenanceClientFactory(socket)
-		if client == nil {
-			return nil, maintenancehost.ErrUnavailable
-		}
-		return client, nil
+	a.backupMaintenanceClientMu.Lock()
+	defer a.backupMaintenanceClientMu.Unlock()
+	if a.backupMaintenanceCached != nil && a.backupMaintenanceSocket == socket {
+		return a.backupMaintenanceCached, nil
 	}
-	return maintenancehost.NewClient(socket), nil
+	var client backupMaintenanceClient
+	if a.backupMaintenanceClientFactory != nil {
+		client = a.backupMaintenanceClientFactory(socket)
+	} else {
+		client = maintenancehost.NewClient(socket)
+	}
+	if client == nil {
+		return nil, maintenancehost.ErrUnavailable
+	}
+	a.backupMaintenanceSocket = socket
+	a.backupMaintenanceCached = client
+	return client, nil
 }
 
 func validBackupMaintenancePlan(plan maintenancehost.Plan) bool {

@@ -159,18 +159,25 @@ func prepareOnlineBackup(ctx context.Context, cfg Config, workspace string, opts
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		directory, err := os.MkdirTemp(workspace, ".lanqin-online-*")
+		createdDirectory, err := os.MkdirTemp(workspace, ".lanqin-online-*")
 		if err != nil {
 			return nil, online.ErrFileIO
 		}
+		// The directory is still empty at every failure below, so a single
+		// non-recursive removal is enough and cannot delete a swapped-in tree.
+		discard := func() {
+			_ = os.Remove(createdDirectory)
+		}
 		// Keep the allocated, verified absolute path in the closure, not a
 		// caller-mutable exported Path field. Never delete a source directory.
-		directory, err = filepath.Abs(directory)
+		directory, err := filepath.Abs(createdDirectory)
 		if err != nil || !backupPathWithin(workspace, directory) || directory == workspace {
+			discard()
 			return nil, online.ErrUnsafePath
 		}
 		ownedDirectory, err := os.Open(directory)
 		if err != nil {
+			discard()
 			return nil, online.ErrFileIO
 		}
 		// File.Stat fixes Windows FileID now; Lstat may resolve it lazily after
@@ -178,6 +185,7 @@ func prepareOnlineBackup(ctx context.Context, cfg Config, workspace string, opts
 		owned, statErr := ownedDirectory.Stat()
 		closeErr := ownedDirectory.Close()
 		if statErr != nil || closeErr != nil || !owned.IsDir() {
+			discard()
 			return nil, online.ErrUnsafePath
 		}
 		cleanup := func() error {

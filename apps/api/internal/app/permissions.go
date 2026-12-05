@@ -391,6 +391,14 @@ var permissionCatalogItems = []PermissionInfo{
 	{Key: PermissionTemplatesReset, Label: "恢复邮件模板", Description: "将系统邮件模板恢复默认。", Category: "邮件模板"},
 }
 
+var permissionSetIndex = func() map[string]bool {
+	out := make(map[string]bool, len(permissionCatalogItems))
+	for _, item := range permissionCatalogItems {
+		out[item.Key] = true
+	}
+	return out
+}()
+
 func permissionCatalog() []PermissionInfo {
 	out := make([]PermissionInfo, len(permissionCatalogItems))
 	copy(out, permissionCatalogItems)
@@ -415,20 +423,12 @@ func adminPermissionKeys() []string {
 	return out
 }
 
-func permissionSet() map[string]bool {
-	out := map[string]bool{}
-	for _, item := range permissionCatalogItems {
-		out[item.Key] = true
-	}
-	return out
-}
-
 func addPermissionToSet(item string, seen map[string]bool) bool {
 	item = strings.TrimSpace(item)
 	if item == "" {
 		return true
 	}
-	if permissionSet()[item] {
+	if permissionSetIndex[item] {
 		seen[item] = true
 		return true
 	}
@@ -1164,12 +1164,16 @@ func (a *App) writeUserPermissionGroups(ctx context.Context, tx *sql.Tx, userID 
 	return nil
 }
 
+// errPermissionGroupNotAssignable marks validation failures of
+// validateAssignableGroupIDsTx so callers can tell them apart from database errors.
+var errPermissionGroupNotAssignable = errors.New("permission group is missing or not assignable")
+
 // validateAssignableGroupIDsTx confirms every ID is an existing, assignable
 // group. Used when binding groups to an invite code and again when consuming it.
 func (a *App) validateAssignableGroupIDsTx(ctx context.Context, tx *sql.Tx, groupIDs []string) error {
 	for _, groupID := range cleanIDList(groupIDs) {
 		if !isAssignablePermissionGroupID(groupID) {
-			return fmt.Errorf("permission group not assignable: %s", groupID)
+			return fmt.Errorf("%w: %s", errPermissionGroupNotAssignable, groupID)
 		}
 		var exists string
 		query := `SELECT id FROM permission_groups WHERE id=?`
@@ -1180,7 +1184,7 @@ func (a *App) validateAssignableGroupIDsTx(ctx context.Context, tx *sql.Tx, grou
 			err = a.db.QueryRowContext(ctx, query, groupID).Scan(&exists)
 		}
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("permission group not found: %s", groupID)
+			return fmt.Errorf("%w: %s", errPermissionGroupNotAssignable, groupID)
 		}
 		if err != nil {
 			return err

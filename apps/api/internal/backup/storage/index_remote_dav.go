@@ -12,6 +12,13 @@ import (
 	"unicode"
 )
 
+const (
+	// WebDAV Depth: 1 PROPFIND has no pagination, so its response covers the
+	// entire flat collection rather than a single page of index descriptors.
+	maxRecoveryDAVListBody   = 8 << 20
+	maxRecoveryDAVListTokens = 1 << 20
+)
+
 func davRecoveryURL(d Destination, object string) string {
 	u, _ := endpointURLWithPolicy(d.WebDAV.URL, d.NetworkPolicy)
 	u.Path = strings.TrimSuffix(u.Path, "/") + "/" + object
@@ -90,7 +97,7 @@ func strictRecoveryDAVXML(data []byte) ([]recoveryDAVResponse, error) {
 			return nil, errRecoveryRemote
 		}
 		tokens++
-		if tokens > 16384 {
+		if tokens > maxRecoveryDAVListTokens {
 			return nil, errRecoveryRemote
 		}
 		switch value := token.(type) {
@@ -123,7 +130,7 @@ func strictRecoveryDAVXML(data []byte) ([]recoveryDAVResponse, error) {
 		XMLName   xml.Name              `xml:"DAV: multistatus"`
 		Responses []recoveryDAVResponse `xml:"DAV: response"`
 	}
-	if xml.Unmarshal(data, &value) != nil || value.XMLName.Space != "DAV:" || value.XMLName.Local != "multistatus" || len(value.Responses) > maxRecoveryIndexes*maxRecoveryPages+1 {
+	if xml.Unmarshal(data, &value) != nil || value.XMLName.Space != "DAV:" || value.XMLName.Local != "multistatus" {
 		return nil, errRecoveryRemote
 	}
 	return value.Responses, nil
@@ -178,7 +185,7 @@ func discoverDAVRecoveryIndexes(ctx context.Context, d Destination, key []byte, 
 		response.Body.Close()
 		return nil, errRecoveryRemote
 	}
-	data, err := recoveryBody(response, maxRecoveryPageBody)
+	data, err := recoveryBody(response, maxRecoveryDAVListBody)
 	if err != nil {
 		return nil, err
 	}

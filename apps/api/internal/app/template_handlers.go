@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
@@ -112,18 +111,17 @@ func (a *App) handleUpdateMailTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bodyText := strings.TrimSpace(req.BodyText)
-	bodyHTML := strings.TrimSpace(req.BodyHTML)
-	if bodyText == "" && bodyHTML == "" {
-		badRequest(w, errors.New("template body is required"))
-		return
-	}
+	bodyHTML := a.policy.Sanitize(strings.TrimSpace(req.BodyHTML))
 	if bodyText == "" {
 		bodyText = stripTags(bodyHTML)
 	}
-	if bodyHTML == "" {
+	if strings.TrimSpace(bodyHTML) == "" && bodyText == "" {
+		badRequest(w, errors.New("template body is required"))
+		return
+	}
+	if strings.TrimSpace(bodyHTML) == "" {
 		bodyHTML = "<p>" + htmlEscape(bodyText) + "</p>"
 	}
-	bodyHTML = a.policy.Sanitize(bodyHTML)
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	keyColumn := keyColumnSQL(databaseDriverSQLite)
 	res, err := a.db.ExecContext(r.Context(), `UPDATE mail_templates SET subject=?,body_text=?,body_html=?,updated_at=? WHERE `+keyColumn+`=?`,
@@ -196,25 +194,18 @@ func renderMailTemplate(tpl MailTemplate, data templateRenderData) MIMEMessage {
 		"publicBaseUrl":  data.PublicBaseURL,
 		"time":           data.Time.Format("2006-01-02 15:04:05 MST"),
 	}
-	keys := make([]string, 0, len(values))
-	for key := range values {
-		keys = append(keys, key)
+	textReplacements := make([]string, 0, len(values)*2)
+	htmlReplacements := make([]string, 0, len(values)*2)
+	for key, value := range values {
+		placeholder := "{{" + key + "}}"
+		textReplacements = append(textReplacements, placeholder, value)
+		htmlReplacements = append(htmlReplacements, placeholder, htmlEscape(value))
 	}
-	sort.Slice(keys, func(i, j int) bool { return len(keys[i]) > len(keys[j]) })
-	apply := func(input string, escape bool) string {
-		out := input
-		for _, key := range keys {
-			value := values[key]
-			if escape {
-				value = htmlEscape(value)
-			}
-			out = strings.ReplaceAll(out, "{{"+key+"}}", value)
-		}
-		return out
-	}
+	textReplacer := strings.NewReplacer(textReplacements...)
+	htmlReplacer := strings.NewReplacer(htmlReplacements...)
 	return MIMEMessage{
-		Subject: apply(tpl.Subject, false),
-		Text:    apply(tpl.BodyText, false),
-		HTML:    apply(tpl.BodyHTML, true),
+		Subject: textReplacer.Replace(tpl.Subject),
+		Text:    textReplacer.Replace(tpl.BodyText),
+		HTML:    htmlReplacer.Replace(tpl.BodyHTML),
 	}
 }

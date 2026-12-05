@@ -56,6 +56,10 @@ export function MailAttachment({
   const tooLarge = sizeBytes > MAX_PREVIEW_BYTES
 
   React.useEffect(() => {
+    if (!allowed) setOpen(false)
+  }, [allowed])
+
+  React.useEffect(() => {
     if (!open || !allowed || !previewable || tooLarge) return
     const controller = new AbortController()
     let objectUrl = ""

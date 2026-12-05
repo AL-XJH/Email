@@ -2,11 +2,11 @@ package app
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -141,7 +141,7 @@ func LoadConfig() Config {
 		MaildirRoot:                     getenv("LANQIN_MAILDIR_ROOT", ""),
 		MaildirScanSeconds:              getenvInt("LANQIN_MAILDIR_SCAN_SECONDS", defaultMaildirScanSeconds),
 		AllowInsecureHTTP:               getenvBool("LANQIN_ALLOW_INSECURE_HTTP", false),
-		TrustedProxyCount:               getenvInt("LANQIN_TRUSTED_PROXY_COUNT", 0),
+		TrustedProxyCount:               getenvIntAllowZero("LANQIN_TRUSTED_PROXY_COUNT", 0),
 		AuthPolicySecret:                resolveAuthPolicySecret(dataDir),
 		OpenRegistration:                getenvBool("LANQIN_OPEN_REGISTRATION", false),
 		InviteRegistrationEnabled:       false,
@@ -163,7 +163,7 @@ func LoadConfig() Config {
 		ExternalIMAPEnabled:             getenvBool("LANQIN_EXTERNAL_IMAP_ENABLED", false),
 		ExternalIMAPSecretKey:           getenv("LANQIN_EXTERNAL_IMAP_SECRET_KEY", ""),
 		ExternalIMAPSyncSeconds:         getenvInt("LANQIN_EXTERNAL_IMAP_SYNC_SECONDS", 300),
-		ExternalIMAPMaxMessageMB:        getenvInt("LANQIN_EXTERNAL_IMAP_MAX_MESSAGE_MB", 50),
+		ExternalIMAPMaxMessageMB:        getenvIntAllowZero("LANQIN_EXTERNAL_IMAP_MAX_MESSAGE_MB", 50),
 		ExternalIMAPAllowPrivateHosts:   getenvBool("LANQIN_EXTERNAL_IMAP_ALLOW_PRIVATE_HOSTS", false),
 		ExternalIMAPAllowInsecure:       getenvBool("LANQIN_EXTERNAL_IMAP_ALLOW_INSECURE", false),
 		ExternalIMAPGmailClientID:       getenv("LANQIN_EXTERNAL_IMAP_GMAIL_CLIENT_ID", ""),
@@ -180,7 +180,7 @@ func LoadConfig() Config {
 		TranslateAIPrompt:               getenv("LANQIN_TRANSLATE_AI_PROMPT", ""),
 		SenderLogoDir:                   getenv("LANQIN_SENDER_LOGO_DIR", filepath.Join(dataDir, "logos")),
 		NotificationSecretKey:           getenv("LANQIN_NOTIFICATION_SECRET_KEY", ""),
-		TelegramNotifyMaxAgeMinutes:     getenvInt("LANQIN_TELEGRAM_NOTIFY_MAX_AGE_MINUTES", 60),
+		TelegramNotifyMaxAgeMinutes:     getenvIntAllowZero("LANQIN_TELEGRAM_NOTIFY_MAX_AGE_MINUTES", 60),
 		ExternalIMAPVerifyOnCreate:      getenvBool("LANQIN_EXTERNAL_IMAP_VERIFY_ON_CREATE", true),
 		BackupSecretKey:                 getenv("LANQIN_BACKUP_SECRET_KEY", ""),
 		BackupArtifactDir:               getenv("LANQIN_BACKUP_ARTIFACT_DIR", ""),
@@ -214,13 +214,26 @@ func getenvBool(key string, fallback bool) bool {
 }
 
 func getenvInt(key string, fallback int) int {
+	return getenvIntAtLeast(key, fallback, 1)
+}
+
+// getenvIntAllowZero 用于 0 有明确含义（通常表示不限制）的配置项。
+func getenvIntAllowZero(key string, fallback int) int {
+	return getenvIntAtLeast(key, fallback, 0)
+}
+
+func getenvIntAtLeast(key string, fallback, minimum int) int {
 	v := strings.TrimSpace(os.Getenv(key))
 	if v == "" {
 		return fallback
 	}
-	var n int
-	_, err := fmt.Sscanf(v, "%d", &n)
-	if err != nil || n <= 0 {
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		slog.Warn("ignoring invalid integer environment variable", "key", key, "error", err)
+		return fallback
+	}
+	if n < minimum {
+		slog.Warn("ignoring out-of-range integer environment variable", "key", key, "value", n, "min", minimum)
 		return fallback
 	}
 	return n

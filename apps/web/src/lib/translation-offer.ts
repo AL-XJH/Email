@@ -10,9 +10,10 @@
  */
 
 const NON_PROSE_PATTERNS: RegExp[] = [
-  /<https?:\/\/[^>\s]+>/gi, // 纯文本邮件里的 <https://...>
-  /https?:\/\/\S+/gi, // 裸链接
-  /\bwww\.\S+/gi,
+  // URL 只按 ASCII 字符匹配，遇到中文或全角标点立即停止，避免吞掉紧邻链接的正文。
+  /<https?:\/\/[^\s<>\u2e80-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]+>/gi, // 纯文本邮件里的 <https://...>
+  /https?:\/\/[^\s<>\u2e80-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]+/gi, // 裸链接
+  /\bwww\.[^\s<>\u2e80-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]+/gi,
   /\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/gi, // 邮箱地址
   /\b[a-z0-9+/]{24,}={0,2}\b/gi, // base64 片段、追踪令牌
   /\bcid:[^\s"'<>]+/gi, // 内嵌图片引用

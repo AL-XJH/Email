@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"lanqin-email-api/internal/backup/storage"
@@ -51,11 +52,15 @@ func (a *App) cleanupCancelledTransfers(parent context.Context, lease backupLeas
 			credentials := storage.Credentials{AccessKeyID: c.AccessKeyID, SecretAccessKey: c.SecretAccessKey, SessionToken: c.SessionToken}
 			if err := abort(ctx, config, *state, job.Artifact.SHA256, job.Artifact.Bytes, credentials); err == nil {
 				state.Phase, state.Offset, state.Parts, state.CleanupError = "aborted", 0, nil, ""
+			} else {
+				state.CleanupError = storage.CleanupErrorCode(err)
 			}
 		}
 		if err := store.Save(ctx, target.ID, *state); err != nil {
-			a.log.Warn("backup multipart cleanup status could not be persisted")
-			return
+			if errors.Is(err, errBackupConflict) {
+				return
+			}
+			a.log.Warn("backup multipart cleanup status could not be persisted", "target", target.ID, "error", err)
 		}
 	}
 }

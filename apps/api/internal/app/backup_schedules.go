@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"strconv"
-	"strings"
 	"time"
 	_ "time/tzdata" // Portable IANA zones, including minimal container images.
 )
@@ -56,7 +55,7 @@ type backupScheduleView struct {
 }
 
 func parseBackupSchedule(clock, zone string) (int, *time.Location, error) {
-	if len(clock) != 5 || clock[2] != ':' || clock[0] < '0' || clock[0] > '9' || clock[1] < '0' || clock[1] > '9' || clock[3] < '0' || clock[3] > '9' || clock[4] < '0' || clock[4] > '9' || zone == "Local" || len(zone) > 128 || zone != "UTC" && !strings.Contains(zone, "/") {
+	if len(clock) != 5 || clock[2] != ':' || clock[0] < '0' || clock[0] > '9' || clock[1] < '0' || clock[1] > '9' || clock[3] < '0' || clock[3] > '9' || clock[4] < '0' || clock[4] > '9' || zone == "Local" || len(zone) > 128 {
 		return 0, nil, errBackupInvalid
 	}
 	hour, e1 := strconv.Atoi(clock[:2])
@@ -84,39 +83,6 @@ func backupScheduleOccurrence(day time.Time, wall int, loc *time.Location) (time
 		}
 	}
 	return time.Time{}, false
-}
-
-func nextBackupSchedule(after time.Time, clock, zone string) (time.Time, error) {
-	wall, loc, err := parseBackupSchedule(clock, zone)
-	if err != nil {
-		return time.Time{}, err
-	}
-	day := after.In(loc)
-	for n := 0; n < 370; n++ {
-		if candidate, ok := backupScheduleOccurrence(day, wall, loc); ok && candidate.After(after) {
-			return candidate, nil
-		}
-		// Noon avoids a midnight transition changing the intended calendar day.
-		y, m, d := day.Date()
-		day = time.Date(y, m, d+1, 12, 0, 0, 0, loc)
-	}
-	return time.Time{}, errBackupInvalid
-}
-
-func latestBackupSchedule(now time.Time, clock, zone string) (time.Time, error) {
-	wall, loc, err := parseBackupSchedule(clock, zone)
-	if err != nil {
-		return time.Time{}, err
-	}
-	day := now.In(loc)
-	for n := 0; n < 4; n++ {
-		if candidate, ok := backupScheduleOccurrence(day, wall, loc); ok && !candidate.After(now) {
-			return candidate, nil
-		}
-		y, m, d := day.Date()
-		day = time.Date(y, m, d-1, 12, 0, 0, 0, loc)
-	}
-	return time.Time{}, errBackupInvalid
 }
 
 func (a *App) loadBackupSchedules(ctx context.Context) (backupSchedules, string, error) {
@@ -241,7 +207,7 @@ func (a *App) saveBackupSchedule(ctx context.Context, id string, req backupSched
 		if target.Config.Type == "drive" && !backupDriveBound(*target) {
 			return errBackupAuth
 		}
-		recipient, err := a.backupCaptureConfiguration()
+		recipient, err := a.backupCaptureConfigurationFor(ctx)
 		if err != nil {
 			return err
 		}
@@ -329,7 +295,7 @@ func (a *App) enqueueDueBackupSchedule(ctx context.Context, id string) error {
 	if target == nil || target.Config.Disabled || backupTargetFingerprint(*target) != plan.Fingerprint {
 		code = "destination_changed"
 	}
-	recipient, capErr := a.backupCaptureConfiguration()
+	recipient, capErr := a.backupCaptureConfigurationFor(ctx)
 	if code == "" && capErr != nil {
 		// 采集能力不可用（主密钥缺失、网络策略没配、执行器没启动）不算「用户改了
 		// 配置」：跳过这一次，但保留计划、推进到下一个周期。以前直接停用，配置

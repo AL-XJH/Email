@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -17,6 +18,13 @@ type appHealthState struct {
 	schemaInitialized atomic.Bool
 	workersExpected   atomic.Int64
 	workersRunning    atomic.Int64
+	storageCheckMu    sync.Mutex
+	storageCheckCall  *storageCheckCall
+}
+
+type storageCheckCall struct {
+	done chan struct{}
+	err  error
 }
 
 type healthCheckResponse struct {
@@ -46,16 +54,20 @@ func (a *App) handleReadiness(w http.ResponseWriter, r *http.Request) {
 		"workers":  "ready",
 	}
 	ready := true
+	errs := map[string]string{}
 	if err := a.checkDatabaseReady(ctx); err != nil {
 		checks["database"] = "unavailable"
+		errs["database"] = err.Error()
 		ready = false
 	}
 	if err := a.checkSchemaReady(ctx); err != nil {
 		checks["schema"] = "unavailable"
+		errs["schema"] = err.Error()
 		ready = false
 	}
-	if err := a.checkStorageReady(); err != nil {
+	if err := a.checkStorageReady(ctx); err != nil {
 		checks["storage"] = "unavailable"
+		errs["storage"] = err.Error()
 		ready = false
 	}
 	if !a.workersReady() {
@@ -68,7 +80,7 @@ func (a *App) handleReadiness(w http.ResponseWriter, r *http.Request) {
 	if !ready {
 		statusCode = http.StatusServiceUnavailable
 		status = "not_ready"
-		a.log.Warn("readiness check failed", "checks", checks, "duration", time.Since(started))
+		a.log.Warn("readiness check failed", "checks", checks, "errors", errs, "duration", time.Since(started))
 	}
 	respondJSON(w, statusCode, healthCheckResponse{
 		OK:     ready,
@@ -101,14 +113,52 @@ func (a *App) checkSchemaReady(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) checkStorageReady() error {
+func (a *App) checkStorageReady(ctx context.Context) error {
+	if a == nil || a.health == nil {
+		return context.Canceled
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	attachmentsDir := filepath.Join(a.config().DataDir, "attachments")
+	maildirRoot := strings.TrimSpace(a.config().MaildirRoot)
+
+	// 文件系统调用不可取消，放到共享的后台探测里执行；并发请求复用同一次
+	// 探测，挂死的 NFS/FUSE 最多只占用一个协程，也不会无限期拖住处理协程。
+	health := a.health
+	health.storageCheckMu.Lock()
+	call := health.storageCheckCall
+	if call == nil {
+		call = &storageCheckCall{done: make(chan struct{})}
+		health.storageCheckCall = call
+		go func() {
+			err := checkStoragePaths(attachmentsDir, maildirRoot)
+			health.storageCheckMu.Lock()
+			call.err = err
+			health.storageCheckCall = nil
+			health.storageCheckMu.Unlock()
+			close(call.done)
+		}()
+	}
+	health.storageCheckMu.Unlock()
+
+	select {
+	case <-call.done:
+		return call.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func checkStoragePaths(attachmentsDir, maildirRoot string) error {
 	if err := checkDirectoryWritable(attachmentsDir); err != nil {
 		return err
 	}
-	maildirRoot := strings.TrimSpace(a.config().MaildirRoot)
 	if maildirRoot == "" {
 		return nil
+	}
+	if err := checkDirectoryWritable(maildirRoot); err != nil {
+		return err
 	}
 	dir, err := os.Open(maildirRoot)
 	if err != nil {

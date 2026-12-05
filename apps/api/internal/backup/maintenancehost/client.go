@@ -9,19 +9,14 @@ import (
 	"time"
 )
 
-type Client struct{ socket string }
+type Client struct {
+	socket string
+	client *http.Client
+}
 
-func NewClient(socket string) *Client { return &Client{socket: socket} }
-
-func (c *Client) call(ctx context.Context, method, path string, input, output any) error {
-	if !absolute(c.socket) {
-		return ErrUnavailable
-	}
-	var body bytes.Buffer
-	if input != nil && json.NewEncoder(&body).Encode(input) != nil {
-		return ErrUnavailable
-	}
-	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+func NewClient(socket string) *Client {
+	c := &Client{socket: socket}
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", c.socket)
 		if err != nil {
 			return nil, ErrUnavailable
@@ -33,15 +28,28 @@ func (c *Client) call(ctx context.Context, method, path string, input, output an
 		}
 		return conn, nil
 	}}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return ErrUnavailable }}
+	c.client = &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return ErrUnavailable }}
+	return c
+}
+
+func (c *Client) call(ctx context.Context, method, path string, input, output any) error {
+	if !absolute(c.socket) {
+		return ErrUnavailable
+	}
+	var body bytes.Buffer
+	if input != nil && json.NewEncoder(&body).Encode(input) != nil {
+		return ErrUnavailable
+	}
 	req, err := http.NewRequestWithContext(ctx, method, "http://maintenance.local/v1"+path, &body)
 	if err != nil {
 		return ErrUnavailable
 	}
 	req.Header.Set("Content-Type", "application/json")
-	res, err := client.Do(req)
+	res, err := c.client.Do(req)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return ErrUnavailable
 	}
 	defer res.Body.Close()
@@ -55,6 +63,9 @@ func (c *Client) call(ctx context.Context, method, path string, input, output an
 		return ErrUnavailable
 	}
 	if decode(res.Body, output, 64<<10) != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return ErrUnavailable
 	}
 	return nil

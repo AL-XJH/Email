@@ -1,4 +1,4 @@
-import { ApiError, errorMessage } from "./ui-errors"
+import { ApiError, TimeoutError, errorMessage } from "./ui-errors"
 import { authSessionGeneration, expireAuthSession } from "./auth-session"
 import type {
   User,
@@ -99,20 +99,25 @@ async function request<T>(
   const { timeoutMs, ...requestInit } = init
   const generation = authSessionGeneration()
   const controller = new AbortController()
-  const timeout = window.setTimeout(() => controller.abort(), timeoutMs || REQUEST_TIMEOUT_MS)
+  let timedOut = false
+  const timeout = window.setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs || REQUEST_TIMEOUT_MS)
   const externalSignal = requestInit.signal
+  const abortFromExternalSignal = () => controller.abort()
   if (externalSignal) {
     if (externalSignal.aborted) controller.abort()
-    else externalSignal.addEventListener("abort", () => controller.abort(), { once: true })
+    else externalSignal.addEventListener("abort", abortFromExternalSignal, { once: true })
   }
   try {
     const res = await fetch(path, {
       credentials: "include",
+      ...requestInit,
       headers: {
         ...(requestInit.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
         ...(requestInit.headers || {}),
       },
-      ...requestInit,
       signal: controller.signal,
     })
     if (!res.ok) {
@@ -151,7 +156,11 @@ async function request<T>(
     return data
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
-      throw new Error("请求超时，请检查后端服务是否正常", { cause: error })
+      if (timedOut) {
+        throw new TimeoutError("请求超时，请检查后端服务是否正常", { cause: error })
+      }
+      // 调用方主动取消（翻页、路由切换）不是后端故障，保留 AbortError 交给调用方处理。
+      throw error
     }
     throw error instanceof ApiError
       ? error
@@ -160,6 +169,7 @@ async function request<T>(
         })
   } finally {
     window.clearTimeout(timeout)
+    externalSignal?.removeEventListener("abort", abortFromExternalSignal)
   }
 }
 

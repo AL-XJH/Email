@@ -13,18 +13,23 @@ import (
 	"lanqin-email-api/internal/backup/catalog"
 )
 
+const backupCatalogMaxBytes int64 = 1 << 30
+
 func runPublish(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("publish", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	dir := flags.String("catalog", "", "existing private artifact directory shared with the API")
 	input := flags.String("in", "", "existing encrypted age artifact")
 	digest := flags.String("expected-sha256", "", "ciphertext SHA-256 from a trusted receipt")
-	maxBytes := flags.Int64("max-bytes", 1<<30, "maximum ciphertext size (API currently accepts up to 1 GiB)")
+	maxBytes := flags.Int64("max-bytes", backupCatalogMaxBytes, "maximum ciphertext size (at most the 1 GiB API limit)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 || *dir == "" || *input == "" || *digest == "" {
 		return errors.New("publish requires --catalog, --in and --expected-sha256")
+	}
+	if *maxBytes < 1 || *maxBytes > backupCatalogMaxBytes {
+		return errors.New("--max-bytes must be between 1 byte and 1 GiB (the API limit)")
 	}
 	key, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSpace(os.Getenv("LANQIN_BACKUP_SECRET_KEY")))
 	if err != nil || len(key) != 32 {

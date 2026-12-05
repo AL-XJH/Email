@@ -22,12 +22,8 @@ export function UserAvatar({
   fallbackClassName,
   imageClassName,
 }: UserAvatarProps) {
-  const [failed, setFailed] = React.useState(false)
-
-  React.useEffect(() => {
-    setFailed(false)
-  }, [src])
-
+  const [failedSrc, setFailedSrc] = React.useState<string | null>(null)
+  const failed = Boolean(src) && failedSrc === src
   const showFallback = !src || failed
   const initial = Array.from(name.trim())[0]?.toUpperCase() || "蓝"
 
@@ -45,7 +41,7 @@ export function UserAvatar({
           alt={name}
           className={cn("transition-opacity duration-200", imageClassName)}
           onLoadingStatusChange={(status) => {
-            if (status === "error") setFailed(true)
+            if (status === "error") setFailedSrc(src)
           }}
         />
       ) : null}

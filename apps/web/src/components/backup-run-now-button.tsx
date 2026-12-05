@@ -2,9 +2,15 @@ import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Play } from "lucide-react"
 import { api, type BackupDestination, type BackupUploadJob } from "@/lib/api"
+import { backupDestinationReady, backupRecipientUsesPassword } from "@/lib/backup-targets"
 import { uiText, useLanguage } from "@/lib/language"
 import { errorMessage } from "@/lib/ui-errors"
 import { Button } from "@/components/ui/button"
+
+function newRequestId() {
+  const nonce = crypto.getRandomValues(new Uint8Array(16))
+  return Array.from(nonce, (b) => b.toString(16).padStart(2, "0")).join("")
+}
 
 export function BackupRunNowButton({
   userId,
@@ -35,24 +41,23 @@ export function BackupRunNowButton({
   >(undefined)
   const available =
     editable &&
-    !destination.disabled &&
-    (destination.type !== "drive" || destination.credentialsSet) &&
+    backupDestinationReady(destination) &&
     !!capabilities.data?.onlineBackupAvailable &&
-    !!capabilities.data.recipient?.startsWith("password:")
+    backupRecipientUsesPassword(capabilities.data.recipient)
   async function execute() {
     if (!available || busy.current) return
     busy.current = true
     setPending(true)
     setError("")
-    const binding = { revision, recipient: capabilities.data!.recipient! }
-    if (
-      !attempt.current ||
-      attempt.current.revision !== binding.revision ||
-      attempt.current.recipient !== binding.recipient
-    ) {
-      attempt.current = { ...binding, requestId: crypto.randomUUID() }
-    }
     try {
+      const binding = { revision, recipient: capabilities.data!.recipient! }
+      if (
+        !attempt.current ||
+        attempt.current.revision !== binding.revision ||
+        attempt.current.recipient !== binding.recipient
+      ) {
+        attempt.current = { ...binding, requestId: newRequestId() }
+      }
       const job = await api.createBackupSnapshot({
         destinationIds: [destination.id],
         destinationsRevision: attempt.current.revision,

@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"database/sql"
+	sqldriver "database/sql/driver"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -24,6 +26,7 @@ var externalSchemaTables = []string{
 	"domains",
 	"external_imap_accounts",
 	"external_imap_folder_states",
+	"external_imap_hidden_folders",
 	"external_imap_messages",
 	"external_imap_sync_runs",
 	"folders",
@@ -67,7 +70,7 @@ var externalSchemaTables = []string{
 	"mailbox_push_requests",
 }
 
-// initializeExternalSchema initializes an empty PostgreSQL or MySQL database.
+// initializeExternalSchema initializes or upgrades a PostgreSQL or MySQL database.
 // Existing unversioned databases are intentionally rejected: importing SQLite
 // data requires an explicit data migration and must never happen at startup.
 func initializeExternalSchema(ctx context.Context, db *sql.DB, driver string) error {
@@ -81,7 +84,7 @@ func initializeExternalSchema(ctx context.Context, db *sql.DB, driver string) er
 
 // A native restore holds this same connection's schema lock until row import
 // commits, and requires an empty database rather than migrating existing data.
-func initializeExternalSchemaOnConn(ctx context.Context, conn *sql.Conn, driver string, requireEmpty bool) error {
+func initializeExternalSchemaOnConn(ctx context.Context, conn *sql.Conn, driver string, requireEmpty bool) (err error) {
 	driver = strings.ToLower(strings.TrimSpace(driver))
 	var statements []string
 	var migrationName string
@@ -108,6 +111,19 @@ func initializeExternalSchemaOnConn(ctx context.Context, conn *sql.Conn, driver 
 	}
 	if requireEmpty && len(tables) != 0 {
 		return errNativeDatabaseBackup
+	}
+	if len(tables) == 0 && driver == databaseDriverMySQL {
+		// MySQL cannot roll back DDL. The database was empty immediately above,
+		// so every table now present belongs to this failed fresh installation.
+		defer func() {
+			if err == nil {
+				return
+			}
+			cleanupErr := cleanupIncompleteMySQLFreshSchema(ctx, conn)
+			if cleanupErr != nil {
+				err = fmt.Errorf("%w; cleanup incomplete MySQL schema: %v", err, cleanupErr)
+			}
+		}()
 	}
 	if len(tables) != 0 {
 		if err := migrateExternalSchemaV2(ctx, conn, driver, tables, migrationName); err != nil {
@@ -229,6 +245,19 @@ type externalSchemaExecutor interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
+// MySQL commits each DDL statement immediately. If the process stops before the
+// version marker is written, replaying an already applied statement is safe and
+// must not leave the database permanently unable to start.
+func externalSchemaStatementAlreadyApplied(driver string, err error) bool {
+	if driver != databaseDriverMySQL || err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "duplicate column") ||
+		strings.Contains(message, "duplicate key name") ||
+		(strings.Contains(message, "table") && strings.Contains(message, "already exists"))
+}
+
 // Keep one column per line and the closing parenthesis on its own line:
 // postgresTableToMySQL extracts inline references into table-level foreign keys.
 func mailboxPushExternalTable(driver string) string {
@@ -263,7 +292,10 @@ func lockExternalSchema(ctx context.Context, conn *sql.Conn, driver string) (fun
 		return func() {
 			unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_, _ = conn.ExecContext(unlockCtx, `SELECT pg_advisory_unlock(4810941213515201)`)
+			if _, err := conn.ExecContext(unlockCtx, `SELECT pg_advisory_unlock(4810941213515201)`); err != nil {
+				slog.Error("external schema: release PostgreSQL lock", "err", err)
+				discardExternalSchemaConn(conn)
+			}
 		}, nil
 	case databaseDriverMySQL:
 		var acquired sql.NullInt64
@@ -276,11 +308,50 @@ func lockExternalSchema(ctx context.Context, conn *sql.Conn, driver string) (fun
 		return func() {
 			unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_, _ = conn.ExecContext(unlockCtx, `SELECT RELEASE_LOCK('lanqin_email_external_schema_v1')`)
+			if _, err := conn.ExecContext(unlockCtx, `SELECT RELEASE_LOCK('lanqin_email_external_schema_v1')`); err != nil {
+				slog.Error("external schema: release MySQL lock", "err", err)
+				discardExternalSchemaConn(conn)
+			}
 		}, nil
 	default:
 		return nil, fmt.Errorf("external schema: unsupported database driver %q", driver)
 	}
+}
+
+func discardExternalSchemaConn(conn *sql.Conn) {
+	if err := conn.Raw(func(any) error { return sqldriver.ErrBadConn }); err != nil {
+		slog.Error("external schema: discard lock-holding connection", "err", err)
+	}
+}
+
+func cleanupIncompleteMySQLFreshSchema(ctx context.Context, conn *sql.Conn) error {
+	tables, err := listExternalSchemaTables(ctx, conn, databaseDriverMySQL)
+	if err != nil {
+		return err
+	}
+	if len(tables) == 0 {
+		return nil
+	}
+	if _, err := conn.ExecContext(ctx, `SET FOREIGN_KEY_CHECKS=0`); err != nil {
+		return fmt.Errorf("disable foreign key checks: %w", err)
+	}
+	defer func() {
+		resetCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := conn.ExecContext(resetCtx, `SET FOREIGN_KEY_CHECKS=1`); err != nil {
+			slog.Error("external schema: restore MySQL foreign key checks", "err", err)
+			discardExternalSchemaConn(conn)
+		}
+	}()
+	for _, table := range tables {
+		if !nativeIdentifierPattern.MatchString(table) {
+			return fmt.Errorf("unexpected table name %q", table)
+		}
+		if _, err := conn.ExecContext(ctx, "DROP TABLE IF EXISTS `"+table+"`"); err != nil {
+			return fmt.Errorf("drop table %s: %w", table, err)
+		}
+	}
+	return nil
 }
 
 func listExternalSchemaTables(ctx context.Context, conn *sql.Conn, driver string) ([]string, error) {
@@ -416,9 +487,9 @@ func migrateExternalSchemaV2(ctx context.Context, conn *sql.Conn, driver string,
 	if count != 1 || version != 1 {
 		return fmt.Errorf("external schema: unsupported migration history (count=%d, version=%d)", count, version)
 	}
-	legacy := make([]string, 0, len(externalSchemaTables)-7)
+	legacy := make([]string, 0, len(externalSchemaTables)-9)
 	for _, table := range externalSchemaTables {
-		if table == "domain_collections" || table == "domain_collection_audit" || table == "local_delivery_jobs" {
+		if table == "domain_collections" || table == "domain_collection_audit" || table == "local_delivery_jobs" || table == "mailbox_creation_events" || table == "mailbox_push_requests" {
 			continue
 		}
 		if table != "oauth_identities" && table != "oauth_login_states" && table != "oauth_registration_challenges" && table != "registration_invites" && table != "telegram_notification_settings" && table != "telegram_notification_outbox" && table != "login_rate_limits" {
@@ -455,7 +526,7 @@ func migrateExternalSchemaV2(ctx context.Context, conn *sql.Conn, driver string,
 		defer func() { _ = tx.Rollback() }()
 	}
 	for i, statement := range statements {
-		if _, err := executor.ExecContext(ctx, statement); err != nil {
+		if _, err := executor.ExecContext(ctx, statement); err != nil && !externalSchemaStatementAlreadyApplied(driver, err) {
 			return fmt.Errorf("external schema: apply v2 statement %d: %w", i+1, err)
 		}
 	}
@@ -481,9 +552,9 @@ func migrateExternalSchemaV3(ctx context.Context, conn *sql.Conn, driver string,
 	if count != 2 || version != 2 {
 		return fmt.Errorf("external schema: unsupported migration history before v3 (count=%d, version=%d)", count, version)
 	}
-	legacy := make([]string, 0, len(externalSchemaTables)-4)
+	legacy := make([]string, 0, len(externalSchemaTables)-6)
 	for _, table := range externalSchemaTables {
-		if table == "domain_collections" || table == "domain_collection_audit" || table == "local_delivery_jobs" {
+		if table == "domain_collections" || table == "domain_collection_audit" || table == "local_delivery_jobs" || table == "mailbox_creation_events" || table == "mailbox_push_requests" {
 			continue
 		}
 		if table != "registration_invites" && table != "telegram_notification_settings" && table != "telegram_notification_outbox" && table != "login_rate_limits" {
@@ -516,7 +587,7 @@ func migrateExternalSchemaV3(ctx context.Context, conn *sql.Conn, driver string,
 		defer func() { _ = tx.Rollback() }()
 	}
 	for i, statement := range statements {
-		if _, err := executor.ExecContext(ctx, statement); err != nil {
+		if _, err := executor.ExecContext(ctx, statement); err != nil && !externalSchemaStatementAlreadyApplied(driver, err) {
 			return fmt.Errorf("external schema: apply v3 statement %d: %w", i+1, err)
 		}
 	}
@@ -575,9 +646,9 @@ func migrateExternalSchemaV4(ctx context.Context, conn *sql.Conn, driver string,
 	if count != 3 || version != 3 {
 		return fmt.Errorf("external schema: unsupported migration history before v4 (count=%d, version=%d)", count, version)
 	}
-	legacy := make([]string, 0, len(externalSchemaTables)-3)
+	legacy := make([]string, 0, len(externalSchemaTables)-5)
 	for _, table := range externalSchemaTables {
-		if table == "domain_collections" || table == "domain_collection_audit" || table == "local_delivery_jobs" {
+		if table == "domain_collections" || table == "domain_collection_audit" || table == "local_delivery_jobs" || table == "mailbox_creation_events" || table == "mailbox_push_requests" {
 			continue
 		}
 		if table != "telegram_notification_settings" && table != "telegram_notification_outbox" && table != "login_rate_limits" {
@@ -610,7 +681,7 @@ func migrateExternalSchemaV4(ctx context.Context, conn *sql.Conn, driver string,
 		defer func() { _ = tx.Rollback() }()
 	}
 	for i, statement := range statements {
-		if _, err := executor.ExecContext(ctx, statement); err != nil {
+		if _, err := executor.ExecContext(ctx, statement); err != nil && !externalSchemaStatementAlreadyApplied(driver, err) {
 			return fmt.Errorf("external schema: apply v4 statement %d: %w", i+1, err)
 		}
 	}
@@ -653,9 +724,9 @@ func migrateExternalSchemaV5(ctx context.Context, conn *sql.Conn, driver string,
 	if count != 4 || version != 4 {
 		return fmt.Errorf("external schema: unsupported migration history before v5 (count=%d, version=%d)", count, version)
 	}
-	legacy := make([]string, 0, len(externalSchemaTables)-1)
+	legacy := make([]string, 0, len(externalSchemaTables)-5)
 	for _, table := range externalSchemaTables {
-		if table == "domain_collections" || table == "domain_collection_audit" || table == "local_delivery_jobs" {
+		if table == "domain_collections" || table == "domain_collection_audit" || table == "local_delivery_jobs" || table == "mailbox_creation_events" || table == "mailbox_push_requests" {
 			continue
 		}
 		if table != "login_rate_limits" {
@@ -688,7 +759,7 @@ func migrateExternalSchemaV5(ctx context.Context, conn *sql.Conn, driver string,
 		defer func() { _ = tx.Rollback() }()
 	}
 	for i, statement := range statements {
-		if _, err := executor.ExecContext(ctx, statement); err != nil {
+		if _, err := executor.ExecContext(ctx, statement); err != nil && !externalSchemaStatementAlreadyApplied(driver, err) {
 			return fmt.Errorf("external schema: apply v5 statement %d: %w", i+1, err)
 		}
 	}
@@ -743,7 +814,7 @@ func migrateExternalSchemaV6(ctx context.Context, conn *sql.Conn, driver string)
 		defer func() { _ = tx.Rollback() }()
 	}
 	for i, statement := range statements {
-		if _, err := executor.ExecContext(ctx, statement); err != nil {
+		if _, err := executor.ExecContext(ctx, statement); err != nil && !externalSchemaStatementAlreadyApplied(driver, err) {
 			return fmt.Errorf("external schema: apply v6 statement %d: %w", i+1, err)
 		}
 	}
@@ -792,7 +863,7 @@ func migrateExternalSchemaV8(ctx context.Context, conn *sql.Conn, driver string)
 		defer func() { _ = tx.Rollback() }()
 	}
 	for i, statement := range statements {
-		if _, err := executor.ExecContext(ctx, statement); err != nil {
+		if _, err := executor.ExecContext(ctx, statement); err != nil && !externalSchemaStatementAlreadyApplied(driver, err) {
 			return fmt.Errorf("external schema: apply v8 statement %d: %w", i+1, err)
 		}
 	}
@@ -822,6 +893,26 @@ func migrateExternalSchemaV9(ctx context.Context, conn *sql.Conn, driver string,
 	}
 	if count != 8 || version != 8 {
 		return fmt.Errorf("external schema: unsupported migration history before v9 (count=%d, version=%d)", count, version)
+	}
+	legacy := make([]string, 0, len(externalSchemaTables)-5)
+	for _, table := range externalSchemaTables {
+		if table == "domain_collections" || table == "domain_collection_audit" || table == "local_delivery_jobs" || table == "mailbox_creation_events" || table == "mailbox_push_requests" {
+			continue
+		}
+		legacy = append(legacy, table)
+	}
+	sort.Strings(legacy)
+	got := append([]string(nil), actual...)
+	sort.Strings(got)
+	matches := strings.Join(got, "\x00") == strings.Join(legacy, "\x00")
+	if !matches && driver == databaseDriverMySQL {
+		// MySQL may have committed the v9 table but lost the version marker.
+		partial := append(append([]string(nil), legacy...), "mailbox_creation_events")
+		sort.Strings(partial)
+		matches = strings.Join(got, "\x00") == strings.Join(partial, "\x00")
+	}
+	if !matches {
+		return fmt.Errorf("external schema: database does not match LanQin schema v8 (found tables: %s)", strings.Join(got, ", "))
 	}
 	statements := []string{
 		// MySQL requires expression defaults for TEXT; parentheses also work in PostgreSQL.
@@ -853,7 +944,7 @@ func migrateExternalSchemaV9(ctx context.Context, conn *sql.Conn, driver string,
 		defer func() { _ = tx.Rollback() }()
 	}
 	for i, statement := range statements {
-		if _, err := executor.ExecContext(ctx, statement); err != nil {
+		if _, err := executor.ExecContext(ctx, statement); err != nil && !externalSchemaStatementAlreadyApplied(driver, err) {
 			return fmt.Errorf("external schema: apply v9 statement %d: %w", i+1, err)
 		}
 	}
@@ -902,7 +993,7 @@ func migrateExternalSchemaV10(ctx context.Context, conn *sql.Conn, driver string
 		defer func() { _ = tx.Rollback() }()
 	}
 	for i, statement := range statements {
-		if _, err := executor.ExecContext(ctx, statement); err != nil {
+		if _, err := executor.ExecContext(ctx, statement); err != nil && !externalSchemaStatementAlreadyApplied(driver, err) {
 			return fmt.Errorf("external schema: apply v10 statement %d: %w", i+1, err)
 		}
 	}
@@ -947,7 +1038,7 @@ func migrateExternalSchemaV11(ctx context.Context, conn *sql.Conn, driver string
 		defer func() { _ = tx.Rollback() }()
 	}
 	for i, statement := range statements {
-		if _, err := executor.ExecContext(ctx, statement); err != nil {
+		if _, err := executor.ExecContext(ctx, statement); err != nil && !externalSchemaStatementAlreadyApplied(driver, err) {
 			return fmt.Errorf("external schema: apply v11 statement %d: %w", i+1, err)
 		}
 	}
@@ -1002,7 +1093,7 @@ func migrateExternalSchemaV7(ctx context.Context, conn *sql.Conn, driver string)
 		defer func() { _ = tx.Rollback() }()
 	}
 	for i, statement := range statements {
-		if _, err := executor.ExecContext(ctx, statement); err != nil {
+		if _, err := executor.ExecContext(ctx, statement); err != nil && !externalSchemaStatementAlreadyApplied(driver, err) {
 			return fmt.Errorf("external schema: apply v7 statement %d: %w", i+1, err)
 		}
 	}

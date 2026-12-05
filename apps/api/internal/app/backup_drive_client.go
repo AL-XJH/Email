@@ -50,6 +50,7 @@ type effectiveDriveClient struct {
 	Editable        bool
 	ClientSecretSet bool
 	Revision        string
+	raw             string
 }
 
 func driveClientGeneration(clientID, secret string) string {
@@ -78,9 +79,16 @@ func (a *App) backupDriveClient(ctx context.Context) (effectiveDriveClient, erro
 		return effectiveDriveClient{Source: "none", Editable: true, Revision: "0"}, nil
 	}
 	if err != nil || config.Version != 1 || !backupDriveClientIDPattern.MatchString(config.ClientID) || strings.TrimSpace(config.ClientSecret) == "" || config.ClientSecret != strings.TrimSpace(config.ClientSecret) || len(config.ClientSecret) > 4096 || strings.IndexFunc(config.ClientSecret, unicode.IsControl) >= 0 || !backupDriveClientGenerationPattern.MatchString(config.Generation) {
-		return effectiveDriveClient{Source: "database", Editable: true}, errBackupDriveClientUnavailable
+		current := effectiveDriveClient{Source: "database", Editable: true}
+		if raw != "" {
+			// Keep the damaged row addressable so an administrator can replace it
+			// through the normal editor instead of editing the database directly.
+			current.Revision = backupRevision(raw)
+			current.raw = raw
+		}
+		return current, errBackupDriveClientUnavailable
 	}
-	return effectiveDriveClient{ClientID: config.ClientID, ClientSecret: config.ClientSecret, Generation: config.Generation, Source: "database", Editable: true, ClientSecretSet: true, Revision: backupRevision(raw)}, nil
+	return effectiveDriveClient{ClientID: config.ClientID, ClientSecret: config.ClientSecret, Generation: config.Generation, Source: "database", Editable: true, ClientSecretSet: true, Revision: backupRevision(raw), raw: raw}, nil
 }
 
 func backupDriveRedirectURI(base string) (string, error) {
@@ -98,9 +106,12 @@ func (a *App) backupDriveClientView(ctx context.Context) (backupDriveClientView,
 		return backupDriveClientView{}, redirectErr
 	}
 	if err != nil {
+		if current.Source == "database" && current.Revision != "" {
+			return backupDriveClientView{Source: "database", Configured: false, Editable: current.Editable, Revision: current.Revision, RedirectURI: redirect}, nil
+		}
 		return backupDriveClientView{}, err
 	}
-	configured := err == nil && current.ClientID != "" && current.ClientSecretSet
+	configured := current.ClientID != "" && current.ClientSecretSet
 	view := backupDriveClientView{Source: current.Source, Configured: configured, Editable: current.Editable,
 		ClientID: current.ClientID, ClientSecretSet: current.ClientSecretSet, Revision: current.Revision, RedirectURI: redirect}
 	return view, nil
@@ -114,7 +125,7 @@ func (a *App) saveBackupDriveClient(ctx context.Context, revision, id, secret st
 		return errBackupDriveClientInvalid
 	}
 	current, err := a.backupDriveClient(ctx)
-	if err != nil {
+	if err != nil && (current.Source != "database" || current.Revision == "") {
 		return errBackupDriveClientUnavailable
 	}
 	if !current.Editable || revision != current.Revision {
@@ -133,16 +144,9 @@ func (a *App) saveBackupDriveClient(ctx context.Context, revision, id, secret st
 	if id == current.ClientID && secret == current.ClientSecret {
 		value.Generation = current.Generation
 	}
-	previous := ""
-	if current.Source == "database" {
-		var old backupDriveClientSecret
-		previous, err = a.backupRead(ctx, backupDriveClientSetting, &old)
-		if err != nil {
-			return errBackupDriveClientUnavailable
-		}
-		if backupRevision(previous) != revision {
-			return errBackupDriveClientConflict
-		}
+	previous := current.raw
+	if current.Source == "database" && (previous == "" || backupRevision(previous) != revision) {
+		return errBackupDriveClientUnavailable
 	}
 	if err := a.backupCAS(ctx, a.db, backupDriveClientSetting, previous, value); err != nil {
 		if errors.Is(err, errBackupConflict) {

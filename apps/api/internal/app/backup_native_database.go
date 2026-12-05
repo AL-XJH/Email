@@ -272,21 +272,11 @@ func prepareNativeDatabaseCut(ctx context.Context, cfg Config, output string, ma
 		name, _ := nativeIdentifier(cfg.DBDriver, table.Name)
 		columns := []nativedb.Column{}
 		quoted := []string{}
-		sizes := []string{}
 		for _, column := range table.Columns {
 			if !column.Generated {
 				columns = append(columns, column)
 				q, _ := nativeIdentifier(cfg.DBDriver, column.Name)
 				quoted = append(quoted, q)
-				if nativeColumnVariableWidth(column.Type) {
-					sizes = append(sizes, "COALESCE(OCTET_LENGTH("+q+"),0)")
-				}
-			}
-		}
-		if len(sizes) > 0 {
-			var largest int64
-			if err := cut.Tx.QueryRowContext(ctx, "SELECT COALESCE(MAX("+strings.Join(sizes, "+")+"),0) FROM "+name).Scan(&largest); err != nil || largest > int64(limits.MaxRecordBytes-65536)*3/4 {
-				return nil, errNativeDatabaseBackup
 			}
 		}
 		where := ""
@@ -345,11 +335,4 @@ func prepareNativeDatabaseCut(ctx context.Context, cfg Config, output string, ma
 
 func nativeColumnTextual(kind string) bool {
 	return strings.Contains(kind, "char") || strings.Contains(kind, "text") || strings.Contains(kind, "json") || strings.Contains(kind, "enum") || strings.Contains(kind, "date") || strings.Contains(kind, "time")
-}
-func nativeColumnBinary(kind string) bool {
-	return strings.Contains(kind, "blob") || strings.Contains(kind, "binary") || kind == "bytea"
-}
-
-func nativeColumnVariableWidth(kind string) bool {
-	return strings.Contains(kind, "char") || strings.Contains(kind, "text") || strings.Contains(kind, "json") || strings.Contains(kind, "enum") || nativeColumnBinary(kind)
 }

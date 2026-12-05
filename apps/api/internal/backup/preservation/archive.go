@@ -270,7 +270,7 @@ type payloadSink func(index int, e Entry) (io.WriteCloser, error)
 func inspect(ctx context.Context, src io.Reader, identity, expectedCipherSHA256 string, want *Manifest, limits Limits, sink payloadSink) (Manifest, error) {
 	m, err := read(ctx, src, identity, expectedCipherSHA256, want, limits, sink)
 	if err != nil {
-		return Manifest{}, failure(ctx, errInvalid)
+		return Manifest{}, failure(ctx, err)
 	}
 	return m, nil
 }
@@ -288,7 +288,8 @@ func read(ctx context.Context, src io.Reader, identity, expectedCipherSHA256 str
 	// a malformed stream to consume an unbounded ciphertext source.
 	bounded := &io.LimitedReader{R: contextReader{ctx, src}, N: limits.MaxBytes + maxManifest + int64(limits.MaxEntries+1)*1024 + (1 << 20)}
 	digest := sha256.New()
-	decrypted, err := age.Decrypt(io.TeeReader(bounded, digest), key)
+	ciphertext := io.TeeReader(bounded, digest)
+	decrypted, err := age.Decrypt(ciphertext, key)
 	if err != nil {
 		return empty, errInvalid
 	}
@@ -333,7 +334,7 @@ func read(ctx context.Context, src io.Reader, identity, expectedCipherSHA256 str
 		if sink != nil {
 			file, err = sink(i, e)
 			if err != nil {
-				return empty, errInvalid
+				return empty, err
 			}
 			target = io.MultiWriter(digest, file)
 		}
@@ -342,8 +343,11 @@ func read(ctx context.Context, src io.Reader, identity, expectedCipherSHA256 str
 		if file != nil {
 			closeErr = file.Close()
 		}
-		if copyErr != nil || closeErr != nil || hex.EncodeToString(digest.Sum(nil)) != e.SHA256 {
+		if copyErr != nil || hex.EncodeToString(digest.Sum(nil)) != e.SHA256 {
 			return empty, errInvalid
+		}
+		if closeErr != nil {
+			return empty, closeErr
 		}
 		if err := padding(plain, e.Bytes); err != nil {
 			return empty, err
@@ -356,6 +360,11 @@ func read(ctx context.Context, src io.Reader, identity, expectedCipherSHA256 str
 	// Require actual authenticated age EOF, not merely tar's two zero blocks.
 	var one [1]byte
 	if n, err := io.ReadFull(plain, one[:]); n != 0 || err != io.EOF || bounded.N <= 0 {
+		return empty, errInvalid
+	}
+	// age stops at its final authenticated chunk. Reject any appended ciphertext
+	// instead of accepting bytes that were never hashed or decrypted.
+	if n, err := io.ReadFull(ciphertext, one[:]); n != 0 || err != io.EOF {
 		return empty, errInvalid
 	}
 	if hex.EncodeToString(digest.Sum(nil)) != strings.ToLower(expectedCipherSHA256) {

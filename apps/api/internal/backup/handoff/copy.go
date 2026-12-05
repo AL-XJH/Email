@@ -91,18 +91,19 @@ func Copy(ctx context.Context, source, out string, sourceUID int, reportSHA, dri
 	if err := parent.Mkdir(stageName, 0o700); err != nil {
 		return errInvalid
 	}
-	created, err := parent.Lstat(stageName)
-	if err != nil || !created.IsDir() || !outputPrivate(created) {
-		return errInvalid
-	}
+	var created os.FileInfo
 	cleanupName, complete := stageName, false
 	defer func() {
 		if !complete {
-			if current, err := parent.Lstat(cleanupName); err == nil && current.IsDir() && os.SameFile(created, current) {
+			if current, err := parent.Lstat(cleanupName); err == nil && current.IsDir() && (created == nil || os.SameFile(created, current)) {
 				_ = parent.RemoveAll(cleanupName)
 			}
 		}
 	}()
+	created, err = parent.Lstat(stageName)
+	if err != nil || !created.IsDir() || !outputPrivate(created) {
+		return errInvalid
+	}
 	output, err := parent.OpenRoot(stageName)
 	if err != nil {
 		return errInvalid
@@ -232,10 +233,10 @@ func Copy(ctx context.Context, source, out string, sourceUID int, reportSHA, dri
 		return errInvalid
 	}
 	cleanupName = base
+	complete = true
 	if err := syncDirectory(parent); err != nil {
 		return errInvalid
 	}
-	complete = true
 	return nil
 }
 

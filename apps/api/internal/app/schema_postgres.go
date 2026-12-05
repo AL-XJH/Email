@@ -342,6 +342,10 @@ func postgresFreshSchema() []string {
 			updated_at VARCHAR(35) NOT NULL,
 			UNIQUE(mailbox_id,address)
 		)`,
+		// send_queue 的排期/租约列是 VARCHAR 文本：worker 谓词（next_attempt_at<=?、
+		// lease_until<=?）和 idx_send_queue_due 的范围扫描都按字符串字典序比较，
+		// 只有所有写入方都写定宽 UTC（queueTimestamp，小数固定 9 位）才与时间顺序
+		// 一致；混入 time.RFC3339Nano 这类裁掉尾部零的写法，同一秒内的先后会反过来。
 		`CREATE TABLE send_queue (
 			id VARCHAR(64) PRIMARY KEY,
 			user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,

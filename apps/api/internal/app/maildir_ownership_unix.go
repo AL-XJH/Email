@@ -13,5 +13,5 @@ func applyMaildirOwnership(path string) error {
 	if os.Geteuid() != 0 {
 		return nil
 	}
-	return os.Chown(path, maildirOwnerUID, maildirOwnerGID)
+	return os.Lchown(path, maildirOwnerUID, maildirOwnerGID)
 }

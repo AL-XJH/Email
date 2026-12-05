@@ -75,9 +75,27 @@ func CreateDriveBackupFolder(ctx context.Context, client *http.Client, token, na
 	return result.ID, nil
 }
 
+// DeleteDriveBackupFolder removes a folder created for an authorization that
+// could not be committed locally. The folder was created by this process and
+// has not been exposed as a destination, so deleting it cannot remove user data.
+func DeleteDriveBackupFolder(ctx context.Context, client *http.Client, token, folder, destination string) error {
+	if client == nil || token == "" || !ValidDriveID(folder) || !identifierPattern.MatchString(destination) {
+		return errors.New("invalid Drive folder request")
+	}
+	r, err := driveRequest(ctx, client, http.MethodDelete, driveFiles+"/"+url.PathEscape(folder), token, nil)
+	if err != nil {
+		return err
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusNoContent && r.StatusCode != http.StatusOK && r.StatusCode != http.StatusNotFound {
+		return statusError(r.StatusCode)
+	}
+	return nil
+}
+
 func (d *driveUploader) put(ctx context.Context, name string, body *io.SectionReader, a *artifact) error {
 	metadata, _ := json.Marshal(map[string]any{"name": name, "parents": []string{d.folder}, "appProperties": map[string]string{"lanqinDestination": d.destination, "lanqinSHA256": a.sha256}})
-	req, err := http.NewRequestWithContext(ctx, "POST", "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,size,md5Checksum,appProperties", bytes.NewReader(metadata))
+	req, err := http.NewRequestWithContext(ctx, "POST", "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,size,md5Checksum,parents,appProperties", bytes.NewReader(metadata))
 	if err != nil {
 		return &uploadError{code: "invalid_request"}
 	}
@@ -94,8 +112,11 @@ func (d *driveUploader) put(ctx context.Context, name string, body *io.SectionRe
 	if r.StatusCode != http.StatusOK {
 		return statusError(r.StatusCode)
 	}
+	if !validDriveSession(location) {
+		return &uploadError{code: "invalid_upload_session"}
+	}
 	u, err := url.Parse(location)
-	if err != nil || u.Scheme != "https" || u.Host != "www.googleapis.com" || u.User != nil || u.Fragment != "" || u.Path != "/upload/drive/v3/files" || u.Query().Get("upload_id") == "" {
+	if err != nil {
 		return &uploadError{code: "invalid_upload_session"}
 	}
 	// Location contains a sensitive session token. Never return/log it. A failed
@@ -120,13 +141,18 @@ func (d *driveUploader) put(ctx context.Context, name string, body *io.SectionRe
 		ID            string            `json:"id"`
 		Size          string            `json:"size"`
 		MD5           string            `json:"md5Checksum"`
+		Parents       []string          `json:"parents"`
 		AppProperties map[string]string `json:"appProperties"`
 	}
 	if err := driveJSON(response, &result); err != nil {
 		return err
 	}
 	md5Bytes, err := base64.StdEncoding.DecodeString(a.md5)
-	if err != nil || !strings.EqualFold(result.MD5, hex.EncodeToString(md5Bytes)) || !ValidDriveID(result.ID) || result.Size != strconv.FormatInt(a.size, 10) || result.AppProperties["lanqinSHA256"] != a.sha256 || result.AppProperties["lanqinDestination"] != d.destination {
+	parent := false
+	for _, id := range result.Parents {
+		parent = parent || id == d.folder
+	}
+	if err != nil || !strings.EqualFold(result.MD5, hex.EncodeToString(md5Bytes)) || !ValidDriveID(result.ID) || result.Size != strconv.FormatInt(a.size, 10) || !parent || result.AppProperties["lanqinSHA256"] != a.sha256 || result.AppProperties["lanqinDestination"] != d.destination {
 		return &uploadError{code: "invalid_provider_response"}
 	}
 	d.resultID = result.ID

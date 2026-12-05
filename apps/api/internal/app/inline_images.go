@@ -18,7 +18,36 @@ const inlineImageMigrationMarker = "inlineImageCIDs"
 type legacyInlineImageRow struct {
 	id      string
 	rawPath string
-	body    string
+}
+
+var contentIDHeaderName = []byte("content-id:")
+
+// containsFoldBytes 只做 ASCII 大小写不敏感查找，避免为找头部名把整封
+// 原始 MIME（含全部 base64 附件）复制成一份小写副本。
+func containsFoldBytes(data, needle []byte) bool {
+	if len(needle) == 0 {
+		return true
+	}
+	for i := 0; i+len(needle) <= len(data); i++ {
+		if data[i] != 'c' && data[i] != 'C' {
+			continue
+		}
+		matched := true
+		for j := range needle {
+			b := data[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != needle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
 }
 
 type legacyAttachmentRow struct {
@@ -64,7 +93,7 @@ func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
 		return err
 	}
 
-	rows, err := a.db.QueryContext(ctx, `SELECT id,raw_path,COALESCE(body_html,'') FROM messages
+	rows, err := a.db.QueryContext(ctx, `SELECT id,raw_path FROM messages
 		WHERE COALESCE(raw_path,'')<>'' AND has_attachments=1`)
 	if err != nil {
 		return err
@@ -72,7 +101,7 @@ func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
 	var candidates []legacyInlineImageRow
 	for rows.Next() {
 		var item legacyInlineImageRow
-		if err := rows.Scan(&item.id, &item.rawPath, &item.body); err != nil {
+		if err := rows.Scan(&item.id, &item.rawPath); err != nil {
 			rows.Close()
 			return err
 		}
@@ -96,11 +125,21 @@ func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
 		}
 		raw, err := os.ReadFile(item.rawPath)
 		if err != nil {
-			deferred++
+			// 只有 Maildir 根目录本身不可用才可能是挂载还没就绪；根目录在、
+			// 单个 raw 文件不见了属于永久缺失（清理、部分恢复），重试也不会
+			// 变好，不能因此让这次一次性迁移永远不写 marker。
+			if _, rootErr := os.Stat(a.config().MaildirRoot); rootErr != nil {
+				deferred++
+			} else {
+				skipped++
+				if a.log != nil {
+					a.log.Warn("inline image migration skipped unreadable message", "message", item.id, "path", item.rawPath, "error", err)
+				}
+			}
 			continue
 		}
 		// Content-ID 头大小写由发件端决定，查找时不区分大小写。
-		if !bytes.Contains(bytes.ToLower(raw), []byte("content-id:")) {
+		if !containsFoldBytes(raw, contentIDHeaderName) {
 			continue
 		}
 		parsed, attachments, err := a.parseMaildirMessage(raw, "")
@@ -114,36 +153,31 @@ func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
 			}
 			continue
 		}
-		if parsed.BodyHTML != "" && parsed.BodyHTML != item.body {
-			if _, err := a.db.ExecContext(ctx, `UPDATE messages SET body_html=? WHERE id=?`, parsed.BodyHTML, item.id); err != nil {
-				return err
-			}
-			updatedMessages++
-		}
-		if len(attachments) == 0 {
-			continue
-		}
-		attRows, err := a.db.QueryContext(ctx, `SELECT id,filename,size_bytes,storage_path FROM attachments WHERE message_id=? AND COALESCE(content_id,'')=''`, item.id)
+		attRows, err := a.db.QueryContext(ctx, `SELECT id,filename,size_bytes,storage_path,COALESCE(content_id,'') FROM attachments WHERE message_id=?`, item.id)
 		if err != nil {
 			return err
 		}
 		var existing []legacyAttachmentRow
+		hasContentID := false
 		for attRows.Next() {
 			var row legacyAttachmentRow
-			if err := attRows.Scan(&row.id, &row.filename, &row.size, &row.storagePath); err != nil {
+			var contentID string
+			if err := attRows.Scan(&row.id, &row.filename, &row.size, &row.storagePath, &contentID); err != nil {
 				attRows.Close()
 				return err
 			}
-			existing = append(existing, row)
+			if contentID != "" {
+				hasContentID = true
+			} else {
+				existing = append(existing, row)
+			}
 		}
 		if err := attRows.Err(); err != nil {
 			attRows.Close()
 			return err
 		}
 		attRows.Close()
-		if len(existing) == 0 {
-			continue
-		}
+		matched := 0
 		for _, attachment := range attachments {
 			contentID := strings.TrimSpace(attachment.ContentID)
 			if contentID == "" {
@@ -180,9 +214,35 @@ func (a *App) migrateInlineImageContentIDs(ctx context.Context) error {
 				}
 				existing[i].used = true
 				updatedAttachments++
+				matched++
 				break
 			}
 		}
+		if !hasContentID && matched == 0 {
+			// 正文里的 cid: 还没有任何附件行可映射。此时改写 body_html 只会
+			// 留下永久悬空的引用（阅读器查不到就保留 src），所以保留旧正文。
+			if strings.Contains(strings.ToLower(parsed.BodyHTML), "cid:") {
+				skipped++
+				if a.log != nil {
+					a.log.Warn("inline image migration skipped unmatched message", "message", item.id)
+				}
+			}
+			continue
+		}
+		if parsed.BodyHTML == "" {
+			continue
+		}
+		var body string
+		if err := a.db.QueryRowContext(ctx, `SELECT COALESCE(body_html,'') FROM messages WHERE id=?`, item.id).Scan(&body); err != nil {
+			return err
+		}
+		if parsed.BodyHTML == body {
+			continue
+		}
+		if _, err := a.db.ExecContext(ctx, `UPDATE messages SET body_html=? WHERE id=?`, parsed.BodyHTML, item.id); err != nil {
+			return err
+		}
+		updatedMessages++
 	}
 
 	if deferred > 0 {

@@ -38,6 +38,8 @@ export function RecipientInput({
   const [active, setActive] = React.useState(0)
   const composingRef = React.useRef(false)
   const inputRef = React.useRef<HTMLInputElement>(null)
+  const listboxId = React.useId()
+  const optionId = (index: number) => `${listboxId}-option-${index}`
 
   const { text: segment } = currentRecipientSegment(value)
   const typing = segment.trim().length > 0
@@ -50,6 +52,10 @@ export function RecipientInput({
     setActive(0)
   }, [segment])
 
+  React.useEffect(() => {
+    setActive((index) => (index < suggestions.length ? index : 0))
+  }, [suggestions.length])
+
   const commit = (contact: Contact) => {
     const next = replaceCurrentRecipient(value, contact)
     onEdited?.()
@@ -60,6 +66,7 @@ export function RecipientInput({
   }
 
   const expanded = suggestions.length > 0
+  const activeIndex = expanded ? Math.min(active, suggestions.length - 1) : 0
 
   return (
     <div
@@ -75,6 +82,8 @@ export function RecipientInput({
         aria-label={ariaLabel}
         autoComplete="off"
         aria-autocomplete="list"
+        aria-controls={expanded ? listboxId : undefined}
+        aria-activedescendant={expanded ? optionId(activeIndex) : undefined}
         aria-expanded={expanded}
         role="combobox"
         value={value}
@@ -108,9 +117,14 @@ export function RecipientInput({
             setActive((index) => (index - 1 + suggestions.length) % suggestions.length)
             return
           }
-          if (event.key === "Enter" || event.key === "Tab") {
+          if (event.key === "Enter") {
             event.preventDefault()
-            commit(suggestions[active] ?? suggestions[0])
+            commit(suggestions[activeIndex] ?? suggestions[0])
+            return
+          }
+          if (event.key === "Tab") {
+            setOpen(false)
+            setActive(0)
             return
           }
           if (event.key === "Escape") {
@@ -125,6 +139,7 @@ export function RecipientInput({
       />
       {expanded && (
         <div
+          id={listboxId}
           role="listbox"
           aria-label={uiText("联系人")}
           className="absolute inset-x-0 top-full z-50 mt-1 max-h-56 overflow-y-auto rounded-md border border-border/60 bg-popover p-1 shadow-sm"
@@ -132,10 +147,11 @@ export function RecipientInput({
           {suggestions.map((contact, index) => (
             <Button
               key={contact.id || contact.email}
+              id={optionId(index)}
               type="button"
               variant="ghost"
               role="option"
-              aria-selected={index === active}
+              aria-selected={index === activeIndex}
               onMouseDown={(event) => {
                 event.preventDefault()
               }}
@@ -143,7 +159,7 @@ export function RecipientInput({
               onClick={() => commit(contact)}
               className={cn(
                 "flex h-auto w-full items-baseline justify-start gap-2 rounded-sm px-2 py-1.5 text-left font-normal",
-                index === active && "bg-accent text-accent-foreground"
+                index === activeIndex && "bg-accent text-accent-foreground"
               )}
             >
               <span className="min-w-0 flex-1 truncate text-sm">

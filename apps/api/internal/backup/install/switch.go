@@ -135,8 +135,10 @@ func applyWithOps(ctx context.Context, preparedPath string, targets Targets, own
 	if err != nil {
 		return info, err
 	}
-	if groupRead && validateSQLiteGroupSource(filepath.Join(source, "data")) != nil {
-		return info, ErrSwitchUnsafe
+	if groupRead {
+		if _, err := validateSQLiteGroupSource(filepath.Join(source, "data")); err != nil {
+			return info, ErrSwitchUnsafe
+		}
 	}
 	activationPresent, err := validateSwitchActivationFlag(filepath.Join(source, "data"), false)
 	if err != nil {
@@ -217,8 +219,9 @@ func applyWithOps(ctx context.Context, preparedPath string, targets Targets, own
 			if err := rollbackWithOps(rollbackCtx, info.Path, targets, true, ops); err != nil {
 				result = errors.Join(result, fmt.Errorf("automatic rollback incomplete; retain journal %s: %w", info.Path, err))
 			}
-			return
 		}
+		// Published clones are moved by rollback; remove only clones that remain
+		// unpublished and still match the directory created by this call.
 		for path, identity := range clones {
 			current, err := pinnedInfo(path, true)
 			if err == nil && os.SameFile(identity, current) {
@@ -552,13 +555,20 @@ func pinnedInfo(path string, directory bool) (os.FileInfo, error) {
 }
 
 // switchRealDirectory rejects traversal and symlinks in every existing component.
+// Ancestors above the given path must also belong to root or the effective user
+// without group/other write (sticky directories excepted), otherwise a local
+// user could swap a verified ancestor between this check and a later rename.
 func switchRealDirectory(path string) (string, error) {
 	if path == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return "", ErrSwitchUnsafe
 	}
 	for current := path; ; current = filepath.Dir(current) {
-		if _, err := pinnedInfo(current, true); err != nil {
+		info, err := pinnedInfo(current, true)
+		if err != nil {
 			return "", err
+		}
+		if current != path && !switchTrustedAncestor(info) {
+			return "", ErrSwitchUnsafe
 		}
 		if filepath.Dir(current) == current {
 			break

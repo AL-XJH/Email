@@ -213,7 +213,9 @@ func (a *App) handleCreateContact(w http.ResponseWriter, r *http.Request) {
 	_, err := a.db.ExecContext(r.Context(), query,
 		id, user.ID, name, email, strings.TrimSpace(req.Note), now, now)
 	if err != nil {
-		badRequest(w, err)
+		// 库写入失败是服务端问题，不能当 400 回显原始驱动错误。
+		a.log.Error("failed to create contact", "user", user.ID, "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to create contact")
 		return
 	}
 	row := a.db.QueryRowContext(r.Context(), `SELECT id,user_id,name,email,note,created_at FROM contacts WHERE user_id=? AND email=?`, user.ID, email)
@@ -591,7 +593,8 @@ func (a *App) handleCreateRule(w http.ResponseWriter, r *http.Request) {
 	_, err = a.db.ExecContext(r.Context(), `INSERT INTO mail_rules(id,user_id,mailbox_id,name,match_mode,conditions_json,actions_json,from_contains,subject_contains,action,apply_to_existing,stop_processing,enabled,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, user.ID, mailboxID, name, matchMode, string(conditionsJSON), string(actionsJSON), fromContains, subjectContains, action, boolInt(req.ApplyToExisting), boolInt(req.StopProcessing), boolInt(enabled), now, now)
 	if err != nil {
-		badRequest(w, err)
+		a.log.Error("failed to create mail rule", "user", user.ID, "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to create rule")
 		return
 	}
 	appliedCount := int64(0)
@@ -644,7 +647,7 @@ func (a *App) handleDeleteRule(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to cancel queued notifications")
 		return
 	}
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	now := queueTimestamp(a.now().UTC())
 	// sending 的条目可能有 SMTP 会话正在跑，交给它自己跑完；只撤还没开始的。
 	if _, err := tx.ExecContext(ctx, `UPDATE send_queue SET status=?,updated_at=?,last_error=? WHERE source=? AND status IN (?,?)`,
 		sendQueueStatusCanceled, now, "rule deleted", ruleForwardSource(ruleID), sendQueueStatusQueued, sendQueueStatusFailed); err != nil {
@@ -714,7 +717,9 @@ func (a *App) handleCreateBlockedSender(w http.ResponseWriter, r *http.Request) 
 	_, err := a.db.ExecContext(r.Context(), query,
 		id, user.ID, mailboxID, email, strings.TrimSpace(req.Reason), now, now)
 	if err != nil {
-		badRequest(w, err)
+		// 库写入失败是服务端问题，不能当 400 回显原始驱动错误。
+		a.log.Error("failed to create blocked sender", "user", user.ID, "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to create blocked sender")
 		return
 	}
 	// 反向同理：加黑名单要摘掉同一邮箱的白名单条目，否则「已拉黑」是个摆设。
@@ -801,7 +806,8 @@ func (a *App) handleCreateAllowedSender(w http.ResponseWriter, r *http.Request) 
 		`reason=VALUES(reason),updated_at=VALUES(updated_at)`)
 	if _, err := a.db.ExecContext(r.Context(), query,
 		id, user.ID, mailboxID, email, strings.TrimSpace(req.Reason), now, now); err != nil {
-		badRequest(w, err)
+		a.log.Error("failed to create allowed sender", "user", user.ID, "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to create allowed sender")
 		return
 	}
 	// 同一作用域里同时存在白名单与黑名单时，白名单永远赢，黑名单条目留在
@@ -1294,10 +1300,12 @@ func (a *App) applyInboundControls(ctx context.Context, messageID, mailboxID, fr
 		}
 	}
 	rows.Close()
-	msg := ruleMessage{ID: messageID, MailboxID: mailboxID, From: from, Subject: subject}
 	msg, ok := a.ruleMessageByID(ctx, messageID)
 	if !ok {
-		msg = ruleMessage{ID: messageID, MailboxID: mailboxID, From: from, Subject: subject}
+		// 读不到完整邮件（含附件列表）时不评估规则：临时构造的对象缺
+		// FromAddress/ToAddrs，精确运算符会误判，not-equals 反而恒真。
+		a.log.Warn("skipping inbound rule evaluation: message not available", "message", messageID)
+		return
 	}
 	for _, rule := range rules {
 		if !ruleMatches(rule, msg) {
@@ -2002,7 +2010,8 @@ func (a *App) applyRuleAction(ctx context.Context, mailboxID, messageID, ruleID 
 		if err := a.db.QueryRowContext(ctx, `SELECT user_id FROM mailboxes WHERE id=?`, mailboxID).Scan(&userID); err != nil {
 			return err
 		}
-		return a.enqueueTelegramNotification(ctx, userID, mailboxID, messageID, ruleID, false)
+		_, err := a.enqueueTelegramNotification(ctx, userID, mailboxID, messageID, ruleID, false)
+		return err
 	default:
 		return nil
 	}

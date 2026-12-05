@@ -94,12 +94,6 @@ func openDatabase(ctx context.Context, cfg Config) (*sql.DB, error) {
 			return nil, errors.New("sqlite database path is required")
 		}
 		db, err = sql.Open("sqlite", sqliteDSN(cfg.DBPath))
-		if err == nil {
-			// SQLite serializes writes. A single shared connection also ensures that
-			// connection-scoped PRAGMAs apply consistently.
-			db.SetMaxOpenConns(1)
-			db.SetMaxIdleConns(1)
-		}
 	case databaseDriverMySQL:
 		if strings.TrimSpace(cfg.DBDSN) == "" {
 			return nil, errors.New("mysql database DSN is required")
@@ -130,12 +124,19 @@ func openDatabase(ctx context.Context, cfg Config) (*sql.DB, error) {
 		return nil, fmt.Errorf("open %s database: %w", cfg.DBDriver, err)
 	}
 
-	if cfg.DBDriver != databaseDriverSQLite {
+	// SQLite 必须钉死单连接：库内大量写路径用 `BeginTx`（deferred）先读后写，
+	// 第二个连接持读锁升级写锁时 SQLite 会立刻返回 SQLITE_BUSY，busy_timeout
+	// 也等不到——测试里已实测出现 `database is locked (5)`。多连接只有在所有
+	// 事务都改成 BEGIN IMMEDIATE 后才安全，这里不做那个赌。
+	if cfg.DBDriver == databaseDriverSQLite {
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+	} else {
 		db.SetMaxOpenConns(cfg.DBMaxOpenConns)
 		db.SetMaxIdleConns(cfg.DBMaxIdleConns)
-		db.SetConnMaxLifetime(time.Duration(cfg.DBConnMaxLifetimeSeconds) * time.Second)
-		db.SetConnMaxIdleTime(time.Duration(cfg.DBConnMaxIdleTimeSeconds) * time.Second)
 	}
+	db.SetConnMaxLifetime(time.Duration(cfg.DBConnMaxLifetimeSeconds) * time.Second)
+	db.SetConnMaxIdleTime(time.Duration(cfg.DBConnMaxIdleTimeSeconds) * time.Second)
 
 	pingCtx, cancel := context.WithTimeout(ctx, time.Duration(cfg.DBConnectTimeoutSeconds)*time.Second)
 	defer cancel()
@@ -285,9 +286,14 @@ func rebindPostgres(query string) string {
 		switch query[i] {
 		case '\'':
 			start := i
+			// 只有 E'...' 字面量里反斜杠才是转义符。standard_conforming_strings
+			// 默认打开时，普通 '...' 中的 '\' 只是普通字符（如 ESCAPE '\'），
+			// 按转义处理会吞掉收尾引号，导致后面的 ? 漏替换。
+			escape := i > 0 && (query[i-1] == 'e' || query[i-1] == 'E') &&
+				(i < 2 || !isPostgresIdentChar(query[i-2]))
 			i++
 			for i < len(query) {
-				if query[i] == '\\' && i+1 < len(query) {
+				if escape && query[i] == '\\' && i+1 < len(query) {
 					i += 2
 					continue
 				}
@@ -402,4 +408,9 @@ func postgresDollarDelimiter(query string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func isPostgresIdentChar(c byte) bool {
+	return c == '_' || c == '$' ||
+		(c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }

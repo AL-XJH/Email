@@ -186,11 +186,18 @@ func TestHostProtocolIdempotenceActiveGuardAndDurableStatus(t *testing.T) {
 func TestHostProtocolReplayAndRecordCapacity(t *testing.T) {
 	cfg := hostFixture(t)
 	uid := cfg.APIUID
-	for _, tc := range []string{"same-source-new-nonce", "capacity", "poisoned"} {
-		t.Run(tc, func(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want int
+	}{
+		{"same-source-new-nonce", 409},
+		{"capacity", 202},
+		{"poisoned", 409},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			s := protocolService(cfg)
 			r := hostRequest(cfg, 500)
-			switch tc {
+			switch tc.name {
 			case "same-source-new-nonce":
 				old := hostRequest(cfg, 1)
 				old.WebJob = r.WebJob
@@ -203,10 +210,32 @@ func TestHostProtocolReplayAndRecordCapacity(t *testing.T) {
 			case "poisoned":
 				s.poisoned = true
 			}
-			if w := hostCall(s, "POST", "/v1/requests", encodedRequest(t, r), &uid); w.Code != 409 || len(s.wake) != 0 {
-				t.Fatalf("guard failed: code=%d wake=%d", w.Code, len(s.wake))
+			w := hostCall(s, "POST", "/v1/requests", encodedRequest(t, r), &uid)
+			if w.Code != tc.want || tc.want == 409 && len(s.wake) != 0 {
+				t.Fatalf("guard failed: code=%d want=%d wake=%d", w.Code, tc.want, len(s.wake))
+			}
+			if tc.want == 202 {
+				if len(s.records) != 128 || len(s.wake) != 1 || s.records[r.ID].Status.State != "queued" {
+					t.Fatalf("capacity was not reclaimed: records=%d wake=%d", len(s.records), len(s.wake))
+				}
+				if _, ok := s.records[hostRequest(cfg, 1).ID]; ok {
+					t.Fatal("oldest terminal record was not reclaimed for the new request")
+				}
 			}
 		})
+	}
+}
+
+func TestHostProtocolAllowsRetryOfFailedWebJob(t *testing.T) {
+	cfg := hostFixture(t)
+	s := protocolService(cfg)
+	uid := cfg.APIUID
+	old := hostRequest(cfg, 1)
+	r := hostRequest(cfg, 500)
+	r.WebJob = old.WebJob
+	s.records[old.ID] = record{Request: old, Status: Status{State: "failed"}}
+	if w := hostCall(s, "POST", "/v1/requests", encodedRequest(t, r), &uid); w.Code != 202 || len(s.wake) != 1 {
+		t.Fatalf("failed web job retry was blocked: code=%d wake=%d", w.Code, len(s.wake))
 	}
 }
 
@@ -316,6 +345,39 @@ func TestHostWorkerPublishesFiniteStatesAndSanitizesErrors(t *testing.T) {
 	}
 }
 
+func TestHostWorkerRecoversExecutorPanic(t *testing.T) {
+	cfg := hostFixture(t)
+	s := protocolService(cfg)
+	r := hostRequest(cfg, 1)
+	uid := cfg.APIUID
+	if hostCall(s, "POST", "/v1/requests", encodedRequest(t, r), &uid).Code != http.StatusAccepted {
+		t.Fatal("request was not queued")
+	}
+	s.execute = func(context.Context, Request, ApprovedPlan, func(string) error) (Outcome, error) {
+		panic("synthetic executor panic")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.worker(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		s.mu.Lock()
+		got := s.records[r.ID].Status
+		s.mu.Unlock()
+		if got.State == "needsRecovery" {
+			if got.Phase != "completed" || got.ErrorCode != "interrupted" || !ValidProgress(got) {
+				t.Fatalf("unsafe panic outcome: %+v", got)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("worker did not recover from executor panic: %+v", got)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestHostConfigRequiresExplicitAPIUIDAndRejectsUnknownFields(t *testing.T) {
 	cfg := hostFixture(t)
 	data, err := json.Marshal(cfg)
@@ -395,5 +457,27 @@ func TestHostColdLoadRejectsInvalidRecordsBeforeAcceptingOperations(t *testing.T
 				t.Fatalf("unsafe cold record trusted: %s err=%v", tc, err)
 			}
 		})
+	}
+}
+
+func TestHostColdLoadReclaimsCrashLeftTempFiles(t *testing.T) {
+	cfg := hostFixture(t)
+	for i := 0; i < 300; i++ {
+		if err := os.WriteFile(filepath.Join(cfg.StateDir, fmt.Sprintf(".host-record-%03d", i)), []byte("partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := protocolService(cfg)
+	if err := s.load(); err != nil {
+		t.Fatalf("stale persist temp files blocked startup: %v", err)
+	}
+	entries, err := os.ReadDir(cfg.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".host-record-") {
+			t.Fatalf("crash-left temp file was not reclaimed: %s", entry.Name())
+		}
 	}
 }

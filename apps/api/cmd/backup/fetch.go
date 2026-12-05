@@ -42,7 +42,7 @@ func runFetchWithDownloader(ctx context.Context, args []string, stdout, stderr i
 	}
 	indexed := *indexFile != "" || *indexKeyEnv != ""
 	if flags.NArg() != 0 || *configFile == "" || *destinationID == "" || *objectKey == "" || !indexed && *receipt == "" || indexed && (*indexFile == "" || *indexKeyEnv == "" || *receipt != "") || *output == "" {
-		return errors.New("fetch requires --config, --destination, --object-key, --expected-sha256 and --out; no positional arguments")
+		return errors.New("fetch requires --config, --destination, --object-key, --out and either --expected-sha256 or both --recovery-index-file and --index-key-env; no positional arguments")
 	}
 	want, err := hex.DecodeString(*receipt)
 	if !indexed && (err != nil || len(want) != sha256.Size) {
@@ -63,7 +63,10 @@ func runFetchWithDownloader(ctx context.Context, args []string, stdout, stderr i
 	}
 	parent, err := filepath.EvalSymlinks(filepath.Dir(*output))
 	if err != nil {
-		return errors.New("fetch output parent must exist")
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New("fetch output parent must exist")
+		}
+		return errors.New("cannot resolve fetch output parent")
 	}
 	info, err := os.Stat(parent)
 	if err != nil || !info.IsDir() {

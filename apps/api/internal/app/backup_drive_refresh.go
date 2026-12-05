@@ -11,6 +11,10 @@ import (
 	"lanqin-email-api/internal/backup/storage"
 )
 
+// errBackupDriveTransient 表示刷新令牌时的临时故障：网络超时、限流、provider
+// 5xx 或本地配置库读写失败。调用方应保留目标并稍后重试，不能要求管理员重新授权。
+var errBackupDriveTransient = errors.New("backup_drive_transient_failure")
+
 // backupDriveToken refreshes before every job rather than handing the uploader a
 // nearly expired cached access token. Credential generations are bound to an
 // authorization ID; a late refresh cannot overwrite a newly authorized target.
@@ -28,7 +32,7 @@ func (a *App) backupDriveToken(ctx context.Context, id string, expectedFingerpri
 	for range 3 {
 		vault, _, err := a.loadBackupDestinationState(ctx)
 		if err != nil {
-			return "", errBackupDriveOAuth
+			return "", errBackupDriveTransient
 		}
 		index := -1
 		for i := range vault.Items {
@@ -67,7 +71,7 @@ func (a *App) backupDriveToken(ctx context.Context, id string, expectedFingerpri
 					continue
 				}
 			}
-			return "", errBackupDriveOAuth
+			return "", err
 		}
 		// Retry metadata CAS with this SAME successful token. A global vault
 		// conflict can be an unrelated destination edit; making another network
@@ -79,7 +83,7 @@ func (a *App) backupDriveToken(ctx context.Context, id string, expectedFingerpri
 			}
 			current, currentRaw, err := a.loadBackupDestinationState(ctx)
 			if err != nil {
-				return "", errBackupDriveOAuth
+				return "", errBackupDriveTransient
 			}
 			found := -1
 			for i := range current.Items {
@@ -102,7 +106,7 @@ func (a *App) backupDriveToken(ctx context.Context, id string, expectedFingerpri
 				if errors.Is(err, errBackupConflict) {
 					continue
 				}
-				return "", errBackupDriveOAuth
+				return "", errBackupDriveTransient
 			}
 			if !a.driveClientGenerationCurrent(ctx, generation) {
 				return "", errBackupDriveOAuth
@@ -110,10 +114,10 @@ func (a *App) backupDriveToken(ctx context.Context, id string, expectedFingerpri
 			return token.AccessToken, nil
 		}
 		if !retryCurrentGrant {
-			return "", errBackupDriveOAuth
+			return "", errBackupDriveTransient
 		}
 	}
-	return "", errBackupDriveOAuth
+	return "", errBackupDriveTransient
 }
 
 func refreshBackupDriveAccess(ctx context.Context, config *oauth2.Config, refresh string, client *http.Client) (*oauth2.Token, error) {
@@ -121,8 +125,12 @@ func refreshBackupDriveAccess(ctx context.Context, config *oauth2.Config, refres
 	defer cancel()
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, client)
 	token, err := config.TokenSource(ctx, &oauth2.Token{RefreshToken: refresh}).Token()
-	if err != nil || token == nil || !validBackupSecret(token.AccessToken) || !strings.EqualFold(token.TokenType, "Bearer") || token.Expiry.IsZero() || !token.Expiry.After(time.Now()) {
-		return nil, errBackupDriveOAuth
+	if err != nil {
+		return nil, backupDriveRefreshError(err)
+	}
+	if token == nil || !validBackupSecret(token.AccessToken) || !strings.EqualFold(token.TokenType, "Bearer") || token.Expiry.IsZero() || !token.Expiry.After(time.Now()) {
+		// 2xx 响应里的畸形令牌属于 provider 协议异常，不能据此认定授权失效。
+		return nil, errBackupDriveTransient
 	}
 	scope, _ := token.Extra("scope").(string)
 	if scope != "" {
@@ -141,7 +149,33 @@ func refreshBackupDriveAccess(ctx context.Context, config *oauth2.Config, refres
 		token.RefreshToken = refresh
 	}
 	if !validBackupSecret(token.RefreshToken) {
-		return nil, errBackupDriveOAuth
+		return nil, errBackupDriveTransient
 	}
 	return token, nil
+}
+
+// backupDriveRefreshError 只把 provider 明确拒绝授权（invalid_grant 等）视为
+// 终态；网络/TLS 故障、超时、429 和 5xx 都是可重试的临时故障。provider 的
+// error_description 与响应体可能含敏感文本，因此只返回分类后的哨兵错误。
+func backupDriveRefreshError(err error) error {
+	var retrieve *oauth2.RetrieveError
+	if !errors.As(err, &retrieve) {
+		return errBackupDriveTransient
+	}
+	switch strings.ToLower(retrieve.ErrorCode) {
+	case "invalid_grant", "invalid_client", "unauthorized_client", "access_denied", "consent_required":
+		return errBackupDriveOAuth
+	case "temporarily_unavailable", "server_error", "rate_limit_exceeded":
+		return errBackupDriveTransient
+	}
+	if retrieve.Response == nil {
+		return errBackupDriveTransient
+	}
+	switch status := retrieve.Response.StatusCode; {
+	case status == http.StatusTooManyRequests, status == http.StatusRequestTimeout, status >= 500:
+		return errBackupDriveTransient
+	case status >= 400:
+		return errBackupDriveOAuth
+	}
+	return errBackupDriveTransient
 }

@@ -23,6 +23,8 @@ const (
 	translateAIBatchItems     = 8
 	translateAIBatchRunes     = 3000
 	translateAITimeout        = 30 * time.Second
+
+	translateAIMaxResponseBytes = 1 << 20
 )
 
 const translateAIDefaultPrompt = `你是邮件翻译引擎。用户会给你一个 JSON 字符串数组，请把每个元素翻译成目标语言。
@@ -122,9 +124,6 @@ func (a *App) aiTranslateTexts(ctx context.Context, texts []string, target strin
 	out := make([]string, len(texts))
 	for start := 0; start < len(texts); {
 		end := translateAIBatchEnd(texts, start)
-		if end <= start {
-			return nil, errors.New("translate text too long for ai provider")
-		}
 		translated, err := a.aiTranslateChunk(ctx, endpoint, cfg.TranslateAIKey, cfg.TranslateAIModel, system, texts[start:end])
 		if err != nil {
 			return nil, err
@@ -178,20 +177,26 @@ func (a *App) aiTranslateChunk(ctx context.Context, endpoint, key, model, system
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, translateAIMaxResponseBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	// 读完剩余 body，保持 keep-alive 连接可复用；超过上限的部分不再解析。
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		message := strings.TrimSpace(string(raw))
+		var parsedErr translateAIChatResponse
+		if json.Unmarshal(raw, &parsedErr) == nil && parsedErr.Error != nil && strings.TrimSpace(parsedErr.Error.Message) != "" {
+			message = parsedErr.Error.Message
+		}
+		return nil, fmt.Errorf("ai translate: http %d: %s", resp.StatusCode, truncateForError([]byte(message)))
+	}
+	if len(raw) > translateAIMaxResponseBytes {
+		return nil, fmt.Errorf("ai translate: response too large (> %d bytes)", translateAIMaxResponseBytes)
 	}
 	var parsed translateAIChatResponse
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, fmt.Errorf("ai translate: invalid response: %s", truncateForError(raw))
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		message := strings.TrimSpace(string(raw))
-		if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
-			message = parsed.Error.Message
-		}
-		return nil, fmt.Errorf("ai translate: http %d: %s", resp.StatusCode, truncateForError([]byte(message)))
 	}
 	if len(parsed.Choices) == 0 {
 		return nil, errors.New("ai translate: empty response")
@@ -217,8 +222,8 @@ func (a *App) aiTranslateChunk(ctx context.Context, endpoint, key, model, system
 
 func truncateForError(raw []byte) string {
 	value := strings.Join(strings.Fields(string(raw)), " ")
-	if len(value) > 200 {
-		return value[:200] + "…"
+	if runes := []rune(value); len(runes) > 200 {
+		return string(runes[:200]) + "…"
 	}
 	return value
 }

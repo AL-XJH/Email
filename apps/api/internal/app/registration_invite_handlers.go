@@ -61,7 +61,12 @@ func (a *App) handleListRegistrationInvites(w http.ResponseWriter, r *http.Reque
 		respondError(w, http.StatusInternalServerError, "无法加载邀请码")
 		return
 	}
-	names := a.permissionGroupNamesByID(r.Context())
+	names, err := a.permissionGroupNamesByID(r.Context())
+	if err != nil {
+		a.log.Error("failed to load permission group names for registration invites", "error", err)
+		respondError(w, http.StatusInternalServerError, "无法加载邀请码")
+		return
+	}
 	for i := range items {
 		items[i].PermissionGroups = make([]PermissionGroupSummary, 0, len(items[i].PermissionGroupIDs))
 		for _, id := range items[i].PermissionGroupIDs {
@@ -75,20 +80,24 @@ func (a *App) handleListRegistrationInvites(w http.ResponseWriter, r *http.Reque
 	respondJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
-func (a *App) permissionGroupNamesByID(ctx context.Context) map[string]string {
+func (a *App) permissionGroupNamesByID(ctx context.Context) (map[string]string, error) {
 	out := map[string]string{}
 	rows, err := a.db.QueryContext(ctx, `SELECT id,name FROM permission_groups`)
 	if err != nil {
-		return out
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, name string
-		if rows.Scan(&id, &name) == nil {
-			out[id] = name
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
 		}
+		out[id] = name
 	}
-	return out
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (a *App) handleCreateRegistrationInvite(w http.ResponseWriter, r *http.Request) {
@@ -141,7 +150,12 @@ func (a *App) handleCreateRegistrationInvite(w http.ResponseWriter, r *http.Requ
 		respondError(w, http.StatusInternalServerError, "创建邀请码失败")
 		return
 	}
-	names := a.permissionGroupNamesByID(r.Context())
+	names, namesErr := a.permissionGroupNamesByID(r.Context())
+	if namesErr != nil {
+		// The invite is already stored; failing the response would make the client
+		// retry and hit the duplicate code conflict instead.
+		a.log.Warn("failed to load permission group names for created invite", "error", namesErr)
+	}
 	for _, id := range groupIDs {
 		item.PermissionGroups = append(item.PermissionGroups, PermissionGroupSummary{ID: id, Name: names[id]})
 	}
@@ -154,7 +168,11 @@ func (a *App) handleDeleteRegistrationInvite(w http.ResponseWriter, r *http.Requ
 		respondError(w, http.StatusInternalServerError, "删除邀请码失败")
 		return
 	}
-	affected, _ := result.RowsAffected()
+	affected, err := result.RowsAffected()
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "删除邀请码失败")
+		return
+	}
 	if affected != 1 {
 		respondError(w, http.StatusNotFound, "邀请码不存在")
 		return
@@ -209,7 +227,10 @@ func (a *App) consumeRegistrationInviteTx(ctx context.Context, tx *sql.Tx, code 
 		return nil, err
 	}
 	affected, err := result.RowsAffected()
-	if err != nil || affected != 1 {
+	if err != nil {
+		return nil, err
+	}
+	if affected != 1 {
 		return nil, errRegistrationInviteInvalid
 	}
 	var groupIDsJSON string
@@ -221,7 +242,10 @@ func (a *App) consumeRegistrationInviteTx(ctx context.Context, tx *sql.Tx, code 
 	// Failing loudly is deliberate — silently downgrading the user to the default
 	// group would leave them believing they hold rights they do not.
 	if err := a.validateAssignableGroupIDsTx(ctx, tx, groupIDs); err != nil {
-		return nil, fmt.Errorf("%w: %v", errRegistrationInviteGroupUnavailable, err)
+		if errors.Is(err, errPermissionGroupNotAssignable) {
+			return nil, fmt.Errorf("%w: %v", errRegistrationInviteGroupUnavailable, err)
+		}
+		return nil, err
 	}
 	return groupIDs, nil
 }

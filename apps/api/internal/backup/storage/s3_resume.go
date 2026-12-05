@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -87,6 +88,11 @@ func (s *s3Uploader) resume(ctx context.Context, a *artifact, store CheckpointSt
 		}
 		state.UploadID, state.Phase = *created.UploadId, "uploading"
 		if err := saveTransfer(ctx, store, s.destination.ID, *state); err != nil {
+			// UploadID 未落盘时 AbortCheckpoint 永远读不到它；立即尽力关闭刚创建的
+			// 会话，避免重试后旧会话的分片按存储计费持续累积。
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			_ = s.abort(cleanupCtx, *state)
+			cleanupCancel()
 			return "", err
 		}
 	}

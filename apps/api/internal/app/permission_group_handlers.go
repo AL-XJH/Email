@@ -69,6 +69,31 @@ func (a *App) handleListPermissionGroups(w http.ResponseWriter, r *http.Request)
 		respondError(w, http.StatusInternalServerError, "failed to count users")
 		return
 	}
+	customCounts := map[string]int{}
+	rows, err = a.db.QueryContext(r.Context(), `SELECT group_id, COUNT(*) FROM user_permission_groups GROUP BY group_id`)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to count users")
+		return
+	}
+	for rows.Next() {
+		var groupID string
+		var count int
+		if err := rows.Scan(&groupID, &count); err != nil {
+			rows.Close()
+			respondError(w, http.StatusInternalServerError, "failed to count users")
+			return
+		}
+		customCounts[groupID] = count
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		respondError(w, http.StatusInternalServerError, "failed to count users")
+		return
+	}
+	if err := rows.Close(); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to count users")
+		return
+	}
 	for i := range items {
 		switch items[i].ID {
 		case PermissionGroupSuperAdmin:
@@ -76,12 +101,7 @@ func (a *App) handleListPermissionGroups(w http.ResponseWriter, r *http.Request)
 		case PermissionGroupRegular:
 			items[i].UserCount = regularCount
 		default:
-			var count int
-			if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM user_permission_groups WHERE group_id=?`, items[i].ID).Scan(&count); err != nil {
-				respondError(w, http.StatusInternalServerError, "failed to count users")
-				return
-			}
-			items[i].UserCount = count
+			items[i].UserCount = customCounts[items[i].ID]
 		}
 	}
 	sortPermissionGroups(items)
@@ -151,8 +171,9 @@ func (a *App) handleCreatePermissionGroup(w http.ResponseWriter, r *http.Request
 func (a *App) handleUpdatePermissionGroup(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var existingSystem int
+	var existingPermissionsRaw string
 	systemColumn := permissionGroupSystemColumnSQL(databaseDriverSQLite)
-	if err := a.db.QueryRowContext(r.Context(), `SELECT `+systemColumn+` FROM permission_groups WHERE id=?`, id).Scan(&existingSystem); err != nil {
+	if err := a.db.QueryRowContext(r.Context(), `SELECT `+systemColumn+`,permissions_json FROM permission_groups WHERE id=?`, id).Scan(&existingSystem, &existingPermissionsRaw); err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			a.log.Warn("failed to load permission group", "id", id, "error", err)
 			respondError(w, http.StatusInternalServerError, "failed to load permission group")
@@ -173,19 +194,13 @@ func (a *App) handleUpdatePermissionGroup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	// 非管理员只能改自己所在的分组，不能顺手把别的团队清空。
-	var existingPermissions []string
+	existingPermissions := decodeStoredPermissions(existingPermissionsRaw)
 	if actor != nil && actor.Role != "admin" {
 		var member int
 		if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM user_permission_groups WHERE group_id=? AND user_id=?`, id, actor.ID).Scan(&member); err != nil || member == 0 {
 			respondError(w, http.StatusForbidden, "cannot edit a permission group you do not belong to")
 			return
 		}
-		var existingRaw string
-		if err := a.db.QueryRowContext(r.Context(), `SELECT permissions_json FROM permission_groups WHERE id=?`, id).Scan(&existingRaw); err != nil {
-			respondError(w, http.StatusInternalServerError, "failed to load permission group")
-			return
-		}
-		existingPermissions = decodeStoredPermissions(existingRaw)
 		if !actorCanGrantPermissions(actor, existingPermissions) {
 			respondError(w, http.StatusForbidden, "cannot edit a group with permissions you do not hold")
 			return
@@ -256,10 +271,34 @@ func (a *App) handleUpdatePermissionGroup(w http.ResponseWriter, r *http.Request
 		respondError(w, http.StatusForbidden, "cannot grant limits above your own")
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(), `UPDATE permission_groups SET name=?,description=?,permissions_json=?,limits_json=?,updated_at=? WHERE id=?`,
-		name, strings.TrimSpace(req.Description), encodePermissions(permissions), encodePermissionLimits(limits), a.now().UTC().Format(time.RFC3339Nano), id); err != nil {
+	// 上面的「操作者是否在别处也持有」是按旧快照判断的，写回时必须以同一份
+	// permissions_json 作为条件，否则并发更新会用旧集合覆盖对方刚加的权限。
+	res, err := a.db.ExecContext(r.Context(), `UPDATE permission_groups SET name=?,description=?,permissions_json=?,limits_json=?,updated_at=? WHERE id=? AND permissions_json=?`,
+		name, strings.TrimSpace(req.Description), encodePermissions(permissions), encodePermissionLimits(limits), a.now().UTC().Format(time.RFC3339Nano), id, existingPermissionsRaw)
+	if err != nil {
 		badRequest(w, err)
 		return
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to update permission group")
+		return
+	}
+	if affected == 0 {
+		var currentPermissions string
+		err := a.db.QueryRowContext(r.Context(), `SELECT permissions_json FROM permission_groups WHERE id=?`, id).Scan(&currentPermissions)
+		if errors.Is(err, sql.ErrNoRows) {
+			respondError(w, http.StatusNotFound, "permission group not found")
+			return
+		}
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to update permission group")
+			return
+		}
+		if currentPermissions != existingPermissionsRaw {
+			respondError(w, http.StatusConflict, "permission group was modified by another request; reload and retry")
+			return
+		}
 	}
 	group, err := a.permissionGroupByID(r.Context(), id)
 	if err != nil {

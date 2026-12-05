@@ -421,7 +421,7 @@ func (a *App) enqueueBackupJobGuarded(ctx context.Context, actorID, requestID, a
 	var entry catalog.Entry
 	recipient := ""
 	if kind == "snapshot" {
-		recipient, err = a.backupCaptureConfiguration()
+		recipient, err = a.backupCaptureConfigurationFor(ctx)
 		if err != nil {
 			return empty, err
 		}
@@ -608,6 +608,7 @@ func (a *App) cancelBackupUpload(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
+		registryChanged := job.Status == "queued"
 		if job.Status == "queued" {
 			now := a.now().UTC()
 			job.Status, job.CompletedAt = "cancelled", &now
@@ -624,7 +625,11 @@ func (a *App) cancelBackupUpload(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		err = a.backupCAS(ctx, tx, backupRegistryKey, registryRaw, registry)
+		if registryChanged {
+			err = a.backupCAS(ctx, tx, backupRegistryKey, registryRaw, registry)
+		} else {
+			err = a.backupCASCompare(ctx, tx, backupRegistryKey, registryRaw)
+		}
 		if err == nil {
 			err = a.backupCAS(ctx, tx, backupJobPrefix+id, raw, job)
 		}

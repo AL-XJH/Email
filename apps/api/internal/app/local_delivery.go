@@ -13,10 +13,17 @@ import (
 	"time"
 )
 
+// localDeliveryPayload 是队列里的待投递副本。CatchAll 保存解析不到具体邮箱、
+// 只能作为 catch-all 副本落库的收件人。
 type localDeliveryPayload struct {
 	Message     storedMessage
 	Attachments []AttachmentInput
+	CatchAll    []string
 }
+
+// localCatchAllJobTarget 是 catch-all 副本在 local_delivery_jobs 里的占位目标。
+// 这类副本没有目标邮箱，但同样需要 worker 重试，不能只做一次内联插入。
+const localCatchAllJobTarget = "catchall"
 
 func baseRecipient(address string) string {
 	address = normalizeEmail(address)
@@ -159,10 +166,10 @@ func (a *App) deliverLocalRecipients(ctx context.Context, sourceID string, recip
 	defer tx.Rollback()
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	jobs := []string{}
-	for target := range targets {
+	// 同一个 (source, target) 之前失败过时，重投必须能复活这条 job：
+	// 原样 upsert 只会更新 source_id（等于没改），队列里永远是一条 failed。
+	enqueue := func(target string, body []byte) error {
 		id := newID("ldj")
-		// 同一个 (source, target) 之前失败过时，重投必须能复活这条 job：
-		// 原样 upsert 只会更新 source_id（等于没改），队列里永远是一条 failed。
 		query := `INSERT INTO local_delivery_jobs(id,source_id,target_mailbox_id,payload,status,next_attempt_at,created_at,updated_at)
 			VALUES(?,?,?,?,'queued',?,?,?)
 			ON CONFLICT(source_id,target_mailbox_id) DO UPDATE SET
@@ -171,13 +178,35 @@ func (a *App) deliverLocalRecipients(ctx context.Context, sourceID string, recip
 				attempts=CASE WHEN local_delivery_jobs.status IN ('failed','canceled') THEN 0 ELSE local_delivery_jobs.attempts END,
 				next_attempt_at=CASE WHEN local_delivery_jobs.status IN ('failed','canceled') THEN excluded.next_attempt_at ELSE local_delivery_jobs.next_attempt_at END,
 				updated_at=excluded.updated_at`
-		if _, err = tx.ExecContext(ctx, query, id, sourceID, target, string(payload), now, now, now); err != nil {
+		if _, err := tx.ExecContext(ctx, query, id, sourceID, target, string(body), now, now, now); err != nil {
 			return err
 		}
-		if err = tx.QueryRowContext(ctx, "SELECT id FROM local_delivery_jobs WHERE source_id=? AND target_mailbox_id=?", sourceID, target).Scan(&id); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM local_delivery_jobs WHERE source_id=? AND target_mailbox_id=?", sourceID, target).Scan(&id); err != nil {
 			return err
 		}
 		jobs = append(jobs, id)
+		return nil
+	}
+	for target := range targets {
+		if err := enqueue(target, payload); err != nil {
+			return err
+		}
+	}
+	if len(unknown) > 0 {
+		// catch-all 副本同样入队：内联 insertMessage 一旦失败（配额、DB、请求
+		// ctx 取消），调用方只记一条 Warn，这个收件人的副本就永久丢失了。
+		// base 是发件人 Sent 副本，必须先把归属清空，否则 catch-all 落库会被
+		// 「不得指向邮箱」的校验挡掉，重试到失败也永远进不了列表。
+		catchAllBase := base
+		catchAllBase.MailboxID = ""
+		catchAllBase.FolderID = ""
+		catchAll, err := json.Marshal(localDeliveryPayload{Message: catchAllBase, Attachments: inputs, CatchAll: unknown})
+		if err != nil {
+			return err
+		}
+		if err := enqueue(localCatchAllJobTarget, catchAll); err != nil {
+			return err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return err
@@ -187,22 +216,7 @@ func (a *App) deliverLocalRecipients(ctx context.Context, sourceID string, recip
 	for _, id := range jobs {
 		a.processLocalDelivery(ctx, id)
 	}
-	var copyErr error
-	for _, address := range unknown {
-		msg := base
-		msg.MailboxID = ""
-		msg.FolderID = ""
-		msg.RecipientAddr = address
-		msg.MessageUID = newID("uid")
-		if _, err := a.insertMessage(ctx, msg, inputs); err != nil {
-			// 一个 catch-all 地址失败不能中断其余地址，否则后面的副本直接消失。
-			a.log.Warn("failed to store catch-all local copy", "address", address, "error", err)
-			if copyErr == nil {
-				copyErr = err
-			}
-		}
-	}
-	return copyErr
+	return nil
 }
 
 func (a *App) localDeliveryWorker(ctx context.Context) {
@@ -283,8 +297,12 @@ func (a *App) processLocalDelivery(ctx context.Context, id string) {
 		status = "failed"
 	}
 	delay := time.Duration(30*(1<<min(attempts, 7))) * time.Second
+	// 建 MIME、写 Maildir、落附件可能耗时很久，退避时间必须从失败回写这一刻
+	// 起算：沿用开始投递时的 now/stamp 会让 next_attempt_at 已经过期，退避被
+	// 跳过、worker 5 秒后又跑一遍；终态行的 updated_at 也会早于实际操作时间。
+	finished := a.now().UTC()
 	// 保留 payload：这是收件人最后一份副本，清掉就真的没了。清理任务会按保留期删掉终态行。
-	_, _ = a.db.ExecContext(ctx, "UPDATE local_delivery_jobs SET status=?,next_attempt_at=?,last_error=?,lease_token='',lease_until='',updated_at=? WHERE id=? AND lease_token=?", status, now.Add(delay).Format(time.RFC3339Nano), code, stamp, id, token)
+	_, _ = a.db.ExecContext(ctx, "UPDATE local_delivery_jobs SET status=?,next_attempt_at=?,last_error=?,lease_token='',lease_until='',updated_at=? WHERE id=? AND lease_token=?", status, finished.Add(delay).Format(time.RFC3339Nano), code, finished.Format(time.RFC3339Nano), id, token)
 	a.log.Warn("local delivery deferred", "job_id", id, "status", status, "reason", code)
 }
 
@@ -296,6 +314,9 @@ func (a *App) completeLocalDelivery(ctx context.Context, id, token string) error
 	var payload localDeliveryPayload
 	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
 		return err
+	}
+	if len(payload.CatchAll) > 0 {
+		return a.completeCatchAllDelivery(ctx, id, token, payload)
 	}
 	var address string
 	if err := a.db.QueryRowContext(ctx, "SELECT m.address FROM mailboxes m JOIN domains d ON d.id=m.domain_id JOIN users u ON u.id=m.user_id WHERE m.id=? AND m.status='active' AND d.status='active' AND u.disabled=0", target).Scan(&address); err != nil {
@@ -388,6 +409,67 @@ func (a *App) completeLocalDelivery(ctx context.Context, id, token string) error
 		a.applyInboundControls(ctx, messageID, target, msg.From, msg.Subject)
 	}
 	return nil
+}
+
+// completeCatchAllDelivery 保存 catch-all 副本。这些地址没有目标邮箱，无法像
+// 普通收件人那样按 job.message_id 断点续投，所以在事务里先按
+// (message_id, recipient_addr) 查重再插入：崩溃或租约过期后的重试不会重复入库。
+func (a *App) completeCatchAllDelivery(ctx context.Context, id, token string, payload localDeliveryPayload) error {
+	base := payload.Message
+	if strings.TrimSpace(base.MailboxID) != "" || strings.TrimSpace(base.FolderID) != "" {
+		return errors.New("catch-all delivery must not target a mailbox")
+	}
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	created := []string{}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+			for _, messageID := range created {
+				// 只清理本事务这次新建的附件目录，别的副本不受影响。
+				_ = os.RemoveAll(filepath.Join(a.config().DataDir, "attachments", messageID))
+			}
+		}
+	}()
+	// 与普通投递一样先按租约加锁：同一 job 被并发领取时第二个会在这里等待，
+	// 之后看到的查重结果已包含第一个插入的副本。
+	if _, err = tx.ExecContext(ctx, "UPDATE local_delivery_jobs SET lease_until=? WHERE id=? AND lease_token=?", a.now().UTC().Add(5*time.Minute).Format(time.RFC3339Nano), id, token); err != nil {
+		return err
+	}
+	for _, address := range payload.CatchAll {
+		address = normalizeEmail(address)
+		if address == "" {
+			continue
+		}
+		var existing string
+		err = tx.QueryRowContext(ctx, "SELECT id FROM messages WHERE message_id=? AND recipient_addr=? AND mailbox_id IS NULL LIMIT 1", base.MessageID, address).Scan(&existing)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		msg := base
+		msg.MailboxID = ""
+		msg.FolderID = ""
+		msg.RecipientAddr = address
+		msg.MessageUID = newID("uid")
+		insertedID, insertErr := a.insertMessageWithDB(ctx, tx, msg, payload.Attachments)
+		if insertErr != nil {
+			return insertErr
+		}
+		created = append(created, insertedID)
+	}
+	// 和普通投递一样：COMMIT 应答失败也可能已经提交，此时不能删附件文件。
+	committed = true
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	_, err = a.db.ExecContext(ctx, "UPDATE local_delivery_jobs SET status='delivered',payload='',last_error='',lease_token='',lease_until='',updated_at=? WHERE id=? AND lease_token=?", a.now().UTC().Format(time.RFC3339Nano), id, token)
+	return err
 }
 
 func (a *App) handleLocalDeliveryJobs(w http.ResponseWriter, r *http.Request) {

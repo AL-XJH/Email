@@ -238,8 +238,32 @@ type LabelDropTarget = { id: string; edge: "before" | "after" }
 
 const MAIL_PAGE_SIZE_KEY = "lanqin:mail-page-size"
 
+function readMailStorage(key: string): string {
+  try {
+    return localStorage.getItem(key) || ""
+  } catch {
+    return ""
+  }
+}
+
+function writeMailStorage(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    /* Storage may be unavailable. */
+  }
+}
+
+function removeMailStorage(key: string) {
+  try {
+    localStorage.removeItem(key)
+  } catch {
+    /* Storage may be unavailable. */
+  }
+}
+
 function getInitialMailPageSize(): MailPageSize {
-  const stored = Number(localStorage.getItem(MAIL_PAGE_SIZE_KEY))
+  const stored = Number(readMailStorage(MAIL_PAGE_SIZE_KEY))
   return stored === 20 || stored === 50 ? stored : 30
 }
 
@@ -342,8 +366,8 @@ export function MailPage() {
   const composeGeneration = composeGenerationRef.current
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false)
   const [mailFilter, setMailFilter] = React.useState<MailFilter>("all")
-  const [selectedMailboxId, setSelectedMailboxId] = React.useState(
-    () => localStorage.getItem("lanqin:selected-mailbox") || ""
+  const [selectedMailboxId, setSelectedMailboxId] = React.useState(() =>
+    readMailStorage("lanqin:selected-mailbox")
   )
   const [selectedExternalAccountId, setSelectedExternalAccountId] = React.useState("")
   const [expandedExternalAccountIds, setExpandedExternalAccountIds] = React.useState<string[]>([])
@@ -442,6 +466,7 @@ export function MailPage() {
     startY: number
     active: boolean
     moved: boolean
+    canDrag: boolean
     timer: number
     distance: number
     drop?: { id: string; edge: "before" | "after" }
@@ -449,6 +474,7 @@ export function MailPage() {
     nativeMove?: (event: TouchEvent) => void
   } | null>(null)
   const suppressTouchClickUntilRef = React.useRef(0)
+  const sidebarMenuTimerRef = React.useRef<number | null>(null)
   // 详情自动补标的「已读」只应发生一次；用户手动标未读后要把 id 记下来，
   // 否则详情重拉看到未读会立刻自动标回已读（右键标未读要点两次的根因）。
   const autoReadMessageRef = React.useRef("")
@@ -465,6 +491,21 @@ export function MailPage() {
     })
     return () => window.cancelAnimationFrame(frame)
   }, [isMobile])
+  // 侧栏关闭动画期间切换邮箱/视图时，别让延迟菜单再按旧项目弹出来。
+  React.useEffect(() => {
+    return () => {
+      if (sidebarMenuTimerRef.current === null) return
+      window.clearTimeout(sidebarMenuTimerRef.current)
+      sidebarMenuTimerRef.current = null
+    }
+  }, [
+    selectedMailboxId,
+    selectedExternalAccountId,
+    externalFolder,
+    selectedLabelId,
+    mailView,
+    folder,
+  ])
   const themeMountedRef = React.useRef(false)
   const mailNotifyStateRef = React.useRef<Record<string, MailNotificationState>>({})
   const mailAudioContextRef = React.useRef<AudioContext | null>(null)
@@ -891,7 +932,13 @@ export function MailPage() {
   }
   const star = useMutation({
     mutationFn: ({ id, starred }: { id: string; starred: boolean }) => api.star(id, starred),
-    onMutate: ({ id, starred }) => {
+    onMutate: async ({ id, starred }) => {
+      // 列表/详情里可能还有在途请求，晚到的响应会把刚点出来的星标覆盖回去。
+      await Promise.all([
+        qc.cancelQueries({ queryKey: ["messages"] }),
+        qc.cancelQueries({ queryKey: ["external-messages"] }),
+        qc.cancelQueries({ queryKey: ["message"] }),
+      ])
       const snapshot = snapshotMessageFields(id, ["isStarred"])
       updateCachedMessage(id, { isStarred: starred })
       return snapshot
@@ -916,7 +963,13 @@ export function MailPage() {
       externalMessagesStoredLocally
         ? api.star(remoteId, starred)
         : api.externalStar(id, remoteId, starred),
-    onMutate: ({ remoteId, starred }) => {
+    onMutate: async ({ remoteId, starred }) => {
+      // 同上：远端直连视图也会读 ["messages"]/详情缓存，需要一并取消在途请求。
+      await Promise.all([
+        qc.cancelQueries({ queryKey: ["messages"] }),
+        qc.cancelQueries({ queryKey: ["external-messages"] }),
+        qc.cancelQueries({ queryKey: ["message"] }),
+      ])
       const snapshot = snapshotMessageFields(remoteId, ["isStarred"])
       updateCachedMessage(remoteId, { isStarred: starred })
       return snapshot
@@ -964,7 +1017,12 @@ export function MailPage() {
   })
   const markRead = useMutation({
     mutationFn: ({ id, read }: { id: string; read: boolean }) => api.markRead(id, read),
-    onMutate: ({ id, read }) => {
+    onMutate: async ({ id, read }) => {
+      await Promise.all([
+        qc.cancelQueries({ queryKey: ["messages"] }),
+        qc.cancelQueries({ queryKey: ["external-messages"] }),
+        qc.cancelQueries({ queryKey: ["message"] }),
+      ])
       if (!read) autoReadMessageRef.current = id
       const snapshot = snapshotMessageFields(id, ["isRead"])
       updateCachedMessage(id, { isRead: read })
@@ -988,7 +1046,12 @@ export function MailPage() {
       externalMessagesStoredLocally
         ? api.markRead(remoteId, read)
         : api.markExternalRead(id, remoteId, read),
-    onMutate: ({ remoteId, read }) => {
+    onMutate: async ({ remoteId, read }) => {
+      await Promise.all([
+        qc.cancelQueries({ queryKey: ["messages"] }),
+        qc.cancelQueries({ queryKey: ["external-messages"] }),
+        qc.cancelQueries({ queryKey: ["message"] }),
+      ])
       if (!read) autoReadMessageRef.current = remoteId
       const snapshot = snapshotMessageFields(remoteId, ["isRead"])
       updateCachedMessage(remoteId, { isRead: read })
@@ -1002,7 +1065,7 @@ export function MailPage() {
       await qc.invalidateQueries({ queryKey: ["folders"] })
       await qc.invalidateQueries({ queryKey: ["mail-stats"] })
     },
-    onError: (error, variables, snapshot) => {
+    onError: (error, _variables, snapshot) => {
       restoreMessageFields(snapshot)
       toast({ title: "操作失败", description: errorMessage(error) })
     },
@@ -1020,9 +1083,9 @@ export function MailPage() {
       )
       return snapshot
     },
-    onError: (_error, _vars, snapshot) => {
+    onError: (error, _vars, snapshot) => {
       restoreMessageFields(snapshot)
-      toast({ title: "添加标签失败" })
+      toast({ title: "添加标签失败", description: errorMessage(error) })
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ["messages"] })
@@ -1040,9 +1103,9 @@ export function MailPage() {
       }))
       return snapshot
     },
-    onError: (_error, _vars, snapshot) => {
+    onError: (error, _vars, snapshot) => {
       restoreMessageFields(snapshot)
-      toast({ title: "移除标签失败" })
+      toast({ title: "移除标签失败", description: errorMessage(error) })
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ["messages"] })
@@ -1073,9 +1136,9 @@ export function MailPage() {
       )
       return { prevLabels }
     },
-    onError: (_error, _name, context) => {
+    onError: (error, _name, context) => {
       if (context?.prevLabels) qc.setQueryData(["labels", activeMailboxId], context.prevLabels)
-      toast({ title: "创建标签失败" })
+      toast({ title: "创建标签失败", description: errorMessage(error) })
     },
     onSettled: () => qc.invalidateQueries({ queryKey: ["labels"] }),
   })
@@ -1415,7 +1478,7 @@ export function MailPage() {
           // 只改库；这批一个字都没更新就停下，别连续打 100 次。
           if (result.updated === 0) break
         }
-        return { count: total, remaining }
+        return { count: total, remaining, folder: true }
       }
       const unread = items.filter((message) => !message.isRead)
       // 非文件夹视图没有整箱接口，只能逐封标。以前任何一封失败都会让整个
@@ -1430,9 +1493,9 @@ export function MailPage() {
           failed++
         }
       })
-      return { count: unread.length - failed, remaining: failed }
+      return { count: unread.length - failed, remaining: failed, folder: false }
     },
-    onSuccess: async ({ count, remaining }) => {
+    onSuccess: async ({ count, remaining, folder: wholeFolder }) => {
       await qc.invalidateQueries({ queryKey: ["messages"] })
       await qc.invalidateQueries({ queryKey: ["folders"] })
       await qc.invalidateQueries({ queryKey: ["mail-stats"] })
@@ -1445,7 +1508,9 @@ export function MailPage() {
       toast({
         title:
           remaining > 0
-            ? uiMessage("已标记 {0} 封，{1} 封文件状态异常未处理", [count, remaining])
+            ? wholeFolder
+              ? uiMessage("已标记 {0} 封，{1} 封文件状态异常未处理", [count, remaining])
+              : uiMessage("已标记 {0} 封，{1} 封标记失败，请稍后重试", [count, remaining])
             : count > 0
               ? uiMessage("已标记 {0} 封邮件为已读", [count])
               : "当前没有未读邮件",
@@ -1462,7 +1527,7 @@ export function MailPage() {
         setSelectedMailboxId("")
         setSelectedId(null)
       }
-      localStorage.removeItem("lanqin:selected-mailbox")
+      removeMailStorage("lanqin:selected-mailbox")
       return
     }
     if (!selectedMailboxId || !items.some((item) => item.id === selectedMailboxId)) {
@@ -1473,8 +1538,8 @@ export function MailPage() {
   const pendingOpenIdRef = React.useRef<string | null>(null)
 
   React.useEffect(() => {
-    if (selectedMailboxId) localStorage.setItem("lanqin:selected-mailbox", selectedMailboxId)
-    else localStorage.removeItem("lanqin:selected-mailbox")
+    if (selectedMailboxId) writeMailStorage("lanqin:selected-mailbox", selectedMailboxId)
+    else removeMailStorage("lanqin:selected-mailbox")
   }, [selectedMailboxId])
 
   React.useEffect(() => {
@@ -1845,6 +1910,13 @@ export function MailPage() {
   // 角标却不减、刷新后仍是未读。详情回来看服务端状态补一次；同一个 id 只补一次，
   // 失败不自动重试（避免每轮渲染都打接口，切走再回来会重试）。
   React.useEffect(() => {
+    // 切换邮件时清掉上一封的守卫：上一封标记失败后，即使中间打开的是已读邮件，
+    // 切回来也能重新尝试；同一封失败期间则不会因缓存回滚而立即重试。
+    if (autoReadMessageRef.current && autoReadMessageRef.current !== selectedId) {
+      autoReadMessageRef.current = ""
+    }
+  }, [selectedId])
+  React.useEffect(() => {
     const message = detail.data
     if (!message || message.isRead) return
     if (!canOrganizeSelectedMailbox || !externalReadStateWritable) return
@@ -1998,7 +2070,7 @@ export function MailPage() {
     )
   }
   function setMailPageSize(size: MailPageSize) {
-    localStorage.setItem(MAIL_PAGE_SIZE_KEY, String(size))
+    writeMailStorage(MAIL_PAGE_SIZE_KEY, String(size))
     setMessagePageSize(size)
     setMessagePageIndex(0)
     setCompactSelectedIds([])
@@ -2185,7 +2257,7 @@ export function MailPage() {
         subject: withPrefix(full.subject, "Re:"),
         inReplyTo: full.messageId,
         references: [full.references, full.messageId].filter(Boolean).join(" "),
-        ...quoteMessage(full),
+        ...quoteMessage(full, "reply", language),
       },
       intent
     )
@@ -2227,7 +2299,7 @@ export function MailPage() {
         subject: withPrefix(full.subject, "Re:"),
         inReplyTo: full.messageId,
         references: [full.references, full.messageId].filter(Boolean).join(" "),
-        ...quoteMessage(full),
+        ...quoteMessage(full, "reply", language),
       },
       intent
     )
@@ -2253,7 +2325,7 @@ export function MailPage() {
         {
           key: `forward-${full.id}-${Date.now()}`,
           subject: withPrefix(full.subject, "Fwd:"),
-          ...quoteMessage(full, "forward"),
+          ...quoteMessage(full, "forward", language),
           files,
           missingAttachments: missing,
         },
@@ -2518,10 +2590,10 @@ export function MailPage() {
     event.preventDefault()
     event.dataTransfer.dropEffect = "move"
     const rect = event.currentTarget.getBoundingClientRect()
-    setFolderDropTarget({
-      key: item.key,
-      edge: event.clientY < rect.top + rect.height / 2 ? "before" : "after",
-    })
+    const edge = event.clientY < rect.top + rect.height / 2 ? "before" : "after"
+    setFolderDropTarget((current) =>
+      current?.key === item.key && current.edge === edge ? current : { key: item.key, edge }
+    )
   }
   function handleFolderDrop(event: React.DragEvent, item: MailMenuItem) {
     if (!draggingFolderId) return
@@ -2548,10 +2620,10 @@ export function MailPage() {
     event.preventDefault()
     event.dataTransfer.dropEffect = "move"
     const rect = event.currentTarget.getBoundingClientRect()
-    setLabelDropTarget({
-      id: label.id,
-      edge: event.clientY < rect.top + rect.height / 2 ? "before" : "after",
-    })
+    const edge = event.clientY < rect.top + rect.height / 2 ? "before" : "after"
+    setLabelDropTarget((current) =>
+      current?.id === label.id && current.edge === edge ? current : { id: label.id, edge }
+    )
   }
   function handleLabelDrop(event: React.DragEvent, label: MailLabel) {
     if (!draggingLabelId) return
@@ -2593,10 +2665,10 @@ export function MailPage() {
     event.preventDefault()
     event.dataTransfer.dropEffect = "move"
     const rect = event.currentTarget.getBoundingClientRect()
-    setExternalAccountDropTarget({
-      id: account.id,
-      edge: event.clientY < rect.top + rect.height / 2 ? "before" : "after",
-    })
+    const edge = event.clientY < rect.top + rect.height / 2 ? "before" : "after"
+    setExternalAccountDropTarget((current) =>
+      current?.id === account.id && current.edge === edge ? current : { id: account.id, edge }
+    )
   }
   function handleExternalAccountDrop(event: React.DragEvent, account: ExternalImapAccount) {
     if (!draggingExternalAccountId) return
@@ -2620,8 +2692,14 @@ export function MailPage() {
       openMenu()
       return
     }
+    if (sidebarMenuTimerRef.current !== null) {
+      window.clearTimeout(sidebarMenuTimerRef.current)
+    }
     setMobileSidebarOpen(false)
-    window.setTimeout(openMenu, 260)
+    sidebarMenuTimerRef.current = window.setTimeout(() => {
+      sidebarMenuTimerRef.current = null
+      openMenu()
+    }, 260)
   }
   function openSidebarContextMenuAt(item: MailMenuItem, x: number, y: number) {
     openAfterSidebarClosed(() => setSidebarContextMenu({ item, x, y }))
@@ -2657,7 +2735,8 @@ export function MailPage() {
   function beginTouchGesture(
     event: React.TouchEvent,
     kind: "folder" | "label" | "label-group" | "external",
-    id: string
+    id: string,
+    canDrag = true
   ) {
     // 多指手势（缩放/双指点击）不应继续长按候选：第二指落下就取消计时器。
     if (event.touches.length !== 1) {
@@ -2674,12 +2753,14 @@ export function MailPage() {
       startY: touch.clientY,
       active: false,
       moved: false,
+      canDrag,
       timer: 0,
       distance: 0,
     } as NonNullable<typeof touchGestureRef.current>
     gesture.timer = window.setTimeout(() => {
       if (touchGestureRef.current !== gesture) return
       gesture.active = true
+      if (!gesture.canDrag) return
       if (kind === "folder") setDraggingFolderId(id)
       if (kind === "label") setDraggingLabelId(id)
       if (kind === "external") setDraggingExternalAccountId(id)
@@ -2690,7 +2771,7 @@ export function MailPage() {
     const nativeElement = event.currentTarget as HTMLElement | null
     if (nativeElement) {
       const nativeMove = (nativeEvent: TouchEvent) => {
-        if (touchGestureRef.current !== gesture || !gesture.active) return
+        if (touchGestureRef.current !== gesture || !gesture.active || !gesture.canDrag) return
         nativeEvent.preventDefault()
         moveTouchGesture(nativeEvent as unknown as React.TouchEvent)
       }
@@ -2716,6 +2797,11 @@ export function MailPage() {
     }
     if (!gesture.active) {
       // 真手指长按时会有几像素漂移；阈值太小会把长按误判成滚动。
+      if (distance > 12) clearTouchGesture()
+      return
+    }
+    // 不可排序的行仍然支持长按菜单，但不进入拖拽态，也不点亮投放目标。
+    if (!gesture.canDrag) {
       if (distance > 12) clearTouchGesture()
       return
     }
@@ -3029,7 +3115,12 @@ export function MailPage() {
       onDragEnd={clearFolderDragState}
       onContextMenu={(event) => openSidebarContextMenu(event, item)}
       onTouchStart={(event) =>
-        beginTouchGesture(event, "folder", item.type === "folder" ? item.folderId : item.key)
+        beginTouchGesture(
+          event,
+          "folder",
+          item.type === "folder" ? item.folderId : item.key,
+          item.type === "folder" && item.custom && canOrganizeSelectedMailbox && !sidebarCollapsed
+        )
       }
       onTouchMove={moveTouchGesture}
       onTouchEnd={endTouchGesture}
@@ -3427,6 +3518,7 @@ export function MailPage() {
                       }}
                       editing={newLabelEditing}
                       onEditingChange={setNewLabelEditing}
+                      onExpand={toggleSidebar}
                     />
                   </SidebarMenuItem>
                 )}
@@ -3466,7 +3558,11 @@ export function MailPage() {
         onCreate={() => {
           closeLabelContextMenu()
           if (!canManageSelectedLabels) return
-          if (sidebarCollapsed) {
+          if (isMobile) {
+            // 移动端的标签菜单在侧栏 Sheet 关闭后才弹出，编辑器本身在 Sheet 里；
+            // 不重新打开 Sheet 的话，用户点「新建」看不到任何反应。
+            setMobileSidebarOpen(true)
+          } else if (sidebarCollapsed) {
             sidebarPanelRef.current?.expand()
             setSidebarCollapsed(false)
           }
@@ -4302,8 +4398,15 @@ export function MailPage() {
           openExternalFolder(account, "INBOX")
         }}
         onRefresh={() => {
+          if (!externalAccountContextMenu) return
+          const account = externalAccountContextMenu.account
           closeExternalAccountContextMenu()
-          void externalFolders.refetch()
+          // 右键的不一定是当前选中的账号，externalFolders.refetch() 只会刷当前 key。
+          void qc.prefetchQuery({
+            queryKey: ["mail-external-folders", account.id],
+            queryFn: () => api.externalFolders(account.id),
+            staleTime: 0,
+          })
         }}
         onSettings={() => {
           closeExternalAccountContextMenu()
@@ -5603,10 +5706,10 @@ function SidebarContextMenu({
     }
   }, [state, onClose])
   useContextMenuA11y(Boolean(state), menuRef, onClose)
+  const position = useContextMenuPosition(Boolean(state), state?.x ?? 0, state?.y ?? 0, menuRef)
 
   if (!state) return null
   const item = state.item
-  const position = contextMenuPosition(state.x, state.y)
   const itemClass = "h-auto w-full justify-start rounded px-2 py-1.5 text-left font-normal"
   const entries = sidebarMenuEntries(item, {
     canOrganize,
@@ -5756,9 +5859,9 @@ function LabelContextMenu({
     }
   }, [state, onClose])
   useContextMenuA11y(Boolean(state), menuRef, onClose)
+  const position = useContextMenuPosition(Boolean(state), state?.x ?? 0, state?.y ?? 0, menuRef)
 
   if (!state) return null
-  const position = contextMenuPosition(state.x, state.y)
   const itemClass = "h-auto w-full justify-start rounded px-2 py-1.5 text-left font-normal"
   return (
     <div
@@ -5979,9 +6082,9 @@ function ExternalAccountContextMenu({
     }
   }, [state, onClose])
   useContextMenuA11y(Boolean(state), menuRef, onClose)
+  const position = useContextMenuPosition(Boolean(state), state?.x ?? 0, state?.y ?? 0, menuRef)
 
   if (!state) return null
-  const position = contextMenuPosition(state.x, state.y)
   const itemClass = "h-auto w-full justify-start rounded px-2 py-1.5 text-left font-normal"
   return (
     <div
@@ -6114,10 +6217,10 @@ function MessageContextMenu({
     }
   }, [state, onClose])
   useContextMenuA11y(Boolean(state), menuRef, onClose)
+  const position = useContextMenuPosition(Boolean(state), state?.x ?? 0, state?.y ?? 0, menuRef)
 
   if (!state) return null
   const { message } = state
-  const position = contextMenuPosition(state.x, state.y)
   const draft = message.folder === "Drafts"
   const external = Boolean(message.externalAccountId)
   // 外部导入件的整理动作由后端按镜像角色解析；「移动到」会按实际角色过滤目标。
@@ -6305,13 +6408,46 @@ function MessageContextMenu({
   )
 }
 
-function contextMenuPosition(x: number, y: number) {
-  const width = 208
-  const height = 312
+function useContextMenuPosition(
+  open: boolean,
+  x: number,
+  y: number,
+  menuRef: React.RefObject<HTMLDivElement | null>
+) {
   const padding = 8
-  const maxX = Math.max(padding, window.innerWidth - width - padding)
-  const maxY = Math.max(padding, window.innerHeight - height - padding)
-  return { x: Math.min(Math.max(x, padding), maxX), y: Math.min(Math.max(y, padding), maxY) }
+  const [position, setPosition] = React.useState(() => ({
+    x: Math.max(padding, x),
+    y: Math.max(padding, y),
+  }))
+  const update = React.useCallback(() => {
+    const menu = menuRef.current
+    if (!menu) return
+    // 不同菜单宽度和内容高度差异很大，按实际尺寸夹取，避免把 w-44/w-48 推离右边缘，
+    // 也避免较高的菜单被 312px 的固定估算压扁。
+    const style = window.getComputedStyle(menu)
+    const borderY =
+      (Number.parseFloat(style.borderTopWidth) || 0) +
+      (Number.parseFloat(style.borderBottomWidth) || 0)
+    const width = menu.offsetWidth
+    const height = Math.max(menu.offsetHeight, menu.scrollHeight + borderY)
+    const maxX = Math.max(padding, window.innerWidth - width - padding)
+    const maxY = Math.max(padding, window.innerHeight - height - padding)
+    const next = {
+      x: Math.min(Math.max(x, padding), maxX),
+      y: Math.min(Math.max(y, padding), maxY),
+    }
+    setPosition((current) => (current.x === next.x && current.y === next.y ? current : next))
+  }, [menuRef, x, y])
+  React.useLayoutEffect(() => {
+    if (!open) return
+    update()
+    const menu = menuRef.current
+    if (!menu || typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(update)
+    observer.observe(menu)
+    return () => observer.disconnect()
+  }, [menuRef, open, update])
+  return position
 }
 
 // 键盘触发的 click（Enter/Space 激活按钮）没有鼠标坐标，clientX/clientY 都是 0；
@@ -7022,11 +7158,26 @@ function playIncomingMailSound(ref: React.MutableRefObject<AudioContext | null>)
     osc.stop(start + 0.18)
   }
 }
-function quoteMessage(message: MailMessage, mode: "reply" | "forward" = "reply") {
+function quoteMessage(
+  message: MailMessage,
+  mode: "reply" | "forward" = "reply",
+  language: Language = "zh-CN"
+) {
   // 转发和回复用不同的分隔行：收件端只折叠「原始邮件」（回复），
   // 转发是整封内容的主体，折叠了就什么都看不见了。
-  const marker = mode === "forward" ? "转发邮件" : "原始邮件"
-  const headers = `----- ${marker} -----\nFrom: ${senderTitle(message)}\nTo: ${(message.to || []).join(", ")}\nDate: ${formatDateTime(message.receivedAt, "zh-CN")}\nSubject: ${message.subject}`
+  const marker =
+    language === "en"
+      ? mode === "forward"
+        ? "Forwarded Message"
+        : "Original Message"
+      : language === "zh-TW"
+        ? mode === "forward"
+          ? "轉寄郵件"
+          : "原始郵件"
+        : mode === "forward"
+          ? "转发邮件"
+          : "原始邮件"
+  const headers = `----- ${marker} -----\nFrom: ${senderTitle(message)}\nTo: ${(message.to || []).join(", ")}\nDate: ${formatDateTime(message.receivedAt, language)}\nSubject: ${message.subject}`
   // 有 HTML 就引用 HTML（图文、链接、排版都在），只有纯文本的邮件才退回文本引用
   if (message.bodyHtml && message.bodyHtml.trim()) {
     return quotedHtmlComposerValue(headers, message.bodyHtml, message.bodyText || "")
@@ -7067,7 +7218,13 @@ async function attachmentFilesFromMessage(message: MailMessage) {
   const missing: string[] = []
   settled.forEach((result, index) => {
     if (result.status === "fulfilled") files.push(result.value)
-    else missing.push(attachments[index].filename || "未命名附件")
+    else {
+      console.warn("attachment download failed", {
+        filename: attachments[index].filename,
+        reason: result.reason,
+      })
+      missing.push(attachments[index].filename || "未命名附件")
+    }
   })
   return { files, missing }
 }

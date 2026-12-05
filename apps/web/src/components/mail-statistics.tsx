@@ -129,7 +129,7 @@ export function MailStatistics({
                 {uiText("暂无邮件数据")}
               </div>
             ) : (
-              folders.map((folder, index) => {
+              folders.map((folder) => {
                 const primary =
                   metric === "count"
                     ? uiText("{0} 封", [number(folder.count)])
@@ -139,11 +139,7 @@ export function MailStatistics({
                     ? formatBytes(folder.bytes)
                     : uiText("{0} 封", [number(folder.count)])
                 return (
-                  <div
-                    key={`${folder.role}:${folder.folder}:${index}`}
-                    className="space-y-2"
-                    data-folder-row
-                  >
+                  <div key={folder.folder} className="space-y-2" data-folder-row>
                     <div className="flex items-baseline justify-between gap-3 text-sm">
                       <div className="flex min-w-0 items-baseline gap-2">
                         <span className="truncate font-medium">{folderLabel(folder.folder)}</span>

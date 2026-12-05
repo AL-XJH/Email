@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"unicode"
@@ -104,7 +105,7 @@ func CollectDKIMFromSnapshot(ctx context.Context, db DKIMSnapshotQuery, output *
 		seen[strings.ToLower(name)] = true
 		key, err := matchingDKIMKey(public, private)
 		if err != nil {
-			return 0, err
+			return 0, fmt.Errorf("DKIM snapshot key for domain %q selector %q is invalid: %w", domain, selector, err)
 		}
 		if int64(len(key)) > maxBytes {
 			return 0, errors.New("DKIM snapshot exceeds byte limit")
@@ -122,8 +123,11 @@ func CollectDKIMFromSnapshot(ctx context.Context, db DKIMSnapshotQuery, output *
 			return 0, errors.New("cannot persist DKIM snapshot")
 		}
 	}
-	if rows.Err() != nil || ctx.Err() != nil {
-		return 0, errors.New("DKIM snapshot collection did not complete")
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("DKIM snapshot collection did not complete: %w", err)
 	}
 	complete = true
 	return len(written), nil

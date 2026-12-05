@@ -16,6 +16,9 @@ const VERIFICATION_KEYWORD =
 const VERIFICATION_INSTRUCTION =
   /\b(?:enter|input|type|use|submit)\b[^\n]{0,40}?\bcode\b[^\n]{0,80}?\b(?:verify|verification|confirm|account|login|sign[\s-]?in)\b[^\n]{0,40}?\b(\d{4,8})\b/i
 
+// 「promo code」「coupon code」后面的内容是优惠码，不是验证码
+const PROMO_CODE = /(?:promo(?:tional|tion)?|coupon|discount)\s+code\s*[:：]?\s*$/i
+
 // 关键词之后最多看这么多个字符
 const VERIFICATION_WINDOW = 24
 
@@ -49,10 +52,14 @@ export function extractVerificationCode(subject: string, text: string): string {
   for (const line of body.split(/\r?\n/)) {
     if (!/\d/.test(line)) continue
     const instruction = line.match(VERIFICATION_INSTRUCTION)
-    if (instruction) return instruction[1]
+    if (instruction) {
+      const index = (instruction.index ?? 0) + instruction[0].length - instruction[1].length
+      if (!gluedToUrl(line, index) && !PROMO_CODE.test(line.slice(0, index))) return instruction[1]
+    }
     VERIFICATION_KEYWORD.lastIndex = 0
     let keyword: RegExpExecArray | null
     while ((keyword = VERIFICATION_KEYWORD.exec(line))) {
+      if (PROMO_CODE.test(line.slice(0, keyword.index + keyword[0].length))) continue
       const start = keyword.index + keyword[0].length
       const code = codeInWindow(line.slice(start))
       if (code) return code

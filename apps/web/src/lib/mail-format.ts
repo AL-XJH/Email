@@ -109,7 +109,17 @@ export function stripHtml(html: string) {
   // <svg><image>, <video poster> and <picture><source> from an element that was
   // never attached to the document. Inert DOMParser documents do not.
   const doc = new DOMParser().parseFromString(DOMPurify.sanitize(html), "text/html")
-  return doc.body?.textContent || ""
+  const body = doc.body
+  if (!body) return ""
+  // textContent 会把块级边界吃掉（<p>a</p><p>b</p> → "ab"），摘要里的
+  // 词边界和段落关系都会粘连；按阅读顺序补回换行。
+  body.querySelectorAll("br").forEach((node) => node.replaceWith("\n"))
+  body
+    .querySelectorAll("p, div, blockquote, pre, li, tr, h1, h2, h3, h4, h5, h6")
+    .forEach((node) => {
+      node.append("\n")
+    })
+  return (body.textContent || "").trim()
 }
 
 export function senderAddress(message: MailMessage) {

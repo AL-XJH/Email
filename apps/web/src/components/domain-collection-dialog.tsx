@@ -176,13 +176,13 @@ function CollectionForm({
                 {target.address}
               </SelectItem>
             ))}
-            {filtered.length === 0 && (
-              <div className="p-3 text-sm text-muted-foreground">
-                {uiText("没有可用的站内邮箱")}
-              </div>
-            )}
           </SelectContent>
         </Select>
+        {filtered.length === 0 && (
+          <div role="status" className="text-sm text-muted-foreground">
+            {uiText("没有可用的站内邮箱")}
+          </div>
+        )}
         {enabled && targetMailboxId && !selected && (
           <div role="alert" className="text-sm text-destructive">
             {uiText("原目标不可用，请重新选择或关闭统一收件")}

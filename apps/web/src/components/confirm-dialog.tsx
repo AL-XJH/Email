@@ -43,7 +43,13 @@ export function ConfirmDialog({
   }, [open])
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (pending && !nextOpen) return
+        onOpenChange(nextOpen)
+      }}
+    >
       <DialogContent aria-describedby={undefined}>
         <DialogHeader>
           <div className="flex items-center justify-center gap-3 sm:justify-start">
@@ -67,6 +73,7 @@ export function ConfirmDialog({
           <Input
             type="password"
             autoComplete="current-password"
+            aria-label={uiText("你的当前密码")}
             placeholder={uiText("你的当前密码")}
             value={password}
             onChange={(event) => setPassword(event.target.value)}

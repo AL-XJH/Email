@@ -1,11 +1,9 @@
-import { uiText, useLanguage as useUiLanguage } from "@/lib/language"
+import { uiText } from "@/lib/language"
 import { RefreshCcw, TriangleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 
 export function AuthLoading() {
-  useUiLanguage()
-
   return (
     <div className="flex h-screen bg-background">
       <div className="hidden w-[255px] shrink-0 flex-col border-r border-border/70 bg-sidebar md:flex">
@@ -69,8 +67,6 @@ export function AuthLoading() {
 }
 
 export function AuthError({ message, onRetry }: { message: string; onRetry: () => void }) {
-  useUiLanguage()
-
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-muted/20 px-4 py-10">
       <div className="auth-card w-full max-w-sm rounded-lg border border-border/80 bg-card p-6 text-center">

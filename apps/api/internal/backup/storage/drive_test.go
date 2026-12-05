@@ -30,7 +30,7 @@ func driveSuccess(t *testing.T, w http.ResponseWriter, data []byte, id string, m
 	t.Helper()
 	md := md5.Sum(data)
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]any{"id": id, "size": strconv.Itoa(len(data)), "md5Checksum": hex.EncodeToString(md[:]), "appProperties": metadata.AppProperties}); err != nil {
+	if err := json.NewEncoder(w).Encode(map[string]any{"id": id, "size": strconv.Itoa(len(data)), "md5Checksum": hex.EncodeToString(md[:]), "parents": metadata.Parents, "appProperties": metadata.AppProperties}); err != nil {
 		t.Error(err)
 	}
 }
@@ -173,7 +173,7 @@ func TestDriveRejectsUntrustedSessionsAndInvalidCompletion(t *testing.T) {
 					return
 				}
 				md := md5.Sum(data)
-				result := map[string]any{"id": "drive-file", "size": strconv.Itoa(len(data)), "md5Checksum": hex.EncodeToString(md[:]), "appProperties": metadata.AppProperties}
+				result := map[string]any{"id": "drive-file", "size": strconv.Itoa(len(data)), "md5Checksum": hex.EncodeToString(md[:]), "parents": metadata.Parents, "appProperties": metadata.AppProperties}
 				switch scenario {
 				case "wrong-md5":
 					result["md5Checksum"] = strings.Repeat("0", 32)

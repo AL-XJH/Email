@@ -55,13 +55,30 @@ func (a *App) handleUploadFavicon(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to create favicon directory")
 		return
 	}
-	tmp := a.faviconPath() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	tmp, err := os.CreateTemp(a.config().DataDir, "favicon.ico.tmp-*")
+	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to store favicon")
 		return
 	}
-	if err := os.Rename(tmp, a.faviconPath()); err != nil {
-		_ = os.Remove(tmp)
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		respondError(w, http.StatusInternalServerError, "failed to store favicon")
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		respondError(w, http.StatusInternalServerError, "failed to store favicon")
+		return
+	}
+	if err := os.Chmod(tmpPath, 0o644); err != nil {
+		_ = os.Remove(tmpPath)
+		respondError(w, http.StatusInternalServerError, "failed to store favicon")
+		return
+	}
+	if err := os.Rename(tmpPath, a.faviconPath()); err != nil {
+		_ = os.Remove(tmpPath)
 		respondError(w, http.StatusInternalServerError, "failed to store favicon")
 		return
 	}

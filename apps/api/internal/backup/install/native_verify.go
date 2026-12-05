@@ -84,7 +84,13 @@ func VerifyNativeStaged(ctx context.Context, container, driver, expectedReportSH
 		hash := sha256.New()
 		n, copyErr := io.Copy(hash, contextReader{ctx, io.LimitReader(file, observed.Size()+1)})
 		closeErr := file.Close()
-		if copyErr != nil || closeErr != nil || n != observed.Size() {
+		if copyErr != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return empty, ctxErr
+			}
+			return empty, errInvalid
+		}
+		if closeErr != nil || n != observed.Size() {
 			return empty, errInvalid
 		}
 		item := online.CollectedFile{Destination: name, Bytes: n, SHA256: hex.EncodeToString(hash.Sum(nil))}

@@ -115,7 +115,10 @@ func runInstallWithActions(ctx context.Context, args []string, stdout, _ io.Writ
 	if web && (*webJob == "" || *webDatabase == "" || *webRoot == "" || *staged != "") {
 		return errors.New("install web recovery requires --web-job, --web-state-db and --web-restore-root together, without --staged")
 	}
-	if flags.NArg() != 0 || !web && *staged == "" || *workspace == "" || *dataRoot == "" || *mailRoot == "" || *journalDir == "" || !completeInstallTargets(*targets) {
+	if flags.NArg() != 0 || (!web && *staged == "") || *workspace == "" || *dataRoot == "" || *mailRoot == "" || *journalDir == "" || !completeInstallTargets(*targets) {
+		if web {
+			return errors.New("install web recovery requires --workspace, --runtime-data-root, --runtime-mail-root, --data-target, --mail-target, --dkim-target and --journal-dir; no positional arguments")
+		}
 		return errors.New("install requires --staged, --workspace, --runtime-data-root, --runtime-mail-root, --data-target, --mail-target, --dkim-target and --journal-dir; no positional arguments")
 	}
 	for _, value := range ownerValues {
@@ -173,13 +176,18 @@ func runInstallWithActions(ctx context.Context, args []string, stdout, _ io.Writ
 	closeErr := p.close()
 	// A failed/partial transaction may still need recovery. Emit only the safe
 	// transaction receipt, never raw filesystem/provider/database errors.
+	var receiptErr error
 	if info.Path != "" {
-		if err := writeInstallReceipt(stdout, info); err != nil {
-			return err
-		}
+		receiptErr = writeInstallReceipt(stdout, info)
 	}
 	if applyErr != nil {
+		if receiptErr != nil {
+			return errors.New("restore installation failed; cannot write restore transaction receipt; retain journal and rollback directories, inspect transaction before retry; services NOT started")
+		}
 		return errors.New("restore installation failed; retain journal and rollback directories, inspect transaction before retry; services NOT started")
+	}
+	if receiptErr != nil {
+		return receiptErr
 	}
 	if closeErr != nil {
 		return errors.New("restore switched but private preparation cleanup failed; retain journal; services NOT started")

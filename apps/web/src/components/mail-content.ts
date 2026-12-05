@@ -1,5 +1,6 @@
 import DOMPurify from "dompurify"
 import { mobileFlushSelectors, paddingNeedsMobileFlush } from "@/lib/mobile-padding"
+import { parseSrcset } from "@/lib/srcset"
 import { translateUiText, type Language } from "@/lib/language"
 
 export type ComposerValue = { text: string; html: string }
@@ -191,9 +192,7 @@ export function escapeHtml(value: string) {
 
 // 阅读时按容器约束定宽表格，但不把按钮、签名等小表格拉满。
 // 同时为手机上的大横向留白打标记；桌面留白保持原样。
-function normalizeMailFrameLayout(html: string) {
-  const wholeDocument = /<html[\s>]|<body[\s>]/i.test(html)
-  const doc = new DOMParser().parseFromString(html, "text/html")
+function normalizeMailFrameLayout(doc: Document) {
   for (const table of Array.from(doc.querySelectorAll<HTMLTableElement>("table"))) {
     const inlineWidth = table.style.width.trim()
     const attributeWidth = (table.getAttribute("width") || "").trim()
@@ -233,7 +232,6 @@ function normalizeMailFrameLayout(html: string) {
       el.setAttribute("data-lq-mobile-flush", "true")
     }
   }
-  return wholeDocument ? doc.documentElement.outerHTML : doc.body.innerHTML
 }
 
 // 邮件里的选择器不保证合法，querySelectorAll 命中非法语法会抛，按空集处理。
@@ -252,63 +250,57 @@ export function buildMailFrameSrcDoc(
   cidImages: Record<string, string> = {}
 ) {
   const rawBody = bodyHtml.trim() ? bodyHtml : `<pre>${escapeHtml(bodyText || "")}</pre>`
-  const sanitized = rewriteCIDImages(
-    foldMailQuotes(
-      DOMPurify.sanitize(rawBody, {
-        ADD_ATTR: [
-          "style",
-          "type",
-          "align",
-          "valign",
-          "bgcolor",
-          "border",
-          "cellpadding",
-          "cellspacing",
-          "width",
-          "height",
-        ],
-        ADD_TAGS: ["html", "head", "body", "style", "center", "font"],
-        WHOLE_DOCUMENT: /<html[\s>]/i.test(rawBody) || /<body[\s>]/i.test(rawBody),
-      }),
-      language
-    ),
-    cidImages
+  const sanitized = DOMPurify.sanitize(rawBody, {
+    ADD_ATTR: [
+      "style",
+      "type",
+      "align",
+      "valign",
+      "bgcolor",
+      "border",
+      "cellpadding",
+      "cellspacing",
+      "width",
+      "height",
+    ],
+    ADD_TAGS: ["html", "head", "body", "style", "center", "font"],
+    WHOLE_DOCUMENT: /<html[\s>]/i.test(rawBody) || /<body[\s>]/i.test(rawBody),
+  })
+  // 消毒只解析一次：折叠引用、改写 cid 图片、布局规范化都在同一份文档上完成，
+  // 长邮件打开时不再把整份正文重复解析四遍。
+  const wholeDocument = /<html[\s>]|<body[\s>]/i.test(sanitized)
+  // 片段包一层显式 body，保持 <style> 留在 body 里的旧行为。
+  const doc = new DOMParser().parseFromString(
+    wholeDocument ? sanitized : `<html><body>${sanitized}</body></html>`,
+    "text/html"
   )
-  const normalized = normalizeMailFrameLayout(sanitized)
-  if (/<html[\s>]/i.test(normalized) || /<body[\s>]/i.test(normalized)) {
-    const hasHead = /<head[\s>]/i.test(normalized)
-    const withBase = hasHead
-      ? normalized.replace(
-          /<head([^>]*)>/i,
-          `<head$1><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><base target="_self">${mailFrameBaseStyle()}`
-        )
-      : normalized.replace(
-          /<html([^>]*)>/i,
-          `<html$1><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><base target="_self">${mailFrameBaseStyle()}</head>`
-        )
-    return /<!doctype/i.test(withBase) ? withBase : `<!doctype html>${withBase}`
-  }
-  return `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8">
-<meta name="referrer" content="no-referrer">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<base target="_self">
-${mailFrameBaseStyle()}
-</head>
-<body>${normalized}</body>
-</html>`
+  foldMailQuotes(doc, language)
+  rewriteCIDImages(doc, cidImages)
+  normalizeMailFrameLayout(doc)
+  // 解析器一定生成 html/head/body，直接补 head 内联内容，不再用正则猜结构。
+  const head = ensureMailFrameHead(doc)
+  head.insertAdjacentHTML(
+    "afterbegin",
+    `<meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><base target="_self">${mailFrameBaseStyle()}`
+  )
+  return `<!doctype html>${doc.documentElement.outerHTML}`
+}
+
+function ensureMailFrameHead(doc: Document) {
+  if (doc.head) return doc.head
+  const head = doc.createElement("head")
+  doc.documentElement.insertBefore(head, doc.documentElement.firstChild)
+  return head
 }
 
 // Only fold our own recognizable reply header, not arbitrary blockquotes (which
 // may be the actual message). Legacy replies used plain paragraphs with `>`.
-function foldMailQuotes(html: string, language: Language) {
-  const wholeDocument = /<html[\s>]|<body[\s>]/i.test(html)
-  const doc = new DOMParser().parseFromString(html, "text/html")
-  if (!wholeDocument) doc.body.innerHTML = html
+function foldMailQuotes(doc: Document, language: Language) {
+  // 只认回复用的分隔行。转发用另一套标记（mail.tsx quoteMessage），转发正文
+  // 就是主体，带留言的转发整封原文不能被默认折叠。
   const header =
-    /^----- 原始邮件 -----\nFrom: [^\n]*\nTo: [^\n]*\nDate: [^\n]*\nSubject: [^\n]*(?:\n|$)/
+    /^----- (?:原始邮件|原始郵件|Original Message) -----\nFrom: [^\n]*\nTo: [^\n]*\nDate: [^\n]*\nSubject: [^\n]*(?:\n|$)/
+  const markerPattern = /----- (?:原始邮件|原始郵件|Original Message) -----/
   const fold = (quote: Element) => {
     const details = doc.createElement("details")
     details.className = "mail-quoted-history"
@@ -344,7 +336,8 @@ function foldMailQuotes(html: string, language: Language) {
   for (const element of Array.from(doc.body.children)) {
     if (!["P", "PRE"].includes(element.tagName)) continue
     const text = stripHtml(element.innerHTML)
-    const marker = text.indexOf("----- 原始邮件 -----")
+    const markerMatch = markerPattern.exec(text)
+    const marker = markerMatch?.index ?? -1
     if (marker < 0 || (marker > 0 && text[marker - 1] !== "\n")) continue
     const tail = text.slice(marker)
     if (!header.test(tail)) continue
@@ -373,13 +366,10 @@ function foldMailQuotes(html: string, language: Language) {
     if (hasContentBefore(quote)) fold(quote)
   }
   linkifyBareURLsInDocument(doc)
-  return wholeDocument ? doc.documentElement.outerHTML : doc.body.innerHTML
 }
 
-function rewriteCIDImages(html: string, sources: Record<string, string>) {
-  if (!html || Object.keys(sources).length === 0 || !/cid:/i.test(html)) return html
-  const wholeDocument = /<html[\s>]|<body[\s>]/i.test(html)
-  const doc = new DOMParser().parseFromString(html, "text/html")
+function rewriteCIDImages(doc: Document, sources: Record<string, string>) {
+  if (Object.keys(sources).length === 0) return
   const lookup = (value: string) => {
     let decoded = value
     try {
@@ -394,13 +384,31 @@ function rewriteCIDImages(html: string, sources: Record<string, string>) {
       sources[decoded.toLowerCase()]
     )
   }
+  const resolve = (url: string) => {
+    if (!/^cid:/i.test(url)) return url
+    return lookup(url.slice(4).trim()) ?? null
+  }
   doc.querySelectorAll("img[src]").forEach((img) => {
     const src = (img.getAttribute("src") || "").trim()
-    if (!/^cid:/i.test(src)) return
-    const target = lookup(src.slice(4).trim())
-    if (target) img.setAttribute("src", target)
+    const target = resolve(src)
+    if (typeof target === "string" && target !== src) img.setAttribute("src", target)
   })
-  return wholeDocument ? doc.documentElement.outerHTML : doc.body.innerHTML
+  // 浏览器可能优先用 srcset，只改 src 时 cid 候选仍会裂图；同 stripInlineCIDImages
+  // 一样覆盖 img/source，这里把能映射的候选换成内嵌图地址，映射不到的整条丢弃。
+  doc.querySelectorAll("img[srcset],source[srcset]").forEach((node) => {
+    const srcset = node.getAttribute("srcset") || ""
+    if (!/cid:/i.test(srcset)) return
+    const next = parseSrcset(srcset)
+      .map(({ url, descriptor }) => {
+        const target = resolve(url)
+        if (!target) return ""
+        return descriptor ? `${target} ${descriptor}` : target
+      })
+      .filter(Boolean)
+      .join(", ")
+    if (next) node.setAttribute("srcset", next)
+    else node.removeAttribute("srcset")
+  })
 }
 
 function mailFrameBaseStyle() {
@@ -438,10 +446,7 @@ export function sanitizeComposerHtml(value: string) {
 }
 
 export function htmlContainsMeaningfulContent(html: string) {
-  return (
-    /<(img|hr|table|ul|ol|li|blockquote|pre|div)[\s>]/i.test(html) ||
-    stripHtml(html).trim().length > 0
-  )
+  return /<(img|hr|table)[\s>]/i.test(html) || stripHtml(html).trim().length > 0
 }
 
 function stripHtml(html: string) {

@@ -41,7 +41,8 @@ func TestNativePreparationAcceptsBothCanceledSpellings(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	counts, err := pauseNativeWork(ctx, tx, "scheduled_sends", []string{"pending", "sending"}, []string{"sent", "failed", "canceled", "cancelled"}, "cancelled", 1000)
+	// 终态行按保留策略继续留在库里，不能占用本次重写条数上限。
+	counts, err := pauseNativeWork(ctx, tx, "scheduled_sends", []string{"pending", "sending"}, []string{"sent", "failed", "canceled", "cancelled"}, "cancelled", 1)
 	if err != nil {
 		t.Fatalf("pauseNativeWork rejected a canceled row: %v", err)
 	}

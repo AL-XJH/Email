@@ -43,7 +43,6 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { api } from "@/lib/api"
 import type { MailFolder, MailLabel, MailMessage } from "@/lib/api-types"
 import { uiText, type Language, useLanguage as useUiLanguage } from "@/lib/language"
-import { isArchiveFolder } from "@/lib/mail-format"
 import {
   externalActionAllowed,
   externalMirrorRole,
@@ -55,6 +54,7 @@ import {
   attachmentHref,
   extractAddress,
   inlineImageSources,
+  isArchiveFolder,
   labelDotColor,
   normalizeTranslationLanguage,
   senderAddress,
@@ -100,7 +100,9 @@ function MessageOrganizeMenuItems({
   })
   return (
     <>
-      <div role="separator" className="-mx-1 my-1 h-px bg-border" />
+      {(canManageBlocked || movableFolders.length > 0) && (
+        <div role="separator" className="-mx-1 my-1 h-px bg-border" />
+      )}
       {canManageBlocked && (
         <DropdownMenuItem onSelect={() => onAllowSender(message)}>
           <ShieldCheck className="h-4 w-4" />
@@ -195,6 +197,10 @@ export function CompactMessageDetail({
   useUiLanguage()
   const archiveAllowed =
     !selected?.externalAccountId || externalActionAllowed("archive", selected.folder, externalRoles)
+  const hasHeaderActions = Boolean(
+    selected &&
+    (selected.folder === "Drafts" || canSend || Boolean(selected.sendQueueId) || canOrganize)
+  )
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -313,7 +319,7 @@ export function CompactMessageDetail({
               <ArrowLeft className="h-4 w-4" />
               {uiText("返回")}
             </Button>
-            {selected && (
+            {hasHeaderActions && (
               <span aria-hidden="true" className="mx-0.5 h-5 w-px shrink-0 bg-border/70" />
             )}
             {selected?.folder === "Drafts" ? (
@@ -675,12 +681,14 @@ export function NewLabelButton({
   onCreate,
   editing,
   onEditingChange,
+  onExpand,
 }: {
   collapsed: boolean
   pending: boolean
   onCreate: (name: string) => void
   editing?: boolean
   onEditingChange?: (v: boolean) => void
+  onExpand?: () => void
 }) {
   useUiLanguage()
 
@@ -690,7 +698,13 @@ export function NewLabelButton({
   const [value, setValue] = React.useState("")
   if (collapsed) {
     return (
-      <SidebarMenuButton className="justify-center px-0" onClick={() => setEditingState(true)}>
+      <SidebarMenuButton
+        className="justify-center px-0"
+        onClick={() => {
+          setEditingState(true)
+          onExpand?.()
+        }}
+      >
         <Plus className="h-4 w-4" />
       </SidebarMenuButton>
     )
@@ -821,7 +835,6 @@ export function MessageMetaPanel({
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-muted-foreground/70">{uiText("标签")}</span>
               {labels.map((label) => {
-                const colors = { backgroundColor: labelDotColor(label) }
                 return (
                   <Badge
                     key={label.id}
@@ -830,7 +843,7 @@ export function MessageMetaPanel({
                   >
                     <span
                       className="h-2.5 w-2.5 shrink-0 rounded-[2px]"
-                      style={{ backgroundColor: colors.backgroundColor }}
+                      style={{ backgroundColor: labelDotColor(label) }}
                     />
                     <span>{label.name}</span>
                     {onRemoveLabel && (
@@ -864,7 +877,6 @@ export function MessageMetaPanel({
                     )}
                     {availableLabels.map((label) => {
                       const active = labels.some((l) => l.id === label.id)
-                      const colors = { backgroundColor: labelDotColor(label) }
                       return (
                         <DropdownMenuCheckboxItem
                           key={label.id}
@@ -877,7 +889,7 @@ export function MessageMetaPanel({
                         >
                           <span
                             className="mr-2 h-2.5 w-2.5 rounded-[2px]"
-                            style={{ backgroundColor: colors.backgroundColor }}
+                            style={{ backgroundColor: labelDotColor(label) }}
                           />
                           <span>{label.name}</span>
                         </DropdownMenuCheckboxItem>

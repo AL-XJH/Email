@@ -280,9 +280,9 @@ func TestMessageDetailExposesAttachmentContentID(t *testing.T) {
 	}
 }
 
-// 原始文件暂时读不到（挂载未就绪、临时 IO 错误）时不能写「已完成」标记：
-// 一旦写下，这批邮件的 cid 引用就永久修不回来了。
-func TestInlineImageMigrationDefersMarkerUntilEveryRawFileIsReadable(t *testing.T) {
+// 单个 raw 文件永久缺失（清理、部分恢复）不是「挂载未就绪」：迁移应记录
+// 跳过并照常写 marker，否则每次启动都会全量重查、重读所有候选。
+func TestInlineImageMigrationSkipsPermanentlyMissingRaw(t *testing.T) {
 	a, ctx, mailboxID := invariantFixture(t)
 	messageID, _, _ := insertInboxMessage(t, a, ctx, mailboxID, "<deferred-inline@example.test>", true)
 	var rawPath string
@@ -302,28 +302,69 @@ func TestInlineImageMigrationDefersMarkerUntilEveryRawFileIsReadable(t *testing.
 	if err := a.migrateInlineImageContentIDs(ctx); err != nil {
 		t.Fatalf("first migration: %v", err)
 	}
+	var marker string
+	if err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key=?`, inlineImageMigrationMarker).Scan(&marker); err != nil || marker != "v1" {
+		t.Fatalf("marker=%q err=%v", marker, err)
+	}
+}
+
+// 没有附件行可映射时不能把带 cid: 的正文写进去：阅读器查不到映射会保留 src，
+// 正文就永久悬空成碎图，而 marker 写过后不会再重试。
+func TestInlineImageMigrationKeepsBodyWhenNoAttachmentRows(t *testing.T) {
+	a, ctx, mailboxID := invariantFixture(t)
+	messageID, _, _ := insertInboxMessage(t, a, ctx, mailboxID, "<unmatched-inline@example.test>", true)
+	var rawPath string
+	if err := a.db.QueryRowContext(ctx, `SELECT raw_path FROM messages WHERE id=?`, messageID).Scan(&rawPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rawPath, []byte(inlineImageRawMail), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const legacyBody = `<html><body><p>Hello inline</p><img alt="logo"></body></html>`
+	if _, err := a.db.ExecContext(ctx, `UPDATE messages SET has_attachments=1,body_html=? WHERE id=?`, legacyBody, messageID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM system_settings WHERE key=?`, inlineImageMigrationMarker); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.migrateInlineImageContentIDs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	if err := a.db.QueryRowContext(ctx, `SELECT body_html FROM messages WHERE id=?`, messageID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body != legacyBody {
+		t.Fatalf("body_html=%q, want unchanged legacy body without dangling cid", body)
+	}
+}
+
+// Maildir 根目录本身读不到时才是挂载未就绪，此时不能写 marker，等下一次启动重试。
+func TestInlineImageMigrationDefersWhenMaildirRootUnavailable(t *testing.T) {
+	a, ctx, mailboxID := invariantFixture(t)
+	messageID, _, _ := insertInboxMessage(t, a, ctx, mailboxID, "<deferred-root@example.test>", true)
+	if _, err := a.db.ExecContext(ctx, `UPDATE messages SET has_attachments=1,body_html='<html><body><img alt="logo"></body></html>' WHERE id=?`, messageID); err != nil {
+		t.Fatal(err)
+	}
+	root := a.config().MaildirRoot
+	moved := root + ".off"
+	if err := os.Rename(root, moved); err != nil {
+		t.Fatalf("move maildir root: %v", err)
+	}
+	defer os.Rename(moved, root)
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM system_settings WHERE key=?`, inlineImageMigrationMarker); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.migrateInlineImageContentIDs(ctx); err != nil {
+		t.Fatalf("migration: %v", err)
+	}
 	var markerRows int
 	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM system_settings WHERE key=?`, inlineImageMigrationMarker).Scan(&markerRows); err != nil {
 		t.Fatal(err)
 	}
 	if markerRows != 0 {
-		t.Fatalf("marker written while a raw file was unreadable")
-	}
-
-	if err := os.WriteFile(rawPath, []byte(inlineImageRawMail), 0o644); err != nil {
-		t.Fatalf("restore raw: %v", err)
-	}
-	if err := a.migrateInlineImageContentIDs(ctx); err != nil {
-		t.Fatalf("second migration: %v", err)
-	}
-	var body, marker string
-	if err := a.db.QueryRowContext(ctx, `SELECT body_html FROM messages WHERE id=?`, messageID).Scan(&body); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(body, `src="cid:logo@example.test"`) {
-		t.Fatalf("cid reference not restored after retry: %q", body)
-	}
-	if err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key=?`, inlineImageMigrationMarker).Scan(&marker); err != nil || marker != "v1" {
-		t.Fatalf("marker=%q err=%v", marker, err)
+		t.Fatalf("marker written while the maildir root was unavailable")
 	}
 }

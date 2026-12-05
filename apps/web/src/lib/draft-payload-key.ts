@@ -14,7 +14,9 @@ export function draftPayloadKey(payload: DraftPayload, draftId: string): string 
     subject: payload.subject,
     text: payload.text,
     html: payload.html,
-    clientToken: payload.clientToken ?? "",
+    // 只比较是否存在，不比较 token 实际值：草稿被删除后重建会轮换 token，
+    // 正文没变时不应因此再触发一次自动保存。
+    clientToken: Boolean(payload.clientToken),
     inReplyTo: payload.inReplyTo ?? "",
     references: payload.references ?? "",
     draftId,

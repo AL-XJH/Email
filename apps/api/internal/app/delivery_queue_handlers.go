@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -109,6 +109,11 @@ func (a *App) handleAdminDeliveryQueue(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusInternalServerError, "failed to count delivery queue")
 			return
 		}
+		// 每个来源最多只扫描 deliveryQueueMaxScan 行；totalCount 只统计
+		// 实际能翻到的行，避免超出上限后显示还有数据却翻不出来。
+		if count > deliveryQueueMaxScan {
+			count = deliveryQueueMaxScan
+		}
 		total += count
 	}
 	items := []AdminDeliveryQueueItem{}
@@ -116,16 +121,15 @@ func (a *App) handleAdminDeliveryQueue(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, http.StatusOK, map[string]any{"items": items, "page": page, "limit": limit, "totalCount": 0})
 		return
 	}
-
-	// 分页不再用 OFFSET 扫全表：每个来源只取前 page*limit 条（有上限），
-	// 在 Go 里按 (updated_at,id) 归并后切片。三张表都走 (updated_at,id) 索引。
 	// page 由调用方任意给：page*limit 溢出成负数时 need 会绕过下面的钳制，
-	// 变成 LIMIT -1（整表扫）和 make([]T, 负数) 直接 panic。先把页数压在
-	// 扫描上限之内，溢出就不可能发生。
+	// 变成 LIMIT -1（整表扫）和负数容量的 make。越界直接 400，非法页不进查询。
 	if page-1 > deliveryQueueMaxScan/limit {
 		badRequest(w, errors.New("page out of range"))
 		return
 	}
+
+	// 分页不再用 OFFSET 扫全表：每个来源只取前 page*limit 条（有上限），
+	// 在 Go 里按 (updated_at,id) 归并后切片。三张表都走 (updated_at,id) 索引。
 	need := page * limit
 	if need > deliveryQueueMaxScan {
 		need = deliveryQueueMaxScan
@@ -195,7 +199,12 @@ func sanitizeAdminQueueError(value string) string {
 	value = adminQueueEmailPattern.ReplaceAllString(value, "[email redacted]")
 	value = strings.TrimSpace(value)
 	if len(value) > 240 {
-		value = value[:240]
+		// 回退到 UTF-8 字符边界，避免中文或 emoji 被切成半个字符。
+		cut := 240
+		for cut > 0 && !utf8.RuneStart(value[cut]) {
+			cut--
+		}
+		value = value[:cut]
 	}
 	return value
 }
@@ -215,7 +224,7 @@ func (a *App) adminDeliveryQueueMutation(w http.ResponseWriter, r *http.Request,
 		badRequest(w, errors.New("invalid delivery queue item"))
 		return
 	}
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	now := queueTimestamp(a.now().UTC())
 	lease := "(lease_until IS NULL OR lease_until<=?)"
 	var (
 		res sql.Result

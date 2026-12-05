@@ -48,7 +48,7 @@ func (a *App) handleSearchShareUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	like := "%" + escapeLike(strings.ToLower(query)) + "%"
-	rows, err := a.db.QueryContext(r.Context(), `SELECT id,email,display_name FROM users
+	rows, err := a.db.QueryContext(r.Context(), `SELECT id,email,display_name,role FROM users
 		WHERE id<>? AND disabled=0 AND (lower(email) LIKE ? ESCAPE '\' OR lower(display_name) LIKE ? ESCAPE '\')
 		ORDER BY display_name,email LIMIT 10`, user.ID, like, like)
 	if err != nil {
@@ -59,11 +59,12 @@ func (a *App) handleSearchShareUsers(w http.ResponseWriter, r *http.Request) {
 		ID          string `json:"id"`
 		Email       string `json:"email"`
 		DisplayName string `json:"displayName"`
+		Role        string `json:"-"`
 	}
 	candidates := []shareUser{}
 	for rows.Next() {
 		var item shareUser
-		if err := rows.Scan(&item.ID, &item.Email, &item.DisplayName); err != nil {
+		if err := rows.Scan(&item.ID, &item.Email, &item.DisplayName, &item.Role); err != nil {
 			rows.Close()
 			respondError(w, http.StatusInternalServerError, "failed to scan users")
 			return
@@ -79,14 +80,99 @@ func (a *App) handleSearchShareUsers(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to close user search")
 		return
 	}
+	roles := make(map[string]string, len(candidates))
+	for _, item := range candidates {
+		roles[item.ID] = item.Role
+	}
+	allowed, err := a.shareUsersWithMailReadAccess(r.Context(), roles)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to check user permissions")
+		return
+	}
 	items := []shareUser{}
 	for _, item := range candidates {
-		target, err := a.userByID(r.Context(), item.ID)
-		if err == nil && userHasPermission(target, PermissionMailAccess) && userHasPermission(target, PermissionMailRead) {
+		if allowed[item.ID] {
 			items = append(items, item)
 		}
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// shareUsersWithMailReadAccess 批量判断候选用户是否拥有访问及读取邮件的权限，
+// 避免共享用户搜索为每个候选重复加载完整授权信息。
+func (a *App) shareUsersWithMailReadAccess(ctx context.Context, roles map[string]string) (map[string]bool, error) {
+	allowed := make(map[string]bool, len(roles))
+	ids := make([]string, 0, len(roles))
+	for id, role := range roles {
+		if role == "admin" {
+			allowed[id] = true
+			continue
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return allowed, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, 0, len(ids))
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT upg.user_id,pg.id,pg.permissions_json
+		FROM user_permission_groups upg JOIN permission_groups pg ON pg.id=upg.group_id
+		WHERE upg.user_id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	permissions := make(map[string]map[string]bool, len(ids))
+	hasAssignableGroup := make(map[string]bool, len(ids))
+	for rows.Next() {
+		var userID, groupID, raw string
+		if err := rows.Scan(&userID, &groupID, &raw); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if !isAssignablePermissionGroupID(groupID) {
+			continue
+		}
+		hasAssignableGroup[userID] = true
+		if permissions[userID] == nil {
+			permissions[userID] = map[string]bool{}
+		}
+		for _, permission := range decodeStoredPermissions(raw) {
+			permissions[userID][permission] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	var regularRaw string
+	regularErr := a.db.QueryRowContext(ctx, `SELECT permissions_json FROM permission_groups WHERE id=?`, PermissionGroupRegular).Scan(&regularRaw)
+	if regularErr != nil && !errors.Is(regularErr, sql.ErrNoRows) {
+		return nil, regularErr
+	}
+	regularPermissions := decodeStoredPermissions(regularRaw)
+	for _, id := range ids {
+		if hasAssignableGroup[id] {
+			continue
+		}
+		if permissions[id] == nil {
+			permissions[id] = map[string]bool{}
+		}
+		for _, permission := range regularPermissions {
+			permissions[id][permission] = true
+		}
+	}
+	for _, id := range ids {
+		if permissions[id][PermissionMailAccess] && permissions[id][PermissionMailRead] {
+			allowed[id] = true
+		}
+	}
+	return allowed, nil
 }
 
 func (a *App) handleListMailboxShares(w http.ResponseWriter, r *http.Request) {
@@ -134,12 +220,14 @@ func (a *App) respondMailboxShareList(w http.ResponseWriter, r *http.Request, wh
 		respondError(w, http.StatusInternalServerError, "failed to close mailbox shares")
 		return
 	}
+	refs := make([]*MailboxShare, len(items))
 	for i := range items {
 		items[i].Status = mailboxShareStatus(&items[i], a.now().UTC())
-		if err := a.loadMailboxShareScopes(r.Context(), &items[i]); err != nil {
-			respondError(w, http.StatusInternalServerError, "failed to load mailbox share scope")
-			return
-		}
+		refs[i] = &items[i]
+	}
+	if err := a.loadMailboxShareScopes(r.Context(), refs); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load mailbox share scope")
+		return
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -448,6 +536,10 @@ func (a *App) handleMailboxShareAudit(w http.ResponseWriter, r *http.Request) {
 		item.CreatedAt = parseTime(created)
 		items = append(items, item)
 	}
+	if err := rows.Err(); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to scan mailbox share audit")
+		return
+	}
 	respondJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
@@ -476,6 +568,10 @@ func (a *App) handleListNotifications(w http.ResponseWriter, r *http.Request) {
 			item.ReadAt = &value
 		}
 		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to scan notifications")
+		return
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -631,7 +727,7 @@ func (a *App) mailboxShareByID(ctx context.Context, id, ownerUserID string) (*Ma
 		return nil, err
 	}
 	item.Status = mailboxShareStatus(item, a.now().UTC())
-	if err := a.loadMailboxShareScopes(ctx, item); err != nil {
+	if err := a.loadMailboxShareScopes(ctx, []*MailboxShare{item}); err != nil {
 		return nil, err
 	}
 	return item, nil
@@ -692,37 +788,57 @@ func mailboxShareStatus(item *MailboxShare, now time.Time) string {
 	return "active"
 }
 
-func (a *App) loadMailboxShareScopes(ctx context.Context, item *MailboxShare) error {
-	item.FolderIDs, item.FolderNames = []string{}, []string{}
-	item.LabelIDs, item.LabelNames = []string{}, []string{}
-	rows, err := a.db.QueryContext(ctx, `SELECT f.id,f.name FROM mailbox_share_folders msf JOIN folders f ON f.id=msf.folder_id WHERE msf.share_id=? ORDER BY f.sort_order,f.name`, item.ID)
+func (a *App) loadMailboxShareScopes(ctx context.Context, items []*MailboxShare) error {
+	if len(items) == 0 {
+		return nil
+	}
+	byID := make(map[string]*MailboxShare, len(items))
+	ids := make([]string, 0, len(items))
+	args := make([]any, 0, len(items))
+	for _, item := range items {
+		item.FolderIDs, item.FolderNames = []string{}, []string{}
+		item.LabelIDs, item.LabelNames = []string{}, []string{}
+		byID[item.ID] = item
+		ids = append(ids, item.ID)
+		args = append(args, item.ID)
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	rows, err := a.db.QueryContext(ctx, `SELECT msf.share_id,f.id,f.name FROM mailbox_share_folders msf JOIN folders f ON f.id=msf.folder_id WHERE msf.share_id IN (`+placeholders+`) ORDER BY msf.share_id,f.sort_order,f.name`, args...)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
-		var id, name string
-		if err := rows.Scan(&id, &name); err != nil {
+		var shareID, id, name string
+		if err := rows.Scan(&shareID, &id, &name); err != nil {
 			rows.Close()
 			return err
 		}
-		item.FolderIDs = append(item.FolderIDs, id)
-		item.FolderNames = append(item.FolderNames, name)
+		if item := byID[shareID]; item != nil {
+			item.FolderIDs = append(item.FolderIDs, id)
+			item.FolderNames = append(item.FolderNames, name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
 	}
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	rows, err = a.db.QueryContext(ctx, `SELECT l.id,l.name FROM mailbox_share_labels msl JOIN mail_labels l ON l.id=msl.label_id WHERE msl.share_id=? ORDER BY l.sort_order,l.name`, item.ID)
+	rows, err = a.db.QueryContext(ctx, `SELECT msl.share_id,l.id,l.name FROM mailbox_share_labels msl JOIN mail_labels l ON l.id=msl.label_id WHERE msl.share_id IN (`+placeholders+`) ORDER BY msl.share_id,l.sort_order,l.name`, args...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, name string
-		if err := rows.Scan(&id, &name); err != nil {
+		var shareID, id, name string
+		if err := rows.Scan(&shareID, &id, &name); err != nil {
 			return err
 		}
-		item.LabelIDs = append(item.LabelIDs, id)
-		item.LabelNames = append(item.LabelNames, name)
+		if item := byID[shareID]; item != nil {
+			item.LabelIDs = append(item.LabelIDs, id)
+			item.LabelNames = append(item.LabelNames, name)
+		}
 	}
 	return rows.Err()
 }

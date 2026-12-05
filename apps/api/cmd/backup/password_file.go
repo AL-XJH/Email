@@ -33,7 +33,7 @@ func readBackupPasswordFile(name string) ([]byte, error) {
 	data, readErr := io.ReadAll(io.LimitReader(file, 1027))
 	after, afterErr := file.Stat()
 	closeErr := file.Close()
-	if statErr != nil || readErr != nil || afterErr != nil || closeErr != nil || !os.SameFile(before, opened) || !os.SameFile(opened, after) || after.Size() != opened.Size() || !after.ModTime().Equal(opened.ModTime()) || int64(len(data)) != before.Size() {
+	if statErr != nil || readErr != nil || afterErr != nil || closeErr != nil || !os.SameFile(before, opened) || after.Size() != opened.Size() || !after.ModTime().Equal(opened.ModTime()) || int64(len(data)) != before.Size() {
 		clear(data)
 		return nil, invalid
 	}

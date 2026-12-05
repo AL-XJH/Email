@@ -570,6 +570,17 @@ func messageTimestamp(t time.Time) string {
 	return t.UTC().Format(messageTimestampLayout)
 }
 
+// queueTimestamp 用于 send_queue 的排期/租约列（next_attempt_at、created_at、
+// updated_at、lease_until、delivered_at）和 webhook/telegram 通知 outbox 的
+// next_attempt_at。这些列都是 VARCHAR 文本，worker 的到期谓词
+// （next_attempt_at<=?、lease_until<=?）以及 idx_send_queue_due 这类索引范围扫描
+// 都按字符串字典序比较，所以写入方必须统一用这个定宽布局。
+// time.RFC3339Nano 会裁掉尾部零：同一秒内 "...45Z" 的字典序排在 "...45.5Z"
+// 之后，窗口内到期判断和 ORDER BY 的顺序都会和时间顺序相反。
+func queueTimestamp(t time.Time) string {
+	return messageTimestamp(t)
+}
+
 func nullableTime(v sql.NullString) *time.Time {
 	if !v.Valid || v.String == "" {
 		return nil

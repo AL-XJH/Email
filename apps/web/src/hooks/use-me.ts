@@ -2,7 +2,7 @@ import { useQuery, type UseQueryOptions } from "@tanstack/react-query"
 import { api } from "@/lib/api"
 import type { User, UserPreferences } from "@/lib/api"
 import { useAuthSession } from "@/lib/auth-session"
-import { ApiError } from "@/lib/ui-errors"
+import { ApiError, TimeoutError } from "@/lib/ui-errors"
 
 type MeResponse = { user: User; preferences?: UserPreferences }
 
@@ -34,5 +34,5 @@ export function useMe(
 }
 
 export function isTimeoutError(error: unknown): boolean {
-  return error instanceof Error && error.message.includes("请求超时")
+  return error instanceof TimeoutError
 }

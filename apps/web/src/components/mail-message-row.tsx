@@ -110,29 +110,19 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
   onStar,
   canOrganize,
   onLongPress,
-}: {
-  message: MailMessage
-  active: boolean
-  checked: boolean
-  scheduled?: boolean
-  onCheckedChange: (checked: boolean) => void
-  onClick: () => void
-  onContextMenu: (event: React.MouseEvent) => void
-  onStar: () => void
-  canOrganize: boolean
-  onLongPress?: (x: number, y: number) => void
-}) {
+}: MessageRowProps) {
   useUiLanguage()
   const longPress = useLongPressMenu(onLongPress)
 
   const visibleLabels = (message.labels || []).slice(0, 2)
   const hiddenLabelCount = Math.max((message.labels?.length || 0) - visibleLabels.length, 0)
   const senderName = senderDisplayName(message)
+  const readStateLabel = message.isRead ? uiText("已读") : uiText("未读")
   return (
     <div
       role="button"
       tabIndex={0}
-      aria-label={`${senderName} ${message.subject}`.trim()}
+      aria-label={`${senderName} ${message.subject} ${readStateLabel}`.trim()}
       {...longPress.handlers}
       onClick={() => {
         if (longPress.consumeClick()) return
@@ -171,7 +161,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
           )}
           <span
             className="absolute left-1/2 top-full mt-3 flex h-4 w-4 -translate-x-1/2 items-center justify-center sm:top-1/2 sm:mt-0 sm:-translate-y-1/2"
-            aria-label={message.isRead ? uiText("已读") : uiText("未读")}
+            aria-hidden="true"
           >
             <span
               className={cn(
@@ -300,18 +290,7 @@ export const MessageRow = React.memo(function MessageRow({
   onStar,
   canOrganize,
   onLongPress,
-}: {
-  message: MailMessage
-  active: boolean
-  checked: boolean
-  scheduled?: boolean
-  onCheckedChange: (checked: boolean) => void
-  onClick: () => void
-  onContextMenu: (event: React.MouseEvent) => void
-  onStar: () => void
-  canOrganize: boolean
-  onLongPress?: (x: number, y: number) => void
-}) {
+}: MessageRowProps) {
   useUiLanguage()
   const longPress = useLongPressMenu(onLongPress)
   const { toast } = useToast()
@@ -319,16 +298,24 @@ export const MessageRow = React.memo(function MessageRow({
   const visibleLabels = (message.labels || []).slice(0, 2)
   const hiddenLabelCount = Math.max((message.labels?.length || 0) - visibleLabels.length, 0)
   const senderName = senderDisplayName(message)
+  const readStateLabel = message.isRead ? uiText("已读") : uiText("未读")
   const verificationCode =
     message.verificationCode || extractVerificationCode(message.subject, message.snippet)
   const [codeCopied, setCodeCopied] = React.useState(false)
   const codeCopiedTimer = React.useRef<number | undefined>(undefined)
-  React.useEffect(() => () => window.clearTimeout(codeCopiedTimer.current), [])
+  const mounted = React.useRef(true)
+  React.useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      window.clearTimeout(codeCopiedTimer.current)
+    }
+  }, [])
   return (
     <div
       role="button"
       tabIndex={0}
-      aria-label={`${senderName} ${message.subject}`.trim()}
+      aria-label={`${senderName} ${message.subject} ${readStateLabel}`.trim()}
       {...longPress.handlers}
       onClick={() => {
         if (longPress.consumeClick()) return
@@ -369,7 +356,7 @@ export const MessageRow = React.memo(function MessageRow({
           )}
           <span
             className="absolute left-1/2 top-full mt-[5px] flex h-4 w-4 -translate-x-1/2 items-center justify-center"
-            aria-label={message.isRead ? uiText("已读") : uiText("未读")}
+            aria-hidden="true"
           >
             <span
               className={cn(
@@ -459,6 +446,7 @@ export const MessageRow = React.memo(function MessageRow({
                   onClick={(event) => {
                     event.stopPropagation()
                     const finish = (ok: boolean) => {
+                      if (!mounted.current) return
                       if (!ok) {
                         toast({ title: uiText("复制失败"), variant: "destructive" })
                         return

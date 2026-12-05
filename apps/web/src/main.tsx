@@ -9,6 +9,7 @@ import { SiteTitleSync } from "@/components/site-title-sync"
 import { clearQueryCacheSnapshot, persistQueryCache, restoreQueryCache } from "@/lib/query-cache"
 import { setUnauthorizedHandler } from "@/lib/api"
 import { ProtectedLayout } from "@/components/protected-layout"
+import { RootErrorBoundary, RouteErrorPage } from "@/components/route-error-page"
 import { AdminOnly } from "@/components/admin-only"
 import "./index.css"
 
@@ -52,30 +53,39 @@ setUnauthorizedHandler(() => {
 restoreQueryCache(queryClient)
 persistQueryCache(queryClient)
 const router = createBrowserRouter([
-  { path: "/login", element: lazyPage(<LoginPage />) },
-  { path: "/register", element: lazyPage(<RegisterPage />) },
   {
-    path: "/",
-    element: <ProtectedLayout />,
+    // 无路径的父路由只负责兜住子路由的渲染错误：懒加载分块失效时
+    // React Router 默认会显示英文错误页，用户没有任何恢复入口。
+    errorElement: <RouteErrorPage />,
     children: [
-      { index: true, element: lazyPage(<MailPage />) },
-      { path: "mail", element: <Navigate to="/" replace /> },
-      { path: "mail/starred", element: <Navigate to="/" replace /> },
-      { path: "profile", element: lazyPage(<ProfilePage />) },
-      { path: "admin", element: <AdminOnly>{lazyPage(<AdminPage />)}</AdminOnly> },
+      { path: "/login", element: lazyPage(<LoginPage />) },
+      { path: "/register", element: lazyPage(<RegisterPage />) },
+      {
+        path: "/",
+        element: <ProtectedLayout />,
+        children: [
+          { index: true, element: lazyPage(<MailPage />) },
+          { path: "mail", element: <Navigate to="/" replace /> },
+          { path: "mail/starred", element: <Navigate to="/" replace /> },
+          { path: "profile", element: lazyPage(<ProfilePage />) },
+          { path: "admin", element: <AdminOnly>{lazyPage(<AdminPage />)}</AdminOnly> },
+        ],
+      },
+      { path: "*", element: lazyPage(<NotFoundPage />) },
     ],
   },
-  { path: "*", element: lazyPage(<NotFoundPage />) },
 ])
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-      <SiteTitleSync />
-      <Toaster />
-      <LanguageDomSync />
-      <InputModalitySync />
-    </QueryClientProvider>
+    <RootErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+        <SiteTitleSync />
+        <Toaster />
+        <LanguageDomSync />
+        <InputModalitySync />
+      </QueryClientProvider>
+    </RootErrorBoundary>
   </React.StrictMode>
 )

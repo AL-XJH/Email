@@ -23,6 +23,7 @@ const maxBackupDestinationCiphertext = 60 << 10 // Fits even a MySQL TEXT column
 
 var (
 	errBackupKey      = errors.New("backup_key_unavailable")
+	errBackupStore    = errors.New("backup_store_unavailable")
 	errBackupInvalid  = errors.New("backup_destination_invalid")
 	errBackupAuth     = errors.New("backup_credentials_required")
 	errBackupConflict = errors.New("backup_revision_conflict")
@@ -128,16 +129,25 @@ func (a *App) loadBackupDestinationState(ctx context.Context) (backupDestination
 		return state, "", err
 	}
 	aead, err := a.backupCipher()
-	if err != nil || len(raw) > maxBackupDestinationCiphertext || !strings.HasPrefix(raw, "v1:") {
+	if err != nil {
 		return state, "", errBackupKey
+	}
+	if len(raw) > maxBackupDestinationCiphertext || !strings.HasPrefix(raw, "v1:") {
+		return state, "", errBackupStore
 	}
 	data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(raw, "v1:"))
 	if err != nil || len(data) < aead.NonceSize()+aead.Overhead() {
-		return state, "", errBackupKey
+		return state, "", errBackupStore
 	}
 	plain, err := aead.Open(nil, data[:aead.NonceSize()], data[aead.NonceSize():], []byte(backupDestinationSetting))
-	if err != nil || json.Unmarshal(plain, &state) != nil || state.Version != 1 || len(state.Items) > 64 {
+	if err != nil {
 		return backupDestinationState{}, "", errBackupKey
+	}
+	if err := json.Unmarshal(plain, &state); err != nil {
+		return backupDestinationState{}, "", errBackupStore
+	}
+	if state.Version != 1 || len(state.Items) > 64 {
+		return backupDestinationState{}, "", errBackupStore
 	}
 	for i := range state.Items {
 		state.Items[i].Config.NetworkPolicy = nil

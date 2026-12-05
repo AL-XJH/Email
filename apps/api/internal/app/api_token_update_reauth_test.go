@@ -66,6 +66,12 @@ func TestAPITokenUpdateRequiresCurrentPasswordForEscalation(t *testing.T) {
 		t.Fatalf("idempotent scope update code=%d, want 200", code)
 	}
 
+	// 缩短有效期是收敛操作，不要求密码。
+	shortExpiry := a.now().UTC().Add(30 * 24 * time.Hour).Format(time.RFC3339Nano)
+	if code := admin.do("POST", tokenPath, map[string]any{"expiresAt": shortExpiry}, &map[string]any{}); code != http.StatusOK {
+		t.Fatalf("expiry shortening without password code=%d, want 200", code)
+	}
+
 	// 延长有效期需要密码。
 	newExpiry := a.now().UTC().Add(365 * 24 * time.Hour).Format(time.RFC3339Nano)
 	if code := admin.do("POST", tokenPath, map[string]any{"expiresAt": newExpiry}, &map[string]any{}); code != http.StatusUnauthorized {

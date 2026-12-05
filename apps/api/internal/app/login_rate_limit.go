@@ -23,6 +23,10 @@ const (
 	loginRateLimitWindow          = 15 * time.Minute
 	loginRateLimitLockDuration    = 15 * time.Minute
 	loginRateLimitRetention       = 24 * time.Hour
+
+	// 预占名额的兜底过期时间。正常路径由调用方 defer 释放；万一某个
+	// 调用点漏了释放，名额也不会永久占住。
+	loginRateLimitReservationTTL = 2 * time.Minute
 )
 
 type loginRateLimitSubject struct {
@@ -65,7 +69,7 @@ func normalizeLoginClientIP(remoteAddr string) string {
 }
 
 func loginRateLimitHash(scope, value string) string {
-	sum := sha256.Sum256([]byte("lanqin-login-rate-limit\x00" + scope + "\x00" + value))
+	sum := sha256.Sum256([]byte("lanqin-login-rate-limit\x00" + scope + ":" + value))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -154,11 +158,21 @@ func (a *App) upsertLoginFailure(ctx context.Context, tx *sql.Tx, subject loginR
 }
 
 func (a *App) clearLoginAccountFailures(ctx context.Context, account string) error {
+	return clearLoginAccountFailures(ctx, a.db, account)
+}
+
+type loginRateLimitExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// clearLoginAccountFailures 让调用方可以把清除账户锁定计数并入改密事务，
+// 避免密码尚未落库就先清掉计数、随后事务失败却无法回滚。
+func clearLoginAccountFailures(ctx context.Context, execer loginRateLimitExecer, account string) error {
 	account = normalizeEmail(account)
 	if account == "" {
 		return nil
 	}
-	_, err := a.db.ExecContext(ctx, `DELETE FROM login_rate_limits WHERE scope=? AND subject_hash=?`,
+	_, err := execer.ExecContext(ctx, `DELETE FROM login_rate_limits WHERE scope=? AND subject_hash=?`,
 		loginRateLimitAccountScope, loginRateLimitHash(loginRateLimitAccountScope, account))
 	return err
 }
@@ -210,7 +224,111 @@ func (a *App) beginReauth(ctx context.Context, email, clientIP string) error {
 	if retryAfter > 0 {
 		return errReauthRateLimited
 	}
+	// 只读计数、等验证失败后再写库是 check-then-act：并发请求会在任何
+	// 失败落库前全部通过检查，5 次阈值被并行爆破绕过。这里先预占名额，
+	// 把「已失败次数 + 正在验证的请求」一起计入阈值。
+	return a.reserveReauthAttempt(ctx, email, clientIP)
+}
+
+// reauthInFlight 记录正在验证中的再认证请求数，按限速 subject 统计。
+// 计数只在进程内有效；本服务是单进程 SQLite 部署，足以堵住并发绕过。
+type reauthInFlight struct {
+	count      int
+	lastActive time.Time
+}
+
+// 计数挂在 App 上而不是包级：它镜像的是这个库里的失败计数，跨 App（测试里
+// 每个用例一个新库）共用会让别人的在途请求把自己算成超限。
+func (a *App) reauthInFlightSubjects() map[string]*reauthInFlight {
+	if a.reauthInFlight == nil {
+		a.reauthInFlight = make(map[string]*reauthInFlight)
+	}
+	return a.reauthInFlight
+}
+
+func reauthInFlightKey(subject loginRateLimitSubject) string {
+	return subject.scope + ":" + subject.hash
+}
+
+func (a *App) reserveReauthAttempt(ctx context.Context, email, clientIP string) error {
+	now := a.now().UTC()
+	subjects := loginRateLimitSubjects(email, clientIP)
+
+	a.reauthInFlightMu.Lock()
+	defer a.reauthInFlightMu.Unlock()
+	shared := a.reauthInFlightSubjects()
+
+	for key, entry := range shared {
+		if now.Sub(entry.lastActive) >= loginRateLimitReservationTTL {
+			delete(shared, key)
+		}
+	}
+
+	for _, subject := range subjects {
+		failures, err := a.loginRateLimitFailureCount(ctx, subject, now)
+		if err != nil {
+			return err
+		}
+		inFlight := 0
+		if entry := shared[reauthInFlightKey(subject)]; entry != nil {
+			inFlight = entry.count
+		}
+		if failures+inFlight >= subject.limit {
+			return errReauthRateLimited
+		}
+	}
+
+	for _, subject := range subjects {
+		key := reauthInFlightKey(subject)
+		entry := shared[key]
+		if entry == nil {
+			entry = &reauthInFlight{}
+			shared[key] = entry
+		}
+		entry.count++
+		entry.lastActive = now
+	}
 	return nil
+}
+
+// releaseReauthAttempt 释放 beginReauth 预占的名额，必须与 beginReauth
+// 成功返回一一对应（调用方用 defer）。
+func (a *App) releaseReauthAttempt(email, clientIP string) {
+	a.reauthInFlightMu.Lock()
+	defer a.reauthInFlightMu.Unlock()
+	subjects := a.reauthInFlightSubjects()
+
+	for _, subject := range loginRateLimitSubjects(email, clientIP) {
+		key := reauthInFlightKey(subject)
+		entry := subjects[key]
+		if entry == nil {
+			continue
+		}
+		entry.count--
+		if entry.count <= 0 {
+			delete(subjects, key)
+		}
+	}
+}
+
+// loginRateLimitFailureCount 读取当前窗口内的失败次数；窗口已过期按 0 计，
+// 与 upsertLoginFailure 的重置逻辑保持一致。
+func (a *App) loginRateLimitFailureCount(ctx context.Context, subject loginRateLimitSubject, now time.Time) (int, error) {
+	var count int
+	var windowRaw string
+	err := a.db.QueryRowContext(ctx, `SELECT failure_count,window_started_at FROM login_rate_limits WHERE scope=? AND subject_hash=?`, subject.scope, subject.hash).
+		Scan(&count, &windowRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	windowStart := parseTime(windowRaw)
+	if windowStart.IsZero() || now.Sub(windowStart) >= loginRateLimitWindow {
+		return 0, nil
+	}
+	return count, nil
 }
 
 func (a *App) recordReauthFailure(ctx context.Context, email, clientIP string) error {

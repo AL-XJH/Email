@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -34,6 +35,12 @@ func main() {
 		Addr:              cfg.Addr,
 		Handler:           svc.Router(),
 		ReadHeaderTimeout: 10 * time.Second,
+		// 请求体最大 64MB（写信附件走 JSON base64），读超时要覆盖慢速移动网络的
+		// 上传耗时，同时给慢速请求体一个上界，不能让它无限占住连接。
+		ReadTimeout: 30 * time.Minute,
+		// 附件下载等普通响应的写超时；SSE 在 handler 内会单独清除本连接的写截止时间。
+		WriteTimeout: 30 * time.Minute,
+		IdleTimeout:  2 * time.Minute,
 	}
 	submissionServers := &app.SubmissionServers{}
 	var submissionTLSConfig *tls.Config
@@ -55,7 +62,9 @@ func main() {
 		}
 	}()
 	// 提交端口是公网可连的：不限连接数时，每个连接都占一个 goroutine + 45s，
-	// 洪泛能把 webmail/IMAP/worker 一起饿死。200 并发之后直接拒绝新连接。
+	// 洪泛能把 webmail/IMAP/worker 一起饿死。
+	// LimitListener 并不拒绝超额连接，只是暂停 Accept：多出来的连接留在内核
+	// backlog 里排队，客户端表现为连上后迟迟收不到 SMTP 问候，而不是被拒绝。
 	const submissionConnectionLimit = 200
 	if submissionServers.Plain != nil {
 		listener, err := net.Listen("tcp", cfg.SubmissionAddr)
@@ -94,14 +103,30 @@ func main() {
 	defer stop()
 	<-ctx.Done()
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		logger.Error("server shutdown failed", "error", err)
+	// HTTP 与 SMTP 各自独立的预算并并行关闭：大附件上传可能耗尽 HTTP 的
+	// 10s，若共用同一个 ctx 串行执行，SMTP 提交连接会拿到已过期的 ctx 被直接断开。
+	httpShutdownCtx, cancelHTTP := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelHTTP()
+	submissionShutdownCtx, cancelSubmission := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelSubmission()
+	var shutdownWG sync.WaitGroup
+	var httpShutdownErr, submissionShutdownErr error
+	shutdownWG.Add(2)
+	go func() {
+		defer shutdownWG.Done()
+		httpShutdownErr = server.Shutdown(httpShutdownCtx)
+	}()
+	go func() {
+		defer shutdownWG.Done()
+		submissionShutdownErr = submissionServers.Shutdown(submissionShutdownCtx)
+	}()
+	shutdownWG.Wait()
+	if httpShutdownErr != nil {
+		logger.Error("server shutdown failed", "error", httpShutdownErr)
 		os.Exit(1)
 	}
-	if err := submissionServers.Shutdown(shutdownCtx); err != nil {
-		logger.Error("smtp submission shutdown failed", "error", err)
+	if submissionShutdownErr != nil {
+		logger.Error("smtp submission shutdown failed", "error", submissionShutdownErr)
 		os.Exit(1)
 	}
 	logger.Info("server stopped")

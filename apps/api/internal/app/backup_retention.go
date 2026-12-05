@@ -231,56 +231,72 @@ func (a *App) pruneBackupHistory(ctx context.Context, cutoff time.Time) {
 		keep[id] = true
 	}
 	column := keyColumnSQL(a.config().DBDriver)
-	rows, err := a.db.QueryContext(ctx, `SELECT `+column+`,value FROM system_settings WHERE `+column+` LIKE ?`, backupJobPrefix+"%")
-	if err != nil {
-		a.log.Warn("skip backup history prune: cannot list jobs", "error", err)
-		return
-	}
 	stale := []string{}
-	for rows.Next() {
-		var key, raw string
-		if err := rows.Scan(&key, &raw); err != nil {
-			rows.Close()
-			a.log.Warn("skip backup history prune: cannot read jobs", "error", err)
+	cursor := ""
+	for {
+		// 先读完有界的一页并关闭游标，再逐行解密：SQLite 只有一条连接，边扫边
+		// 调用 backupOpen（可能含主密钥 KDF）会整轮占住连接，阻断业务写入与租约
+		// 心跳，和 backupRetentionCandidates 的分页是同一个原因。
+		rows, err := a.db.QueryContext(ctx, `SELECT `+column+`,value FROM system_settings WHERE `+column+` LIKE ? AND `+column+`>? ORDER BY `+column+` LIMIT 100`, backupJobPrefix+"%", cursor)
+		if err != nil {
+			a.log.Warn("skip backup history prune: cannot list jobs", "error", err)
 			return
 		}
-		id := strings.TrimPrefix(key, backupJobPrefix)
-		if keep[id] || !backupJobIDPattern.MatchString(id) {
-			continue
-		}
-		var job backupJob
-		if err := a.backupOpen(key, raw, &job); err != nil {
-			continue
-		}
-		if job.Kind == "restore" || !backupJobTerminal(job.Status) {
-			continue
-		}
-		at := job.CreatedAt
-		if job.CompletedAt != nil {
-			at = *job.CompletedAt
-		}
-		if at.IsZero() || at.After(cutoff) {
-			continue
-		}
-		// 远端对象还在删（pending/unknown）的 job 不能删记录：这条 job 是唯一
-		// 记得「哪些远端工件还留着」的地方，记录一没，那些对象就再也找不回来。
-		prunePending := false
-		for _, receipt := range job.Pruned {
-			if receipt.State != "deleted" {
-				prunePending = true
-				break
+		type record struct{ key, raw string }
+		page := []record{}
+		for rows.Next() {
+			var record record
+			if err := rows.Scan(&record.key, &record.raw); err != nil {
+				rows.Close()
+				a.log.Warn("skip backup history prune: cannot read jobs", "error", err)
+				return
 			}
+			page = append(page, record)
 		}
-		if prunePending {
-			continue
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			a.log.Warn("skip backup history prune: cannot iterate jobs", "error", err)
+			return
 		}
-		stale = append(stale, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		a.log.Warn("skip backup history prune: cannot iterate jobs", "error", err)
-		return
+		if len(page) == 0 {
+			break
+		}
+		cursor = page[len(page)-1].key
+		for _, record := range page {
+			key, raw := record.key, record.raw
+			id := strings.TrimPrefix(key, backupJobPrefix)
+			if keep[id] || !backupJobIDPattern.MatchString(id) {
+				continue
+			}
+			var job backupJob
+			if err := a.backupOpen(key, raw, &job); err != nil {
+				continue
+			}
+			if job.Kind == "restore" || !backupJobTerminal(job.Status) {
+				continue
+			}
+			at := job.CreatedAt
+			if job.CompletedAt != nil {
+				at = *job.CompletedAt
+			}
+			if at.IsZero() || at.After(cutoff) {
+				continue
+			}
+			// 远端对象还在删（pending/unknown）的 job 不能删记录：这条 job 是唯一
+			// 记得「哪些远端工件还留着」的地方，记录一没，那些对象就再也找不回来。
+			prunePending := false
+			for _, receipt := range job.Pruned {
+				if receipt.State != "deleted" {
+					prunePending = true
+					break
+				}
+			}
+			if prunePending {
+				continue
+			}
+			stale = append(stale, id)
+		}
 	}
 	for _, id := range stale {
 		if _, err := a.db.ExecContext(ctx, `DELETE FROM system_settings WHERE `+column+`=?`, backupJobPrefix+id); err != nil {
@@ -372,7 +388,22 @@ func (a *App) runBackupRetention(ctx context.Context, lease backupLease, job bac
 	return summary
 }
 
+// 取消和超时不是「配置变化」，单独上报，否则 10 分钟预算到期会被当成管理员
+// 改了配置，真实原因被掩盖。
+func backupRetentionContextCode(ctx context.Context) string {
+	switch ctx.Err() {
+	case context.Canceled:
+		return "retention_cancelled"
+	case context.DeadlineExceeded:
+		return "retention_timeout"
+	}
+	return ""
+}
+
 func (a *App) pruneBackupDestination(ctx context.Context, lease backupLease, job backupJob, target backupTarget, result storage.Result) (int, string) {
+	if code := backupRetentionContextCode(ctx); code != "" {
+		return 0, code
+	}
 	record, err := a.backupRetentionRecord(ctx, target, 0)
 	if err != nil {
 		return 0, "retention_configuration_changed"
@@ -380,6 +411,9 @@ func (a *App) pruneBackupDestination(ctx context.Context, lease backupLease, job
 	keep := record.KeepLast
 	items, err := a.backupRetentionCandidates(ctx, job, target)
 	if err != nil {
+		if code := backupRetentionContextCode(ctx); code != "" {
+			return 0, code
+		}
 		return 0, "retention_history_unavailable"
 	}
 	// New object is always protected, irrespective of provider clock or ordering.
@@ -398,6 +432,9 @@ func (a *App) pruneBackupDestination(ctx context.Context, lease backupLease, job
 	if len(candidates) == 0 {
 		return 0, ""
 	}
+	// 先处理没有历史删除意图的候选，pending 复核排在最后：否则一个永久失败的
+	// 候选每轮都排在最前，更旧的副本永远轮不到，保留策略不收敛。
+	sort.SliceStable(candidates, func(i, j int) bool { return !candidates[i].Pending && candidates[j].Pending })
 	c := record.Credentials
 	credentials := storage.Credentials{AccessKeyID: c.AccessKeyID, SecretAccessKey: c.SecretAccessKey, SessionToken: c.SessionToken, Username: c.Username, Password: c.Password}
 	if record.Config.Type == "drive" {
@@ -414,9 +451,14 @@ func (a *App) pruneBackupDestination(ctx context.Context, lease backupLease, job
 		remove = storage.DeleteVerifiedGuarded
 	}
 	if err := verify(ctx, record.Config, result.ObjectKey, job.Artifact.SHA256, job.Artifact.Bytes, credentials); err != nil {
+		if code := backupRetentionContextCode(ctx); code != "" {
+			return 0, code
+		}
 		return 0, "retention_verification_failed"
 	}
 	deleted := 0
+	attempts := 0
+	failed := false
 	guard := func(ctx context.Context) error {
 		if _, err := a.backupRetentionRecord(ctx, target, keep); err != nil {
 			return err
@@ -435,10 +477,16 @@ func (a *App) pruneBackupDestination(ctx context.Context, lease backupLease, job
 		return ctx.Err()
 	}
 	for _, item := range candidates {
-		if deleted >= 16 { // Bounded work; the next successful backup continues.
+		if attempts >= 16 { // Bounded work; the next successful backup continues.
+			if failed {
+				return deleted, "retention_delete_failed"
+			}
 			return deleted, "retention_more_pending"
 		}
-		if _, err := a.backupRetentionRecord(ctx, target, keep); err != nil || ctx.Err() != nil {
+		if code := backupRetentionContextCode(ctx); code != "" {
+			return deleted, code
+		}
+		if _, err := a.backupRetentionRecord(ctx, target, keep); err != nil {
 			return deleted, "retention_configuration_changed"
 		}
 		mark := func(state string) error {
@@ -453,6 +501,7 @@ func (a *App) pruneBackupDestination(ctx context.Context, lease backupLease, job
 		if err := mark("pending"); err != nil {
 			return deleted, "retention_history_unavailable"
 		}
+		attempts++
 		if err := remove(ctx, record.Config, item.Object, item.SHA256, item.Bytes, credentials, guard); err != nil {
 			// A prior delete may have succeeded before its response/DB update was
 			// lost. A missing object is unavailable, not a confirmed new deletion.
@@ -462,12 +511,25 @@ func (a *App) pruneBackupDestination(ctx context.Context, lease backupLease, job
 				}
 				continue
 			}
-			return deleted, "retention_delete_failed"
+			if code := backupRetentionContextCode(ctx); code != "" {
+				return deleted, code
+			}
+			if errors.Is(err, errBackupConflict) {
+				return deleted, "retention_configuration_changed"
+			}
+			// 单个对象永久失败（校验、凭据、回读）不能结束整轮：候选按新到旧排序，
+			// 停在第一个失败项会让所有更旧的副本永远处理不到。保留 pending 意图，
+			// 继续下一个，下一轮再复核这一项。
+			failed = true
+			continue
 		}
 		if err := mark("deleted"); err != nil {
 			return deleted, "retention_history_unavailable"
 		}
 		deleted++
+	}
+	if failed {
+		return deleted, "retention_delete_failed"
 	}
 	return deleted, ""
 }

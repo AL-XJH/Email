@@ -29,16 +29,16 @@ func migrateExternalSchemaV12(ctx context.Context, conn *sql.Conn, driver string
 		defer tx.Rollback()
 		executor = tx
 	}
-	for _, stmt := range domainCollectionSchema() {
+	for i, stmt := range domainCollectionSchema() {
 		if driver == databaseDriverMySQL && strings.HasPrefix(stmt, "CREATE TABLE ") {
 			stmt = postgresTableToMySQL(stmt)
 		}
-		if _, err := executor.ExecContext(ctx, stmt); err != nil {
-			return err
+		if _, err := executor.ExecContext(ctx, stmt); err != nil && !externalSchemaStatementAlreadyApplied(driver, err) {
+			return fmt.Errorf("external schema: apply v12 statement %d: %w", i+1, err)
 		}
 	}
 	if _, err := executor.ExecContext(ctx, "INSERT INTO schema_migrations(version,name,applied_at) VALUES(12,'external_schema_v12_domain_collection',CURRENT_TIMESTAMP)"); err != nil {
-		return err
+		return fmt.Errorf("external schema: record v12: %w", err)
 	}
 	if tx != nil {
 		return tx.Commit()

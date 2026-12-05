@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"database/sql"
 )
 
 // 侧栏与统计面板的热点聚合。
@@ -40,7 +39,7 @@ func (a *App) loadMailFolderCounts(ctx context.Context, mailboxID, shareID strin
 			COALESCE(SUM(CASE WHEN x.is_read=0 THEN 1 ELSE 0 END),0) AS unread
 			FROM (SELECT DISTINCT m.id, m.folder_id, m.is_read
 				FROM external_imap_messages em JOIN messages m ON m.id=em.local_message_id
-				WHERE m.mailbox_id=?) x
+				WHERE m.mailbox_id=? AND em.local_message_id<>'') x
 			GROUP BY x.folder_id) ec ON ec.folder_id=f.id
 		WHERE `+where+` GROUP BY f.id,f.name,f.role,f.sort_order,f.uid_validity,f.uid_next,f.highest_modseq
 		ORDER BY CASE
@@ -94,9 +93,6 @@ func (a *App) loadMailboxAttachmentTotals(ctx context.Context, mailboxID string)
 	err = a.db.QueryRowContext(ctx, `SELECT COUNT(a.id),COALESCE(SUM(a.size_bytes),0)
 		FROM attachments a JOIN messages m ON m.id=a.message_id`+externalLocalMessageJoin+`
 		WHERE m.mailbox_id=? AND ex.local_message_id IS NULL`, mailboxID).Scan(&count, &bytes)
-	if err == sql.ErrNoRows {
-		return 0, 0, nil
-	}
 	return count, bytes, err
 }
 
@@ -117,7 +113,7 @@ func (a *App) loadFolderBreakdown(ctx context.Context, mailboxID string) ([]Mail
 			COALESCE(SUM(x.size_bytes),0) AS bytes
 			FROM (SELECT DISTINCT m.id, m.folder_id, m.is_read, m.size_bytes
 				FROM external_imap_messages em JOIN messages m ON m.id=em.local_message_id
-				WHERE m.mailbox_id=?) x
+				WHERE m.mailbox_id=? AND em.local_message_id<>'') x
 			GROUP BY x.folder_id) ec ON ec.folder_id=f.id
 		WHERE f.mailbox_id=? AND NOT EXISTS (SELECT 1 FROM external_imap_folder_states efs WHERE efs.local_folder_id=f.id)
 		GROUP BY f.id,f.name,f.role

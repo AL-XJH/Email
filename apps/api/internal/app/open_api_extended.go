@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
@@ -258,11 +259,14 @@ func (a *App) handleOpenAPIListSends(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		status := openAPISendStatusFromQueue(item, sendQueueMailboxAddress(item))
-		a.applyDeliveryStatus(r.Context(), &status)
 		items = append(items, status)
 	}
 	if err := rows.Err(); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to list sends")
+		return
+	}
+	if err := a.applyDeliveryStatusBatch(r.Context(), items); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load delivery status")
 		return
 	}
 	next := ""
@@ -272,6 +276,88 @@ func (a *App) handleOpenAPIListSends(w http.ResponseWriter, r *http.Request) {
 		next = encodeSendQueueCursor(last.CreatedAt, last.QueueID)
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": next})
+}
+
+// applyDeliveryStatusBatch 批量填充一页发送记录的收件人回执状态，避免逐行查询
+// delivery_events。空 sent_message_id 是转发/验证类队列行的默认值，不能参与
+// IN 查询，否则会把其它账号的回执混进结果。
+func (a *App) applyDeliveryStatusBatch(ctx context.Context, statuses []openAPISendStatus) error {
+	if len(statuses) == 0 {
+		return nil
+	}
+	seenIDs := make(map[string]bool, len(statuses))
+	ids := make([]string, 0, len(statuses))
+	for i := range statuses {
+		messageID := statuses[i].MessageID
+		if strings.TrimSpace(messageID) == "" || seenIDs[messageID] {
+			continue
+		}
+		seenIDs[messageID] = true
+		ids = append(ids, messageID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT sent_message_id,recipient,status,reason,provider,occurred_at FROM delivery_events
+		WHERE sent_message_id IN (`+strings.Join(placeholders, ",")+`) ORDER BY occurred_at DESC,id DESC`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	events := make(map[string][]openAPIRecipientStatus, len(ids))
+	for rows.Next() {
+		var messageID string
+		var item openAPIRecipientStatus
+		var occurredAt string
+		if err := rows.Scan(&messageID, &item.Recipient, &item.Status, &item.Reason, &item.Provider, &occurredAt); err != nil {
+			return err
+		}
+		item.OccurredAt = parseTime(occurredAt)
+		events[messageID] = append(events[messageID], item)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range statuses {
+		if strings.TrimSpace(statuses[i].MessageID) != "" {
+			applyDeliveryStatusEvents(&statuses[i], events[statuses[i].MessageID])
+		}
+	}
+	return nil
+}
+
+func applyDeliveryStatusEvents(status *openAPISendStatus, events []openAPIRecipientStatus) {
+	seen := map[string]bool{}
+	counts := map[string]int{}
+	statuses := make([]openAPIRecipientStatus, 0, len(status.Recipients))
+	for _, item := range events {
+		if seen[item.Recipient] {
+			continue
+		}
+		seen[item.Recipient] = true
+		statuses = append(statuses, item)
+		counts[item.Status]++
+	}
+	status.RecipientStatuses = append(status.RecipientStatuses, statuses...)
+	if len(status.RecipientStatuses) == 0 {
+		return
+	}
+	if len(status.RecipientStatuses) < len(status.Recipients) || len(counts) > 1 {
+		status.Status = "partial"
+		return
+	}
+	for _, value := range []string{"complained", "bounced", "rejected", "deferred", "delivered"} {
+		if counts[value] > 0 {
+			status.Status = value
+			return
+		}
+	}
 }
 
 func (a *App) handleOpenAPISendEvents(w http.ResponseWriter, r *http.Request) {
@@ -317,7 +403,7 @@ func (a *App) handleOpenAPIRetrySend(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusConflict, "stored message payload was pruned; resend the message instead of retrying")
 		return
 	}
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	now := queueTimestamp(a.now().UTC())
 	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL WHERE id=? AND status=?`, sendQueueStatusQueued, now, now, item.ID, sendQueueStatusFailed)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to retry send item")
@@ -345,7 +431,7 @@ func (a *App) handleOpenAPICancelSend(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("send item cannot be canceled"))
 		return
 	}
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	now := queueTimestamp(a.now().UTC())
 	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,mime_base64='',last_error='',updated_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status IN (?,?)`, sendQueueStatusCanceled, now, item.ID, sendQueueStatusQueued, sendQueueStatusFailed)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to cancel send item")

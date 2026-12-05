@@ -7,6 +7,7 @@ import {
   type BackupSchedulePeriod,
   type BackupScheduleUnit,
 } from "@/lib/api"
+import { backupDestinationReady, backupRecipientUsesPassword } from "@/lib/backup-targets"
 import { uiText, useLanguage } from "@/lib/language"
 import { errorMessage } from "@/lib/ui-errors"
 import { formatDateTime } from "@/lib/utils"
@@ -48,6 +49,21 @@ function localTimezone() {
   } catch {
     return "UTC"
   }
+}
+
+function isIanaTimezone(value: string) {
+  if (!value || value === "Local" || value.includes(":") || /^(?:UTC|GMT)[+-]/i.test(value))
+    return false
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value }).format(0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function parseIntegerInput(value: string) {
+  return /^\d+$/.test(value.trim()) ? Number(value) : Number.NaN
 }
 
 function scheduleError(code: string) {
@@ -98,20 +114,19 @@ export function BackupSchedulePanel({
     time: string
     timezone: string
     period: BackupSchedulePeriod
-    minute: number
+    minute: string
     weekdays: number[]
-    dayOfMonth: number
-    interval: number
+    dayOfMonth: string
+    interval: string
     unit: BackupScheduleUnit
   } | null>(null)
   const [pending, setPending] = React.useState(false)
   const [error, setError] = React.useState("")
   const busy = React.useRef(false)
   const canEnable =
-    !destination.disabled &&
-    (destination.type !== "drive" || destination.credentialsSet) &&
+    backupDestinationReady(destination) &&
     !!capabilities.data?.onlineBackupAvailable &&
-    !!capabilities.data.recipient?.startsWith("password:")
+    backupRecipientUsesPassword(capabilities.data.recipient)
 
   function openEditor() {
     if (!schedules.data || pending) return
@@ -124,10 +139,10 @@ export function BackupSchedulePanel({
       time: schedule?.time || "03:00",
       timezone: schedule?.timezone || localTimezone(),
       period: schedule?.period || "daily",
-      minute: schedule?.minute ?? 0,
+      minute: String(schedule?.minute ?? 0),
       weekdays: schedule?.weekdays?.length ? [...schedule.weekdays] : [1],
-      dayOfMonth: schedule?.dayOfMonth || 1,
-      interval: schedule?.interval || 5,
+      dayOfMonth: String(schedule?.dayOfMonth || 1),
+      interval: String(schedule?.interval || 5),
       unit: schedule?.unit || "minutes",
     })
   }
@@ -139,26 +154,49 @@ export function BackupSchedulePanel({
     const time = String(fields.get("time") || "")
     const timezone = String(fields.get("timezone") || "").trim()
     const calendar = ["daily", "weekly", "monthly"].includes(editor.period)
-    if ((calendar && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) || !timezone) {
-      setError("请填写执行时间和 IANA 时区")
+    if (calendar && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+      setError("请填写有效的执行时间（HH:MM）")
+      return
+    }
+    if (!timezone) {
+      setError("请填写 IANA 时区")
+      return
+    }
+    if (!isIanaTimezone(timezone)) {
+      setError("时区无效，请填写有效的 IANA 时区名称")
       return
     }
     const bounds =
       editor.unit === "minutes" ? [5, 527040] : editor.unit === "hours" ? [1, 8760] : [1, 366]
+    const minute = parseIntegerInput(String(fields.get("minute") ?? ""))
+    const dayOfMonth = parseIntegerInput(String(fields.get("dayOfMonth") ?? ""))
+    const interval = parseIntegerInput(String(fields.get("interval") ?? ""))
+    if (editor.period === "hourly" && (!Number.isInteger(minute) || minute < 0 || minute > 59)) {
+      setError("每小时分钟必须是 0–59 的整数")
+      return
+    }
+    if (editor.period === "weekly" && !editor.weekdays.length) {
+      setError("请至少选择一个执行星期")
+      return
+    }
     if (
-      (editor.period === "hourly" &&
-        (!Number.isInteger(editor.minute) || editor.minute < 0 || editor.minute > 59)) ||
-      (editor.period === "weekly" && !editor.weekdays.length) ||
-      (editor.period === "monthly" &&
-        (!Number.isInteger(editor.dayOfMonth) ||
-          editor.dayOfMonth < 1 ||
-          editor.dayOfMonth > 31)) ||
-      (editor.period === "interval" &&
-        (!Number.isInteger(editor.interval) ||
-          editor.interval < bounds[0] ||
-          editor.interval > bounds[1]))
+      editor.period === "monthly" &&
+      (!Number.isInteger(dayOfMonth) || dayOfMonth < 1 || dayOfMonth > 31)
     ) {
-      setError("请检查执行周期参数；分钟间隔至少 5 分钟")
+      setError("每月日期必须是 1–31 的整数")
+      return
+    }
+    if (
+      editor.period === "interval" &&
+      (!Number.isInteger(interval) || interval < bounds[0] || interval > bounds[1])
+    ) {
+      setError(
+        editor.unit === "minutes"
+          ? "分钟间隔必须是 5–527040 的整数"
+          : editor.unit === "hours"
+            ? "小时间隔必须是 1–8760 的整数"
+            : "天间隔必须是 1–366 的整数"
+      )
       return
     }
     if (editor.enabled && (!canEnable || !editor.recipient)) {
@@ -176,10 +214,10 @@ export function BackupSchedulePanel({
         enabled: editor.enabled,
         period: editor.period,
         ...(calendar && { time }),
-        ...(editor.period === "hourly" && { minute: editor.minute }),
+        ...(editor.period === "hourly" && { minute }),
         ...(editor.period === "weekly" && { weekdays: editor.weekdays }),
-        ...(editor.period === "monthly" && { dayOfMonth: editor.dayOfMonth }),
-        ...(editor.period === "interval" && { interval: editor.interval, unit: editor.unit }),
+        ...(editor.period === "monthly" && { dayOfMonth }),
+        ...(editor.period === "interval" && { interval, unit: editor.unit }),
         timezone,
       })
       setEditor(null)
@@ -303,7 +341,7 @@ export function BackupSchedulePanel({
           aria-describedby={undefined}
           data-lanqin-i18n-ignore
         >
-          <form onSubmit={submit} className="space-y-4">
+          <form onSubmit={submit} noValidate className="space-y-4">
             <DialogHeader>
               <DialogTitle>{uiText("设置备份计划")}</DialogTitle>
             </DialogHeader>
@@ -336,7 +374,19 @@ export function BackupSchedulePanel({
                         period: "interval",
                         unit,
                         interval:
-                          unit === "minutes" ? Math.max(5, Math.min(value.interval, 527040)) : 1,
+                          unit === "minutes"
+                            ? String(
+                                Math.max(
+                                  5,
+                                  Math.min(
+                                    Number.isFinite(Number(value.interval))
+                                      ? Number(value.interval)
+                                      : 5,
+                                    527040
+                                  )
+                                )
+                              )
+                            : "1",
                       }
                     }
                     return { ...value, period: selected as BackupSchedulePeriod }
@@ -391,6 +441,7 @@ export function BackupSchedulePanel({
                 <Label htmlFor="backup-plan-day">{uiText("每月日期")}</Label>
                 <Input
                   id="backup-plan-day"
+                  name="dayOfMonth"
                   type="number"
                   min={1}
                   max={31}
@@ -399,7 +450,7 @@ export function BackupSchedulePanel({
                   disabled={pending}
                   value={editor.dayOfMonth}
                   onChange={(event) => {
-                    const dayOfMonth = Number(event.currentTarget.value)
+                    const dayOfMonth = event.currentTarget.value
                     setEditor((value) => value && { ...value, dayOfMonth })
                   }}
                 />
@@ -413,6 +464,7 @@ export function BackupSchedulePanel({
                 <Label htmlFor="backup-plan-minute">{uiText("每小时的第几分钟")}</Label>
                 <Input
                   id="backup-plan-minute"
+                  name="minute"
                   type="number"
                   min={0}
                   max={59}
@@ -421,7 +473,7 @@ export function BackupSchedulePanel({
                   disabled={pending}
                   value={editor.minute}
                   onChange={(event) => {
-                    const minute = Number(event.currentTarget.value)
+                    const minute = event.currentTarget.value
                     setEditor((value) => value && { ...value, minute })
                   }}
                 />
@@ -432,6 +484,7 @@ export function BackupSchedulePanel({
                 <Label htmlFor="backup-plan-interval">{uiText("执行间隔")}</Label>
                 <Input
                   id="backup-plan-interval"
+                  name="interval"
                   type="number"
                   min={editor.unit === "minutes" ? 5 : 1}
                   max={editor.unit === "minutes" ? 527040 : editor.unit === "hours" ? 8760 : 366}
@@ -440,7 +493,7 @@ export function BackupSchedulePanel({
                   disabled={pending}
                   value={editor.interval}
                   onChange={(event) => {
-                    const interval = Number(event.currentTarget.value)
+                    const interval = event.currentTarget.value
                     setEditor((value) => value && { ...value, interval })
                   }}
                 />

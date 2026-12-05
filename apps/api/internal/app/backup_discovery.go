@@ -235,7 +235,10 @@ func (a *App) executeBackupDiscovery(ctx context.Context, lease backupLease, job
 	if config.Type == "drive" {
 		credentials.DriveAccessToken, err = a.backupDriveToken(ctx, selected.Config.ID, job.Targets[0].Fingerprint)
 		if err != nil {
-			return nil, "reauthorization_required"
+			if errors.Is(err, errBackupDriveOAuth) {
+				return nil, "reauthorization_required"
+			}
+			return nil, "credentials_unavailable"
 		}
 		copy := *config.Drive
 		copy.FolderID = job.Discovery.SourceFolderID

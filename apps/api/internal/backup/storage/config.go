@@ -80,8 +80,11 @@ func DecodeConfig(r io.Reader) (Config, error) {
 func DecodeConfigWithNetworkPolicy(r io.Reader, policy *NetworkPolicy) (Config, error) {
 	var cfg Config
 	data, err := io.ReadAll(io.LimitReader(r, (1<<20)+1))
-	if err != nil || len(data) > 1<<20 {
-		return cfg, errors.New("cannot read destination config (maximum 1 MiB)")
+	if err != nil {
+		return cfg, errors.New("cannot read destination config")
+	}
+	if len(data) > 1<<20 {
+		return cfg, errors.New("destination config exceeds 1 MiB limit")
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(data)))
 	decoder.DisallowUnknownFields()
@@ -130,7 +133,7 @@ func (c Config) Validate() error {
 				return errors.New("invalid Google Drive destination settings")
 			}
 		default:
-			return errors.New("unsupported destination type (supported: s3, webdav)")
+			return errors.New("unsupported destination type (supported: s3, webdav, drive)")
 		}
 	}
 	return nil

@@ -29,7 +29,7 @@ export function useShowSenderAvatars(): [boolean, (value: boolean) => void] {
       setEnabled(typeof detail === "boolean" ? detail : getShowSenderAvatars())
     }
     const onStorage = (event: StorageEvent) => {
-      if (event.key === STORAGE_KEY) setEnabled(getShowSenderAvatars())
+      if (event.key === STORAGE_KEY || event.key === null) setEnabled(getShowSenderAvatars())
     }
     window.addEventListener(CHANGE_EVENT, onChange)
     window.addEventListener("storage", onStorage)

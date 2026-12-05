@@ -44,7 +44,21 @@ func gluedToURL(window string, index int) bool {
 	return strings.ContainsRune(verificationGlueChars, rune(window[index-1]))
 }
 
+// clipRunes 只取前 limit 个 rune，避免对整行后缀做正则扫描。
+func clipRunes(s string, limit int) string {
+	count := 0
+	for i := range s {
+		if count == limit {
+			return s[:i]
+		}
+		count++
+	}
+	return s
+}
+
 func codeInWindow(rest string) string {
+	// 匹配起点不超过窗口，最长验证码 8 位，再多留 1 个字符供 \b 判断右边界。
+	rest = clipRunes(rest, verificationWindow+9)
 	for _, loc := range verificationNumericPattern.FindAllStringSubmatchIndex(rest, -1) {
 		if utf8.RuneCountInString(rest[:loc[2]]) > verificationWindow {
 			break
@@ -68,19 +82,21 @@ func codeInWindow(rest string) string {
 // 正文优先、主题兜底：主题里常出现日期、期号这类数字，
 // 真正的验证码基本都在正文那句「验证码：xxxx」里。
 func extractVerificationCode(subject, text string) string {
+	// 先截断正文再拼主题，否则长正文会把末尾的主题（兜底来源）整体截掉。
+	text = clipRunes(text, verificationScanLimit)
 	body := strings.TrimSpace(text + "\n" + subject)
 	if body == "" {
 		return ""
-	}
-	if utf8.RuneCountInString(body) > verificationScanLimit {
-		body = string([]rune(body)[:verificationScanLimit])
 	}
 	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
 		if !strings.ContainsAny(line, "0123456789") {
 			continue
 		}
-		if loc := verificationInstructionPattern.FindStringSubmatch(line); loc != nil {
-			return loc[1]
+		for _, loc := range verificationInstructionPattern.FindAllStringSubmatchIndex(line, -1) {
+			// 链接路径里的数字（https://example.com/v/12345678）不是验证码。
+			if !gluedToURL(line, loc[2]) {
+				return line[loc[2]:loc[3]]
+			}
 		}
 		for _, loc := range verificationKeywordPattern.FindAllStringIndex(line, -1) {
 			rest := line[loc[1]:]

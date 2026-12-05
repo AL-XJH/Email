@@ -94,24 +94,6 @@ func nativeRuntimeRoot(value string) bool {
 	return value != "/" && strings.HasPrefix(value, "/") && path.Clean(value) == value && utf8.ValidString(value) && !strings.ContainsAny(value, "\\:\x00") && strings.IndexFunc(value, unicode.IsControl) < 0 && len(value) <= 4096
 }
 
-func nativeSourceRelative(root, name string) (string, error) {
-	separator := "/"
-	if strings.Contains(root, "\\") {
-		separator = "\\"
-	}
-	if !strings.HasPrefix(name, root+separator) {
-		return "", errNativeDatabaseBackup
-	}
-	rel := strings.TrimPrefix(name, root+separator)
-	if separator == "\\" {
-		rel = strings.ReplaceAll(rel, "\\", "/")
-	}
-	if !filepath.IsLocal(filepath.FromSlash(rel)) || path.Clean(rel) != rel || strings.ContainsAny(rel, "\\\x00") || strings.IndexFunc(rel, unicode.IsControl) >= 0 {
-		return "", errNativeDatabaseBackup
-	}
-	return rel, nil
-}
-
 func PrepareNativeInstallation(ctx context.Context, cfg Config, staged, workspace, runtimeData, runtimeMail string, targets install.Targets, expectedReportSHA256 string, limits backup.Limits) (*install.Prepared, error) {
 	cfg = normalizeDatabaseConfig(cfg)
 	if !nativeRuntimeRoot(runtimeData) || !nativeRuntimeRoot(runtimeMail) || runtimeData == runtimeMail || strings.HasPrefix(runtimeData, runtimeMail+"/") || strings.HasPrefix(runtimeMail, runtimeData+"/") {
@@ -215,7 +197,7 @@ func prepareNativeDatabaseInstallation(ctx context.Context, cfg Config, snapshot
 		}{
 			{"sessions", "", "DELETE FROM sessions", &plan.SessionsRevoked},
 			{"login_challenges", "", "DELETE FROM login_challenges", &plan.LoginChallengesRevoked},
-			{"api_tokens", " WHERE disabled<>1", "UPDATE api_tokens SET disabled=1 WHERE disabled<>1", &plan.APITokensDisabled},
+			{"api_tokens", " WHERE disabled IS NOT 1", "UPDATE api_tokens SET disabled=1 WHERE disabled IS NOT 1", &plan.APITokensDisabled},
 			{"external_imap_accounts", " WHERE enabled<>0", "UPDATE external_imap_accounts SET enabled=0 WHERE enabled<>0", &plan.ExternalAccountsDisabled},
 			{"status_webhook_outbox", " WHERE delivered_at IS NULL", "UPDATE status_webhook_outbox SET next_attempt_at='9999-12-31T23:59:59Z' WHERE delivered_at IS NULL", &plan.WebhookNotificationsHeld},
 			{"telegram_notification_outbox", " WHERE delivered_at IS NULL", "UPDATE telegram_notification_outbox SET next_attempt_at='9999-12-31T23:59:59Z' WHERE delivered_at IS NULL", &plan.TelegramNotificationsHeld},
@@ -262,155 +244,31 @@ func prepareNativeDatabaseInstallation(ctx context.Context, cfg Config, snapshot
 }
 
 func mapNativeReferences(ctx context.Context, tx *sql.Tx, report OnlineBackupReport, dataRoot, mailRoot string, limits backup.Limits, prepared bool, plan *NativeInstallationPlan) error {
-	messages, attachments := map[string]OnlineBackupFile{}, map[string]OnlineBackupFile{}
+	files := make([]backup.ReferenceFile, 0, len(report.Files))
 	for _, item := range report.Files {
-		switch item.Kind {
-		case "message", "reconstructed-draft":
-			if _, ok := messages[item.MessageID]; ok {
-				return errNativeDatabaseBackup
-			}
-			messages[item.MessageID] = item
-		case "attachment":
-			if _, ok := attachments[item.AttachmentID]; ok {
-				return errNativeDatabaseBackup
-			}
-			attachments[item.AttachmentID] = item
-		case "unindexed-candidate":
-			if !prepared {
-				plan.Unindexed++
-			}
-		}
+		files = append(files, backup.ReferenceFile{Kind: item.Kind, MessageID: item.MessageID, AttachmentID: item.AttachmentID, Destination: item.Destination, Bytes: item.Bytes})
 	}
-	type mapping struct{ id, target string }
-	changes := []mapping{}
-	rows, err := tx.QueryContext(ctx, "SELECT id,message_id,storage_path,size_bytes FROM attachments")
+	unindexed, err := backup.MapRestoreReferences(ctx, tx, files, report.Sources.Data, report.Sources.Mail, dataRoot, mailRoot, prepared, limits.MaxEntries)
 	if err != nil {
 		return errNativeDatabaseBackup
 	}
-	for rows.Next() {
-		var id, message, old string
-		var size int64
-		if rows.Scan(&id, &message, &old, &size) != nil || len(changes) >= limits.MaxEntries {
-			rows.Close()
-			return errNativeDatabaseBackup
-		}
-		item, ok := attachments[id]
-		target := dataRoot + "/" + strings.TrimPrefix(item.Destination, "data/")
-		valid := prepared && old == target
-		if !prepared {
-			relative, err := nativeSourceRelative(report.Sources.Data, old)
-			valid = err == nil && item.Destination == "data/"+relative
-		}
-		if !ok || !valid || item.MessageID != message || item.Bytes != size {
-			rows.Close()
-			return errNativeDatabaseBackup
-		}
-		changes = append(changes, mapping{id, target})
-		delete(attachments, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil || len(attachments) != 0 {
-		return errNativeDatabaseBackup
-	}
-	for _, change := range changes {
-		if _, err := tx.ExecContext(ctx, "UPDATE attachments SET storage_path=? WHERE id=?", change.target, change.id); err != nil {
-			return errNativeDatabaseBackup
-		}
-	}
-	changes = nil
-	rows, err = tx.QueryContext(ctx, `SELECT m.id,m.raw_path,CASE WHEN EXISTS(SELECT 1 FROM external_imap_messages e WHERE e.local_message_id=m.id) OR EXISTS(SELECT 1 FROM external_imap_folder_states f WHERE f.local_folder_id=m.folder_id) THEN 1 ELSE 0 END FROM messages m`)
-	if err != nil {
-		return errNativeDatabaseBackup
-	}
-	count := 0
-	for rows.Next() {
-		var id, old string
-		var external int
-		count++
-		if rows.Scan(&id, &old, &external) != nil || count > limits.MaxEntries {
-			rows.Close()
-			return errNativeDatabaseBackup
-		}
-		item, ok := messages[id]
-		if old == "" && !ok && external != 0 {
-			continue
-		}
-		target := mailRoot + "/" + strings.TrimPrefix(item.Destination, "mail/")
-		valid := prepared && old == target
-		if !prepared && old == "" {
-			valid = item.Kind == "reconstructed-draft" && external == 0
-		} else if !prepared {
-			relative, err := nativeSourceRelative(report.Sources.Mail, old)
-			valid = err == nil && item.Destination == "mail/"+relative
-		}
-		if !ok || !valid {
-			rows.Close()
-			return errNativeDatabaseBackup
-		}
-		changes = append(changes, mapping{id, target})
-		delete(messages, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil || len(messages) != 0 {
-		return errNativeDatabaseBackup
-	}
-	for _, change := range changes {
-		if _, err := tx.ExecContext(ctx, "UPDATE messages SET raw_path=? WHERE id=?", change.target, change.id); err != nil {
-			return errNativeDatabaseBackup
-		}
+	if !prepared {
+		plan.Unindexed += unindexed
 	}
 	return nil
 }
 
 func pauseNativeWork(ctx context.Context, tx *sql.Tx, table string, active, terminal []string, paused string, limit int) (map[string]int, error) {
-	counts := map[string]int{}
-	states := map[string]bool{}
-	for _, state := range active {
-		states[state] = true
-	}
-	for _, state := range terminal {
-		states[state] = false
-	}
-	rows, err := tx.QueryContext(ctx, "SELECT status,COUNT(*) FROM "+table+" GROUP BY status")
+	counts, err := backup.PauseRestoreWork(ctx, tx, table, active, terminal, paused, limit)
 	if err != nil {
 		return nil, errNativeDatabaseBackup
-	}
-	total := 0
-	for rows.Next() {
-		var state string
-		var count int
-		if rows.Scan(&state, &count) != nil || count < 0 {
-			rows.Close()
-			return nil, errNativeDatabaseBackup
-		}
-		enabled, ok := states[state]
-		total += count
-		if !ok || total > limit {
-			rows.Close()
-			return nil, errNativeDatabaseBackup
-		}
-		if enabled {
-			counts[state] = count
-		}
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, errNativeDatabaseBackup
-	}
-	for state := range counts {
-		if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET status=? WHERE status=?", paused, state); err != nil {
-			return nil, errNativeDatabaseBackup
-		}
 	}
 	return counts, nil
 }
 
 func checkNativePreparedWork(ctx context.Context, db backupSnapshotQuery) error {
 	for _, query := range []string{
-		"SELECT COUNT(*) FROM sessions", "SELECT COUNT(*) FROM login_challenges", "SELECT COUNT(*) FROM api_tokens WHERE disabled<>1", "SELECT COUNT(*) FROM external_imap_accounts WHERE enabled<>0",
+		"SELECT COUNT(*) FROM sessions", "SELECT COUNT(*) FROM login_challenges", "SELECT COUNT(*) FROM api_tokens WHERE disabled IS NOT 1", "SELECT COUNT(*) FROM external_imap_accounts WHERE enabled<>0",
 		"SELECT COUNT(*) FROM send_queue WHERE status NOT IN ('delivered','canceled')", "SELECT COUNT(*) FROM scheduled_sends WHERE status NOT IN ('sent','failed','canceled','cancelled')", "SELECT COUNT(*) FROM local_delivery_jobs WHERE status NOT IN ('delivered','failed','restore_paused')",
 		"SELECT COUNT(*) FROM status_webhook_outbox WHERE delivered_at IS NULL AND next_attempt_at<>'9999-12-31T23:59:59Z'", "SELECT COUNT(*) FROM telegram_notification_outbox WHERE delivered_at IS NULL AND next_attempt_at<>'9999-12-31T23:59:59Z'",
 	} {

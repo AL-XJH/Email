@@ -15,6 +15,16 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 
+const MAX_KEEP_LAST = 100
+
+function isValidKeepLast(value: string) {
+  return /^\d+$/.test(value) && Number(value) <= MAX_KEEP_LAST
+}
+
+function requiresConfirmation(value: string | number | undefined) {
+  return Number(value) > 0
+}
+
 export function BackupRetentionPanel({
   destination,
   revision,
@@ -38,8 +48,8 @@ export function BackupRetentionPanel({
     event.preventDefault()
     if (!editor || busy.current) return
     const value = String(new FormData(event.currentTarget).get("keepLast") || "")
-    if (!/^\d+$/.test(value) || Number(value) > 100 || (Number(value) > 0 && !confirmed)) {
-      setError("请填写 0 至 100，并确认远端清理")
+    if (!isValidKeepLast(value) || (requiresConfirmation(value) && !confirmed)) {
+      setError(`请填写 0 至 ${MAX_KEEP_LAST}，并确认远端清理`)
       return
     }
     busy.current = true
@@ -52,10 +62,10 @@ export function BackupRetentionPanel({
         confirm: confirmed,
       })
       setEditor(null)
-      await onSaved()
+      await onSaved().catch(() => undefined)
     } catch (e) {
       setError(errorMessage(e))
-      await onSaved()
+      await onSaved().catch(() => undefined)
     } finally {
       busy.current = false
       setPending(false)
@@ -107,13 +117,13 @@ export function BackupRetentionPanel({
             </DialogHeader>
             <div className="break-words text-sm font-medium">{destination.name}</div>
             <div className="space-y-2">
-              <Label htmlFor={id}>{uiText("保留份数（0 关闭，1 至 100）")}</Label>
+              <Label htmlFor={id}>{uiText("保留份数（0 关闭，1 至 {0}）", [MAX_KEEP_LAST])}</Label>
               <Input
                 id={id}
                 name="keepLast"
                 type="number"
                 min={0}
-                max={100}
+                max={MAX_KEEP_LAST}
                 step={1}
                 required
                 disabled={pending}
@@ -130,7 +140,7 @@ export function BackupRetentionPanel({
                 "新备份成功并回读校验后，才清理此地点已确认的旧备份；失败时保留现有版本，不清理其他文件"
               )}
             </div>
-            {Number(editor?.count) > 0 && (
+            {requiresConfirmation(editor?.count) && (
               <div className="flex items-start gap-3">
                 <Checkbox
                   id={`${id}-confirm`}
@@ -157,7 +167,10 @@ export function BackupRetentionPanel({
               >
                 {uiText("取消")}
               </Button>
-              <Button type="submit" disabled={pending || (Number(editor?.count) > 0 && !confirmed)}>
+              <Button
+                type="submit"
+                disabled={pending || (requiresConfirmation(editor?.count) && !confirmed)}
+              >
                 {uiText(pending ? "处理中..." : "保存")}
               </Button>
             </DialogFooter>

@@ -75,12 +75,17 @@ export function normalizeFontName(value: string) {
   if (!cleaned || cleaned === "默认字体") return ""
   if (/microsoft yahei/i.test(cleaned) || cleaned.includes("微软雅黑")) return "Microsoft YaHei"
   const lower = cleaned.toLowerCase()
-  return (
-    composerFontOptions.find((font) => {
-      const option = font.toLowerCase()
-      return lower === option || lower.includes(option) || option.includes(lower)
-    }) || ""
-  )
+  const exact = composerFontOptions.find((font) => font.toLowerCase() === lower)
+  if (exact) return exact
+  // 只接受明确的别名，避免 Arial Black 被当成 Arial、"new" 被当成 Courier New。
+  const aliases: Record<string, string> = {
+    helvetica: "Arial",
+    "helvetica neue": "Arial",
+    times: "Times New Roman",
+    courier: "Courier New",
+    msyh: "Microsoft YaHei",
+  }
+  return aliases[lower] || ""
 }
 
 export function normalizeFontSize(value: string) {
@@ -137,7 +142,7 @@ export function composerValueFromEditor(editor: Editor): ComposerValue {
 }
 
 export const QUOTED_MAIL_HEADER_RE =
-  /-{2,}\s*(?:原始邮件|转发邮件|Original Message|Forwarded Message)\s*-{2,}/i
+  /-{2,}\s*(?:原始邮件|原始郵件|转发邮件|轉寄郵件|Original Message|Forwarded Message)\s*-{2,}/i
 
 /**
  * 把「原始邮件」引用块从正文 HTML 里拆出来。
@@ -147,6 +152,43 @@ export const QUOTED_MAIL_HEADER_RE =
  * 自己写的正文照常编辑，引用块用只读 iframe 原样渲染，发信时再把原始 HTML
  * 原封不动拼回去。
  */
+function isQuotedMailHeader(text: string | null | undefined) {
+  return QUOTED_MAIL_HEADER_RE.test(text || "")
+}
+
+/**
+ * Outlook 等客户端把「原始邮件」抬头放在 blockquote 前面的同级节点里，
+ * 这里向前找抬头，找到后把抬头到引用块之间的节点一并算作引用。
+ */
+function quotedHeaderSiblings(quote: Element) {
+  const siblings: Element[] = []
+  let sibling = quote.previousElementSibling
+  for (let depth = 0; sibling && depth < 4; depth += 1) {
+    // 前一个引用块说明这里已经是另一段引用，不能再往前吞并。
+    if (sibling.tagName === "BLOCKQUOTE") return []
+    siblings.unshift(sibling)
+    const text = sibling.textContent || ""
+    if (isQuotedMailHeader(text)) return siblings
+    // 抬头通常只有几行 From/Sent 信息，大段文字视为正常正文。
+    if (text.trim().length > 200) return []
+    sibling = sibling.previousElementSibling
+  }
+  return []
+}
+
+/** textContent 会把块级节点直接拼在一起，先补上换行再作为纯文本引用。 */
+function quotedBlockText(root: Element) {
+  const clone = root.cloneNode(true) as Element
+  clone.querySelectorAll("br").forEach((br) => br.replaceWith("\n"))
+  clone
+    .querySelectorAll("p, div, li, tr, td, th, table, blockquote, h1, h2, h3, h4, h5, h6")
+    .forEach((block) => block.append("\n"))
+  return (clone.textContent || "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+}
+
 export function splitQuotedComposerHtml(html: string): {
   html: string
   quotedHtml: string
@@ -157,16 +199,30 @@ export function splitQuotedComposerHtml(html: string): {
     return { html: raw, quotedHtml: "", quotedText: "" }
   }
   const doc = new DOMParser().parseFromString(`<body>${raw}</body>`, "text/html")
-  const quotes = Array.from(doc.body.querySelectorAll("blockquote")).filter(
-    (quote) =>
-      !quote.parentElement?.closest("blockquote") &&
-      QUOTED_MAIL_HEADER_RE.test(quote.textContent || "")
-  )
-  const quote = quotes[quotes.length - 1]
-  if (!quote) return { html: raw, quotedHtml: "", quotedText: "" }
-  const quotedHtml = quote.outerHTML
-  const quotedText = (quote.textContent || "").replace(/\n{3,}/g, "\n\n").trim()
-  quote.remove()
+  // 应用自己只生成一个引用块，但导入的草稿可能有多个；全部拆出来，
+  // 否则剩下的引用块会进入 tiptap 被重新解析变形。
+  const quotedNodes: Element[] = []
+  const seenNodes = new Set<Element>()
+  const addQuotedNode = (node: Element) => {
+    if (seenNodes.has(node)) return
+    seenNodes.add(node)
+    quotedNodes.push(node)
+  }
+  doc.body.querySelectorAll("blockquote").forEach((quote) => {
+    if (quote.parentElement?.closest("blockquote")) return
+    if (isQuotedMailHeader(quote.textContent)) {
+      addQuotedNode(quote)
+      return
+    }
+    const headerSiblings = quotedHeaderSiblings(quote)
+    if (!headerSiblings.length) return
+    headerSiblings.forEach(addQuotedNode)
+    addQuotedNode(quote)
+  })
+  if (!quotedNodes.length) return { html: raw, quotedHtml: "", quotedText: "" }
+  const quotedHtml = quotedNodes.map((node) => node.outerHTML).join("")
+  const quotedText = quotedNodes.map(quotedBlockText).filter(Boolean).join("\n\n")
+  quotedNodes.forEach((node) => node.remove())
   return { html: doc.body.innerHTML, quotedHtml, quotedText }
 }
 

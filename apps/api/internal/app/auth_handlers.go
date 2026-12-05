@@ -44,6 +44,11 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		challenge, err := a.loginChallengeByToken(r.Context(), req.ChallengeToken)
 		if err != nil {
+			if !errors.Is(err, errLoginChallengeInvalid) {
+				a.log.Warn("failed to load login challenge", "stage", "totp", "error", err)
+				respondError(w, http.StatusInternalServerError, "登录失败，请稍后重试")
+				return
+			}
 			retryAfter, recordErr := a.recordLoginFailure(r.Context(), "", clientIP)
 			if recordErr != nil {
 				a.log.Warn("failed to record authentication failure", "stage", "totp", "error", recordErr)
@@ -137,8 +142,12 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.verifyTurnstile(r.Context(), req.TurnstileToken, r.RemoteAddr); err != nil {
-		a.auditLoginAttempt("turnstile", "failed", email, clientIP)
-		respondError(w, http.StatusUnauthorized, "人机验证失败，请重试")
+		outcome := "failed"
+		if errors.Is(err, errTurnstileUnavailable) {
+			outcome = "unavailable"
+		}
+		a.auditLoginAttempt("turnstile", outcome, email, clientIP)
+		respondTurnstileError(w, err)
 		return
 	}
 	user, passwordHash, err := a.loadLoginUserByEmail(r.Context(), email)
@@ -236,7 +245,7 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.verifyTurnstile(r.Context(), req.TurnstileToken, r.RemoteAddr); err != nil {
-		respondError(w, http.StatusUnauthorized, "人机验证失败，请重试")
+		respondTurnstileError(w, err)
 		return
 	}
 	if !a.config().OpenRegistration {
@@ -537,6 +546,7 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to check rate limit")
 		return
 	}
+	defer a.releaseReauthAttempt(user.Email, clientIP)
 	row := a.db.QueryRowContext(r.Context(), `SELECT password_hash FROM users WHERE id=?`, user.ID)
 	var currentHash string
 	if err := row.Scan(&currentHash); err != nil {
@@ -550,9 +560,6 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		}
 		respondError(w, http.StatusUnauthorized, "当前密码错误")
 		return
-	}
-	if err := a.clearLoginAccountFailures(r.Context(), user.Email); err != nil {
-		a.log.Warn("failed to clear reauthentication failures", "error", err)
 	}
 	newHash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
 	if err != nil {
@@ -601,6 +608,11 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := tx.ExecContext(r.Context(), `DELETE FROM oauth_login_states WHERE user_id=?`, user.ID); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to revoke login states")
+		return
+	}
+	// 失败计数必须与密码在同一事务里提交：否则密码没改成功，账户锁定计数却被清掉。
+	if err := clearLoginAccountFailures(r.Context(), tx, user.Email); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to clear reauthentication failures")
 		return
 	}
 	if err := tx.Commit(); err != nil {

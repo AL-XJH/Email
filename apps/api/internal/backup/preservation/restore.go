@@ -3,15 +3,18 @@ package preservation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 )
 
+var errCleanup = errors.New("incomplete preservation output could not be removed")
+
 // Restore only publishes a new private evidence directory. Payloads are opaque
 // 0600 blobs; READY is written last after full authentication and trusted SHA.
 // It does not expand queue tar files or apply any environment/deployment assets.
-func Restore(ctx context.Context, src io.Reader, out, identity, expectedCipherSHA256 string, limits Limits) (Manifest, error) {
+func Restore(ctx context.Context, src io.Reader, out, identity, expectedCipherSHA256 string, limits Limits) (_ Manifest, retErr error) {
 	if !limits.valid() {
 		return Manifest{}, errInvalid
 	}
@@ -26,20 +29,37 @@ func Restore(ctx context.Context, src io.Reader, out, identity, expectedCipherSH
 	if err := parent.Mkdir(base, 0o700); err != nil {
 		return Manifest{}, errOutput
 	}
-	created, err := parent.Lstat(base)
-	if err != nil || !created.IsDir() || !privateInfo(created) {
-		return Manifest{}, errOutput
-	}
 	// Only delete the new directory if its identity still matches our creation.
 	// Existing paths and replacement/symlink targets are never removed.
+	// Register cleanup before the checks below, which can fail after Mkdir.
+	var created os.FileInfo
 	complete := false
 	defer func() {
-		if !complete {
-			if current, err := parent.Lstat(base); err == nil && current.IsDir() && os.SameFile(created, current) {
-				_ = parent.RemoveAll(base)
+		if complete {
+			return
+		}
+		if created == nil {
+			// The new directory is still empty before its identity is known.
+			if err := parent.Remove(base); err != nil && !errors.Is(err, os.ErrNotExist) {
+				retErr = errors.Join(retErr, errCleanup)
+			}
+			return
+		}
+		current, err := parent.Lstat(base)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				retErr = errors.Join(retErr, errCleanup)
+			}
+		} else if current.IsDir() && os.SameFile(created, current) {
+			if err := parent.RemoveAll(base); err != nil {
+				retErr = errors.Join(retErr, errCleanup)
 			}
 		}
 	}()
+	created, err = parent.Lstat(base)
+	if err != nil || !created.IsDir() || !privateInfo(created) {
+		return Manifest{}, errOutput
+	}
 	root, err := parent.OpenRoot(base)
 	if err != nil {
 		return Manifest{}, errOutput

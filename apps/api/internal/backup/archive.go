@@ -74,6 +74,26 @@ func allowed(name string) bool {
 	return false
 }
 
+// integrityCheckTimeout scales with the database size because PRAGMA
+// quick_check reads every page. A fixed short deadline rejects legitimate
+// multi-gigabyte snapshots on ordinary disks, so allow at least one second
+// per 4 MiB, far below normal scan throughput, with a 15 second floor.
+func integrityCheckTimeout(size int64) time.Duration {
+	const (
+		minTimeout       = 15 * time.Second
+		maxTimeout       = 24 * time.Hour
+		checkBytesPerSec = 4 << 20
+	)
+	seconds := size / checkBytesPerSec
+	if seconds <= int64(minTimeout/time.Second) {
+		return minTimeout
+	}
+	if seconds >= int64(maxTimeout/time.Second) {
+		return maxTimeout
+	}
+	return time.Duration(seconds) * time.Second
+}
+
 func checkSnapshot(ctx context.Context, root *os.Root) error {
 	for _, name := range []string{"data", "mail", "dkim"} {
 		info, err := root.Lstat(name)
@@ -89,6 +109,17 @@ func checkSnapshot(ctx context.Context, root *os.Root) error {
 	info, err := root.Lstat("data/lanqin.db")
 	if err != nil || !info.Mode().IsRegular() {
 		return errors.New("snapshot requires a regular SQLite data/lanqin.db")
+	}
+	// Pin the file inside the snapshot root and bind its identity before the
+	// path is handed to the driver, which cannot open through *os.Root.
+	databaseFile, err := root.Open("data/lanqin.db")
+	if err != nil {
+		return errors.New("cannot open snapshot database")
+	}
+	defer databaseFile.Close()
+	opened, err := databaseFile.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) || opened.Size() != info.Size() {
+		return errors.New("snapshot database changed during inspection")
 	}
 	// Read-only immutable mode is appropriate only for a prepared closed copy.
 	// Its use here is NOT evidence that the operator stopped the original writers.
@@ -107,14 +138,27 @@ func checkSnapshot(ctx context.Context, root *os.Root) error {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, integrityCheckTimeout(opened.Size()))
 	defer cancel()
 	if _, err := db.ExecContext(ctx, "PRAGMA trusted_schema=OFF"); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return errors.New("cannot safely inspect snapshot schema")
 	}
 	var result string
-	if err := db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&result); err != nil || result != "ok" {
+	if err := db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&result); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return errors.New("snapshot database failed integrity check")
+	}
+	if result != "ok" {
+		return errors.New("snapshot database failed integrity check")
+	}
+	current, err := root.Lstat("data/lanqin.db")
+	if err != nil || !current.Mode().IsRegular() || !os.SameFile(opened, current) || current.Size() != opened.Size() {
+		return errors.New("snapshot database changed during inspection")
 	}
 	return nil
 }

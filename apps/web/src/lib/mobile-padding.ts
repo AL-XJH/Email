@@ -3,6 +3,30 @@
 // 留白也被抹掉、正文贴边。1/2/3/4 值 shorthand 按 CSS 规则取左右。
 const PADDING = /(?:^|;)\s*padding(?:-(left|right))?\s*:\s*([^;]+)/gi
 
+// 邮件里的 padding 常用 em/rem/pt 写，百分比和 calc() 无法在解析阶段换算成
+// 像素；这类值返回 NaN，由调用方跳过，避免拿「2rem」当「2px」误判。
+const LENGTH = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|pt|pc|in|cm|mm|q|em|rem)?$/i
+const UNIT_TO_PX: Record<string, number> = {
+  px: 1,
+  pt: 96 / 72,
+  pc: 16,
+  in: 96,
+  cm: 96 / 2.54,
+  mm: 96 / 25.4,
+  q: 96 / 101.6,
+  em: 16,
+  rem: 16,
+}
+
+function paddingLengthToPx(token: string): number {
+  const match = LENGTH.exec(token)
+  if (!match) return Number.NaN
+  const amount = Number.parseFloat(match[1])
+  const unit = (match[2] || "").toLowerCase()
+  if (!unit) return amount === 0 ? 0 : Number.NaN
+  return amount * UNIT_TO_PX[unit]
+}
+
 export function horizontalPaddingValues(values: number[]): number[] {
   if (values.length === 1) return [values[0]]
   if (values.length === 2 || values.length === 3) return [values[1]]
@@ -15,8 +39,11 @@ export function paddingNeedsMobileFlush(style: string, threshold = 24): boolean 
     const side = (match[1] || "").toLowerCase()
     const values = match[2]
       .trim()
+      // `!important` 不是简写的一部分，留着会被当成第二个分量。
+      .replace(/!\s*important\s*$/i, "")
       .split(/\s+/)
-      .map((value) => Number.parseFloat(value))
+      .filter(Boolean)
+      .map(paddingLengthToPx)
     const horizontal =
       side === "left" || side === "right"
         ? Number.isFinite(values[0])

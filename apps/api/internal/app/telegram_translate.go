@@ -81,20 +81,28 @@ func (a *App) translateTelegramPayload(ctx context.Context, payload telegramNoti
 		// 超出翻译上限的部分保留原文，后面照样分段发出去，不能因为翻译丢正文。
 		translationTail = string(bodyRunes[telegramTranslateMaxRunes:])
 	}
-	texts := []string{"", body}
+	// 只把确实需要翻译的部分交给上游：主题不需要翻时不能塞空串占位，
+	// 否则正文仍会被一起送出去，白等超时、白耗配额。
+	texts := make([]string, 0, 2)
+	subjectIndex, bodyIndex := -1, -1
 	if needSubject {
-		texts[0] = payload.Subject
+		subjectIndex = len(texts)
+		texts = append(texts, payload.Subject)
+	}
+	if needBody {
+		bodyIndex = len(texts)
+		texts = append(texts, body)
 	}
 	tctx, cancel := context.WithTimeout(ctx, telegramTranslateTimeout)
 	defer cancel()
 	out, _, err := a.translateTexts(tctx, texts, "zh-CN")
 	changed := false
-	if needSubject && len(out) > 0 && strings.TrimSpace(out[0]) != "" && out[0] != payload.Subject {
-		payload.Subject = out[0]
+	if subjectIndex >= 0 && len(out) > subjectIndex && strings.TrimSpace(out[subjectIndex]) != "" && out[subjectIndex] != payload.Subject {
+		payload.Subject = out[subjectIndex]
 		changed = true
 	}
-	if len(out) > 1 && strings.TrimSpace(out[1]) != "" && out[1] != body {
-		payload.Body = out[1] + translationTail
+	if bodyIndex >= 0 && len(out) > bodyIndex && strings.TrimSpace(out[bodyIndex]) != "" && out[bodyIndex] != body {
+		payload.Body = out[bodyIndex] + translationTail
 		changed = true
 	}
 	if err != nil || !changed {

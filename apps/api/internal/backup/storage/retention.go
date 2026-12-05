@@ -106,7 +106,7 @@ func retainRemote(ctx context.Context, d Destination, object, expected string, s
 				return aws.Credentials{AccessKeyID: c.AccessKeyID, SecretAccessKey: c.SecretAccessKey, SessionToken: c.SessionToken, Source: "LanQinBackupRetention"}, nil
 			})})
 		_, err := api.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(d.S3.Bucket), Key: aws.String(object), IfMatch: aws.String(tag)})
-		return classify(err)
+		return classifyRetentionDelete(err)
 	}
 	endpoint := driveFiles + "/" + url.PathEscape(object)
 	if d.Type == "webdav" {
@@ -130,9 +130,20 @@ func retainRemote(ctx context.Context, d Destination, object, expected string, s
 	}
 	r.Body.Close()
 	if r.StatusCode != http.StatusNoContent && (d.Type != "webdav" || r.StatusCode != http.StatusOK) {
-		return statusError(r.StatusCode)
+		return classifyRetentionDelete(statusError(r.StatusCode))
 	}
 	return nil
+}
+
+// classifyRetentionDelete keeps the public missing-object sentinel for a
+// concurrent deletion between readback and the conditional DELETE.
+func classifyRetentionDelete(err error) error {
+	err = classify(err)
+	var remote *uploadError
+	if errors.As(err, &remote) && remote.code == "object_missing" {
+		return ErrRemoteObjectMissing
+	}
+	return err
 }
 
 type retentionS3Client struct{ client *http.Client }

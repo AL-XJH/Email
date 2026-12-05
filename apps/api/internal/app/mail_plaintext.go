@@ -35,13 +35,19 @@ func htmlToPlainText(source string) string {
 			case "li":
 				b.WriteByte('\n')
 				b.WriteString("• ")
+			case "td", "th":
+				// 压缩过的表格邮件里 <td> 之间没有空白，直接拼接会把
+				// 单元格糊成 "Price$10"，这里补一个分隔空格。
+				b.WriteByte(' ')
 			case "p", "div", "tr", "blockquote", "section", "article", "table", "ul", "ol",
 				"h1", "h2", "h3", "h4", "h5", "h6":
 				b.WriteByte('\n')
 			}
 		}
 		if n.Type == html.TextNode {
-			b.WriteString(html.UnescapeString(n.Data))
+			// html.Parse 建树时已经解过实体；再解一次会把正文里的
+			// "&lt;script&gt;" 还原成字面 <script>，改写转义示例。
+			b.WriteString(n.Data)
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			walk(c)
@@ -108,6 +114,11 @@ func emailPlainBody(bodyText, bodyHTML, snippet string) string {
 	}
 	switch {
 	case rich == "":
+		if looksLikeStyleSheet(text) {
+			// HTML 为空/不可解析时 rich 为空，此时 text 里的 CSS 没有
+			// 可替换的正文，只能回落到摘要，不能把样式表当正文推送。
+			return normalizePlainBody(snippet)
+		}
 		if text != "" {
 			return text
 		}

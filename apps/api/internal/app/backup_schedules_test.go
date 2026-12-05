@@ -190,7 +190,7 @@ func TestBackupDailyScheduleTimezoneDSTAndValidation(t *testing.T) {
 	if !ok || !fall.Equal(time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)) {
 		t.Fatal("did not choose earliest repeated time", fall)
 	}
-	next, err := nextBackupSchedule(fall.Add(time.Minute), "01:30", "America/New_York")
+	next, err := nextBackupSchedulePeriod(fall.Add(time.Minute), backupSchedule{Time: "01:30", Timezone: "America/New_York"})
 	if err != nil || next.In(loc).Day() != 2 {
 		t.Fatal("repeated hour triggered twice", next, err)
 	}

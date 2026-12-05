@@ -87,7 +87,7 @@ func (a *App) enqueueSend(ctx context.Context, in sendQueueInput) (string, error
 	query := insertIgnoreSQL(databaseDriverSQLite, `INSERT INTO send_queue(id,user_id,mailbox_id,sent_message_id,message_id,source,mail_from,header_from,recipients_json,mime_base64,status,next_attempt_at,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, `(mailbox_id,source,message_id) WHERE message_id<>''`)
 	_, err := a.db.ExecContext(ctx, query,
-		id, in.UserID, in.MailboxID, in.SentMessageID, messageID, in.Source, normalizeEmail(in.MailFrom), normalizeEmail(in.HeaderFrom), recipientsJSON, mimeBase64, sendQueueStatusQueued, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+		id, in.UserID, in.MailboxID, in.SentMessageID, messageID, in.Source, normalizeEmail(in.MailFrom), normalizeEmail(in.HeaderFrom), recipientsJSON, mimeBase64, sendQueueStatusQueued, queueTimestamp(now), queueTimestamp(now), queueTimestamp(now))
 	if err != nil {
 		return "", err
 	}
@@ -120,7 +120,7 @@ func (a *App) enqueueSend(ctx context.Context, in sendQueueInput) (string, error
 				}
 				defer tx.Rollback()
 				res, err := tx.ExecContext(ctx, `UPDATE send_queue SET user_id=?,sent_message_id=?,mail_from=?,header_from=?,recipients_json=?,mime_base64=?,status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status=?`,
-					in.UserID, in.SentMessageID, normalizeEmail(in.MailFrom), normalizeEmail(in.HeaderFrom), recipientsJSON, mimeBase64, sendQueueStatusQueued, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), existingID, status)
+					in.UserID, in.SentMessageID, normalizeEmail(in.MailFrom), normalizeEmail(in.HeaderFrom), recipientsJSON, mimeBase64, sendQueueStatusQueued, queueTimestamp(now), queueTimestamp(now), existingID, status)
 				if err != nil {
 					return "", err
 				}
@@ -197,7 +197,7 @@ func (a *App) processDueSendQueue(ctx context.Context) error {
 	if err := a.recoverStaleSendQueueItems(ctx); err != nil {
 		return err
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT id FROM send_queue WHERE (status=? OR (status=? AND attempt_count<max_attempts)) AND next_attempt_at<=? ORDER BY next_attempt_at, created_at LIMIT 20`, sendQueueStatusQueued, sendQueueStatusFailed, a.now().UTC().Format(time.RFC3339Nano))
+	rows, err := a.db.QueryContext(ctx, `SELECT id FROM send_queue WHERE (status=? OR (status=? AND attempt_count<max_attempts)) AND next_attempt_at<=? ORDER BY next_attempt_at, created_at LIMIT 20`, sendQueueStatusQueued, sendQueueStatusFailed, queueTimestamp(a.now().UTC()))
 	if err != nil {
 		return err
 	}
@@ -240,8 +240,8 @@ func (a *App) processDueSendQueue(ctx context.Context) error {
 }
 
 func (a *App) recoverStaleSendQueueItems(ctx context.Context) error {
-	cutoff := a.now().UTC().Add(-sendQueueStaleAfter).Format(time.RFC3339Nano)
-	nowText := a.now().UTC().Format(time.RFC3339Nano)
+	cutoff := queueTimestamp(a.now().UTC().Add(-sendQueueStaleAfter))
+	nowText := queueTimestamp(a.now().UTC())
 	rows, err := a.db.QueryContext(ctx, `SELECT id,user_id,mailbox_id,sent_message_id,message_id,source,mail_from,header_from,recipients_json,attempt_count,max_attempts,lease_token FROM send_queue WHERE status=? AND (lease_until<=? OR (lease_until IS NULL AND updated_at<=?)) LIMIT 20`, sendQueueStatusSending, nowText, cutoff)
 	if err != nil {
 		return err
@@ -263,7 +263,7 @@ func (a *App) recoverStaleSendQueueItems(ctx context.Context) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	now := queueTimestamp(a.now().UTC())
 	for _, item := range items {
 		delivered, err := a.hasSendQueueDeliveredMarker(item.ID)
 		if err != nil {
@@ -298,7 +298,7 @@ func (a *App) recoverStaleSendQueueItems(ctx context.Context) error {
 func (a *App) renewSendQueueLease(item sendQueueItem) (bool, error) {
 	now := a.now().UTC()
 	res, err := a.db.ExecContext(context.Background(), `UPDATE send_queue SET lease_until=?,updated_at=? WHERE id=? AND status=? AND lease_token=?`,
-		now.Add(sendQueueLeaseDuration).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), item.ID, sendQueueStatusSending, item.LeaseToken)
+		queueTimestamp(now.Add(sendQueueLeaseDuration)), queueTimestamp(now), item.ID, sendQueueStatusSending, item.LeaseToken)
 	if err != nil {
 		return false, err
 	}
@@ -418,7 +418,7 @@ func (a *App) recordRejectedSendRecipients(ctx context.Context, item sendQueueIt
 }
 
 func (a *App) markSendQueueDelivered(ctx context.Context, item sendQueueItem) error {
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	now := queueTimestamp(a.now().UTC())
 	res, err := a.db.ExecContext(ctx, `UPDATE send_queue SET status=?,delivered_at=?,updated_at=?,last_error='',mime_base64='',lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status=? AND lease_token=?`, sendQueueStatusDelivered, now, now, item.ID, sendQueueStatusSending, item.LeaseToken)
 	if err != nil {
 		return err
@@ -433,9 +433,9 @@ func (a *App) markSendQueueDelivered(ctx context.Context, item sendQueueItem) er
 
 func (a *App) claimSendQueueItem(ctx context.Context, id string) (sendQueueItem, error) {
 	nowTime := a.now().UTC()
-	now := nowTime.Format(time.RFC3339Nano)
+	now := queueTimestamp(nowTime)
 	leaseToken := newID("lease")
-	leaseUntil := nowTime.Add(sendQueueLeaseDuration).Format(time.RFC3339Nano)
+	leaseUntil := queueTimestamp(nowTime.Add(sendQueueLeaseDuration))
 	res, err := a.db.ExecContext(ctx, `UPDATE send_queue SET status=?,attempt_count=attempt_count+1,updated_at=?,lease_owner=?,lease_token=?,lease_until=? WHERE id=? AND (status=? OR (status=? AND attempt_count<max_attempts)) AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?)`, sendQueueStatusSending, now, a.workerID, leaseToken, leaseUntil, id, sendQueueStatusQueued, sendQueueStatusFailed, now, now)
 	if err != nil {
 		return sendQueueItem{}, err
@@ -500,7 +500,7 @@ func (a *App) markSendQueueFailed(ctx context.Context, item sendQueueItem, sendE
 	if terminal && errors.Is(sendErr, errDeliveryUnknown) {
 		clearMIME = 1
 	}
-	res, err := a.db.ExecContext(ctx, `UPDATE send_queue SET status=?,next_attempt_at=?,last_error=?,updated_at=?,mime_base64=CASE WHEN ?=1 THEN '' ELSE mime_base64 END,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status=? AND lease_token=?`, status, nextAttempt.Format(time.RFC3339Nano), sendErr.Error(), now.Format(time.RFC3339Nano), clearMIME, item.ID, sendQueueStatusSending, item.LeaseToken)
+	res, err := a.db.ExecContext(ctx, `UPDATE send_queue SET status=?,next_attempt_at=?,last_error=?,updated_at=?,mime_base64=CASE WHEN ?=1 THEN '' ELSE mime_base64 END,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status=? AND lease_token=?`, status, queueTimestamp(nextAttempt), sendErr.Error(), queueTimestamp(now), clearMIME, item.ID, sendQueueStatusSending, item.LeaseToken)
 	if err != nil {
 		a.log.Warn("failed to mark send queue failed", "id", item.ID, "error", err)
 		return
@@ -538,7 +538,7 @@ func permanentSMTPFailure(err error) bool {
 func (a *App) failSendQueueRow(ctx context.Context, item sendQueueItem, reason string) {
 	now := a.now().UTC()
 	res, err := a.db.ExecContext(ctx, `UPDATE send_queue SET status=?,next_attempt_at=?,last_error=?,updated_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status=? AND lease_token=?`,
-		sendQueueStatusFailed, now.Add(365*24*time.Hour).Format(time.RFC3339Nano), reason, now.Format(time.RFC3339Nano), item.ID, sendQueueStatusSending, item.LeaseToken)
+		sendQueueStatusFailed, queueTimestamp(now.Add(365*24*time.Hour)), reason, queueTimestamp(now), item.ID, sendQueueStatusSending, item.LeaseToken)
 	if err != nil {
 		a.log.Warn("failed to mark send queue row failed", "id", item.ID, "error", err)
 		return

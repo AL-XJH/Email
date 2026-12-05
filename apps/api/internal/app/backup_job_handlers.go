@@ -164,12 +164,10 @@ func (a *App) handleListBackupUploads(w http.ResponseWriter, r *http.Request) {
 		}
 		var job backupJob
 		if err := a.backupOpen(v.key, v.raw, &job); err != nil {
-			backupError(w, err)
-			return
+			continue
 		}
 		if v.key != backupJobPrefix+job.ID || !validBackupJob(job) {
-			backupError(w, errBackupInvalid)
-			return
+			continue
 		}
 		items = append(items, backupJobResponse(job))
 	}

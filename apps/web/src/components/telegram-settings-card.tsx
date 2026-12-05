@@ -47,11 +47,15 @@ export function TelegramSettingsCard({
     setEnabled(item?.configured ? item.enabled : true)
   }, [item?.chatId, item?.configured, item?.enabled])
 
-  // 改令牌/聊天 ID 或切换启用状态等于重新指定「把邮件外发到哪里」，
+  // 改令牌/聊天 ID 或启用通知等于重新指定「把邮件外发到哪里」，
   // 需要当前密码确认；单纯停用不用密码，好让发现被篡改时能立刻掐断。
   const targetChanged =
     botToken.trim() !== "" || chatId.trim() !== (item?.configured ? item.chatId : "")
-  const needsPassword = targetChanged || enabled !== (item?.configured ? item.enabled : false)
+  const needsPassword = targetChanged || (enabled && !(item?.configured ? item.enabled : false))
+
+  React.useEffect(() => {
+    if (!needsPassword) setCurrentPassword("")
+  }, [needsPassword])
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -60,7 +64,7 @@ export function TelegramSettingsCard({
         botToken: botToken.trim() || undefined,
         chatId: chatId.trim(),
         enabled,
-        currentPassword: currentPassword || undefined,
+        currentPassword: needsPassword ? currentPassword || undefined : undefined,
       })
       setBotToken("")
       setCurrentPassword("")

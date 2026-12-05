@@ -113,6 +113,7 @@ func newMaterializeFixture(t *testing.T) materializeFixture {
 	}
 	_, err = db.Exec(`
 	CREATE TABLE messages(id TEXT PRIMARY KEY,raw_path TEXT NOT NULL,folder_id TEXT,subject TEXT DEFAULT '',from_addr TEXT DEFAULT '',from_name TEXT DEFAULT '',to_addrs TEXT DEFAULT '',recipient_addr TEXT DEFAULT '',snippet TEXT DEFAULT '',body_text TEXT DEFAULT '');
+	CREATE TABLE mailboxes(id TEXT PRIMARY KEY);
 	CREATE TABLE attachments(id TEXT PRIMARY KEY,message_id TEXT REFERENCES messages(id),storage_path TEXT NOT NULL,size_bytes INTEGER);
 	CREATE TABLE external_imap_messages(local_message_id TEXT);
 	CREATE TABLE external_imap_folder_states(local_folder_id TEXT);
@@ -845,16 +846,28 @@ func TestRestorePathsAllowOnlyMaildirFlagColons(t *testing.T) {
 	if runtime.GOOS != "windows" && !allowed("mail/"+valid) {
 		t.Fatal("standard Maildir flags rejected")
 	}
-	for _, name := range []string{"data/a:stream", "dkim/key:stream", "mail/a:stream", "mail/example.test/user/Maildir/cur/file:stream", "mail/example.test/user/Maildir/cur/file:2,S:stream", "mail/example.test/user/Maildir/cur/file:2,S/child", "mail/example.test/user/Maildir/cur/../file:2,S", "mail/example.test/user/Maildir/.bad:2,S/cur/file", "mail/example.test/user/Maildir/tmp/file:2,S"} {
+	// 冒号在 mail 作用域永远只允许 Maildir 旗标语法，无论平台。
+	for _, name := range []string{"mail/a:stream", "mail/example.test/user/Maildir/cur/file:stream", "mail/example.test/user/Maildir/cur/file:2,S:stream", "mail/example.test/user/Maildir/cur/file:2,S/child", "mail/example.test/user/Maildir/cur/../file:2,S", "mail/example.test/user/Maildir/.bad:2,S/cur/file", "mail/example.test/user/Maildir/tmp/file:2,S"} {
 		if allowed(name) {
-			t.Fatal("unsafe colon path accepted", name)
+			t.Fatalf("unsafe colon path accepted: %s", name)
+		}
+	}
+	// data/dkim 的冒号：Linux 上是合法文件名（备份侧允许附件名带冒号，
+	// 恢复侧不拦），Windows 上是 ADS，必须拦。
+	for _, name := range []string{"data/a:stream", "dkim/key:stream"} {
+		if got := allowed(name); got == (runtime.GOOS == "windows") {
+			t.Fatalf("colon path policy mismatch on %s: allowed=%v", runtime.GOOS, got)
 		}
 	}
 	if _, err := sourceRelative("/old/mail", "/old/mail/"+valid, "mail"); runtime.GOOS != "windows" && err != nil {
 		t.Fatal("Maildir mapping rejected", err)
 	}
-	if _, err := sourceRelative("/old/data", "/old/data/"+valid); err == nil {
+	_, err := sourceRelative("/old/data", "/old/data/"+valid)
+	if runtime.GOOS == "windows" && err == nil {
 		t.Fatal("Maildir exception leaked into data paths")
+	}
+	if runtime.GOOS != "windows" && err != nil {
+		t.Fatalf("data path with colon rejected: %v", err)
 	}
 }
 

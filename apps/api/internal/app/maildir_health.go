@@ -118,10 +118,7 @@ func (h *maildirSyncHealthTracker) markWorkerStopped() {
 	if h.running {
 		h.running = false
 		h.current = nil
-		h.recentErrors = append(h.recentErrors, "worker exited during a sync run")
-		if len(h.recentErrors) > maxMaildirRecentErrors {
-			h.recentErrors = h.recentErrors[len(h.recentErrors)-maxMaildirRecentErrors:]
-		}
+		h.pushRecentError("worker exited during a sync run")
 	}
 }
 
@@ -174,6 +171,7 @@ func (h *maildirSyncHealthTracker) markRunFinished(finishedAt time.Time, counts 
 	h.summary.DirectoriesChecked += counts.DirectoriesChecked
 	h.summary.DirectoriesScanned += counts.DirectoriesScanned
 	h.summary.Imported += counts.Imported
+	h.summary.Updated += counts.Updated
 	h.summary.Backfilled += counts.Backfilled
 	h.summary.Cleaned += counts.Cleaned
 	h.summary.FileErrors += counts.FileErrors

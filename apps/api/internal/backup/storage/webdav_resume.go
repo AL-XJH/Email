@@ -2,14 +2,18 @@ package storage
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 )
 
-// Standard WebDAV has no interoperable byte-range append upload. Keep a stable
+// Standard WebDAV has no interoperable byte-range append upload. Upload to an
 // exclusive object name and verify a potentially lost full PUT acknowledgement.
-// A partial/conflicting existing object is NEVER unconditionally overwritten.
+// A partial/conflicting existing object is NEVER unconditionally overwritten;
+// use a fresh checkpoint name instead so an interrupted PUT cannot block resume.
 func (w *webdavUploader) resume(ctx context.Context, a *artifact, store CheckpointStore) (string, error) {
 	state, err := loadTransfer(ctx, store, w.destination, w.binding, a)
 	if err != nil {
@@ -23,12 +27,21 @@ func (w *webdavUploader) resume(ctx context.Context, a *artifact, store Checkpoi
 	if state.Phase != "prepared" {
 		found, err := w.verifyTransferObject(ctx, u.String(), a)
 		if err != nil {
-			return "", err
+			var failure *uploadError
+			if state.Phase != "uploading" || !errors.As(err, &failure) || failure.code != "remote_verification_failed" {
+				return "", err
+			}
+			var nonce [16]byte
+			if _, err := rand.Read(nonce[:]); err != nil {
+				return "", &uploadError{code: "random_source_failed"}
+			}
+			state.Name, state.ObjectKey = "lanqin-"+hex.EncodeToString(nonce[:])+".age", ""
+			u.Path = strings.TrimSuffix(w.base.Path, "/") + "/" + state.Name
 		}
-		if found {
+		if err == nil && found {
 			return completeTransfer(ctx, store, w.destination.ID, state, state.Name)
 		}
-		if state.Phase == "completed" {
+		if err == nil && state.Phase == "completed" {
 			return "", &uploadError{code: "remote_verification_failed"}
 		}
 	}
@@ -40,7 +53,8 @@ func (w *webdavUploader) resume(ctx context.Context, a *artifact, store Checkpoi
 		return "", err
 	}
 	// Even a reported successful PUT needs a full readback before this durable
-	// checkpoint is marked complete. Failure retains the stable name for retry.
+	// checkpoint is marked complete. Failure keeps the name so the next resume
+	// can verify it, or rotate to a fresh name if only a partial object exists.
 	found, err := w.verifyTransferObject(ctx, u.String(), a)
 	if err != nil {
 		return "", err

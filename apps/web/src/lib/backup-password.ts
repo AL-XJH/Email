@@ -5,7 +5,7 @@ export function validNewBackupPassword(value: string): boolean {
   return (
     characters >= 8 &&
     characters <= 128 &&
-    !/^\p{White_Space}*$/u.test(value) &&
+    !/^[\p{White_Space}\p{Cf}]*$/u.test(value) &&
     !/[\p{Cc}\p{Cs}]/u.test(value)
   )
 }

@@ -81,6 +81,19 @@ func (j *stateJournal) save(state *State) error {
 	}
 	n, err := j.file.Write(data)
 	if err != nil || n != len(data) || j.file.Sync() != nil {
+		// Do not leave a partial record behind. The next save reuses this
+		// sequence and PreviousSHA256 and would make the journal unreadable.
+		if err := j.file.Truncate(int64(j.bytes)); err != nil {
+			j.file.Close()
+			return ErrState
+		}
+		if _, err := j.file.Seek(int64(j.bytes), io.SeekStart); err != nil {
+			j.file.Close()
+			return ErrState
+		}
+		if err := j.file.Sync(); err != nil {
+			j.file.Close()
+		}
 		return ErrState
 	}
 	digest := sha256.Sum256(data)

@@ -137,9 +137,6 @@ func ImportVerifiedNativeStage(ctx context.Context, cfg Config, staged, reportSH
 	if cfg.DBDriver != "mysql" && cfg.DBDriver != "postgres" || cfg.DBDSN == "" || !maintenanceSourceDigest(reportSHA) || !maintenanceSourceDigest(sourceSHA) || limits.MaxBytes < 4096 || limits.MaxBytes > 1<<30 || limits.MaxEntries < 4 || limits.MaxEntries > 100000 {
 		return result, invalid
 	}
-	if _, err := install.VerifyNativeStaged(ctx, staged, cfg.DBDriver, reportSHA, limits); err != nil {
-		return result, invalid
-	}
 	prepared, err := install.PrepareNativeFiles(ctx, staged, workspace, cfg.DBDriver, reportSHA, limits, func(ctx context.Context, snapshot string, _ []byte) (json.RawMessage, error) {
 		var err error
 		result, err = importNativeSnapshot(ctx, cfg, snapshot, reportSHA, sourceSHA, limits)

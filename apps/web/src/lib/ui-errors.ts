@@ -31,6 +31,11 @@ const knownErrors: Record<string, string> = {
   "collection target must be an active local mailbox without a forwarding alias":
     "请选择启用的站内邮箱，目标不能配置别名转发",
   "collection target cannot be a forwarding alias": "统一收件目标不能设置别名转发",
+  "collection source domain must be active": "统一收件所属域尚未启用，请先启用该域",
+  "collection target mailbox not found": "未找到所选的统一收件目标邮箱",
+  "collection target mailbox must be active": "所选的统一收件目标邮箱已停用，请重新选择",
+  "collection target domain must be active": "所选统一收件目标邮箱所在域已停用，请重新选择",
+  "collection target owner must be active": "所选统一收件目标邮箱的所属用户已被禁用，请重新选择",
   unauthorized: "登录会话已失效，请重新登录",
   "invalid verification code": "验证码错误",
   forbidden: "无权执行此操作",
@@ -56,7 +61,10 @@ export function errorMessage(error: unknown, status?: number): string {
   if (Object.prototype.hasOwnProperty.call(knownErrors, message)) return knownErrors[message]
   // 已经是中文的界面文案（例如服务端直接回的中文字符串）原样展示，
   // 不要再盖成「操作未完成」。以前靠词条表判断，词条表随语言锁定一起删了。
-  if (containsCJK(message)) return message
+  // 但含汉字不等于面向用户：服务端会把底层错误拼在中文前缀后返回，
+  // 例如「连接失败：dial tcp 10.0.0.8:993: i/o timeout」。这类串里混着地址、
+  // 证书、协议应答甚至 SQL 细节，不能原样展示给用户。
+  if (isUserFacingCJK(message)) return message
   if (status === 401) return "登录会话已失效，请重新登录"
   if (status === 403) return "无权执行此操作"
   if (status === 404) return "请求的内容不存在或无权访问"
@@ -113,6 +121,15 @@ export class ApiError extends Error {
   }
 }
 
+// 超时是请求层面的状态，不是文案：调用方按类型判断，避免改文案/I18N 后静默失效，
+// 也避免服务端返回恰好含「超时」字样的业务错误被误判成后端不可达。
+export class TimeoutError extends Error {
+  constructor(message = "请求超时，请检查后端服务是否正常", options?: ErrorOptions) {
+    super(message, options)
+    this.name = "TimeoutError"
+  }
+}
+
 function containsCJK(value: string): boolean {
   for (const char of value) {
     const code = char.codePointAt(0) ?? 0
@@ -120,4 +137,32 @@ function containsCJK(value: string): boolean {
     if (code >= 0x3400 && code <= 0x4dbf) return true
   }
   return false
+}
+
+// 底层错误常见的形态：URL、主机/端口、IP、文件路径，以及协议栈与数据库的
+// 固定措辞。命中任意一种就说明不是写给用户看的文案。
+const technicalDetailPatterns = [
+  /:\/\//,
+  /(?:^|[\s（(：,，])\/(?:[^\s/]+\/)+/,
+  /\b[A-Za-z]:\\/,
+  /\b(?:\d{1,3}\.){3}\d{1,3}\b/,
+  /[\w.-]+:\d{2,5}\b/,
+  /\b(?:dial tcp|i\/o timeout|x509|certificate|handshake|connection refused|no such host|context deadline exceeded|syntax error|permission denied|no such file|sqlstate|EOF)\b/i,
+]
+
+function isUserFacingCJK(value: string): boolean {
+  if (!containsCJK(value)) return false
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0
+    if (code < 0x20 || code === 0x7f) return false
+  }
+  if (technicalDetailPatterns.some((pattern) => pattern.test(value))) return false
+  // 冒号后只跟非中文内容，通常是拼接进来的原始错误；界面文案的冒号后面
+  // 仍会有中文（例如「……使用：a@b、c@d。请先修改」），不受影响。
+  const lastColon = value.lastIndexOf("：")
+  if (lastColon >= 0) {
+    const tail = value.slice(lastColon + 1).trim()
+    if (tail && !containsCJK(tail)) return false
+  }
+  return true
 }

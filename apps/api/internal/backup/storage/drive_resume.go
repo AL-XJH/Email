@@ -163,6 +163,35 @@ func (d *driveUploader) resume(ctx context.Context, a *artifact, store Checkpoin
 	if err := saveTransfer(ctx, store, d.destination, *state); err != nil {
 		return "", err
 	}
+	if offset == a.size {
+		// A 308 with the full range means every byte arrived, but the provider
+		// has not returned the completion metadata. Issue the final zero-length
+		// request and persist "completing" so a lost response can be verified.
+		state.Phase = "completing"
+		if err := saveTransfer(ctx, store, d.destination, *state); err != nil {
+			return "", err
+		}
+		r, err := d.transferPut(ctx, state.Session, "bytes */"+strconv.FormatInt(a.size, 10), http.NoBody, 0)
+		if err != nil {
+			return "", err
+		}
+		if r.StatusCode == http.StatusOK || r.StatusCode == http.StatusCreated {
+			return d.finishResumable(ctx, r, state, a, store)
+		}
+		if r.StatusCode == http.StatusNotFound || r.StatusCode == http.StatusGone {
+			r.Body.Close()
+			state.Session, state.Phase, state.Offset = "", "creating", 0
+			if err := saveTransfer(ctx, store, d.destination, *state); err != nil {
+				return "", err
+			}
+			return "", &uploadError{code: "upload_session_expired", retry: true}
+		}
+		r.Body.Close()
+		if r.StatusCode != 308 {
+			return "", statusError(r.StatusCode)
+		}
+		return "", &uploadError{code: "upload_completion_uncertain", retry: true}
+	}
 	maxRequests := (a.size+transferPartBytes-1)/transferPartBytes + 8
 	for requests := int64(0); offset < a.size && requests < maxRequests; requests++ {
 		size := min(transferPartBytes, a.size-offset)

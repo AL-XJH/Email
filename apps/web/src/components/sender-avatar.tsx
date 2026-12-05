@@ -18,33 +18,33 @@ type SenderAvatarProps = {
  */
 export function SenderAvatar({ name, address, size = 28, className }: SenderAvatarProps) {
   const [showSenderAvatars] = useShowSenderAvatars()
-  const [failed, setFailed] = React.useState(false)
+  // 失败状态绑定到具体头像地址，换发件人时首帧就能直接渲染新图，不必等 effect 复位。
+  const [failedSrc, setFailedSrc] = React.useState<string | null>(null)
   const domain = extractAddress(address).split("@")[1]?.trim().toLowerCase() || ""
   const displayName = cleanAccountName(name || "", address)
 
-  React.useEffect(() => {
-    setFailed(false)
-  }, [domain, name])
-
   if (!showSenderAvatars) return null
 
-  if (domain && !failed) {
+  if (domain) {
     const params = new URLSearchParams({ domain })
     if (name?.trim()) params.set("name", name.trim())
-    return (
-      <img
-        src={`/api/mail/sender-avatar?${params.toString()}`}
-        alt=""
-        width={size}
-        height={size}
-        loading="lazy"
-        decoding="async"
-        referrerPolicy="no-referrer"
-        onError={() => setFailed(true)}
-        className={cn("shrink-0 rounded-[4px] bg-background object-contain", className)}
-        style={{ width: size, height: size }}
-      />
-    )
+    const src = `/api/mail/sender-avatar?${params.toString()}`
+    if (src !== failedSrc) {
+      return (
+        <img
+          src={src}
+          alt=""
+          width={size}
+          height={size}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setFailedSrc(src)}
+          className={cn("shrink-0 rounded-[4px] bg-background object-contain", className)}
+          style={{ width: size, height: size }}
+        />
+      )
+    }
   }
 
   return (

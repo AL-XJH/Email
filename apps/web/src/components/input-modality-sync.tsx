@@ -15,16 +15,10 @@ export function InputModalitySync() {
       if (root.dataset.input !== value) root.dataset.input = value
     }
     const onPointerDown = () => setModality("pointer")
+    const modifierKeys = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "OS", "Fn"])
     const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key === "Tab" ||
-        event.key.startsWith("Arrow") ||
-        event.key === "Enter" ||
-        event.key === " " ||
-        event.key === "Escape"
-      ) {
-        setModality("keyboard")
-      }
+      if (modifierKeys.has(event.key)) return
+      setModality("keyboard")
     }
 
     if (!root.dataset.input) setModality("keyboard")

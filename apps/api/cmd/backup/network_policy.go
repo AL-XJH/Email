@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 
@@ -14,17 +15,22 @@ func backupNetworkPolicyFromEnv(reference string) (*storage.NetworkPolicy, error
 	if reference == "" {
 		return nil, nil
 	}
-	invalid := errors.New("backup network policy requires an explicit valid environment reference containing a strict host/port/private-IP allowlist")
 	if !nativeDSNEnvPattern.MatchString(reference) {
-		return nil, invalid
+		return nil, errors.New("backup network policy environment reference is invalid; use a variable name matching [A-Za-z_][A-Za-z0-9_]{0,127}")
 	}
 	value, ok := os.LookupEnv(reference)
-	if !ok || len(value) == 0 || len(value) > 64<<10 {
-		return nil, invalid
+	if !ok {
+		return nil, fmt.Errorf("backup network policy environment variable %q is not set", reference)
+	}
+	if len(value) == 0 {
+		return nil, fmt.Errorf("backup network policy environment variable %q is empty", reference)
+	}
+	if len(value) > 64<<10 {
+		return nil, fmt.Errorf("backup network policy environment variable %q is %d bytes; limit is %d", reference, len(value), 64<<10)
 	}
 	policy, err := storage.DecodeNetworkPolicy(strings.NewReader(value))
 	if err != nil {
-		return nil, invalid
+		return nil, fmt.Errorf("backup network policy environment variable %q contains an invalid policy: %w", reference, err)
 	}
 	return policy, nil
 }

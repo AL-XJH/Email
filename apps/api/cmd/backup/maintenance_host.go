@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -97,7 +98,7 @@ func executeHostMaintenance(ctx context.Context, host maintenancehost.Config, re
 	if os.Mkdir(operation, 0o700) != nil {
 		return failure("preparation_failed")
 	}
-	defer cleanupHostOperation(operation, outcome.State)
+	defer func() { cleanupHostOperation(operation, outcome.State) }()
 	for _, name := range []string{"state", "workspace"} {
 		if os.Mkdir(filepath.Join(operation, name), 0o700) != nil {
 			return failure("preparation_failed")
@@ -222,16 +223,32 @@ func hostMaintenanceStep(state maintenance.State) string {
 func writeHostPlan(name string, cfg maintenance.Config) error {
 	file, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return err
+		return fmt.Errorf("create maintenance plan: %w", err)
 	}
-	defer file.Close()
-	if json.NewEncoder(file).Encode(cfg) != nil || file.Sync() != nil || file.Close() != nil {
-		return maintenancehost.ErrUnavailable
+	committed := false
+	defer func() {
+		_ = file.Close()
+		if !committed {
+			_ = os.Remove(name)
+		}
+	}()
+	if err := json.NewEncoder(file).Encode(cfg); err != nil {
+		return fmt.Errorf("encode maintenance plan: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		return fmt.Errorf("sync maintenance plan: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close maintenance plan: %w", err)
 	}
 	directory, err := os.Open(filepath.Dir(name))
 	if err != nil {
-		return err
+		return fmt.Errorf("open maintenance plan directory: %w", err)
 	}
 	defer directory.Close()
-	return directory.Sync()
+	if err := directory.Sync(); err != nil {
+		return fmt.Errorf("sync maintenance plan directory: %w", err)
+	}
+	committed = true
+	return nil
 }

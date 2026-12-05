@@ -76,8 +76,11 @@ func runDiscoverWithLister(ctx context.Context, args []string, stdout io.Writer,
 	}
 	cfg, err := storage.DecodeConfigWithNetworkPolicy(file, policy)
 	closeErr := file.Close()
-	if err != nil || closeErr != nil {
+	if err != nil {
 		return errors.New("invalid recovery destination config")
+	}
+	if closeErr != nil {
+		return errors.New("cannot close recovery destination config")
 	}
 	var selected *storage.Destination
 	for i := range cfg.Destinations {
@@ -94,6 +97,9 @@ func runDiscoverWithLister(ctx context.Context, args []string, stdout io.Writer,
 	}
 	entries, err := discover(ctx, *selected, key, credentials)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
 		return errors.New("cannot authenticate remote recovery indexes; no recovery inventory published")
 	}
 	if len(entries) > 128 {

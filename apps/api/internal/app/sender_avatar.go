@@ -84,13 +84,111 @@ var genericSenderNameTokens = map[string]bool{
 	"site": true, "shop": true,
 }
 
-// <style> 必须整块丢掉：它的内容走的是 CharData 分支，会被原样写回，
-// 而 ElementHandler 只过滤属性、不看文本 —— 一张 SVG 里塞
-// `@import url(...)` 或 `rect{background:url(javascript:...)}` 就能绕过属性过滤。
-// 丢掉样式只会让图标回退到默认填充，安全上值得。
-var dangerousSVGElements = map[string]bool{
-	"script": true, "foreignobject": true, "iframe": true,
-	"object": true, "embed": true, "handler": true, "style": true,
+// SVG 只保留静态图形所需的白名单元素和属性。黑名单漏掉 SMIL（set/animate
+// 可以在清洗后改写 href）以及 xml:base，静态 href 检查并不能兜住这些情况。
+// <style> 同样不在白名单内：它的内容走 CharData 分支，会被原样写回，
+// `@import url(...)` 之类的样式因此会绕过属性过滤。
+var allowedSVGElements = map[string]bool{
+	"svg": true, "g": true, "defs": true, "symbol": true, "use": true,
+	"switch": true, "a": true, "view": true,
+	"path": true, "rect": true, "circle": true, "ellipse": true,
+	"line": true, "polyline": true, "polygon": true,
+	"text": true, "tspan": true, "textpath": true, "title": true, "desc": true,
+	"clippath": true, "mask": true, "marker": true,
+	"lineargradient": true, "radialgradient": true, "stop": true, "pattern": true,
+	"filter": true, "fegaussianblur": true, "feoffset": true, "feblend": true,
+	"fecolormatrix": true, "fecomposite": true, "feflood": true, "femerge": true,
+	"femergenode": true, "femorphology": true, "fedropshadow": true,
+	"feturbulence": true, "fedisplacementmap": true, "fecomponenttransfer": true,
+	"fefunca": true, "fefuncb": true, "fefuncg": true, "fefuncr": true,
+}
+
+var allowedSVGAttributes = map[string]bool{
+	"id": true, "class": true, "style": true, "transform": true,
+	"version": true, "baseprofile": true, "viewbox": true,
+	"preserveaspectratio": true, "width": true, "height": true,
+	"x": true, "y": true, "x1": true, "y1": true, "x2": true, "y2": true,
+	"cx": true, "cy": true, "r": true, "rx": true, "ry": true,
+	"d": true, "points": true, "offset": true, "pathlength": true,
+	"fill": true, "fill-opacity": true, "fill-rule": true,
+	"stroke": true, "stroke-width": true, "stroke-opacity": true,
+	"stroke-linecap": true, "stroke-linejoin": true, "stroke-miterlimit": true,
+	"stroke-dasharray": true, "stroke-dashoffset": true,
+	"opacity": true, "color": true, "display": true, "visibility": true,
+	"overflow": true, "clip": true, "clip-path": true, "clip-rule": true,
+	"mask": true, "filter": true, "enable-background": true,
+	"gradientunits": true, "gradienttransform": true, "spreadmethod": true,
+	"fx": true, "fy": true, "fr": true,
+	"patternunits": true, "patterncontentunits": true, "patterntransform": true,
+	"marker-start": true, "marker-mid": true, "marker-end": true,
+	"markerwidth": true, "markerheight": true, "markerunits": true,
+	"orient": true, "refx": true, "refy": true,
+	"stop-color": true, "stop-opacity": true,
+	"flood-color": true, "flood-opacity": true, "lighting-color": true,
+	"font-family": true, "font-size": true, "font-size-adjust": true,
+	"font-stretch": true, "font-style": true, "font-variant": true,
+	"font-weight": true, "letter-spacing": true, "word-spacing": true,
+	"text-anchor": true, "dominant-baseline": true, "alignment-baseline": true,
+	"baseline-shift": true, "direction": true, "writing-mode": true,
+	"text-decoration": true, "text-rendering": true, "unicode-bidi": true,
+	"kerning": true, "glyph-orientation-horizontal": true,
+	"glyph-orientation-vertical": true, "paint-order": true,
+	"color-interpolation": true, "color-interpolation-filters": true,
+	"color-rendering": true, "shape-rendering": true, "image-rendering": true,
+	"pointer-events": true, "role": true, "focusable": true, "tabindex": true,
+}
+
+func isAllowedSVGAttribute(attr xml.Attr) bool {
+	local := strings.ToLower(attr.Name.Local)
+	switch attr.Name.Space {
+	case "":
+		if local == "xmlns" {
+			return attr.Value == "http://www.w3.org/2000/svg"
+		}
+	case "xmlns":
+		return local == "xlink" && attr.Value == "http://www.w3.org/1999/xlink"
+	case "xml":
+		// xml:base 会改写后续相对地址的解析基准，必须丢弃。
+		return local == "lang" || local == "space"
+	case "http://www.w3.org/1999/xlink":
+		if local != "href" {
+			return false
+		}
+	default:
+		return false
+	}
+	if local == "href" {
+		return strings.HasPrefix(strings.TrimSpace(attr.Value), "#")
+	}
+	if local == "style" {
+		style := strings.ToLower(attr.Value)
+		if strings.Contains(style, "url(") || strings.Contains(style, "expression(") || strings.Contains(style, `\`) {
+			return false
+		}
+	}
+	if strings.HasPrefix(local, "aria-") || strings.HasPrefix(local, "data-") {
+		return isAllowedSVGValue(attr.Value)
+	}
+	return allowedSVGAttributes[local] && isAllowedSVGValue(attr.Value)
+}
+
+// 表现属性里的 url(...) 只能指向文档内的片段；CSS 反斜杠转义可以拼出
+// `url(`，因此含反斜杠的值一律丢弃。
+func isAllowedSVGValue(value string) bool {
+	lower := strings.ToLower(value)
+	if strings.Contains(lower, `\`) {
+		return false
+	}
+	for i := 0; ; {
+		j := strings.Index(lower[i:], "url(")
+		if j < 0 {
+			return true
+		}
+		if !strings.HasPrefix(strings.TrimSpace(lower[i+j+len("url("):]), "#") {
+			return false
+		}
+		i += j + len("url(")
+	}
 }
 
 func isFreeMailDomain(domain string) bool {
@@ -244,24 +342,14 @@ func sanitizeSenderLogoSVG(data []byte) ([]byte, error) {
 				skipDepth++
 				continue
 			}
-			if dangerousSVGElements[strings.ToLower(t.Name.Local)] {
+			if !allowedSVGElements[strings.ToLower(t.Name.Local)] {
 				skipDepth = 1
 				continue
 			}
 			clean := xml.StartElement{Name: t.Name}
 			for _, attr := range t.Attr {
-				local := strings.ToLower(attr.Name.Local)
-				if strings.HasPrefix(local, "on") {
+				if !isAllowedSVGAttribute(attr) {
 					continue
-				}
-				if local == "href" && !strings.HasPrefix(strings.TrimSpace(attr.Value), "#") {
-					continue
-				}
-				if local == "style" {
-					style := strings.ToLower(attr.Value)
-					if strings.Contains(style, "url(") || strings.Contains(style, "expression(") {
-						continue
-					}
 				}
 				clean.Attr = append(clean.Attr, attr)
 			}
@@ -316,10 +404,19 @@ func (a *App) handleMailSenderAvatar(w http.ResponseWriter, r *http.Request) {
 	var ext string
 	for _, candidate := range []string{".svg", ".png", ".ico"} {
 		body, err := os.ReadFile(filepath.Join(dir, slug+candidate))
-		if err == nil {
-			data, ext = body, candidate
-			break
+		if err != nil {
+			continue
 		}
+		if candidate == ".svg" {
+			clean, err := sanitizeSenderLogoSVG(body)
+			if err != nil {
+				// 畸形 SVG 不能让同名的有效 PNG/ICO 一起失效。
+				continue
+			}
+			body = clean
+		}
+		data, ext = body, candidate
+		break
 	}
 	if data == nil {
 		http.NotFound(w, r)
@@ -330,14 +427,6 @@ func (a *App) handleMailSenderAvatar(w http.ResponseWriter, r *http.Request) {
 		contentType = "image/png"
 	} else if ext == ".ico" {
 		contentType = "image/x-icon"
-	}
-	if contentType == "image/svg+xml" {
-		clean, err := sanitizeSenderLogoSVG(data)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		data = clean
 	}
 	sum := sha256.Sum256(data)
 	etag := `"` + hex.EncodeToString(sum[:]) + `"`

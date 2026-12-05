@@ -3,6 +3,8 @@ package maintenance
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -34,7 +36,7 @@ func postfixService(cfg Config) string {
 func composeAppIDs(cfg Config, containers []composeContainer) []string {
 	ids := []string{}
 	for _, container := range containers {
-		if appContainer(cfg, container) {
+		if appContainer(cfg, container) && !strings.EqualFold(container.Config.Labels["com.docker.compose.oneoff"], "true") {
 			ids = append(ids, container.ID)
 		}
 	}
@@ -179,13 +181,21 @@ func (c *ComposeController) recordOriginalCompose(ctx context.Context, cfg Confi
 		return errCompose
 	}
 	defer root.Close()
-	file, err := root.OpenFile(composeOriginalName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return errCompose
+	}
+	temporary := ".compose-original-" + hex.EncodeToString(nonce[:]) + ".tmp"
+	file, err := root.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return errCompose
 	}
-	_, writeErr := file.Write(append(data, '\n'))
+	defer root.Remove(temporary)
+	defer file.Close()
+	payload := append(data, '\n')
+	n, writeErr := file.Write(payload)
 	syncErr, closeErr := file.Sync(), file.Close()
-	if writeErr != nil || syncErr != nil || closeErr != nil || syncStateDirectory(cfg.StateDir) != nil {
+	if writeErr != nil || n != len(payload) || syncErr != nil || closeErr != nil || root.Link(temporary, composeOriginalName) != nil || syncStateDirectory(cfg.StateDir) != nil {
 		return errCompose
 	}
 	return nil

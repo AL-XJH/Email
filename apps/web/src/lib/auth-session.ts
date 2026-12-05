@@ -24,15 +24,21 @@ export function expireAuthSession(generation: number, clearCache: () => void) {
   // A delayed response from a previous account must not expire the new session.
   if (generation !== session.generation || session.expired) return
   session = { generation: generation + 1, expired: true }
-  clearCache()
-  clearQueryCacheSnapshot()
-  notify()
+  try {
+    clearCache()
+  } finally {
+    clearQueryCacheSnapshot()
+    notify()
+  }
 }
 
 export function startAuthSession(client: QueryClient) {
   // Remove both persisted and in-flight data before observing the new account.
   session = { generation: session.generation + 1, expired: false }
-  client.clear()
-  clearQueryCacheSnapshot()
-  notify()
+  try {
+    client.clear()
+  } finally {
+    clearQueryCacheSnapshot()
+    notify()
+  }
 }

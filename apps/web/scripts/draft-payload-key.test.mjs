@@ -51,3 +51,14 @@ test("a real edit changes the key and missing optionals normalise to empty", () 
     draftPayloadKey({ ...composed, clientToken: "", inReplyTo: "" }, "d1")
   )
 })
+
+test("rotating the client token does not change the key", () => {
+  assert.equal(
+    draftPayloadKey(composed, "d1"),
+    draftPayloadKey({ ...composed, clientToken: "token-2" }, "d1")
+  )
+  assert.notEqual(
+    draftPayloadKey(composed, "d1"),
+    draftPayloadKey({ ...composed, clientToken: "" }, "d1")
+  )
+})

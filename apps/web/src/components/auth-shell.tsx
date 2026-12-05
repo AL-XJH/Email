@@ -26,13 +26,13 @@ export function AuthShell({
           >
             <Mail className="h-5 w-5" strokeWidth={1.6} />
           </span>
-          <h1 className="text-xl font-semibold tracking-tight">{siteTitle}</h1>
+          <div className="text-xl font-semibold tracking-tight">{siteTitle}</div>
         </div>
         <div className="auth-card rounded-lg border border-border/80 bg-card p-6">
-          <div className="mb-5 flex items-center gap-2 text-sm font-medium text-foreground">
+          <h1 className="mb-5 flex items-center gap-2 text-sm font-medium text-foreground">
             {icon}
             {heading}
-          </div>
+          </h1>
           {children}
         </div>
         {footer && (

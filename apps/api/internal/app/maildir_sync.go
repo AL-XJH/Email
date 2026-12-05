@@ -55,6 +55,14 @@ type parsedMail struct {
 
 const maildirFullScanEvery = 20
 
+const (
+	// 外部邮件的 MIME 结构完全不可信。限制嵌套深度和部件总数，避免
+	// multipart 递归持续占用栈和内存；单个部件的读取也单独设上限。
+	maxMIMEMultipartDepth = 10
+	maxMIMEParts          = 1000
+	maxMIMEPartBytes      = 64 << 20
+)
+
 type maildirDirectorySignature struct {
 	Exists      bool
 	ModTimeNano int64
@@ -1527,6 +1535,14 @@ func (a *App) parseMaildirMessage(raw []byte, fallbackTo string) (storedMessage,
 }
 
 func parseMailPart(header textproto.MIMEHeader, body io.Reader, parsed *parsedMail) error {
+	partsRemaining := maxMIMEParts
+	return parseMailPartDepth(header, body, parsed, 0, &partsRemaining)
+}
+
+func parseMailPartDepth(header textproto.MIMEHeader, body io.Reader, parsed *parsedMail, depth int, partsRemaining *int) error {
+	if depth >= maxMIMEMultipartDepth {
+		return nil
+	}
 	contentType := header.Get("Content-Type")
 	mediaType, params, err := mime.ParseMediaType(contentType)
 	if err != nil || mediaType == "" {
@@ -1538,7 +1554,7 @@ func parseMailPart(header textproto.MIMEHeader, body io.Reader, parsed *parsedMa
 			return nil
 		}
 		mr := multipart.NewReader(body, boundary)
-		for {
+		for *partsRemaining > 0 {
 			part, err := mr.NextPart()
 			if errors.Is(err, io.EOF) {
 				break
@@ -1546,13 +1562,18 @@ func parseMailPart(header textproto.MIMEHeader, body io.Reader, parsed *parsedMa
 			if err != nil {
 				return err
 			}
-			if err := parseMailPart(part.Header, part, parsed); err != nil {
+			*partsRemaining = *partsRemaining - 1
+			if err := parseMailPartDepth(part.Header, part, parsed, depth+1, partsRemaining); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	decoded, decodeErr := io.ReadAll(transferReader(header.Get("Content-Transfer-Encoding"), body))
+	decoded, decodeErr := io.ReadAll(io.LimitReader(transferReader(header.Get("Content-Transfer-Encoding"), body), maxMIMEPartBytes+1))
+	if len(decoded) > maxMIMEPartBytes {
+		// 超长部件不进入正文或附件列表；继续解析同一封邮件的其它部件。
+		return nil
+	}
 	contentID := normalizeContentID(header.Get("Content-ID"))
 	filename := partFilename(header)
 	disposition := ""

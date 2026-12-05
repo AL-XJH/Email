@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"path"
@@ -19,7 +20,14 @@ const maxPostfixArchiveBytes = 64 << 20
 const maxPostfixArchiveEntries = 100000
 const maxPostfixCaptureBytes = 256 << 20
 
-var ErrPostfixQueue = errors.New("Postfix queue is not proven empty; retain the stopped containers and their queued mail")
+var (
+	ErrPostfixQueue      = errors.New("Postfix queue is not proven empty; retain the stopped containers and their queued mail")
+	ErrPostfixInspection = errors.New("Postfix queue could not be inspected; retain the stopped containers and correct the inspection failure")
+)
+
+func postfixInspectionError(stage string, err error) error {
+	return fmt.Errorf("%w: %s: %w", ErrPostfixInspection, stage, err)
+}
 
 func composeCommandOutputLimit(args []string) int {
 	if len(args) == 3 && args[0] == "cp" && args[2] == "-" && strings.HasSuffix(args[1], ":/var/spool/postfix") && composeContainerID.MatchString(strings.TrimSuffix(args[1], ":/var/spool/postfix")) {
@@ -83,27 +91,30 @@ func (c *ComposeController) inspectPostfixArchives(ctx context.Context, cfg Conf
 		}
 	}()
 	if err := c.VerifyStopped(ctx, cfg); err != nil {
-		return nil, nil, ErrPostfixQueue
+		return nil, nil, postfixInspectionError("verify stopped containers", err)
 	}
 	baseline, err := readComposeOriginal(cfg)
 	if err != nil {
-		return nil, nil, ErrPostfixQueue
+		return nil, nil, postfixInspectionError("read original Compose baseline", err)
 	}
 	deployment, err := c.metadataDeployment(ctx, cfg)
 	if err != nil {
-		return nil, nil, ErrPostfixQueue
+		return nil, nil, postfixInspectionError("read deployment metadata", err)
 	}
 	containers, err := c.inventory(ctx, cfg, deployment, false)
-	if err != nil || !stoppedComposeContainers(cfg, containers) {
+	if err != nil {
+		return nil, nil, postfixInspectionError("list Compose containers", err)
+	}
+	if !stoppedComposeContainers(cfg, containers) {
 		return nil, nil, ErrPostfixQueue
 	}
 	environment, _, err := composeEnvironmentVersion(cfg)
 	if err != nil {
-		return nil, nil, ErrPostfixQueue
+		return nil, nil, postfixInspectionError("read environment version", err)
 	}
 	binding, err := postfixRuntimeBinding(cfg, containers, environment)
 	if err != nil {
-		return nil, nil, ErrPostfixQueue
+		return nil, nil, postfixInspectionError("build runtime binding", err)
 	}
 	ids := postfixContainerIDs(cfg, containers)
 	if len(ids) == 0 {
@@ -118,7 +129,10 @@ func (c *ComposeController) inspectPostfixArchives(ctx context.Context, cfg Conf
 			return nil, nil, ErrPostfixQueue
 		}
 		environment, err := containerEnvironment(container.Config.Env)
-		if err != nil || environment["MAIL_CONFIG"] != "" && environment["MAIL_CONFIG"] != "/etc/postfix" {
+		if err != nil {
+			return nil, nil, postfixInspectionError("read Postfix container environment", err)
+		}
+		if environment["MAIL_CONFIG"] != "" && environment["MAIL_CONFIG"] != "/etc/postfix" {
 			return nil, nil, ErrPostfixQueue
 		}
 		if strings.EqualFold(container.Config.Labels["com.docker.compose.oneoff"], "true") && (container.Config.Labels["lanqin.backup.maintenance"] != "verify-native" || len(container.Config.Entrypoint) != 1 || container.Config.Entrypoint[0] != "/usr/local/bin/lanqin-backup" || len(container.Config.Cmd) == 0 || container.Config.Cmd[0] != "verify-native") {
@@ -126,7 +140,7 @@ func (c *ComposeController) inspectPostfixArchives(ctx context.Context, cfg Conf
 		}
 		archive, err := c.invoke(ctx, cfg, []string{"cp", container.ID + ":/var/spool/postfix", "-"})
 		if err != nil {
-			return nil, nil, ErrPostfixQueue
+			return nil, nil, postfixInspectionError("copy Postfix spool archive", err)
 		}
 		validationErr := validatePostfixArchive(ctx, archive, empty)
 		total += int64(len(archive))
@@ -140,15 +154,21 @@ func (c *ComposeController) inspectPostfixArchives(ctx context.Context, cfg Conf
 		}
 	}
 	if err := c.VerifyStopped(ctx, cfg); err != nil {
-		return nil, nil, ErrPostfixQueue
+		return nil, nil, postfixInspectionError("verify stopped containers after reading queue", err)
 	}
 	after, err := c.inventory(ctx, cfg, deployment, false)
 	if err != nil {
-		return nil, nil, ErrPostfixQueue
+		return nil, nil, postfixInspectionError("list Compose containers after reading queue", err)
 	}
 	afterEnvironment, _, err := composeEnvironmentVersion(cfg)
+	if err != nil {
+		return nil, nil, postfixInspectionError("read environment version after reading queue", err)
+	}
 	afterBinding, bindErr := postfixRuntimeBinding(cfg, after, afterEnvironment)
-	if err != nil || bindErr != nil || !bytes.Equal(binding, afterBinding) || !stoppedComposeContainers(cfg, after) {
+	if bindErr != nil {
+		return nil, nil, postfixInspectionError("build runtime binding after reading queue", bindErr)
+	}
+	if !bytes.Equal(binding, afterBinding) || !stoppedComposeContainers(cfg, after) {
 		return nil, nil, ErrPostfixQueue
 	}
 	afterIDs := postfixContainerIDs(cfg, after)

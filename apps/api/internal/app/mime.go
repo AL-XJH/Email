@@ -457,8 +457,14 @@ func sendSMTPMessage(client *smtp.Client, auth smtp.Auth, from string, recipient
 		return result, err
 	}
 	if _, err := wc.Write(mimeBytes); err != nil {
-		_ = wc.Close()
-		return result, err
+		// Write 中途失败时仍要 Close：它会补发 DATA 结束符并读取服务器的最终应答。
+		// 只有拿到明确的 SMTP 拒绝应答才能确认未投递；否则按结果未知处理，避免重复投递。
+		closeErr := wc.Close()
+		var smtpErr *textproto.Error
+		if errors.As(closeErr, &smtpErr) {
+			return result, closeErr
+		}
+		return result, fmt.Errorf("%w: %v", errDeliveryUnknown, err)
 	}
 	if err := wc.Close(); err != nil {
 		// 明确的 SMTP 应答仍按状态码分类：4xx 重试、5xx 永久失败。

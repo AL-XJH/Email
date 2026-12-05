@@ -112,6 +112,7 @@ type PendingConfirm = {
   description?: UiText
   confirmText: string
   requirePassword?: boolean
+  action?: "update" | "remove"
   onConfirm: (password?: string) => void
 }
 const projectRepositoryUrl = "https://github.com/LanQin996/LanQin-Email"
@@ -1399,6 +1400,7 @@ function DomainsSection({ domains }: { domains: Domain[] }) {
                 <Button
                   variant="outline"
                   size="sm"
+                  disabled={update.isPending}
                   onClick={() => {
                     if (domain.status !== "active") {
                       update.mutate({ id: domain.id, status: "active" })
@@ -1411,6 +1413,7 @@ function DomainsSection({ domains }: { domains: Domain[] }) {
                         [domain.name]
                       ),
                       confirmText: "停用域名",
+                      action: "update",
                       onConfirm: () => update.mutate({ id: domain.id, status: "disabled" }),
                     })
                   }}
@@ -1430,6 +1433,7 @@ function DomainsSection({ domains }: { domains: Domain[] }) {
                         [domain.name]
                       ),
                       confirmText: "删除域名",
+                      action: "remove",
                       onConfirm: () => remove.mutate(domain.id),
                     })
                   }
@@ -1448,8 +1452,8 @@ function DomainsSection({ domains }: { domains: Domain[] }) {
         title={pendingConfirm?.title || ""}
         description={pendingConfirm?.description}
         confirmText={pendingConfirm?.confirmText || uiText("删除")}
-        destructive
-        pending={remove.isPending}
+        destructive={pendingConfirm?.action !== "update"}
+        pending={pendingConfirm?.action === "update" ? update.isPending : remove.isPending}
         onOpenChange={(open) => {
           if (!open) setPendingConfirm(null)
         }}
@@ -2018,7 +2022,14 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
           </Table>
         </div>
         {messages.isLoading && <Empty text={uiText("加载中...")} />}
-        {!messages.isLoading && items.length === 0 && <Empty text={uiText("暂无邮件")} />}
+        {!messages.isLoading && messages.isError && items.length === 0 && (
+          <div role="alert">
+            <Empty text={uiText("无法加载邮件，请刷新重试")} />
+          </div>
+        )}
+        {!messages.isLoading && !messages.isError && items.length === 0 && (
+          <Empty text={uiText("暂无邮件")} />
+        )}
         {!messages.isLoading && messages.hasNextPage && (
           <div className="flex justify-center">
             <Button
@@ -2054,15 +2065,26 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
   const [messageId, setMessageId] = React.useState("")
   const [from, setFrom] = React.useState("")
   const [to, setTo] = React.useState("")
+  const debouncedMessageId = useDebouncedValue(messageId, 300)
+  const debouncedFrom = useDebouncedValue(from, 300)
+  const debouncedTo = useDebouncedValue(to, 300)
   const audit = useInfiniteQuery({
-    queryKey: ["admin", "send-audit", mailboxId, event, messageId, from, to],
+    queryKey: [
+      "admin",
+      "send-audit",
+      mailboxId,
+      event,
+      debouncedMessageId,
+      debouncedFrom,
+      debouncedTo,
+    ],
     queryFn: ({ pageParam }) =>
       api.adminSendAudit({
         mailboxId: mailboxId === "all" ? "" : mailboxId,
         event: event === "all" ? "" : event,
-        messageId: messageId.trim(),
-        from,
-        to,
+        messageId: debouncedMessageId.trim(),
+        from: debouncedFrom,
+        to: debouncedTo,
         cursor: typeof pageParam === "string" ? pageParam : "",
       }),
     initialPageParam: "",
@@ -2252,7 +2274,14 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
           </Table>
         </div>
         {audit.isLoading && <Empty text={uiText("加载中...")} />}
-        {!audit.isLoading && items.length === 0 && <Empty text={uiText("暂无发送审计")} />}
+        {!audit.isLoading && audit.isError && items.length === 0 && (
+          <div role="alert">
+            <Empty text={uiText("无法加载发送审计，请刷新重试")} />
+          </div>
+        )}
+        {!audit.isLoading && !audit.isError && items.length === 0 && (
+          <Empty text={uiText("暂无发送审计")} />
+        )}
         {!audit.isLoading && audit.hasNextPage && (
           <div className="flex justify-center">
             <Button
@@ -2510,7 +2539,14 @@ function AdminDeliveryQueueSection({
             </TableBody>
           </Table>
         </div>
-        {!queue.isLoading && items.length === 0 && <Empty text={uiText("暂无队列任务")} />}
+        {!queue.isLoading && queue.isError && items.length === 0 && (
+          <div role="alert">
+            <Empty text={uiText("无法加载队列任务，请刷新重试")} />
+          </div>
+        )}
+        {!queue.isLoading && !queue.isError && items.length === 0 && (
+          <Empty text={uiText("暂无队列任务")} />
+        )}
         <div className="mt-4 flex flex-col items-center gap-2">
           {queue.hasNextPage && (
             <Button
@@ -3170,6 +3206,7 @@ function SystemSettingsSection({
                         name="translateAiKey"
                         label="AI API Key"
                         isSet={settings?.translateAiKeySet}
+                        type="password"
                       />
                       <Field
                         name="translateAiModel"
@@ -3452,6 +3489,7 @@ function SystemSettingsSection({
           <MailTemplatesPanel
             templates={templates.data?.items || []}
             loading={templates.isLoading}
+            error={templates.isError}
             canUpdate={canUpdateTemplates}
             canReset={canResetTemplates}
           />
@@ -3460,7 +3498,7 @@ function SystemSettingsSection({
 
       {settingsTab === "about" && <AboutProjectCard />}
 
-      {settingsTab !== "about" && canUpdateSettings && (
+      {settingsTab !== "about" && settingsTab !== "templates" && canUpdateSettings && (
         <div className="flex justify-end">
           <Button disabled={save.isPending || !settings}>
             {save.isPending ? uiText("保存中...") : uiText("保存设置")}
@@ -3906,7 +3944,11 @@ function queryErrorMessage(error: unknown) {
 }
 
 function parseSemver(tag: string): number[] {
-  return (tag.startsWith("v") ? tag.slice(1) : tag).split(".").map(Number)
+  const core = (tag.startsWith("v") ? tag.slice(1) : tag).split(/[-+]/, 1)[0]
+  return core
+    .split(".")
+    .map((part) => Number.parseInt(part, 10))
+    .filter((part) => Number.isFinite(part))
 }
 
 function AboutProjectCard() {
@@ -4170,11 +4212,13 @@ function TestSMTPDialog({
 function MailTemplatesPanel({
   templates,
   loading,
+  error,
   canUpdate,
   canReset,
 }: {
   templates: MailTemplate[]
   loading: boolean
+  error?: boolean
   canUpdate: boolean
   canReset: boolean
 }) {
@@ -4213,6 +4257,14 @@ function MailTemplatesPanel({
     },
     onError: (e) => toast({ title: "恢复失败", description: errorMessage(e) }),
   })
+  if (error && templates.length === 0)
+    return (
+      <Card>
+        <CardContent className="p-6" role="alert">
+          <Empty text={uiText("无法加载模板，请刷新重试")} />
+        </CardContent>
+      </Card>
+    )
   if (loading)
     return (
       <Card>
@@ -4243,7 +4295,13 @@ function MailTemplatesPanel({
         />
         <div className="space-y-2">
           <Label>{uiText("主题")}</Label>
-          <Input value={subject} onChange={(event) => setSubject(event.target.value)} />
+          <Input
+            value={subject}
+            onChange={(event) => setSubject(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.preventDefault()
+            }}
+          />
         </div>
         <div className="grid gap-4 lg:grid-cols-2">
           <div className="space-y-2">
@@ -5724,6 +5782,7 @@ function DNSPanel({ domain, embedded = false }: { domain?: Domain; embedded?: bo
           .join("；"),
       })
     },
+    onError: (e) => toast({ title: "DNS 检测失败", description: errorMessage(e) }),
   })
   if (!domain)
     return (

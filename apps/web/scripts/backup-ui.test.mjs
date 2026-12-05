@@ -186,6 +186,7 @@ test("new backup passwords count Unicode characters rather than bytes or UTF-16 
     "x".repeat(128),
     "🔐".repeat(128),
     "  abcdef  ",
+    "👨\u200d👩\u200d👧".repeat(2),
   ]) {
     assert.equal(validNewBackupPassword(password), true)
   }
@@ -197,6 +198,10 @@ test("new backup passwords count Unicode characters rather than bytes or UTF-16 
     "密".repeat(129),
     "🔐".repeat(129),
     " ".repeat(8),
+    "\u200b".repeat(8),
+    "\u200e".repeat(8),
+    "\u2060".repeat(8),
+    "\ufeff".repeat(8),
     "\u0085".repeat(8),
     "abcdefgh\x00",
     "abcdefgh\u007f",

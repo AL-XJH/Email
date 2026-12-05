@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -18,7 +19,7 @@ func checkRestoreActivation(dataDir string) error {
 			continue
 		}
 		if err != nil {
-			return errors.New("cannot verify restore activation state")
+			return fmt.Errorf("cannot verify restore activation state for %q: %w", name, err)
 		}
 		return errRestoreIncomplete
 	}

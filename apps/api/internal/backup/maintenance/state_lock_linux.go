@@ -3,6 +3,7 @@
 package maintenance
 
 import (
+	"errors"
 	"golang.org/x/sys/unix"
 	"os"
 	"syscall"
@@ -24,10 +25,19 @@ func trustedMaintenanceParent(info os.FileInfo) bool {
 }
 
 func lockStateFile(file *os.File) error {
-	if unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
-		return ErrLocked
+	for {
+		err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return ErrLocked
+		}
+		return err
 	}
-	return nil
 }
 func unlockStateFile(file *os.File) { unix.Flock(int(file.Fd()), unix.LOCK_UN) }
 func syncStateDirectory(name string) error {

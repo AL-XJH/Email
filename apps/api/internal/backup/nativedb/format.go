@@ -288,7 +288,11 @@ func (w *Writer) write(record Record, hashed bool) error {
 	}
 	data = append(data, '\n')
 	if n, err := w.dst.Write(data); err != nil || n != len(data) {
-		return ErrInvalid
+		w.closed = true
+		if err != nil {
+			return err
+		}
+		return io.ErrShortWrite
 	}
 	w.bytes += int64(len(data))
 	if hashed {

@@ -1,6 +1,6 @@
 "use client"
 
-import { uiText, useLanguage, type UiMessage } from "@/lib/language"
+import { uiText, type UiMessage } from "@/lib/language"
 import type { ReactNode } from "react"
 
 import { useToast } from "@/hooks/use-toast"
@@ -14,7 +14,6 @@ import {
 } from "@/components/ui/toast"
 
 export function Toaster() {
-  useLanguage()
   const { toasts } = useToast()
 
   return (

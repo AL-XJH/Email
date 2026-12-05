@@ -4,11 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+)
+
+var (
+	errTurnstileRequired    = errors.New("turnstile verification required")
+	errTurnstileRejected    = errors.New("turnstile verification rejected")
+	errTurnstileUnavailable = errors.New("turnstile verification unavailable")
 )
 
 type turnstileVerifyResponse struct {
@@ -17,13 +24,21 @@ type turnstileVerifyResponse struct {
 }
 
 func (a *App) verifyTurnstile(ctx context.Context, token, remoteIP string) error {
-	if !a.config().TurnstileEnabled {
+	cfg := a.config()
+	if !cfg.TurnstileEnabled {
 		return nil
 	}
 	token = strings.TrimSpace(token)
-	secret := strings.TrimSpace(a.config().TurnstileSecretKey)
-	if secret == "" || token == "" {
-		return errors.New("turnstile verification required")
+	secret := strings.TrimSpace(cfg.TurnstileSecretKey)
+	if secret == "" || strings.TrimSpace(cfg.TurnstileSiteKey) == "" {
+		err := fmt.Errorf("%w: site key or secret key is not configured", errTurnstileUnavailable)
+		if a.log != nil {
+			a.log.Warn("turnstile verification misconfigured", "error", err)
+		}
+		return err
+	}
+	if token == "" {
+		return errTurnstileRequired
 	}
 	form := url.Values{}
 	form.Set("secret", secret)
@@ -33,23 +48,70 @@ func (a *App) verifyTurnstile(ctx context.Context, token, remoteIP string) error
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://challenges.cloudflare.com/turnstile/v0/siteverify", strings.NewReader(form.Encode()))
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errTurnstileUnavailable, err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	client := &http.Client{Timeout: 8 * time.Second}
 	res, err := client.Do(req)
 	if err != nil {
+		err = fmt.Errorf("%w: %v", errTurnstileUnavailable, err)
+		if a.log != nil {
+			a.log.Warn("turnstile verification request failed", "error", err)
+		}
 		return err
 	}
 	defer res.Body.Close()
+	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {
+		err := fmt.Errorf("%w: upstream returned HTTP %d", errTurnstileUnavailable, res.StatusCode)
+		if a.log != nil {
+			a.log.Warn("turnstile verification upstream failed", "error", err)
+		}
+		return err
+	}
 	var out turnstileVerifyResponse
 	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		err = fmt.Errorf("%w: invalid response: %v", errTurnstileUnavailable, err)
+		if a.log != nil {
+			a.log.Warn("turnstile verification response failed", "error", err)
+		}
 		return err
 	}
 	if !out.Success {
-		return errors.New("turnstile verification failed")
+		detail := strings.Join(out.ErrorCodes, ", ")
+		if detail == "" {
+			detail = "no error codes"
+		}
+		rejected := false
+		for _, code := range out.ErrorCodes {
+			switch code {
+			case "missing-input-response", "invalid-input-response", "timeout-or-duplicate":
+				rejected = true
+			default:
+				err := fmt.Errorf("%w: %s", errTurnstileUnavailable, detail)
+				if a.log != nil {
+					a.log.Warn("turnstile verification upstream failed", "error", err)
+				}
+				return err
+			}
+		}
+		if rejected {
+			return fmt.Errorf("%w: %s", errTurnstileRejected, detail)
+		}
+		err := fmt.Errorf("%w: %s", errTurnstileUnavailable, detail)
+		if a.log != nil {
+			a.log.Warn("turnstile verification upstream failed", "error", err)
+		}
+		return err
 	}
 	return nil
+}
+
+func respondTurnstileError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errTurnstileUnavailable) {
+		respondError(w, http.StatusServiceUnavailable, "人机验证服务暂时不可用，请稍后重试")
+		return
+	}
+	respondError(w, http.StatusUnauthorized, "人机验证失败，请重试")
 }
 
 func normalizeRemoteIP(value string) string {

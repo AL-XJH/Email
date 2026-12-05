@@ -52,10 +52,8 @@ export function BackupEncryptionSettings({
     }
     if (!validNewBackupPassword(payload.password) || payload.password !== payload.confirmPassword) {
       setError("备份密码须为 8 至 128 个字符，且两次输入必须相同")
+      // 只清传出去的那份副本，DOM 里的输入保留，让人改完再提交，不用重敲三遍。
       payload.currentPassword = payload.password = payload.confirmPassword = ""
-      fields.delete("currentPassword")
-      fields.delete("backupPassword")
-      fields.delete("confirmPassword")
       return
     }
     busy.current = true
@@ -72,12 +70,12 @@ export function BackupEncryptionSettings({
       ])
     } catch (cause) {
       setError(errorMessage(cause))
-      void configuration.refetch()
+      const latest = await configuration.refetch().catch(() => undefined)
+      if (latest?.isSuccess && latest.data) {
+        const snapshot = latest.data
+        setEditor((current) => (current ? { snapshot } : current))
+      }
     } finally {
-      payload.currentPassword = payload.password = payload.confirmPassword = ""
-      fields.delete("currentPassword")
-      fields.delete("backupPassword")
-      fields.delete("confirmPassword")
       busy.current = false
       setPending(false)
     }
@@ -172,6 +170,7 @@ export function BackupEncryptionSettings({
                   id={`${formId}-new`}
                   name="backupPassword"
                   required
+                  maxLength={128}
                   autoComplete="new-password"
                   disabled={pending}
                 />
@@ -182,6 +181,7 @@ export function BackupEncryptionSettings({
                   id={`${formId}-confirm`}
                   name="confirmPassword"
                   required
+                  maxLength={128}
                   autoComplete="new-password"
                   disabled={pending}
                 />

@@ -30,7 +30,13 @@ func (a *App) handleDNSCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	result := a.checkDNS(r.Context(), domain)
 	now := a.now().UTC().Format(time.RFC3339Nano)
-	_, _ = a.db.ExecContext(r.Context(), `UPDATE domains SET dns_status=?, dns_checked_at=?, updated_at=? WHERE id=?`, result.Status, now, now, domain.ID)
+	if _, err := a.db.ExecContext(r.Context(), `UPDATE domains SET dns_status=?, dns_checked_at=?, updated_at=? WHERE id=?`, result.Status, now, now, domain.ID); err != nil {
+		if a.log != nil {
+			a.log.Warn("failed to save dns check result", "domain", domain.ID, "error", err)
+		}
+		respondError(w, http.StatusInternalServerError, "failed to save dns check result")
+		return
+	}
 	respondJSON(w, http.StatusOK, result)
 }
 

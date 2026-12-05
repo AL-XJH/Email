@@ -16,6 +16,28 @@ test("通用 errorMessage 仍然隐藏英文技术错误（对比基线）", () 
   assert.equal(errorMessage("550 5.1.1 Recipient address rejected"), "操作未完成，请稍后重试")
 })
 
+test("含汉字但拼接了底层错误的响应不会透传给用户", () => {
+  for (const message of [
+    "连接失败：dial tcp 10.0.0.8:993: i/o timeout",
+    "连接失败：x509: certificate signed by unknown authority",
+    "授权成功但邮箱登录失败：User is authenticated but not connected",
+    "读取失败：open /var/lib/lanqin.db: permission denied",
+  ]) {
+    assert.equal(errorMessage(message, 400), "请检查输入内容后重试", message)
+  }
+})
+
+test("服务端面向用户的中文校验文案仍然原样展示", () => {
+  assert.equal(
+    errorMessage("该前缀已被保留，请使用其他前缀", 400),
+    "该前缀已被保留，请使用其他前缀"
+  )
+  assert.equal(
+    errorMessage("该转发地址仍被收件规则使用：规则 A、规则 B。请先修改或删除这些规则。", 409),
+    "该转发地址仍被收件规则使用：规则 A、规则 B。请先修改或删除这些规则。"
+  )
+})
+
 test("内部队列原因翻成中文", () => {
   assert.equal(
     deliveryErrorMessage("stored message payload is missing"),

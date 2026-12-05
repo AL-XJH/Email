@@ -2,6 +2,7 @@ import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Clock3, Download, Plus, RefreshCcw, Upload } from "lucide-react"
 import { api, type BackupDestination, type BackupUploadJob } from "@/lib/api"
+import { backupDestinationReady, backupRecipientUsesPassword } from "@/lib/backup-targets"
 import { uiText, useLanguage } from "@/lib/language"
 import { errorMessage } from "@/lib/ui-errors"
 import { BackupRestoreDialog } from "@/components/backup-restore-dialog"
@@ -29,10 +30,6 @@ import {
 
 function active(job?: BackupUploadJob) {
   return job?.status === "queued" || job?.status === "running"
-}
-
-function uploadReady(destination: BackupDestination) {
-  return !destination.disabled && (destination.type !== "drive" || destination.credentialsSet)
 }
 
 function jobStatusText(job: BackupUploadJob) {
@@ -296,8 +293,8 @@ export function BackupUploadPanel({
     })
     setArtifactId(artifacts.data?.items[0]?.id || "")
     const preferred =
-      destinations.find((d) => d.id === preferredId && uploadReady(d)) ||
-      destinations.find(uploadReady)
+      destinations.find((d) => d.id === preferredId && backupDestinationReady(d)) ||
+      destinations.find(backupDestinationReady)
     setTargetIds(preferred ? [preferred.id] : [])
     setError("")
   }
@@ -415,7 +412,7 @@ export function BackupUploadPanel({
               pending ||
               !artifacts.data?.available ||
               !artifacts.data.items.length ||
-              !destinations.some(uploadReady)
+              !destinations.some(backupDestinationReady)
             }
           >
             <Upload className="h-4 w-4" />
@@ -428,8 +425,8 @@ export function BackupUploadPanel({
               !canUpload ||
               pending ||
               !capabilities.data?.onlineBackupAvailable ||
-              !capabilities.data.recipient?.startsWith("password:") ||
-              !destinations.some(uploadReady)
+              !backupRecipientUsesPassword(capabilities.data.recipient) ||
+              !destinations.some(backupDestinationReady)
             }
           >
             <Plus className="h-4 w-4" />
@@ -619,7 +616,7 @@ export function BackupUploadPanel({
                       checked={targetIds.includes(d.id)}
                       disabled={
                         pending ||
-                        !uploadReady(d) ||
+                        !backupDestinationReady(d) ||
                         (targetIds.length >= 16 && !targetIds.includes(d.id))
                       }
                       onCheckedChange={(checked) =>
@@ -739,7 +736,7 @@ export function BackupUploadPanel({
                   <Label>{uiText("备份加密方式")}</Label>
                   <div className="break-all font-mono text-xs">
                     {detail.data.recipient === "password" ||
-                    detail.data.recipient.startsWith("password:")
+                    backupRecipientUsesPassword(detail.data.recipient)
                       ? uiText("管理员设置的备份密码")
                       : detail.data.recipient}
                   </div>

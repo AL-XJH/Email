@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/url"
@@ -213,7 +214,7 @@ func Prepare(ctx context.Context, restoredContainer, workspace, runtimeDataRoot,
 	defer func() {
 		if result != nil {
 			if err := cleanup(); err != nil {
-				result = errors.New("cannot clean failed private restore preparation")
+				result = fmt.Errorf("cannot clean failed private restore preparation: %w", errors.Join(result, err))
 			}
 		}
 	}()
@@ -376,8 +377,17 @@ func allowed(name string) bool {
 	if !fs.ValidPath(name) || name == "." || !utf8.ValidString(name) || len(name) > 4096 || strings.Count(name, "/") > 64 || strings.ContainsAny(name, "\\\x00") || strings.IndexFunc(name, unicode.IsControl) >= 0 || !filepath.IsLocal(filepath.FromSlash(name)) {
 		return false
 	}
-	if strings.Contains(name, ":") && (!strings.HasPrefix(name, "mail/") || !online.ValidMaildirPath(strings.TrimPrefix(name, "mail/"))) {
-		return false
+	// 冒号：盘符式首段（"C:"）一律拦；Windows 上其余冒号是 ADS，也拦；
+	// 其余平台冒号是合法文件名（附件名常带冒号），只对 mail 作用域仍要求
+	// 符合 Maildir 语法，否则 ":2,S" 之类会变成额外的目录层。
+	if strings.Contains(name, ":") {
+		first := strings.SplitN(name, "/", 2)[0]
+		if strings.Contains(first, ":") || runtime.GOOS == "windows" {
+			return false
+		}
+		if strings.HasPrefix(name, "mail/") && !online.ValidMaildirPath(strings.TrimPrefix(name, "mail/")) {
+			return false
+		}
 	}
 	first := strings.SplitN(name, "/", 2)[0]
 	return first == "data" || first == "mail" || first == "dkim"
@@ -534,18 +544,8 @@ func sourceRelative(root, name string, scopes ...string) (string, error) {
 			return "", errInvalid
 		}
 	}
-	separator := "/"
-	if strings.Contains(root, "\\") {
-		separator = "\\"
-	}
-	if !strings.HasPrefix(name, root+separator) {
-		return "", errInvalid
-	}
-	rel := strings.TrimPrefix(name, root+separator)
-	if separator == "\\" {
-		rel = strings.ReplaceAll(rel, "\\", "/")
-	}
-	if !allowed(scope + "/" + rel) {
+	rel, err := backup.SourceRelative(root, name, scope)
+	if err != nil {
 		return "", errInvalid
 	}
 	return rel, nil
@@ -669,107 +669,20 @@ func remapDatabase(ctx context.Context, database string, report collectionReport
 	if err := checkTriggers(ctx, db); err != nil {
 		return plan, err
 	}
-	byMessage, byAttachment := map[string]reportFile{}, map[string]reportFile{}
+	files := make([]backup.ReferenceFile, 0, len(report.Files))
 	for _, item := range report.Files {
-		switch item.Kind {
-		case "message", "reconstructed-draft":
-			if _, exists := byMessage[item.MessageID]; exists {
-				return plan, errInvalid
-			}
-			byMessage[item.MessageID] = item
-		case "attachment":
-			if _, exists := byAttachment[item.AttachmentID]; exists {
-				return plan, errInvalid
-			}
-			byAttachment[item.AttachmentID] = item
-		case "unindexed-candidate":
-			plan.Unindexed++
-		}
+		files = append(files, backup.ReferenceFile{Kind: item.Kind, MessageID: item.MessageID, AttachmentID: item.AttachmentID, Destination: item.Destination, Bytes: item.Bytes})
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return plan, errInvalid
 	}
 	defer tx.Rollback()
-	type mapping struct{ id, target string }
-	attachments := []mapping{}
-	rows, err := tx.QueryContext(ctx, "SELECT id,message_id,storage_path,size_bytes FROM attachments")
+	unindexed, err := backup.MapRestoreReferences(ctx, tx, files, report.Sources.Data, report.Sources.Mail, dataRoot, mailRoot, false, limits.MaxEntries)
 	if err != nil {
 		return plan, errInvalid
 	}
-	for rows.Next() {
-		var id, message, old string
-		var size int64
-		if len(attachments) >= limits.MaxEntries || rows.Scan(&id, &message, &old, &size) != nil {
-			rows.Close()
-			return plan, errInvalid
-		}
-		rel, err := sourceRelative(report.Sources.Data, old)
-		item, ok := byAttachment[id]
-		if err != nil || !ok || item.MessageID != message || item.Destination != "data/"+rel || item.Bytes != size {
-			rows.Close()
-			return plan, errInvalid
-		}
-		attachments = append(attachments, mapping{id, dataRoot + "/" + rel})
-		delete(byAttachment, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil || len(byAttachment) != 0 {
-		return plan, errInvalid
-	}
-	messages := []mapping{}
-	rows, err = tx.QueryContext(ctx, `SELECT m.id,m.raw_path,CASE WHEN EXISTS(SELECT 1 FROM external_imap_messages e WHERE e.local_message_id=m.id) OR EXISTS(SELECT 1 FROM external_imap_folder_states f WHERE f.local_folder_id=m.folder_id) THEN 1 ELSE 0 END FROM messages m`)
-	if err != nil {
-		return plan, errInvalid
-	}
-	count := 0
-	for rows.Next() {
-		var id, old string
-		var external int
-		count++
-		if count > limits.MaxEntries || rows.Scan(&id, &old, &external) != nil {
-			rows.Close()
-			return plan, errInvalid
-		}
-		item, ok := byMessage[id]
-		if old == "" && !ok && external != 0 {
-			continue
-		}
-		if !ok {
-			rows.Close()
-			return plan, errInvalid
-		}
-		if old == "" {
-			if item.Kind != "reconstructed-draft" || external != 0 {
-				rows.Close()
-				return plan, errInvalid
-			}
-		} else {
-			rel, err := sourceRelative(report.Sources.Mail, old, "mail")
-			if err != nil || item.Destination != "mail/"+rel {
-				rows.Close()
-				return plan, errInvalid
-			}
-		}
-		messages = append(messages, mapping{id, mailRoot + "/" + strings.TrimPrefix(item.Destination, "mail/")})
-		delete(byMessage, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil || len(byMessage) != 0 {
-		return plan, errInvalid
-	}
-	for _, item := range attachments {
-		if _, err := tx.ExecContext(ctx, "UPDATE attachments SET storage_path=? WHERE id=?", item.target, item.id); err != nil {
-			return plan, errInvalid
-		}
-	}
-	for _, item := range messages {
-		if _, err := tx.ExecContext(ctx, "UPDATE messages SET raw_path=? WHERE id=?", item.target, item.id); err != nil {
-			return plan, errInvalid
-		}
-	}
+	plan.Unindexed += unindexed
 	plan.SendQueue, err = pauseWork(ctx, tx, "send_queue", []string{"queued", "sending", "failed", "pending"}, []string{"delivered", "canceled"}, "canceled", limits.MaxEntries)
 	if err != nil {
 		return plan, err
@@ -817,45 +730,9 @@ func remapDatabase(ctx context.Context, database string, report collectionReport
 }
 
 func pauseWork(ctx context.Context, tx *sql.Tx, table string, active, terminal []string, canceled string, maxEntries int) (map[string]int, error) {
-	counts := map[string]int{}
-	states := map[string]bool{}
-	for _, state := range active {
-		states[state] = true
-	}
-	for _, state := range terminal {
-		states[state] = false
-	}
-	rows, err := tx.QueryContext(ctx, "SELECT status,COUNT(*) FROM "+table+" GROUP BY status")
+	counts, err := backup.PauseRestoreWork(ctx, tx, table, active, terminal, canceled, maxEntries)
 	if err != nil {
 		return nil, errInvalid
-	}
-	total := 0
-	for rows.Next() {
-		var state string
-		var count int
-		if rows.Scan(&state, &count) != nil || count < 0 {
-			rows.Close()
-			return nil, errInvalid
-		}
-		total += count
-		isActive, ok := states[state]
-		if !ok || total > maxEntries {
-			rows.Close()
-			return nil, errInvalid
-		}
-		if isActive {
-			counts[state] = count
-		}
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, errInvalid
-	}
-	for state := range counts {
-		if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET status=? WHERE status=?", canceled, state); err != nil {
-			return nil, errInvalid
-		}
 	}
 	return counts, nil
 }
@@ -897,18 +774,25 @@ var knownTriggers = map[string]string{
 	VALUES('delete',old.rowid,old.subject,old.from_addr,old.from_name,old.to_addrs,old.cc_addrs,old.bcc_addrs,old.recipient_addr,old.snippet,old.body_text);
 	INSERT INTO messages_fts(rowid,subject,from_addr,from_name,to_addrs,cc_addrs,bcc_addrs,recipient_addr,snippet,body_text)
 	VALUES(new.rowid,new.subject,new.from_addr,new.from_name,new.to_addrs,new.cc_addrs,new.bcc_addrs,new.recipient_addr,new.snippet,new.body_text); END`,
+	"trg_mailbox_delete_telegram_outbox": `CREATE TRIGGER trg_mailbox_delete_telegram_outbox AFTER DELETE ON mailboxes BEGIN
+	DELETE FROM telegram_notification_outbox WHERE mailbox_id=OLD.id; END`,
+	"trg_mailbox_delete_status_webhook_outbox": `CREATE TRIGGER trg_mailbox_delete_status_webhook_outbox AFTER DELETE ON mailboxes BEGIN
+	DELETE FROM status_webhook_outbox WHERE mailbox_id=OLD.id; END`,
 	"trg_send_queue_delete_delivery_events": `CREATE TRIGGER trg_send_queue_delete_delivery_events AFTER DELETE ON send_queue BEGIN DELETE FROM delivery_events WHERE queue_id=OLD.id; END`,
 }
 
 func checkTriggers(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND tbl_name COLLATE NOCASE IN ('messages','attachments','send_queue','scheduled_sends','sessions','login_challenges','api_tokens','local_delivery_jobs','status_webhook_outbox','telegram_notification_outbox','system_settings')`)
+	rows, err := db.QueryContext(ctx, `SELECT tbl_name,name,sql FROM sqlite_schema WHERE type='trigger'`)
 	if err != nil {
 		return errInvalid
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var name, stmt string
-		if rows.Scan(&name, &stmt) != nil {
+		var table, name, stmt string
+		if rows.Scan(&table, &name, &stmt) != nil {
+			return errInvalid
+		}
+		if !knownTriggerTable(table) {
 			return errInvalid
 		}
 		want, ok := knownTriggers[name]
@@ -920,4 +804,13 @@ func checkTriggers(ctx context.Context, db *sql.DB) error {
 		return errInvalid
 	}
 	return nil
+}
+
+func knownTriggerTable(table string) bool {
+	switch strings.ToLower(table) {
+	case "messages", "attachments", "send_queue", "scheduled_sends", "sessions", "login_challenges", "api_tokens", "local_delivery_jobs", "status_webhook_outbox", "telegram_notification_outbox", "system_settings", "mailboxes":
+		return true
+	default:
+		return false
+	}
 }

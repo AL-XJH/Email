@@ -13,7 +13,7 @@ func (a *App) backupScheduleWorker(ctx context.Context) {
 			return
 		}
 		if err := a.runDueBackupSchedules(ctx); err != nil && ctx.Err() == nil {
-			a.log.Warn("backup schedule scan failed")
+			a.log.Warn("backup schedule scan failed", "error", err)
 		}
 		select {
 		case <-ctx.Done():

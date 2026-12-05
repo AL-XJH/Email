@@ -65,7 +65,9 @@ func (a *App) handleBackupDestinations(w http.ResponseWriter, r *http.Request) {
 	_, keyErr := a.backupCipher()
 	response := backupDestinationResponse(state, raw, keyErr == nil)
 	registry, _, registryErr := a.backupRegistry(r.Context())
-	if registryErr == nil {
+	if registryErr != nil {
+		a.log.Warn("failed to load backup success history; last success timestamps unavailable", "error", registryErr)
+	} else {
 		for i, record := range state.Items {
 			if success, ok := registry.Success[record.Config.ID]; ok && success.Fingerprint == backupTargetFingerprint(record) {
 				stamp := success.At

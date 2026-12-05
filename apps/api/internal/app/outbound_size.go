@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"unicode/utf8"
 )
 
 // Keep the existing Postfix limit; this is also enforced by deploy entrypoints.
@@ -53,29 +54,93 @@ func base64WrappedLength(raw int64) int64 {
 // Draft save used to accept payloads that /mail/send rejects with 413 (two
 // 22 MiB attachments are 201 as a draft and 413 as a send), leaving a draft
 // that can never be sent. Every expensive part of BuildMIME is deterministic
-// from raw lengths (base64 bodies and attachments, small headers), so this is a
-// tight upper bound that costs nothing on autosave.
+// from raw lengths (base64 bodies and attachments) plus a bounded amount of
+// header and multipart framing, so this is an upper bound that costs nothing
+// on autosave. The subject is measured after RFC 2047 encoding because
+// BuildMIME does not write it as-is.
 func draftMIMESizeEstimate(subject string, to, cc, bcc []string, bodyText, bodyHTML string, attachmentBytes int64, attachmentCount int) int64 {
+	return draftMIMESizeEstimateWithReferences("", "", subject, to, cc, bcc, bodyText, bodyHTML, attachmentBytes, attachmentCount)
+}
+
+func draftMIMESizeEstimateWithReferences(inReplyTo, references, subject string, to, cc, bcc []string, bodyText, bodyHTML string, attachmentBytes int64, attachmentCount int) int64 {
 	const headerAllowance = 8192
-	total := int64(headerAllowance) + int64(len(subject))
+	total := int64(headerAllowance) + rfc2047QEncodedLength(subject)
 	for _, group := range [][]string{to, cc, bcc} {
 		for _, addr := range group {
 			total += int64(len(addr)) + 4
 		}
 	}
+	if inReplyTo != "" {
+		total += int64(len("In-Reply-To: ")) + int64(len(inReplyTo))
+	}
+	if references != "" {
+		total += int64(len("References: ")) + int64(len(references))
+	}
 	total += base64WrappedLength(int64(len(bodyText)))
 	total += base64WrappedLength(int64(len(bodyHTML)))
 	total += base64WrappedLength(attachmentBytes)
-	total += int64(attachmentCount) * 1024
+	// Each attachment part also carries its MIME boundary and twice the
+	// RFC 2047-encoded filename. A stored filename is capped at 200 bytes, and
+	// non-ASCII Q-encoding can take three bytes per input byte, so 1024 was not
+	// enough for a long non-ASCII name.
+	total += int64(attachmentCount) * 4096
 	return total
 }
 
 func validateDraftMIMESize(cfg Config, subject string, to, cc, bcc []string, bodyText, bodyHTML string, attachmentBytes int64, attachmentCount int) error {
+	return validateDraftMIMESizeWithReferences(cfg, "", "", subject, to, cc, bcc, bodyText, bodyHTML, attachmentBytes, attachmentCount)
+}
+
+func validateDraftMIMESizeWithReferences(cfg Config, inReplyTo, references, subject string, to, cc, bcc []string, bodyText, bodyHTML string, attachmentBytes int64, attachmentCount int) error {
 	limit := outboundMessageSizeLimit(cfg)
-	if draftMIMESizeEstimate(subject, to, cc, bcc, bodyText, bodyHTML, attachmentBytes, attachmentCount) > limit {
+	if draftMIMESizeEstimateWithReferences(inReplyTo, references, subject, to, cc, bcc, bodyText, bodyHTML, attachmentBytes, attachmentCount) > limit {
 		return messageTooLargeError(limit)
 	}
 	return nil
+}
+
+// rfc2047QEncodedLength returns the exact length mime.QEncoding.Encode writes
+// for an UTF-8 value. mime.QEncoding leaves plain ASCII alone, otherwise it
+// emits =XX for non-printable bytes and splits encoded-words at 75 characters.
+// Measuring first avoids allocating the encoded subject on every autosave.
+func rfc2047QEncodedLength(value string) int64 {
+	needsEncoding := false
+	for _, r := range value {
+		if (r < ' ' || r > '~') && r != '\t' {
+			needsEncoding = true
+			break
+		}
+	}
+	if !needsEncoding {
+		return int64(len(value))
+	}
+
+	const (
+		encodedWordPrefixLen = len("=?utf-8?q?")
+		encodedWordSuffixLen = len("?=")
+		encodedWordMaxLen    = 75
+		maxContentLen        = encodedWordMaxLen - encodedWordPrefixLen - encodedWordSuffixLen
+	)
+	var contentLen, currentLen int64
+	words := int64(1)
+	for i := 0; i < len(value); {
+		b := value[i]
+		runeLen, encodedLen := 1, int64(1)
+		if b < ' ' || b > '~' || b == '=' || b == '?' || b == '_' {
+			_, runeLen = utf8.DecodeRuneInString(value[i:])
+			encodedLen = int64(3 * runeLen)
+		}
+		if currentLen+encodedLen > int64(maxContentLen) {
+			words++
+			currentLen = 0
+		}
+		currentLen += encodedLen
+		contentLen += encodedLen
+		i += runeLen
+	}
+	// Each encoded-word has a prefix and suffix; adjacent words are joined by
+	// one space.
+	return contentLen + words*int64(encodedWordPrefixLen+encodedWordSuffixLen) + (words - 1)
 }
 
 // attachmentDecodedBytes upper-bounds the decoded size of a base64 payload from

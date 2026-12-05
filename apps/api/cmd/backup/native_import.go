@@ -31,7 +31,13 @@ func runImportNative(ctx context.Context, args []string, stdout, stderr io.Write
 	limits := backup.DefaultLimits()
 	flags.Int64Var(&limits.MaxBytes, "max-bytes", limits.MaxBytes, "maximum plaintext bytes")
 	flags.IntVar(&limits.MaxEntries, "max-entries", limits.MaxEntries, "maximum staged file entries")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || (*driver != "mysql" && *driver != "postgres") || !nativeDSNEnvPattern.MatchString(*dsnEnv) || *workspace == "" || !*confirmed || limits.MaxBytes < 4096 || limits.MaxBytes > 1<<40 || limits.MaxEntries < 4 || limits.MaxEntries > 100000 {
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return errors.New("import-native usage: --driver, --target-dsn-env, --in, --identity-file or --password-file, --expected-sha256, --workspace, --confirm-empty-target")
+		}
+		return errors.New("import-native options cannot be parsed; check flag names and values")
+	}
+	if flags.NArg() != 0 || (*driver != "mysql" && *driver != "postgres") || !nativeDSNEnvPattern.MatchString(*dsnEnv) || *workspace == "" || !*confirmed || limits.MaxBytes < 4096 || limits.MaxBytes > 1<<40 || limits.MaxEntries < 4 || limits.MaxEntries > 100000 {
 		return errors.New("import-native requires --driver, --target-dsn-env, --in, exactly one --identity-file or --password-file, --expected-sha256, --workspace and --confirm-empty-target; use a separate EMPTY non-live database")
 	}
 	web := *webJob != "" || *webStateDSNEnv != "" || *webRoot != "" || *webRecordedRoot != ""
@@ -47,7 +53,11 @@ func runImportNative(ctx context.Context, args []string, stdout, stderr io.Write
 		if !ok || stateDSN == "" || len(stateDSN) > 16384 || stateDSN == value {
 			return errors.New("native Web task DSN unavailable or not separate from the empty target")
 		}
-		result, err := app.ImportWebNativeBackupAt(ctx, app.Config{DBDriver: *driver, DBDSN: value}, stateDSN, *webRoot, *webRecordedRoot, os.Getenv("LANQIN_BACKUP_SECRET_KEY"), *webJob, *workspace, limits)
+		masterKey, ok := os.LookupEnv("LANQIN_BACKUP_SECRET_KEY")
+		if !ok || masterKey == "" || len(masterKey) > 4096 {
+			return errors.New("native Web import requires the LANQIN_BACKUP_SECRET_KEY environment variable")
+		}
+		result, err := app.ImportWebNativeBackupAt(ctx, app.Config{DBDriver: *driver, DBDSN: value}, stateDSN, *webRoot, *webRecordedRoot, masterKey, *webJob, *workspace, limits)
 		return writeNativeImportReceipt(stdout, result, err)
 	}
 	if *passwordFile != "" {
@@ -67,10 +77,11 @@ func runImportNative(ctx context.Context, args []string, stdout, stderr io.Write
 	if err != nil {
 		return errors.New("cannot open recovery identity file")
 	}
+	opened, statErr := file.Stat()
 	key, readErr := io.ReadAll(io.LimitReader(file, 4097))
 	closeErr := file.Close()
 	defer clear(key)
-	if readErr != nil || closeErr != nil || len(key) > 4096 {
+	if statErr != nil || readErr != nil || closeErr != nil || !os.SameFile(info, opened) || len(key) > 4096 {
 		return errors.New("cannot read recovery identity file")
 	}
 	result, err := app.ImportNativeBackup(ctx, app.Config{DBDriver: *driver, DBDSN: value}, *input, strings.TrimSpace(string(key)), *expected, *workspace, limits)

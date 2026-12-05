@@ -24,6 +24,10 @@ import (
 var ErrInvalid = errors.New("invalid or unavailable backup artifact")
 var idPattern = regexp.MustCompile(`^bac_[a-f0-9]{32}$`)
 
+// 进程被强杀时 Publish 的 defer 不会执行，过期临时文件只在后续发布时顺带回收。
+// 阈值取 24 小时，避免误删仍在缓慢拷贝的大备份。
+const stalePartialAge = 24 * time.Hour
+
 type Entry struct {
 	Version     int       `json:"version"`
 	ID          string    `json:"id"`
@@ -70,6 +74,7 @@ func Publish(ctx context.Context, directory, source, expected string, key []byte
 		return empty, ErrInvalid
 	}
 	defer root.Close()
+	removeStalePartials(root)
 	info, err := os.Lstat(source)
 	if err != nil || !info.Mode().IsRegular() {
 		return empty, ErrInvalid
@@ -146,8 +151,38 @@ func Publish(ctx context.Context, directory, source, expected string, key []byte
 	if err := root.Link(metadata, id+".json"); err != nil {
 		return empty, ErrInvalid
 	}
+	if err := syncDirectory(root); err != nil {
+		root.Remove(id + ".json")
+		return empty, err
+	}
 	committed = true
 	return entry, nil
+}
+
+// removeStalePartials 是尽力而为的清理：只删除明确过期的普通临时文件，正在
+// 发布中的 .partial 不受影响，清理失败也不能阻断新的备份。
+func removeStalePartials(root *os.Root) {
+	dir, err := root.Open(".")
+	if err != nil {
+		return
+	}
+	defer dir.Close()
+	for {
+		entries, readErr := dir.ReadDir(256)
+		for _, entry := range entries {
+			if !strings.HasPrefix(entry.Name(), ".partial-") {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil || !info.Mode().IsRegular() || time.Since(info.ModTime()) < stalePartialAge {
+				continue
+			}
+			root.Remove(entry.Name())
+		}
+		if readErr != nil {
+			return
+		}
+	}
 }
 
 // Prune removes the oldest published artifacts, keeping the newest keep entries.
@@ -155,6 +190,13 @@ func Publish(ctx context.Context, directory, source, expected string, key []byte
 // never touched. Failures are returned to the caller, which treats retention as
 // best-effort so a full disk never blocks a new verified backup.
 func Prune(ctx context.Context, directory string, keep int, key []byte, maxBytes int64) (int, error) {
+	return PruneExcept(ctx, directory, keep, nil, key, maxBytes)
+}
+
+// PruneExcept is Prune but always retains the given artifact IDs. Callers use
+// this to protect artifacts still referenced by queued jobs, which may be older
+// than the newest keep entries.
+func PruneExcept(ctx context.Context, directory string, keep int, protected map[string]struct{}, key []byte, maxBytes int64) (int, error) {
 	if keep < 1 || keep > 100 || len(key) != 32 {
 		return 0, ErrInvalid
 	}
@@ -163,9 +205,14 @@ func Prune(ctx context.Context, directory string, keep int, key []byte, maxBytes
 		return 0, ErrInvalid
 	}
 	defer root.Close()
-	entries, err := os.ReadDir(directory)
+	dir, err := root.Open(".")
 	if err != nil {
-		return 0, ErrInvalid
+		return 0, err
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return 0, err
 	}
 	type published struct {
 		id string
@@ -176,7 +223,7 @@ func Prune(ctx context.Context, directory string, keep int, key []byte, maxBytes
 	for _, file := range entries {
 		if file.Type().IsRegular() && strings.HasSuffix(file.Name(), ".json") && ValidID(strings.TrimSuffix(file.Name(), ".json")) {
 			id := strings.TrimSuffix(file.Name(), ".json")
-			handle, entry, err := Open(directory, id, key, maxBytes)
+			handle, entry, err := openArtifact(root, id, key, maxBytes)
 			if err != nil {
 				// 坏描述符记下修改时间，等下面和正常条目一起按时间回收。
 				if info, statErr := file.Info(); statErr == nil {
@@ -203,6 +250,9 @@ func Prune(ctx context.Context, directory string, keep int, key []byte, maxBytes
 			if !item.at.Before(oldestKept) {
 				continue
 			}
+			if _, ok := protected[item.id]; ok {
+				continue
+			}
 			if err := ctx.Err(); err != nil {
 				return removed, err
 			}
@@ -212,7 +262,13 @@ func Prune(ctx context.Context, directory string, keep int, key []byte, maxBytes
 			removed++
 		}
 	}
-	for _, item := range items[min(keep, len(items)):] {
+	for i, item := range items {
+		if i < keep {
+			continue
+		}
+		if _, ok := protected[item.id]; ok {
+			continue
+		}
 		if err := ctx.Err(); err != nil {
 			return removed, err
 		}
@@ -241,6 +297,12 @@ func Open(directory, id string, key []byte, maxBytes int64) (*os.File, Entry, er
 		return nil, empty, ErrInvalid
 	}
 	defer root.Close()
+	return openArtifact(root, id, key, maxBytes)
+}
+
+// openArtifact 在已打开的目录上完成校验，避免调用方再次按路径解析。
+func openArtifact(root *os.Root, id string, key []byte, maxBytes int64) (*os.File, Entry, error) {
+	var empty Entry
 	info, err := root.Lstat(id + ".json")
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 8192 {
 		return nil, empty, ErrInvalid

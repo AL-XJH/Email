@@ -9,19 +9,28 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   } catch {
     /* 权限被拒或非安全上下文，走下面的回退 */
   }
+  const previousActiveElement =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const area = document.createElement("textarea")
   try {
-    const area = document.createElement("textarea")
     area.value = text
     area.setAttribute("readonly", "")
     area.style.position = "fixed"
     area.style.top = "-1000px"
     area.style.opacity = "0"
     document.body.appendChild(area)
+    // iOS Safari 对 readonly textarea 的 select() 可能不选中或只选中一部分。
+    area.focus()
     area.select()
+    area.setSelectionRange(0, area.value.length)
     const ok = document.execCommand("copy")
-    document.body.removeChild(area)
     return ok
   } catch {
     return false
+  } finally {
+    area.remove()
+    if (previousActiveElement?.isConnected) {
+      previousActiveElement.focus()
+    }
   }
 }

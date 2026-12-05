@@ -4,11 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"sync/atomic"
 	"time"
 )
-
-var lastUIDValidity atomic.Int64
 
 type imapMetadata struct {
 	UID    int64
@@ -31,7 +28,11 @@ func (a *App) migrateIMAPMetadata(ctx context.Context) error {
 	if err := a.ensureTableColumn(ctx, "messages", "imap_modseq", `ALTER TABLE messages ADD COLUMN imap_modseq INTEGER NOT NULL DEFAULT 1`); err != nil {
 		return err
 	}
-	if _, err := a.db.ExecContext(ctx, `UPDATE folders SET uid_validity=? WHERE uid_validity=0`, a.newUIDValidity()); err != nil {
+	uidValidity, err := a.newUIDValidity(ctx, a.db)
+	if err != nil {
+		return err
+	}
+	if _, err := a.db.ExecContext(ctx, `UPDATE folders SET uid_validity=? WHERE uid_validity=0`, uidValidity); err != nil {
 		return err
 	}
 	if _, err := a.db.ExecContext(ctx, `UPDATE folders SET uid_next=1 WHERE uid_next<1`); err != nil {
@@ -43,7 +44,7 @@ func (a *App) migrateIMAPMetadata(ctx context.Context) error {
 	if err := a.backfillIMAPUIDs(ctx); err != nil {
 		return err
 	}
-	_, err := a.db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_folder_imap_uid ON messages(folder_id, imap_uid) WHERE folder_id IS NOT NULL AND imap_uid > 0`)
+	_, err = a.db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_folder_imap_uid ON messages(folder_id, imap_uid) WHERE folder_id IS NOT NULL AND imap_uid > 0`)
 	return err
 }
 
@@ -183,23 +184,26 @@ func (a *App) backfillFolderIMAPUIDs(ctx context.Context, folderID string) error
 	return tx.Commit()
 }
 
-func (a *App) newUIDValidity() int64 {
+// newUIDValidity 领取一个持久化、严格递增的 UIDVALIDITY。
+//
+// 只用时间戳或进程内计数器，重启后都会回落到当前秒；同一秒内删除并重建同名
+// 文件夹就可能复用旧值，客户端会把新邮件的 UID 当成旧邮件缓存。这里把高水位
+// 写进 system_settings，并与 folders 现有最大值比较，重启后仍从库里的值继续
+// 递增。db 必须是调用方当前使用的句柄：建邮箱事务里若改用连接池另开连接，
+// SQLite 会在事务持锁时互等到超时。
+func (a *App) newUIDValidity(ctx context.Context, db dbQueryer) (int64, error) {
 	value := a.now().UTC().Unix()
 	if value <= 0 {
-		value = time.Now().UTC().Unix()
+		value = 1
 	}
-	// 秒级时间戳在同一秒内删除/重建同名文件夹会重复，客户端会把新 UID
-	// 当成旧邮件。用进程内单调计数器保证同一进程内严格递增。
-	for {
-		previous := lastUIDValidity.Load()
-		next := value
-		if next <= previous {
-			next = previous + 1
-		}
-		if lastUIDValidity.CompareAndSwap(previous, next) {
-			return next
-		}
+	query := `INSERT INTO system_settings(key,value,updated_at) VALUES('imap.uid_validity',CAST(MAX(?, (SELECT COALESCE(MAX(uid_validity),0)+1 FROM folders)) AS TEXT),?)
+		ON CONFLICT(key) DO UPDATE SET value=CAST(MAX(CAST(value AS INTEGER)+1,CAST(excluded.value AS INTEGER)) AS TEXT),updated_at=excluded.updated_at
+		RETURNING CAST(value AS INTEGER)`
+	var next int64
+	if err := db.QueryRowContext(ctx, query, value, a.now().UTC().Format(time.RFC3339Nano)).Scan(&next); err != nil {
+		return 0, fmt.Errorf("imap uid validity: %w", err)
 	}
+	return next, nil
 }
 
 // imapClampSQL 返回「不小于某值」的 SQLite 写法。两参数 MAX 是标量函数。

@@ -413,6 +413,11 @@ func pruneBackupRestoreWorkspaces(root, current string, keep int) {
 	items := []workspace{}
 	for _, entry := range entries {
 		if entry.IsDir() && strings.HasPrefix(entry.Name(), "bkj_") && entry.Name() != current {
+			// ResolveWebRestore 只返回路径，没有锁或在用标记；带 READY 的目录
+			// 仍可能正被外部安装器读取，不能仅凭 mtime 自动删除。
+			if _, err := os.Lstat(filepath.Join(root, entry.Name(), "recovered", "READY")); err == nil || !errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			info, err := entry.Info()
 			if err == nil {
 				items = append(items, workspace{name: entry.Name(), at: info.ModTime()})
@@ -457,8 +462,14 @@ func (a *App) executeBackupRestore(ctx context.Context, execution backupRestoreE
 			return // Verified private data is retained for maintenance installation.
 		}
 		current, err := parent.Lstat(name)
-		if err != nil || !os.SameFile(created, current) || parent.RemoveAll(name) != nil {
-			code = "restore_cleanup_failed"
+		if err != nil || !os.SameFile(created, current) {
+			a.log.Warn("backup restore workspace cleanup skipped", "job", job.ID, "errorCode", code)
+			return
+		}
+		if err := parent.RemoveAll(name); err != nil {
+			// 清理失败也不再覆盖原始失败码；明文工作区未删干净需要运维核查，
+			// 但下载/校验失败等根因对用户和审计更有价值。
+			a.log.Warn("backup restore workspace cleanup failed", "job", job.ID, "errorCode", code)
 		}
 	}()
 	if err := a.mutateBackupRetention(ctx, execution.Lease, job.ID, func(job *backupJob) error { job.Restore.Directory = name; return nil }); err != nil {
@@ -483,7 +494,10 @@ func (a *App) executeBackupRestore(ctx context.Context, execution backupRestoreE
 	if record.Config.Type == "drive" {
 		credentials.DriveAccessToken, err = a.backupDriveToken(ctx, record.Config.ID, job.Targets[0].Fingerprint)
 		if err != nil {
-			return "reauthorization_required"
+			if errors.Is(err, errBackupDriveOAuth) {
+				return "reauthorization_required"
+			}
+			return "credentials_unavailable"
 		}
 	}
 	download := a.backupDownloadFile
@@ -560,7 +574,9 @@ func (a *App) executeBackupRestore(ctx context.Context, execution backupRestoreE
 		}
 	}
 	if err := os.Remove(output); err != nil {
-		return "restore_cleanup_failed"
+		// 密文残留无害，且已在上一阶段完成校验；共享冲突或杀软占用不能让
+		// 这次成功恢复变成失败，也不能触发 defer 删除已验证工作区。
+		a.log.Warn("backup restore ciphertext cleanup failed", "job", job.ID)
 	}
 	// One last fencing/cancellation check before publishing verified readiness.
 	if err := a.mutateBackupRetention(ctx, execution.Lease, job.ID, func(job *backupJob) error {

@@ -38,7 +38,7 @@ func (a *App) handleGetAvatar(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			http.NotFound(w, r)
@@ -47,7 +47,13 @@ func (a *App) handleGetAvatar(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to read avatar")
 		return
 	}
-	info, err := os.Stat(path)
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to read avatar")
+		return
+	}
+	data, err := io.ReadAll(file)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to read avatar")
 		return

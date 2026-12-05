@@ -71,16 +71,26 @@ func importNativeBackup(ctx context.Context, cfg Config, input, secret, expected
 	}
 	ownedDirectory, err := os.Open(directory)
 	if err != nil {
+		// The newly allocated staging directory is still empty here.
+		_ = os.Remove(directory)
 		return result, invalid
 	}
 	owned, err := ownedDirectory.Stat()
 	closeDirectoryErr := ownedDirectory.Close()
 	if err != nil || closeDirectoryErr != nil {
+		_ = os.Remove(directory)
 		return result, invalid
 	}
 	defer func() {
 		current, err := os.Lstat(directory)
-		if err != nil || !current.IsDir() || current.Mode()&os.ModeSymlink != 0 || !os.SameFile(owned, current) || os.RemoveAll(directory) != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		cleanupFailed := err != nil || !current.IsDir() || current.Mode()&os.ModeSymlink != 0 || !os.SameFile(owned, current)
+		if !cleanupFailed {
+			cleanupFailed = os.RemoveAll(directory) != nil
+		}
+		if cleanupFailed && resultErr == nil {
 			resultErr = errors.New("native import private staging cleanup failed; inspect the selected empty target before retrying")
 		}
 	}()

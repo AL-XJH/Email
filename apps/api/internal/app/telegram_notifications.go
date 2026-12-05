@@ -303,8 +303,14 @@ func (a *App) handleResendTelegramNotification(w http.ResponseWriter, r *http.Re
 		respondError(w, http.StatusInternalServerError, "failed to load message")
 		return
 	}
-	if err := a.enqueueTelegramNotification(r.Context(), user.ID, mailboxID, messageID, newID("manual"), true); err != nil {
+	enqueued, err := a.enqueueTelegramNotification(r.Context(), user.ID, mailboxID, messageID, newID("manual"), true)
+	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to enqueue Telegram notification")
+		return
+	}
+	if !enqueued {
+		// 没有权限或未配置时不会写 outbox，不能回成功让用户以为已经推送。
+		respondError(w, http.StatusConflict, "Telegram notification was not queued; check notification settings and mail permissions")
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -364,33 +370,34 @@ func (a *App) telegramNotificationTooOld(receivedAt string) bool {
 	return a.ruleDeliveryTooOld(parseTime(receivedAt))
 }
 
-func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID, messageID, ruleID string, force bool) error {
+// enqueueTelegramNotification 返回是否真的写入了 outbox；权限被收回、未配置、旧邮件等跳过场景返回 false。
+func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID, messageID, ruleID string, force bool) (bool, error) {
 	// 规则保存后权限可能被收回：每次发送前重新校验，不能只看规则还在不在。
 	user, err := a.userByID(ctx, userID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if user.Disabled || !userHasPermission(user, PermissionMailRules) || !userHasPermission(user, PermissionMailAccess) || !userHasPermission(user, PermissionMailRead) {
-		return nil
+		return false, nil
 	}
 	configured, err := a.telegramConfiguredForUser(ctx, userID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !configured {
-		return nil
+		return false, nil
 	}
 	var mailboxAddress, fromAddress, fromName, subject, snippet, bodyText, bodyHTML, receivedAt string
 	err = a.db.QueryRowContext(ctx, `SELECT mb.address,m.from_addr,COALESCE(m.from_name,''),m.subject,m.snippet,COALESCE(m.body_text,''),COALESCE(m.body_html,''),COALESCE(m.received_at,'')
 		FROM messages m JOIN mailboxes mb ON mb.id=m.mailbox_id WHERE m.id=? AND m.mailbox_id=? AND mb.user_id=?`, messageID, mailboxID, userID).
 		Scan(&mailboxAddress, &fromAddress, &fromName, &subject, &snippet, &bodyText, &bodyHTML, &receivedAt)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// 外部 IMAP 首次同步、Maildir 补扫会把几周前的旧邮件整批导进来。这些不是
 	// 「新到的信」，推 Telegram 只会刷屏；按到达时间拦掉，手动重推不受限。
 	if !force && a.telegramNotificationTooOld(receivedAt) {
-		return nil
+		return false, nil
 	}
 	// 验证码常在第 2、3 才出现，摘要里没有，所以正文一起扫。
 	code := extractVerificationCode(subject, bodyText)
@@ -424,12 +431,14 @@ func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID
 		From:    fromLabel,
 		SentAt:  receivedAt,
 	}
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	now := queueTimestamp(a.now().UTC())
 	eventKey := "telegram:" + ruleID + ":" + messageID
 	query := insertIgnoreSQL(databaseDriverSQLite, `INSERT INTO telegram_notification_outbox(id,event_key,user_id,mailbox_id,message_id,rule_id,payload_json,next_attempt_at,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?)`, `(event_key)`)
-	_, err = a.db.ExecContext(ctx, query, newID("tgn"), eventKey, userID, mailboxID, messageID, ruleID, jsonEncode(payload), now, now, now)
-	return err
+	if _, err = a.db.ExecContext(ctx, query, newID("tgn"), eventKey, userID, mailboxID, messageID, ruleID, jsonEncode(payload), now, now, now); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // telegramCleanLine 把多行/多空格压成一行，空值用 fallback。
@@ -616,7 +625,8 @@ func takeTelegramChunk(value []rune, max int) (string, []rune) {
 	if lastSentinel >= 0 && lastSentinel+2 < len(value) && value[lastSentinel+1] == 'L' {
 		for i := lastSentinel + 2; i < len(value) && i < lastSentinel+12; i++ {
 			if value[i] == '\x01' {
-				if cut < i {
+				// 切在闭合哨兵上同样会把占位符劈成没有结尾的 \x01L<n>。
+				if cut <= i {
 					cut = lastSentinel
 				}
 				break
@@ -695,7 +705,7 @@ func (a *App) processDueTelegramNotifications(ctx context.Context) error {
 		return nil
 	}
 	_, _ = a.db.ExecContext(ctx, `DELETE FROM telegram_notification_outbox WHERE julianday(updated_at)<julianday(?) AND (delivered_at IS NOT NULL OR attempt_count>=?)`, a.now().UTC().Add(-30*24*time.Hour).Format(time.RFC3339Nano), telegramNotificationMaxAttempts)
-	nowText := a.now().UTC().Format(time.RFC3339Nano)
+	nowText := queueTimestamp(a.now().UTC())
 	rows, err := a.db.QueryContext(ctx, `SELECT id FROM telegram_notification_outbox
 		WHERE delivered_at IS NULL AND attempt_count<? AND julianday(next_attempt_at)<=julianday(?) AND (lease_until IS NULL OR julianday(lease_until)<=julianday(?)) ORDER BY next_attempt_at,created_at LIMIT 20`, telegramNotificationMaxAttempts, nowText, nowText)
 	if err != nil {
@@ -759,14 +769,14 @@ func (a *App) processDueTelegramNotifications(ctx context.Context) error {
 			a.failTelegramNotification(ctx, value.id, value.userID, value.attempt, value.leaseToken, err)
 			continue
 		}
-		now := a.now().UTC().Format(time.RFC3339Nano)
-		res, err := a.db.ExecContext(ctx, `UPDATE telegram_notification_outbox SET last_error='',updated_at=?,delivered_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND delivered_at IS NULL AND lease_token=?`, now, now, value.id, value.leaseToken)
+		now := a.now().UTC()
+		res, err := a.db.ExecContext(ctx, `UPDATE telegram_notification_outbox SET last_error='',updated_at=?,delivered_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND delivered_at IS NULL AND lease_token=?`, queueTimestamp(now), queueTimestamp(now), value.id, value.leaseToken)
 		if err != nil || res == nil {
 			a.log.Warn("failed to mark Telegram notification delivered", "error", err, "outbox", value.id)
 			continue
 		}
 		if changed, err := res.RowsAffected(); err == nil && changed > 0 {
-			_, _ = a.db.ExecContext(ctx, `UPDATE telegram_notification_settings SET last_delivered_at=?,last_error='',updated_at=? WHERE user_id=?`, now, now, value.userID)
+			_, _ = a.db.ExecContext(ctx, `UPDATE telegram_notification_settings SET last_delivered_at=?,last_error='',updated_at=? WHERE user_id=?`, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), value.userID)
 		}
 	}
 	return nil
@@ -779,9 +789,9 @@ type telegramNotificationOutboxItem struct {
 
 func (a *App) claimTelegramNotification(ctx context.Context, id string) (telegramNotificationOutboxItem, error) {
 	now := a.now().UTC()
-	nowText := now.Format(time.RFC3339Nano)
+	nowText := queueTimestamp(now)
 	token := newID("lease")
-	res, err := a.db.ExecContext(ctx, `UPDATE telegram_notification_outbox SET attempt_count=attempt_count+1,updated_at=?,lease_owner=?,lease_token=?,lease_until=? WHERE id=? AND delivered_at IS NULL AND attempt_count<? AND julianday(next_attempt_at)<=julianday(?) AND (lease_until IS NULL OR julianday(lease_until)<=julianday(?))`, nowText, a.workerID, token, now.Add(outboxLeaseDuration).Format(time.RFC3339Nano), id, telegramNotificationMaxAttempts, nowText, nowText)
+	res, err := a.db.ExecContext(ctx, `UPDATE telegram_notification_outbox SET attempt_count=attempt_count+1,updated_at=?,lease_owner=?,lease_token=?,lease_until=? WHERE id=? AND delivered_at IS NULL AND attempt_count<? AND julianday(next_attempt_at)<=julianday(?) AND (lease_until IS NULL OR julianday(lease_until)<=julianday(?))`, nowText, a.workerID, token, queueTimestamp(now.Add(outboxLeaseDuration)), id, telegramNotificationMaxAttempts, nowText, nowText)
 	if err != nil {
 		return telegramNotificationOutboxItem{}, err
 	}
@@ -807,7 +817,7 @@ func (a *App) failTelegramNotification(ctx context.Context, id, userID string, a
 		}
 	}
 	message := truncateWebhookError(sendErr.Error())
-	res, err := a.db.ExecContext(ctx, `UPDATE telegram_notification_outbox SET attempt_count=?,next_attempt_at=?,last_error=?,updated_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND delivered_at IS NULL AND lease_token=?`, nextAttempt, now.Add(delay).Format(time.RFC3339Nano), message, now.Format(time.RFC3339Nano), id, leaseToken)
+	res, err := a.db.ExecContext(ctx, `UPDATE telegram_notification_outbox SET attempt_count=?,next_attempt_at=?,last_error=?,updated_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND delivered_at IS NULL AND lease_token=?`, nextAttempt, queueTimestamp(now.Add(delay)), message, queueTimestamp(now), id, leaseToken)
 	if err != nil || res == nil {
 		a.log.Warn("failed to record Telegram notification failure", "error", err, "outbox", id)
 		return
@@ -881,7 +891,7 @@ func (a *App) deliverTelegramMessage(ctx context.Context, settings telegramSetti
 		if outboxID != "" {
 			now := a.now().UTC()
 			if _, err := a.db.ExecContext(ctx, `UPDATE telegram_notification_outbox SET delivered_parts=?,updated_at=?,lease_until=? WHERE id=? AND delivered_at IS NULL AND lease_token=?`,
-				i+1, now.Format(time.RFC3339Nano), now.Add(outboxLeaseDuration).Format(time.RFC3339Nano), outboxID, leaseToken); err != nil {
+				i+1, queueTimestamp(now), queueTimestamp(now.Add(outboxLeaseDuration)), outboxID, leaseToken); err != nil {
 				a.log.Warn("failed to persist Telegram delivery progress", "error", err, "outbox", outboxID)
 			}
 		}

@@ -30,8 +30,10 @@ func (a *App) issueSession(w http.ResponseWriter, r *http.Request, userID string
 	token := randomToken()
 	sessionID := newID("ses")
 	expires := a.now().UTC().Add(time.Duration(a.config().SessionTTLHours) * time.Hour)
+	// expires_at/created_at 存定宽 UTC：清理和过期判断都会把这些 TEXT 列按
+	// 字典序比较，RFC3339Nano 裁掉尾部零后同秒小数位宽度不同，顺序会反转。
 	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO sessions(id,user_id,token_hash,expires_at,created_at) VALUES(?,?,?,?,?)`,
-		sessionID, userID, hashToken(token), expires.Format(time.RFC3339Nano), a.now().UTC().Format(time.RFC3339Nano)); err != nil {
+		sessionID, userID, hashToken(token), messageTimestamp(expires), messageTimestamp(a.now().UTC())); err != nil {
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -107,6 +109,9 @@ const (
 	// the full MIME body in mime_base64, so keeping them forever would retain the
 	// text and attachments of every delivered message.
 	sendQueueRetention = 30 * 24 * time.Hour
+	// sendAuditRetention 与终态队列行一致：审计记录携带收件人、发件人和错误
+	// 文本，不能比它描述的那次投递留存得更久。
+	sendAuditRetention = 30 * 24 * time.Hour
 	// failedSendPayloadRetention bounds how long a permanently failed queue row keeps
 	// its MIME body. Retrying still needs the payload, so it is kept for a week and
 	// then dropped; retry endpoints refuse rows without a payload instead of sending
@@ -143,11 +148,11 @@ func (a *App) sessionCleanupWorker(ctx context.Context) {
 
 func (a *App) cleanupExpiredRows(ctx context.Context) {
 	now := a.now().UTC()
-	sessionCutoff := now.Add(-sessionRetentionAfterExpiry).Format(time.RFC3339Nano)
+	sessionCutoff := messageTimestamp(now.Add(-sessionRetentionAfterExpiry))
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at<?`, sessionCutoff); err != nil {
 		a.log.Warn("failed to prune expired sessions", "error", err)
 	}
-	if _, err := a.db.ExecContext(ctx, `DELETE FROM login_challenges WHERE expires_at<?`, now.Format(time.RFC3339Nano)); err != nil {
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM login_challenges WHERE expires_at<?`, messageTimestamp(now)); err != nil {
 		a.log.Warn("failed to prune expired login challenges", "error", err)
 	}
 	eventCutoff := now.Add(-mailboxCreationEventRetention).Format(time.RFC3339Nano)
@@ -158,6 +163,12 @@ func (a *App) cleanupExpiredRows(ctx context.Context) {
 	queueCutoff := now.Add(-sendQueueRetention).Format(time.RFC3339Nano)
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM send_queue WHERE updated_at<? AND status IN ('delivered','failed','canceled')`, queueCutoff); err != nil {
 		a.log.Warn("failed to prune terminal send queue rows", "error", err)
+	}
+	// 审计行含 recipients_json、mail_from 和错误文本；每封外发写 1–3 行，
+	// 与终态队列行同口径保留 30 天，否则收件人地址会永久留存且无界增长。
+	auditCutoff := now.Add(-sendAuditRetention).Format(time.RFC3339Nano)
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM send_audit_events WHERE created_at<?`, auditCutoff); err != nil {
+		a.log.Warn("failed to prune send audit events", "error", err)
 	}
 	runCutoff := now.Add(-externalIMAPSyncRunRetention).Format(time.RFC3339Nano)
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM external_imap_sync_runs WHERE started_at<?`, runCutoff); err != nil {
@@ -171,7 +182,7 @@ func (a *App) cleanupExpiredRows(ctx context.Context) {
 	// 一周后清报文，重试入口会明确报「报文已清理，请重新发送」，claim 路径也有
 	// 空报文守卫，不会发空信。
 	a.pruneBackupHistory(ctx, now.Add(-backupHistoryRetention))
-	failedPayloadCutoff := now.Add(-failedSendPayloadRetention).Format(time.RFC3339Nano)
+	failedPayloadCutoff := queueTimestamp(now.Add(-failedSendPayloadRetention))
 	if _, err := a.db.ExecContext(ctx, `UPDATE send_queue SET mime_base64='' WHERE status='failed' AND updated_at<? AND mime_base64<>''`, failedPayloadCutoff); err != nil {
 		a.log.Warn("failed to prune failed send payloads", "error", err)
 	}

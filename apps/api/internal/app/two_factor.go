@@ -30,6 +30,10 @@ type loginChallenge struct {
 	ExpiresAt time.Time
 }
 
+// errLoginChallengeInvalid 表示挑战不存在、已过期或已被消费，属于可预期的
+// 验证失败；数据库故障不应归入这一类，否则会被当成验证过期并计入失败次数。
+var errLoginChallengeInvalid = errors.New("login challenge invalid")
+
 func newTOTPSecret() (string, error) {
 	buf := make([]byte, 20)
 	if _, err := rand.Read(buf); err != nil {
@@ -150,7 +154,7 @@ func (a *App) createLoginChallenge(ctx context.Context, userID string) (string, 
 	now := a.now().UTC()
 	expires := now.Add(5 * time.Minute)
 	_, err := a.db.ExecContext(ctx, `INSERT INTO login_challenges(id,user_id,token_hash,expires_at,created_at) VALUES(?,?,?,?,?)`,
-		newID("lch"), userID, hashToken(token), expires.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+		newID("lch"), userID, hashToken(token), messageTimestamp(expires), messageTimestamp(now))
 	if err != nil {
 		return "", err
 	}
@@ -162,12 +166,15 @@ func (a *App) loginChallengeByToken(ctx context.Context, token string) (*loginCh
 	var challenge loginChallenge
 	var expires string
 	if err := row.Scan(&challenge.ID, &challenge.UserID, &expires); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errLoginChallengeInvalid
+		}
 		return nil, err
 	}
 	challenge.ExpiresAt = parseTime(expires)
 	if !challenge.ExpiresAt.IsZero() && !challenge.ExpiresAt.After(a.now().UTC()) {
 		_, _ = a.db.ExecContext(ctx, `DELETE FROM login_challenges WHERE id=?`, challenge.ID)
-		return nil, errors.New("challenge expired")
+		return nil, errLoginChallengeInvalid
 	}
 	return &challenge, nil
 }
@@ -344,6 +351,7 @@ func (a *App) handleTwoFactorSetup(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to check rate limit")
 		return
 	}
+	defer a.releaseReauthAttempt(user.Email, clientIP)
 	current, _, err := a.loadUserAuthByID(r.Context(), user.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load user")
@@ -412,6 +420,7 @@ func (a *App) handleTwoFactorEnable(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to check rate limit")
 		return
 	}
+	defer a.releaseReauthAttempt(user.Email, clientIP)
 	if err := a.verifyCurrentPassword(r.Context(), user.ID, req.CurrentPassword); err != nil {
 		if recordErr := a.recordReauthFailure(r.Context(), user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
 			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
@@ -501,6 +510,7 @@ func (a *App) handleTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to check rate limit")
 		return
 	}
+	defer a.releaseReauthAttempt(user.Email, clientIP)
 	current, secret, err := a.loadUserAuthByID(r.Context(), user.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load user")

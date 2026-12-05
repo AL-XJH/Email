@@ -21,16 +21,26 @@ import (
 
 var errCheckpointFile = errors.New("private upload checkpoint unavailable, invalid or already in use")
 
+const checkpointIndexMarker = "index-v1\n"
+
 // FileCheckpointStore keeps CLI upload sessions encrypted, with an OS process
 // lock for the whole invocation. A dead process releases the lock automatically;
 // there is no unsafe age-based lock stealing or plaintext session file.
 type FileCheckpointStore struct {
-	mu        sync.Mutex
+	lifecycle sync.RWMutex // 阻止 Close 与正在进行的读写并发
+	mu        sync.Mutex   // 保护 known 与 idLocks
+	indexMu   sync.Mutex   // 串行发布 namespace 索引
 	root      *os.Root
 	lock      *os.File
 	cipher    cipher.AEAD
 	namespace string
 	known     map[string]bool
+	idLocks   map[string]*checkpointIDLock
+}
+
+type checkpointIDLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 func OpenFileCheckpointStore(directory, namespace string, key []byte) (*FileCheckpointStore, error) {
@@ -69,6 +79,15 @@ func OpenFileCheckpointStore(directory, namespace string, key []byte) (*FileChec
 		lock.Close()
 		return fail()
 	}
+	if _, err := lock.Seek(0, io.SeekStart); err != nil {
+		lock.Close()
+		return fail()
+	}
+	marker, err := io.ReadAll(io.LimitReader(lock, int64(len(checkpointIndexMarker)+1)))
+	if err != nil {
+		lock.Close()
+		return fail()
+	}
 	derived := make([]byte, 32)
 	if _, err := io.ReadFull(hkdf.New(sha256.New, key, nil, []byte("lanqin/backup/upload-checkpoints/v1/"+namespace)), derived); err != nil {
 		lock.Close()
@@ -85,17 +104,24 @@ func OpenFileCheckpointStore(directory, namespace string, key []byte) (*FileChec
 		lock.Close()
 		return fail()
 	}
-	store := &FileCheckpointStore{root: root, lock: lock, cipher: aead, namespace: namespace, known: map[string]bool{}}
-	if err := store.loadIndex(errors.Is(lockErr, os.ErrNotExist)); err != nil {
+	store := &FileCheckpointStore{root: root, lock: lock, cipher: aead, namespace: namespace, known: map[string]bool{}, idLocks: map[string]*checkpointIDLock{}}
+	indexInitialized := string(marker) == checkpointIndexMarker
+	if err := store.loadIndex(!indexInitialized); err != nil {
 		store.Close()
 		return nil, errCheckpointFile
+	}
+	if !indexInitialized {
+		if err := store.markIndexInitialized(); err != nil {
+			store.Close()
+			return nil, errCheckpointFile
+		}
 	}
 	return store, nil
 }
 
 func (s *FileCheckpointStore) Close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
 	if s.root == nil {
 		return nil
 	}
@@ -108,6 +134,27 @@ func (s *FileCheckpointStore) Close() error {
 	return nil
 }
 
+func (s *FileCheckpointStore) lockID(id string) func() {
+	s.mu.Lock()
+	entry := s.idLocks[id]
+	if entry == nil {
+		entry = &checkpointIDLock{}
+		s.idLocks[id] = entry
+	}
+	entry.refs++
+	s.mu.Unlock()
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		s.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(s.idLocks, id)
+		}
+		s.mu.Unlock()
+	}
+}
+
 func (s *FileCheckpointStore) name(id string) (string, []byte, error) {
 	if s.root == nil || !identifierPattern.MatchString(id) {
 		return "", nil, errCheckpointFile
@@ -118,8 +165,8 @@ func (s *FileCheckpointStore) name(id string) (string, []byte, error) {
 }
 
 func (s *FileCheckpointStore) Load(ctx context.Context, id string) (*Checkpoint, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycle.RLock()
+	defer s.lifecycle.RUnlock()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -127,18 +174,23 @@ func (s *FileCheckpointStore) Load(ctx context.Context, id string) (*Checkpoint,
 	if err != nil {
 		return nil, err
 	}
+	unlock := s.lockID(id)
+	defer unlock()
 	plain, err := s.readPlain(ctx, name, aad)
 	if err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	known := s.known[id]
+	s.mu.Unlock()
 	if plain == nil {
-		if s.known[id] {
+		if known {
 			return nil, errCheckpointFile
 		}
 		return nil, nil
 	}
 	defer clear(plain)
-	if !s.known[id] {
+	if !known {
 		return nil, errCheckpointFile
 	}
 	var value Checkpoint
@@ -180,8 +232,8 @@ func (s *FileCheckpointStore) readPlain(ctx context.Context, name string, aad []
 }
 
 func (s *FileCheckpointStore) Save(ctx context.Context, id string, value Checkpoint) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycle.RLock()
+	defer s.lifecycle.RUnlock()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -189,18 +241,26 @@ func (s *FileCheckpointStore) Save(ctx context.Context, id string, value Checkpo
 	if err != nil {
 		return err
 	}
+	unlock := s.lockID(id)
+	defer unlock()
 	plain, err := json.Marshal(value)
 	if err != nil || len(plain) > 900<<10 {
 		return errCheckpointFile
 	}
 	defer clear(plain)
+	s.mu.Lock()
 	first := !s.known[id]
 	if first {
 		if len(s.known) >= 64 {
+			s.mu.Unlock()
 			return errCheckpointFile
 		}
-	} else if _, err := s.root.Lstat(name); err != nil {
-		return errCheckpointFile // A recorded checkpoint must not silently restart.
+	}
+	s.mu.Unlock()
+	if !first {
+		if _, err := s.root.Lstat(name); err != nil {
+			return errCheckpointFile // A recorded checkpoint must not silently restart.
+		}
 	}
 	// 先落密文再登记索引。反过来一旦 writePlain 失败（或进程崩溃），索引里就留下
 	// 一个没有文件的 id，Load 会永久返回 errCheckpointFile，这个目标的上传从此失败。
@@ -210,10 +270,27 @@ func (s *FileCheckpointStore) Save(ctx context.Context, id string, value Checkpo
 	if !first {
 		return nil
 	}
-	s.known[id] = true
+	s.indexMu.Lock()
+	defer s.indexMu.Unlock()
+	s.mu.Lock()
+	if s.known[id] {
+		first = false
+	} else if len(s.known) >= 64 {
+		s.mu.Unlock()
+		_ = s.root.Remove(name)
+		return errCheckpointFile
+	} else {
+		s.known[id] = true
+	}
+	s.mu.Unlock()
+	if !first {
+		return nil
+	}
 	if err := s.saveIndex(ctx); err != nil {
 		// 索引没记住就不能留文件：Load 见到「有文件没索引」同样判损坏。
+		s.mu.Lock()
 		delete(s.known, id)
+		s.mu.Unlock()
 		_ = s.root.Remove(name)
 		return err
 	}
@@ -269,6 +346,25 @@ func (s *FileCheckpointStore) indexName() (string, []byte) {
 	return "checkpoint-" + hex.EncodeToString(hash[:]) + ".index", aad
 }
 
+func (s *FileCheckpointStore) markIndexInitialized() error {
+	if _, err := s.lock.Seek(0, io.SeekStart); err != nil {
+		return errCheckpointFile
+	}
+	if err := s.lock.Truncate(0); err != nil {
+		return errCheckpointFile
+	}
+	if _, err := io.WriteString(s.lock, checkpointIndexMarker); err != nil {
+		return errCheckpointFile
+	}
+	if err := s.lock.Sync(); err != nil {
+		return errCheckpointFile
+	}
+	return nil
+}
+
+// 锁文件在 Close 后仍保留，不能用它的存在与否判断 namespace 是否已初始化。
+// 只有索引初始化成功后写入的标记才能证明 namespace 曾经可用；初始化失败或
+// 进程崩溃不会留下标记，因此可以安全地重试创建空索引。
 func (s *FileCheckpointStore) loadIndex(mayInitialize bool) error {
 	name, aad := s.indexName()
 	plain, err := s.readPlain(context.Background(), name, aad)
@@ -298,10 +394,12 @@ func (s *FileCheckpointStore) loadIndex(mayInitialize bool) error {
 }
 
 func (s *FileCheckpointStore) saveIndex(ctx context.Context) error {
+	s.mu.Lock()
 	ids := []string{}
 	for id := range s.known {
 		ids = append(ids, id)
 	}
+	s.mu.Unlock()
 	sort.Strings(ids)
 	plain, err := json.Marshal(checkpointIndex{Version: 1, IDs: ids})
 	if err != nil {

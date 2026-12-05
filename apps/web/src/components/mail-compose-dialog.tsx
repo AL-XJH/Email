@@ -1,4 +1,5 @@
 import {
+  type Language,
   type UiText,
   uiMessage,
   getInitialLanguage,
@@ -64,7 +65,7 @@ import {
   DraftPayload,
   type PermissionLimits,
 } from "@/lib/api"
-import { cn, formatBytes, formatDate, formatDateTime } from "@/lib/utils"
+import { cn, formatBytes } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { RecipientInput } from "@/components/recipient-input"
 import { Input } from "@/components/ui/input"
@@ -107,12 +108,11 @@ import {
   type ScheduleDraft,
   defaultScheduleStartValue,
   durationLabel,
-  formatTimeOnly,
   normalizeSchedule,
-  parseScheduleStart,
   reminderLabel,
   repeatLabel,
   scheduleToFile,
+  scheduleTimeLabel,
 } from "@/components/mail-schedule-utils"
 import { MailHtmlFrame } from "@/components/mail-html-frame"
 import { stripHtml } from "@/lib/mail-format"
@@ -150,7 +150,11 @@ import {
   ToolbarTextButton,
 } from "@/components/mail-composer-parts"
 import { useToast } from "@/hooks/use-toast"
-import type { ComposeDraft, ComposeSendIntent } from "@/lib/compose-types"
+import {
+  resolveMissingAttachments,
+  type ComposeDraft,
+  type ComposeSendIntent,
+} from "@/lib/compose-types"
 import {
   MAX_ATTACHMENT_COUNT,
   MAX_TOTAL_ATTACHMENT_BYTES,
@@ -163,6 +167,13 @@ function newDraftClientToken() {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+function composeMessageBody(body: ComposerValue, quotedText: string, quotedHtml: string) {
+  return {
+    text: quotedText ? `${body.text}\n\n${quotedText}` : body.text,
+    html: [body.html || plainTextToHtml(body.text), quotedHtml].filter(Boolean).join(""),
+  }
 }
 
 export function ComposeDialog({
@@ -193,12 +204,13 @@ export function ComposeDialog({
   const { toast } = useToast()
   const qc = useQueryClient()
   const [files, setFiles] = React.useState<File[]>(draft?.files || [])
-  // 草稿/原邮件里下载失败的附件名；用户重新添加同名文件后提示自动消失。
-  const missingAttachments = React.useMemo(
-    () =>
-      (draft?.missingAttachments || []).filter((name) => !files.some((file) => file.name === name)),
-    [draft?.missingAttachments, files]
-  )
+  // 草稿/原邮件里成功下载的附件与用户后来新增的文件要分开：同名附件里坏了一个时，
+  // 已成功下载的另一个同名文件不能把缺件告警清掉。新增文件按个数逐个抵消同名缺件。
+  const originalFiles = React.useMemo(() => new Set(draft?.files || []), [draft?.files])
+  const missingAttachments = React.useMemo(() => {
+    const addedFileNames = files.filter((file) => !originalFiles.has(file)).map((file) => file.name)
+    return resolveMissingAttachments(draft?.missingAttachments || [], addedFileNames)
+  }, [draft?.missingAttachments, files, originalFiles])
   const [attachmentsTouched, setAttachmentsTouched] = React.useState(
     !draft?.id && Boolean(draft?.files?.length)
   )
@@ -274,8 +286,9 @@ export function ComposeDialog({
   const maxAttachmentBytes = attachmentLimitBytes(limits)
   const maxAttachmentText = maxAttachmentBytes > 0 ? formatBytes(maxAttachmentBytes) : "不限"
   const draftClientTokenRef = React.useRef(newDraftClientToken())
-  const composePayload = React.useMemo<DraftPayload>(
-    () => ({
+  const composePayload = React.useMemo<DraftPayload>(() => {
+    const composed = composeMessageBody(body, quotedText, quotedHtml)
+    return {
       mailboxId: activeMailboxId,
       to: splitEmails(toValue),
       // 折叠只是隐藏输入框，不是清空收件人。按显示状态决定 payload 会把
@@ -283,25 +296,24 @@ export function ComposeDialog({
       cc: splitEmails(ccValue),
       bcc: splitEmails(bccValue),
       subject: subjectValue,
-      text: quotedText ? `${body.text}\n\n${quotedText}` : body.text,
-      html: [body.html || plainTextToHtml(body.text), quotedHtml].filter(Boolean).join(""),
+      text: composed.text,
+      html: composed.html,
       clientToken: draftClientTokenRef.current,
       inReplyTo: draft?.inReplyTo,
       references: draft?.references,
-    }),
-    [
-      activeMailboxId,
-      toValue,
-      ccValue,
-      bccValue,
-      subjectValue,
-      body,
-      quotedHtml,
-      quotedText,
-      draft?.inReplyTo,
-      draft?.references,
-    ]
-  )
+    }
+  }, [
+    activeMailboxId,
+    toValue,
+    ccValue,
+    bccValue,
+    subjectValue,
+    body,
+    quotedHtml,
+    quotedText,
+    draft?.inReplyTo,
+    draft?.references,
+  ])
   const hasDraftContent =
     open &&
     !!activeMailboxId &&
@@ -363,6 +375,7 @@ export function ComposeDialog({
           basePayload.baseModseq = draftBaseModSeqRef.current
         }
         let payload = basePayload
+        let attachmentFilesSaved = true
         if (latest.attachmentFiles) {
           try {
             payload = {
@@ -370,6 +383,7 @@ export function ComposeDialog({
               attachments: await Promise.all(latest.attachmentFiles.map(fileToAttachment)),
             }
           } catch {
+            attachmentFilesSaved = false
             // 附件读不出来（文件被移动、权限变化）不能连正文一起丢：这次只
             // 保存正文，服务端保留旧附件；下一次自动保存再重试附件。
             if (!attachmentFailureToastRef.current) {
@@ -404,10 +418,12 @@ export function ComposeDialog({
           // 附件这一刻已经随着草稿落到服务端了：把「动过附件」的标记清掉，之后只改
           // 正文的保存就省略 attachments 字段（服务端保留原附件）。不清的话每敲几个
           // 字都会把整份附件重新 base64 编码再 POST 一遍——10 MB 附件就是每次十几 MB。
-          if (latest.attachmentFiles) {
-            setAttachmentsTouched(false)
+          if (attachmentFilesSaved) {
+            if (latest.attachmentFiles) {
+              setAttachmentsTouched(false)
+            }
+            lastSavedFilesRef.current = latest.attachmentFiles
           }
-          lastSavedFilesRef.current = latest.attachmentFiles
           setLastSavedAt(new Date())
           setDraftStatus("saved")
           dirtyRef.current = false
@@ -811,22 +827,24 @@ export function ComposeDialog({
     if (blockedByTotal > 0) {
       toast({
         title: "附件总大小超限",
-        description: "每封邮件附件合计最多 25 MB，超出的文件未添加。",
+        description: uiMessage("每封邮件附件合计最多 {0}，超出的文件未添加。", [
+          formatBytes(MAX_TOTAL_ATTACHMENT_BYTES),
+        ]),
       })
     }
     if (allowed.length > 0) {
       setAttachmentsTouched(true)
+      const room = Math.max(0, MAX_ATTACHMENT_COUNT - files.length)
+      if (allowed.length > room) {
+        toast({
+          title: "附件数量已达上限",
+          description: uiMessage("每封邮件最多 {0} 个附件，多出的文件未添加。", [
+            MAX_ATTACHMENT_COUNT,
+          ]),
+        })
+      }
       setFiles((current) => {
-        const room = Math.max(0, MAX_ATTACHMENT_COUNT - current.length)
-        if (allowed.length > room) {
-          toast({
-            title: "附件数量已达上限",
-            description: uiMessage("每封邮件最多 {0} 个附件，多出的文件未添加。", [
-              MAX_ATTACHMENT_COUNT,
-            ]),
-          })
-        }
-        return [...current, ...allowed.slice(0, room)]
+        return [...current, ...allowed.slice(0, Math.max(0, MAX_ATTACHMENT_COUNT - current.length))]
       })
     }
   }
@@ -856,16 +874,20 @@ export function ComposeDialog({
     if (problem === "total-size") {
       toast({
         title: "附件总大小超限",
-        description: "每封邮件附件合计最多 25 MB，请删减后再发送。",
+        description: uiMessage("每封邮件附件合计最多 {0}，请删减后再发送。", [
+          formatBytes(MAX_TOTAL_ATTACHMENT_BYTES),
+        ]),
       })
       return false
     }
-    const text = quotedText ? `${body.text}\n\n${quotedText}` : body.text
-    const html = [body.html || plainTextToHtml(body.text), quotedHtml].filter(Boolean).join("")
+    const { text, html } = composeMessageBody(body, quotedText, quotedHtml)
     if (estimatedMIMEBytes(files, text, html) > MAX_ENCODED_MESSAGE_BYTES) {
       toast({
         title: "整封邮件大小超限",
-        description: "正文和附件编码后预计超过 35 MB，请删减内容；确切大小以服务器校验为准。",
+        description: uiMessage(
+          "正文和附件编码后预计超过 {0}，请删减内容；确切大小以服务器校验为准。",
+          [formatBytes(MAX_ENCODED_MESSAGE_BYTES)]
+        ),
       })
       return false
     }
@@ -906,8 +928,7 @@ export function ComposeDialog({
     const to = splitEmails(toValue)
     const cc = splitEmails(ccValue)
     const bcc = splitEmails(bccValue)
-    const text = quotedText ? `${body.text}\n\n${quotedText}` : body.text
-    const html = [body.html || plainTextToHtml(body.text), quotedHtml].filter(Boolean).join("")
+    const { text, html } = composeMessageBody(body, quotedText, quotedHtml)
     const payload: SendPayload = {
       mailboxId: mailbox.id,
       to,
@@ -968,6 +989,7 @@ export function ComposeDialog({
   async function scheduleAtPrepared(sendAt: string) {
     if (!mailbox) return
     const attachments = await Promise.all(files.map(fileToAttachment))
+    const { text, html } = composeMessageBody(body, quotedText, quotedHtml)
     const payload: SendPayload = {
       mailboxId: mailbox.id,
       to: splitEmails(toValue),
@@ -976,8 +998,8 @@ export function ComposeDialog({
       cc: splitEmails(ccValue),
       bcc: splitEmails(bccValue),
       subject: subjectValue,
-      text: quotedText ? `${body.text}\n\n${quotedText}` : body.text,
-      html: [body.html || plainTextToHtml(body.text), quotedHtml].filter(Boolean).join(""),
+      text,
+      html,
       inReplyTo: draft?.inReplyTo,
       references: draft?.references,
       attachments,
@@ -1277,12 +1299,12 @@ const ScheduleCardNode = Node.create({
   renderHTML({ HTMLAttributes }) {
     const { title, time, duration, reminder, repeat, location, description } = HTMLAttributes
     const rows = [
-      ["时间", time],
-      ["持续", duration],
-      ["提醒", reminder],
-      ["重复", repeat],
-      location ? ["位置", location] : undefined,
-      description ? ["描述", description] : undefined,
+      [uiText("时间"), time],
+      [uiText("持续"), duration],
+      [uiText("提醒"), reminder],
+      [uiText("重复"), repeat],
+      location ? [uiText("位置"), location] : undefined,
+      description ? [uiText("描述"), description] : undefined,
     ].filter(Boolean) as string[][]
     return [
       "div",
@@ -1291,7 +1313,11 @@ const ScheduleCardNode = Node.create({
         style:
           "border:1px solid #d4d4d8;border-radius:8px;padding:14px 16px;margin:16px 0;background:#fafafa;",
       }),
-      ["div", { style: "font-weight:600;font-size:16px;margin-bottom:10px;" }, title || "日程"],
+      [
+        "div",
+        { style: "font-weight:600;font-size:16px;margin-bottom:10px;" },
+        title || uiText("日程"),
+      ],
       ...rows.map(([label, value]) => [
         "div",
         { style: "margin:6px 0;" },
@@ -1302,19 +1328,15 @@ const ScheduleCardNode = Node.create({
   },
 })
 
-function scheduleToNodeAttributes(schedule: ScheduleDraft) {
-  const start = parseScheduleStart(schedule)
-  const end = schedule.allDay
-    ? new Date(start.getTime() + 24 * 60 * 60 * 1000)
-    : new Date(start.getTime() + schedule.durationMinutes * 60 * 1000)
+function scheduleToNodeAttributes(schedule: ScheduleDraft, language: Language) {
   return {
     title: schedule.title,
-    time: schedule.allDay
-      ? formatDate(start.toISOString(), "zh-CN")
-      : `${formatDateTime(start.toISOString(), "zh-CN")} - ${formatTimeOnly(end)}`,
-    duration: schedule.allDay ? "全天" : durationLabel(schedule.durationMinutes),
-    reminder: reminderLabel(schedule.reminderMinutes),
-    repeat: repeatLabel(schedule.repeat),
+    time: scheduleTimeLabel(schedule, language),
+    duration: schedule.allDay
+      ? uiText("全天", undefined, language)
+      : uiText(durationLabel(schedule.durationMinutes), undefined, language),
+    reminder: uiText(reminderLabel(schedule.reminderMinutes), undefined, language),
+    repeat: uiText(repeatLabel(schedule.repeat), undefined, language),
     location: schedule.location,
     description: schedule.description,
   }
@@ -1362,6 +1384,7 @@ function MailBodyComposer({
   const [previewOpen, setPreviewOpen] = React.useState(false)
   const [empty, setEmpty] = React.useState(!defaultValue.trim())
   const [selectionVersion, setSelectionVersion] = React.useState(0)
+  const toolbarStateRef = React.useRef("")
 
   const editor = useEditor({
     extensions: [
@@ -1418,10 +1441,36 @@ function MailBodyComposer({
       onChange(next)
       setEmpty(!next.text.trim() && !htmlContainsMeaningfulContent(next.html))
     },
-    onSelectionUpdate() {
-      setSelectionVersion((value) => value + 1)
-    },
-    onTransaction() {
+    onTransaction({ editor: current }) {
+      const style = current.getAttributes("textStyle") as {
+        fontFamily?: string
+        fontSize?: string
+        color?: string
+        backgroundColor?: string
+      }
+      const state = [
+        current.isActive("bold"),
+        current.isActive("italic"),
+        current.isActive("underline"),
+        current.isActive("strike"),
+        current.isActive("bulletList"),
+        current.isActive("orderedList"),
+        current.isActive({ textAlign: "left" }),
+        current.isActive({ textAlign: "center" }),
+        current.isActive({ textAlign: "right" }),
+        current.isActive("blockquote"),
+        current.isActive("codeBlock"),
+        style.fontFamily || "",
+        style.fontSize || "",
+        style.color || "",
+        style.backgroundColor || "",
+        current.can().undo(),
+        current.can().redo(),
+        current.can().liftListItem("listItem"),
+        current.can().sinkListItem("listItem"),
+      ].join("|")
+      if (state === toolbarStateRef.current) return
+      toolbarStateRef.current = state
       setSelectionVersion((value) => value + 1)
     },
   })
@@ -1543,7 +1592,10 @@ function MailBodyComposer({
     editor
       .chain()
       .focus()
-      .insertContent({ type: "scheduleCard", attrs: scheduleToNodeAttributes(normalized) })
+      .insertContent({
+        type: "scheduleCard",
+        attrs: scheduleToNodeAttributes(normalized, composerLanguage),
+      })
       .run()
     onPickFiles([scheduleToFile(normalized)])
   }
@@ -2128,8 +2180,21 @@ function ScheduleDialog({
   const [customDuration, setCustomDuration] = React.useState(false)
   const [customReminder, setCustomReminder] = React.useState(false)
   const [lunar, setLunar] = React.useState(false)
-  const defaultStart = open ? defaultScheduleStartValue() : ""
+  const [startValue, setStartValue] = React.useState("")
   const { toast } = useToast()
+
+  React.useEffect(() => {
+    if (open) setStartValue(defaultScheduleStartValue())
+  }, [open])
+
+  function changeStart(value: string) {
+    if (!allDay) {
+      setStartValue(value)
+      return
+    }
+    const time = startValue.includes("T") ? startValue.slice(11) : "00:00"
+    setStartValue(value ? `${value}T${time}` : "")
+  }
 
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -2147,7 +2212,7 @@ function ScheduleDialog({
       : Number(reminder)
     onConfirm({
       title,
-      start: String(form.get("start") || defaultStart),
+      start: startValue || defaultScheduleStartValue(),
       durationMinutes: Math.max(1, durationMinutes || 60),
       reminderMinutes: Math.max(0, reminderMinutes || 0),
       repeat,
@@ -2185,7 +2250,8 @@ function ScheduleDialog({
               <Input
                 name="start"
                 type={allDay ? "date" : "datetime-local"}
-                defaultValue={allDay ? defaultStart.slice(0, 10) : defaultStart}
+                value={allDay ? startValue.slice(0, 10) : startValue}
+                onChange={(event) => changeStart(event.currentTarget.value)}
                 className="h-11"
               />
               <CheckLabel
@@ -2378,13 +2444,23 @@ function attachmentLimitBytes(limits?: PermissionLimits) {
   return mb > 0 ? mb * 1024 * 1024 : 0
 }
 async function fileToAttachment(file: File) {
-  const buffer = await file.arrayBuffer()
-  let binary = ""
-  const bytes = new Uint8Array(buffer)
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
+  const contentBase64 = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(reader.error || new Error("read failed"))
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : ""
+      const comma = result.indexOf(",")
+      if (comma < 0) {
+        reject(new Error("read failed"))
+        return
+      }
+      resolve(result.slice(comma + 1))
+    }
+    reader.readAsDataURL(file)
+  })
   return {
     filename: file.name,
     contentType: file.type || "application/octet-stream",
-    contentBase64: btoa(binary),
+    contentBase64,
   }
 }

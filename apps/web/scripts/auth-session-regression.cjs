@@ -12,12 +12,15 @@ require.extensions[".ts"] = (module, filename) => {
   module._compile(outputText, filename)
 }
 const storage = new Map()
+const storageApi = {
+  getItem: (key) => storage.get(key) || null,
+  setItem: (key, value) => storage.set(key, value),
+  removeItem: (key) => storage.delete(key),
+}
 global.window = {
-  localStorage: {
-    getItem: (key) => storage.get(key) || null,
-    setItem: (key, value) => storage.set(key, value),
-    removeItem: (key) => storage.delete(key),
-  },
+  // 快照只写当前标签页的 sessionStorage，localStorage 保留同名 mock 以防其他模块读取。
+  sessionStorage: storageApi,
+  localStorage: storageApi,
   setTimeout,
   clearTimeout,
 }

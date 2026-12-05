@@ -178,6 +178,9 @@ func runNativeMaintenanceWithActions(ctx context.Context, mode string, args []st
 		}
 	}
 	if applyErr != nil {
+		if closeErr != nil {
+			return errors.New("native installation did not finish and private preparation cleanup failed; retain receipt, journal and all old/new trees; inspect guarded database and private staging directory before retry; services NOT started")
+		}
 		return errors.New("native installation did not finish; retain receipt, journal and all old/new trees; inspect guarded database before retry; services NOT started")
 	}
 	if closeErr != nil {

@@ -83,7 +83,17 @@ func (c *ComposeController) invoke(ctx context.Context, cfg Config, args []strin
 		runner = runComposeDocker
 	}
 	data, err := runner(limited, cfg, args)
-	if err != nil || len(data) > composeCommandOutputLimit(args) {
+	if err != nil {
+		clear(data)
+		if ctxErr := limited.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		return nil, errCompose
+	}
+	if len(data) > composeCommandOutputLimit(args) {
 		clear(data)
 		return nil, errCompose
 	}
@@ -152,7 +162,7 @@ func validateComposeMounts(cfg Config, service string, volumes []composeVolume) 
 	expected := expectedComposeMounts(cfg, service)
 	matched := map[string]bool{}
 	for _, volume := range volumes {
-		if !strings.HasPrefix(volume.Target, "/") || path.Clean(volume.Target) != volume.Target {
+		if volume.Target == "/" || !strings.HasPrefix(volume.Target, "/") || path.Clean(volume.Target) != volume.Target {
 			return errCompose
 		}
 		approved := false
@@ -1030,6 +1040,9 @@ func runComposeDocker(ctx context.Context, cfg Config, args []string) ([]byte, e
 	prepareComposeProcess(command)
 	if err := command.Run(); err != nil {
 		clear(output.Bytes())
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, errCompose
 	}
 	return output.Bytes(), nil

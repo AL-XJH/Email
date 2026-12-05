@@ -143,10 +143,14 @@ export function BackupDestinationsSection() {
   const busy = React.useRef(false)
   const [searchParams, setSearchParams] = useSearchParams()
   const oauthResult = searchParams.get("driveOAuth")
-  const [driveOutcome, setDriveOutcome] = React.useState<"success" | "failed" | null>(null)
+  const [driveOutcome, setDriveOutcome] = React.useState<
+    "success" | "failed" | "superseded" | null
+  >(null)
   const refetchDestinations = destinations.refetch
   React.useEffect(() => {
-    if (!allowed || (oauthResult !== "success" && oauthResult !== "failed")) return
+    if (!allowed) return
+    if (oauthResult !== "success" && oauthResult !== "failed" && oauthResult !== "superseded")
+      return
     setDriveOutcome(oauthResult)
     const next = new URLSearchParams(searchParams)
     next.delete("driveOAuth")
@@ -266,7 +270,7 @@ export function BackupDestinationsSection() {
       />
       {driveOutcome && (
         <div
-          role={driveOutcome === "success" ? "status" : "alert"}
+          role={driveOutcome === "failed" ? "alert" : "status"}
           className={cn(
             "rounded-lg bg-muted/40 p-4 text-sm",
             driveOutcome === "failed" && "bg-destructive/5 text-destructive"
@@ -275,7 +279,9 @@ export function BackupDestinationsSection() {
           {uiText(
             driveOutcome === "success"
               ? "Google Drive 授权成功，备份目录已绑定"
-              : "Google Drive 授权未完成，请重新授权"
+              : driveOutcome === "superseded"
+                ? "该授权请求已被新的授权请求取代，请使用最新打开的授权页面"
+                : "Google Drive 授权未完成，请重新授权"
           )}
         </div>
       )}

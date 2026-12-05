@@ -232,7 +232,14 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 		badRequest(w, err)
 		return
 	}
-	next := *a.config()
+	// 保存是「读整份配置快照 → 校验 → upsert 全部键 → 发布新快照」的读改写：
+	// 两个管理员同时保存时，后到的请求若仍以自己开始时读到的旧配置为底稿，
+	// 就会把前一次刚写入的字段整份覆盖回去。这里串行化整段读写，并让下面的
+	// 门禁比较全部对着同一份 snapshot，避免校验与落库看到不同版本的配置。
+	a.settingsUpdateMu.Lock()
+	defer a.settingsUpdateMu.Unlock()
+	snapshot := *a.config()
+	next := snapshot
 	// 未提交的字段一律沿用当前值；否则部分 POST 会把安全开关/连接参数清空。
 	if !req.has("publicHostname") {
 		req.PublicHostname = next.PublicHostname
@@ -397,7 +404,7 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	// 清空中继主机等于让所有外域邮件静默消失：enqueueSend 见 SMTPHost 为空
 	// 就直接返回，不入队，webmail/OpenAPI 仍然 201 并留一份 Sent 副本。
 	// 纯本地投递模式请用环境变量 LANQIN_SMTP_HOST（不走这段保存路径）。
-	if req.has("smtpHost") && next.SMTPHost == "" && strings.TrimSpace(a.config().SMTPHost) != "" {
+	if req.has("smtpHost") && next.SMTPHost == "" && strings.TrimSpace(snapshot.SMTPHost) != "" {
 		badRequest(w, errors.New("smtpHost 不能留空：清空后外域邮件无法投递"))
 		return
 	}
@@ -419,14 +426,14 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	// SMTP 中继参数决定全部外域邮件的去向：把 host/port/账号指到自建服务器，
 	// 所有出站邮件（含正文与收件人）都会流经对方。它和注册入口同属实例级
 	// 安全边界，不能由只持有 admin.settings.update 的委派管理员修改。
-	currentSMTPPort := strings.TrimSpace(a.config().SMTPPort)
+	currentSMTPPort := strings.TrimSpace(snapshot.SMTPPort)
 	if currentSMTPPort == "" {
 		currentSMTPPort = "25"
 	}
-	if next.SMTPHost != strings.TrimSpace(a.config().SMTPHost) ||
+	if next.SMTPHost != strings.TrimSpace(snapshot.SMTPHost) ||
 		next.SMTPPort != currentSMTPPort ||
-		next.SMTPUsername != strings.TrimSpace(a.config().SMTPUsername) ||
-		next.SMTPRequireTLS != a.config().SMTPRequireTLS ||
+		next.SMTPUsername != strings.TrimSpace(snapshot.SMTPUsername) ||
+		next.SMTPRequireTLS != snapshot.SMTPRequireTLS ||
 		(req.has("smtpPassword") && strings.TrimSpace(req.SMTPPassword) != "") {
 		actor := currentUser(r)
 		if actor == nil || actor.Role != "admin" {
@@ -446,7 +453,7 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	// 分支直接 return nil，健康检查照样全绿。只在客户端真的提交这个字段时校验，
 	// 避免连带挡掉其它字段的部分更新。
 	if req.has("maildirRoot") {
-		current := strings.TrimSpace(a.config().MaildirRoot)
+		current := strings.TrimSpace(snapshot.MaildirRoot)
 		// 已有目录不能被清空：同步会停摆而健康检查仍绿。当前本来就为空时允许
 		// 保持为空（测试/无 maildir 部署），只挡「把能用的目录改坏」。
 		if next.MaildirRoot == "" {
@@ -484,14 +491,14 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	// 决定登录跳转、出站 EHLO/Message-ID 与 DNS 记录页。委派管理员不能改。
 	// 比较前把当前值也归一化：库里/环境变量里的 publicBaseUrl 可能带尾斜杠、
 	// publicHostname 可能大写或带端口，原样重存一遍不该被判成「修改」。
-	currentPublicHostname := normalizeHostname(a.config().PublicHostname)
-	currentPublicBaseURL := strings.TrimSpace(a.config().PublicBaseURL)
+	currentPublicHostname := normalizeHostname(snapshot.PublicHostname)
+	currentPublicBaseURL := strings.TrimSpace(snapshot.PublicBaseURL)
 	if currentPublicBaseURL != "" {
 		if parsed, parseErr := url.Parse(currentPublicBaseURL); parseErr == nil && parsed != nil {
 			currentPublicBaseURL = publicBaseURLOrigin(parsed)
 		}
 	}
-	if next.AllowInsecureHTTP != a.config().AllowInsecureHTTP ||
+	if next.AllowInsecureHTTP != snapshot.AllowInsecureHTTP ||
 		next.PublicBaseURL != currentPublicBaseURL ||
 		next.PublicHostname != currentPublicHostname {
 		actor := currentUser(r)
@@ -507,10 +514,10 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	// 注册入口与人机验证是实例级安全边界，不是普通设置项：只持有
 	// admin.settings.update 的委派管理员不能替整个站点打开开放注册、打开邀请
 	// 注册入口或关闭 Turnstile。与下面 Linux.do 注册组的既有约束同一口径。
-	if next.OpenRegistration != a.config().OpenRegistration ||
-		next.InviteRegistrationEnabled != a.config().InviteRegistrationEnabled ||
-		next.TwoFactorEnabled != a.config().TwoFactorEnabled ||
-		next.TurnstileEnabled != a.config().TurnstileEnabled {
+	if next.OpenRegistration != snapshot.OpenRegistration ||
+		next.InviteRegistrationEnabled != snapshot.InviteRegistrationEnabled ||
+		next.TwoFactorEnabled != snapshot.TwoFactorEnabled ||
+		next.TurnstileEnabled != snapshot.TurnstileEnabled {
 		actor := currentUser(r)
 		if actor == nil || actor.Role != "admin" {
 			respondError(w, http.StatusForbidden, "只有超级管理员可以修改注册入口、二次验证与人机验证开关")
@@ -596,11 +603,11 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	//  2) translateAiBaseUrl 决定把已存的 AI key 作为 Authorization 发到哪，
 	//     改基址而不换 key 等于把令牌交给对方控制的端点；
 	//  3) Linux.do 的 OAuth 应用凭据就是登录身份源，换掉它可以让组 ID 门禁失效。
-	currentTranslateBaseURL := strings.TrimSpace(a.config().TranslateAIBaseURL)
-	if next.ExternalIMAPAllowPrivateHosts != a.config().ExternalIMAPAllowPrivateHosts ||
+	currentTranslateBaseURL := strings.TrimSpace(snapshot.TranslateAIBaseURL)
+	if next.ExternalIMAPAllowPrivateHosts != snapshot.ExternalIMAPAllowPrivateHosts ||
 		next.TranslateAIBaseURL != currentTranslateBaseURL ||
 		(req.has("translateAiKey") && strings.TrimSpace(req.TranslateAIKey) != "") ||
-		next.LinuxDoClientID != strings.TrimSpace(a.config().LinuxDoClientID) ||
+		next.LinuxDoClientID != strings.TrimSpace(snapshot.LinuxDoClientID) ||
 		(req.has("linuxDoClientSecret") && strings.TrimSpace(req.LinuxDoClientSecret) != "") {
 		actor := currentUser(r)
 		if actor == nil || actor.Role != "admin" {
@@ -644,7 +651,7 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	}
 	// 换密钥不会自动重加密已存的口令/OAuth token：直接保存会让所有外部账号
 	// 立刻解不开，且原密钥一丢就永久无法恢复。有账号时只允许沿用原密钥。
-	if next.ExternalIMAPSecretKey != a.config().ExternalIMAPSecretKey {
+	if next.ExternalIMAPSecretKey != snapshot.ExternalIMAPSecretKey {
 		var existing int
 		if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM external_imap_accounts`).Scan(&existing); err != nil {
 			respondError(w, http.StatusInternalServerError, "failed to check external accounts")

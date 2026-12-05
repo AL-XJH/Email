@@ -116,6 +116,10 @@ func download(ctx context.Context, d Destination, object, expected, output strin
 	if err := os.Link(file.Name(), output); err != nil {
 		return empty, errors.New("cannot publish download without replacement")
 	}
+	if err := syncDownloadDirectory(filepath.Dir(output)); err != nil {
+		os.Remove(output)
+		return empty, errors.New("cannot flush download output directory")
+	}
 	return DownloadReceipt{SHA256: hex.EncodeToString(want), Bytes: n}, nil
 }
 

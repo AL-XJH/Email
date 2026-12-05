@@ -71,7 +71,12 @@ func (a *App) monitorBackupUpload(ctx context.Context, lease backupLease, cancel
 		}
 		job, _, err := a.backupReadJob(ctx, lease.ID)
 		if err != nil {
+			// 单次读失败不等于租约丢失：租约仍有效时继续重试，避免一次 DB 抖动白扔长上传。
+			if ctx.Err() == nil && a.now().Before(lease.Until) {
+				continue
+			}
 			if ctx.Err() == nil {
+				a.log.Warn("backup heartbeat read failed", "job", lease.ID, "error", err)
 				fail("heartbeat_failed")
 			}
 			return
@@ -104,6 +109,7 @@ func (a *App) monitorBackupUpload(ctx context.Context, lease backupLease, cancel
 			}
 			return
 		}
+		lease.Until = registry.Active.Until
 		nextRenew = a.now().Add(5 * time.Second)
 	}
 }
@@ -160,8 +166,9 @@ func (a *App) runBackupUpload(parent context.Context, lease backupLease) {
 	// stale process trying to finish after lease recovery by another instance.
 	finishCtx, finishCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer finishCancel()
-	if err := a.finishBackupUpload(finishCtx, lease, results, code, retention); err != nil && !errors.Is(err, errBackupConflict) {
-		a.log.Warn("backup result persistence failed; remote outcome may be uncertain")
+	if err := a.finishBackupUpload(finishCtx, lease, results, code, retention); err != nil {
+		// 冲突同样需要留痕：CAS 重试耗尽时 job 会停在 running，直到租约过期被回收。
+		a.log.Warn("backup result persistence failed; remote outcome may be uncertain", "job", lease.ID, "error", err)
 	}
 }
 
@@ -210,7 +217,11 @@ func (a *App) executeBackupUpload(ctx context.Context, job backupJob, leases ...
 			var tokenErr error
 			driveToken, tokenErr = a.backupDriveToken(ctx, target.ID, target.Fingerprint)
 			if tokenErr != nil {
-				results[target.ID] = storage.Result{DestinationID: target.ID, State: "failed", ErrorCode: "reauthorization_required"}
+				code := "credentials_unavailable"
+				if errors.Is(tokenErr, errBackupDriveOAuth) {
+					code = "reauthorization_required"
+				}
+				results[target.ID] = storage.Result{DestinationID: target.ID, State: "failed", ErrorCode: code}
 				continue
 			}
 		}

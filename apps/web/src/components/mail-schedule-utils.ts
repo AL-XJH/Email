@@ -1,6 +1,7 @@
 import DOMPurify from "dompurify"
-import { formatDate, formatDateTime } from "@/lib/utils"
+import { formatDateTime } from "@/lib/utils"
 import { escapeHtml } from "@/components/mail-content"
+import { type Language } from "@/lib/language"
 
 export type ScheduleDraft = {
   title: string
@@ -14,6 +15,10 @@ export type ScheduleDraft = {
   lunar: boolean
   location: string
   description: string
+}
+
+function pad(value: number) {
+  return String(value).padStart(2, "0")
 }
 
 export function defaultScheduledSendValue() {
@@ -61,7 +66,6 @@ export function defaultScheduleStartValue() {
 }
 
 export function toDateTimeLocalValue(date: Date) {
-  const pad = (value: number) => String(value).padStart(2, "0")
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
@@ -76,16 +80,8 @@ export function normalizeSchedule(schedule: ScheduleDraft): ScheduleDraft {
 
 export function scheduleToHtml(schedule: ScheduleDraft) {
   const start = parseScheduleStart(schedule)
-  const end = schedule.allDay
-    ? new Date(start.getTime() + 24 * 60 * 60 * 1000)
-    : new Date(start.getTime() + schedule.durationMinutes * 60 * 1000)
   const rows = [
-    [
-      "时间",
-      schedule.allDay
-        ? formatDate(start.toISOString(), "zh-CN")
-        : `${formatDateTime(start.toISOString(), "zh-CN")} - ${formatTimeOnly(end)}`,
-    ],
+    ["时间", scheduleTimeLabel(schedule, "zh-CN", start)],
     ["持续", schedule.allDay ? "全天" : durationLabel(schedule.durationMinutes)],
     ["提醒", reminderLabel(schedule.reminderMinutes)],
     ["重复", repeatLabel(schedule.repeat)],
@@ -108,9 +104,7 @@ export function scheduleToFile(schedule: ScheduleDraft) {
 
 function scheduleToIcs(schedule: ScheduleDraft) {
   const start = parseScheduleStart(schedule)
-  const end = schedule.allDay
-    ? new Date(start.getTime() + 24 * 60 * 60 * 1000)
-    : new Date(start.getTime() + schedule.durationMinutes * 60 * 1000)
+  const end = scheduleEndDate(schedule, start)
   const uid = `${Date.now()}-${Math.random().toString(36).slice(2)}@lanqin-email`
   const lines = [
     "BEGIN:VCALENDAR",
@@ -138,7 +132,30 @@ function scheduleToIcs(schedule: ScheduleDraft) {
     )
   }
   lines.push("END:VEVENT", "END:VCALENDAR")
-  return `${lines.join("\r\n")}\r\n`
+  return `${lines.map(foldIcsLine).join("\r\n")}\r\n`
+}
+
+export function scheduleEndDate(schedule: ScheduleDraft, start = parseScheduleStart(schedule)) {
+  if (schedule.allDay) {
+    // 全天事件按本地日历日期推进一天，避免 DST 切换日的 23/25 小时日长影响 DTEND。
+    return new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1)
+  }
+  return new Date(start.getTime() + schedule.durationMinutes * 60 * 1000)
+}
+
+export function scheduleTimeLabel(
+  schedule: ScheduleDraft,
+  language: Language = "zh-CN",
+  start = parseScheduleStart(schedule)
+) {
+  if (schedule.allDay) {
+    return start.toLocaleDateString(language, {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    })
+  }
+  return `${formatDateTime(start.toISOString(), language)} - ${formatTimeOnly(scheduleEndDate(schedule, start), language)}`
 }
 
 export function parseScheduleStart(schedule: ScheduleDraft) {
@@ -148,17 +165,15 @@ export function parseScheduleStart(schedule: ScheduleDraft) {
 }
 
 function toIcsDateTime(date: Date) {
-  const pad = (value: number) => String(value).padStart(2, "0")
   return `${date.getUTCFullYear()}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}T${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}Z`
 }
 
 function toIcsDate(date: Date) {
-  const pad = (value: number) => String(value).padStart(2, "0")
   return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}`
 }
 
-export function formatTimeOnly(date: Date) {
-  return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
+export function formatTimeOnly(date: Date, language: Language = "zh-CN") {
+  return date.toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit" })
 }
 
 export function durationLabel(minutes: number) {
@@ -197,4 +212,28 @@ function escapeIcs(value: string) {
     .replace(/\n/g, "\\n")
     .replace(/,/g, "\\,")
     .replace(/;/g, "\\;")
+}
+
+// RFC 5545 §3.1：内容行按 75 字节折行，续行以一个空格开头。
+// 按字符迭代，确保不会截断 UTF-8 多字节字符。
+function foldIcsLine(line: string) {
+  const encoder = new TextEncoder()
+  const parts: string[] = []
+  let current = ""
+  let currentBytes = 0
+  let limit = 75
+  for (const char of line) {
+    const charBytes = encoder.encode(char).length
+    if (currentBytes + charBytes > limit) {
+      parts.push(current)
+      current = char
+      currentBytes = charBytes
+      limit = 74
+    } else {
+      current += char
+      currentBytes += charBytes
+    }
+  }
+  parts.push(current)
+  return parts.join("\r\n ")
 }

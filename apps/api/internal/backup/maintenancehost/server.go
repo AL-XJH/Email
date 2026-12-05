@@ -26,6 +26,8 @@ type service struct {
 	cfg      Config
 	execute  Executor
 	mu       sync.Mutex
+	updateMu sync.Mutex
+	writeMu  sync.Mutex
 	records  map[string]record
 	active   bool
 	poisoned bool
@@ -115,49 +117,78 @@ func (s *service) load() error {
 		return err
 	}
 	defer dir.Close()
-	entries, err := dir.ReadDir(258)
-	if err != nil && err != io.EOF {
-		return ErrUnavailable
-	}
-	if len(entries) > 257 {
-		return ErrUnavailable
-	}
-	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		id := strings.TrimSuffix(entry.Name(), ".json")
-		if !hexID.MatchString(id) {
-			return ErrUnavailable
-		}
-		data, err := readTrusted(filepath.Join(s.cfg.StateDir, entry.Name()), 64<<10)
-		if err != nil {
-			return err
-		}
-		var r record
-		if decode(strings.NewReader(string(data)), &r, 64<<10) != nil || !validRecord(r) || r.Request.ID != id {
-			return ErrUnavailable
-		}
-		s.records[id] = r
-		if r.Status.State == "queued" || r.Status.State == "preparing" || r.Status.State == "maintaining" {
-			r.InterruptedPhase = r.Status.Phase
-			r.Status.State, r.Status.Phase, r.Status.ErrorCode = "needsRecovery", "interrupted", "interrupted"
-			r.Status.UpdatedAt = time.Now().UTC()
-			if s.persist(r) != nil {
+	removed := false
+	var stale []string
+	entries := 0
+	for {
+		batch, readErr := dir.ReadDir(64)
+		for _, entry := range batch {
+			// 崩溃只会在 persist 的临时文件阶段留下 .host-record-*。启动时先清理，
+			// 否则这些残留既永久占用目录，也会被计入启动容量而拒绝启动。
+			if strings.HasPrefix(entry.Name(), ".host-record-") {
+				if entry.Type().IsRegular() {
+					stale = append(stale, filepath.Join(s.cfg.StateDir, entry.Name()))
+				}
+				continue
+			}
+			entries++
+			if entries > 257 {
+				return ErrUnavailable
+			}
+			if !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			id := strings.TrimSuffix(entry.Name(), ".json")
+			if !hexID.MatchString(id) {
+				return ErrUnavailable
+			}
+			data, err := readTrusted(filepath.Join(s.cfg.StateDir, entry.Name()), 64<<10)
+			if err != nil {
+				return err
+			}
+			var r record
+			if decode(strings.NewReader(string(data)), &r, 64<<10) != nil || !validRecord(r) || r.Request.ID != id {
 				return ErrUnavailable
 			}
 			s.records[id] = r
+			if r.Status.State == "queued" || r.Status.State == "preparing" || r.Status.State == "maintaining" {
+				r.InterruptedPhase = r.Status.Phase
+				r.Status.State, r.Status.Phase, r.Status.ErrorCode = "needsRecovery", "interrupted", "interrupted"
+				r.Status.UpdatedAt = time.Now().UTC()
+				if s.persist(r) != nil {
+					return ErrUnavailable
+				}
+				s.records[id] = r
+			}
+			// needsRecovery 不再把宿主永久锁死：清 active 的唯一路径是 worker 的最终
+			// update，而它只为新入队请求运行，入队又在 active 为真时直接 409 —— 一次
+			// 维护被中断后（且重启后同一段代码又设回 true）就再也发不出任何请求，
+			// 只能手工改状态文件。恢复判定留给执行器的 preflight：状态仍不完整时它会
+			// 以 maintenance_failed 失败，可见且可重试。
 		}
-		// needsRecovery 不再把宿主永久锁死：清 active 的唯一路径是 worker 的最终
-		// update，而它只为新入队请求运行，入队又在 active 为真时直接 409 —— 一次
-		// 维护被中断后（且重启后同一段代码又设回 true）就再也发不出任何请求，
-		// 只能手工改状态文件。恢复判定留给执行器的 preflight：状态仍不完整时它会
-		// 以 maintenance_failed 失败，可见且可重试。
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return ErrUnavailable
+		}
+	}
+	// 目录读取期间删除条目可能跳过后续项，因此遍历结束后再清理崩溃残留。
+	for _, name := range stale {
+		if os.Remove(name) == nil {
+			removed = true
+		}
+	}
+	if removed && syncDir(s.cfg.StateDir) != nil {
+		return ErrUnavailable
 	}
 	return nil
 }
 
 func (s *service) persist(r record) error {
+	// 串行化临时文件的创建、改名与清理；调用方可能来自入队或 worker。
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	if !validRecord(r) {
 		return ErrUnavailable
 	}
@@ -263,13 +294,23 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if s.active || s.poisoned || len(s.records) >= 128 {
+	if s.active || s.poisoned {
 		http.Error(w, "conflict", 409)
 		return
 	}
-	// A different nonce cannot replay the same verified recovery with this plan.
+	// 失败或已中断的记录允许同一 WebJob 以新 nonce 重试；终态记录由
+	// evictTerminalLocked 回收，避免记录只增不减把入队永久卡在上限。
 	for _, existing := range s.records {
+		if existing.Status.State == "failed" || existing.Status.State == "needsRecovery" {
+			continue
+		}
 		if existing.Request.PlanID == req.PlanID && existing.Request.WebJob == req.WebJob {
+			http.Error(w, "conflict", 409)
+			return
+		}
+	}
+	for len(s.records) >= 128 {
+		if !s.evictTerminalLocked() {
 			http.Error(w, "conflict", 409)
 			return
 		}
@@ -287,6 +328,37 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	hostJSON(w, 202, rec.Status)
 }
 
+// evictTerminalLocked 回收最旧的一条 failed/succeeded 记录，为新的维护请求腾出容量。
+// needsRecovery 是 Resolve 的恢复依据，不回收；优先回收 failed，尽量保留成功记录用于重放防护。
+func (s *service) evictTerminalLocked() bool {
+	victim := ""
+	victimFailed := false
+	var victimAt time.Time
+	for id, r := range s.records {
+		state := r.Status.State
+		if state != "failed" && state != "succeeded" {
+			continue
+		}
+		failed := state == "failed"
+		at := r.Status.UpdatedAt
+		if victim == "" || (failed && !victimFailed) || (failed == victimFailed && (at.Before(victimAt) || (at.Equal(victimAt) && id < victim))) {
+			victim, victimFailed, victimAt = id, failed, at
+		}
+	}
+	if victim == "" {
+		return false
+	}
+	name := filepath.Join(s.cfg.StateDir, victim+".json")
+	if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if syncDir(s.cfg.StateDir) != nil {
+		return false
+	}
+	delete(s.records, victim)
+	return true
+}
+
 func hostJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
@@ -294,10 +366,12 @@ func hostJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func (s *service) update(id, state, phase, code string) error {
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	rec, ok := s.records[id]
 	if !ok || s.poisoned {
+		s.mu.Unlock()
 		return ErrUnavailable
 	}
 	rec.Status.State, rec.Status.Phase, rec.Status.ErrorCode = state, phase, code
@@ -315,11 +389,18 @@ func (s *service) update(id, state, phase, code string) error {
 	if rec.Status.Progress == nil || rec.Status.Progress.Step != step {
 		rec.Status.Progress = &Progress{Step: step, StartedAt: rec.Status.UpdatedAt}
 	}
+	s.mu.Unlock()
+	// 持久化包含多次 fsync；放到锁外，避免阶段切换期间 GET 与入队被磁盘 IO
+	// 阻塞。updateMu 保证同一记录的阶段更新不会被并发观察覆盖。
 	if s.persist(rec) != nil {
+		s.mu.Lock()
 		s.poisoned = true
+		s.mu.Unlock()
 		return ErrUnavailable
 	}
+	s.mu.Lock()
 	s.records[id] = rec
+	s.mu.Unlock()
 	return nil
 }
 
@@ -329,51 +410,68 @@ func (s *service) worker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case req := <-s.wake:
-			var plan ApprovedPlan
-			for _, p := range s.cfg.Plans {
-				if p.ID == req.PlanID {
-					plan = p
-					break
-				}
-			}
-			if s.update(req.ID, "preparing", "preparing", "") != nil {
-				continue
-			}
-			phase := func(value string) error {
-				switch value {
-				case "preparing", "importing":
-					return s.update(req.ID, "preparing", value, "")
-				case "maintenance":
-					return s.update(req.ID, "maintaining", value, "")
-				case "checking-source", "copying", "checking-copy":
-					return s.progress(req.ID, "preparing", "preparing", value)
-				case "preflight", "stopping", "installing", "validating", "committing", "starting", "health-check", "rolling-back", "recovering-original":
-					return s.progress(req.ID, "maintaining", "maintenance", value)
-				default:
-					return ErrUnavailable
-				}
-			}
-			outcome, err := s.execute(ctx, req, plan, phase)
-			if outcome.State != "succeeded" && outcome.State != "failed" && outcome.State != "needsRecovery" {
-				outcome = Outcome{"needsRecovery", "interrupted"}
-			}
-			if err != nil && outcome.State == "succeeded" {
-				outcome = Outcome{"needsRecovery", "interrupted"}
-			}
-			if outcome.ErrorCode != "" && outcome.ErrorCode != "source_unavailable" && outcome.ErrorCode != "preparation_failed" && outcome.ErrorCode != "import_failed" && outcome.ErrorCode != "maintenance_failed" && outcome.ErrorCode != "interrupted" {
-				outcome.ErrorCode = "unavailable"
-			}
-			if s.update(req.ID, outcome.State, "completed", outcome.ErrorCode) != nil {
-				continue
-			}
-			s.mu.Lock()
-			s.active = outcome.State == "needsRecovery"
-			s.mu.Unlock()
+			s.process(ctx, req)
 		}
 	}
 }
 
+func (s *service) process(ctx context.Context, req Request) {
+	// net/http 只恢复 handler 内的 panic；Executor/phase 回调运行在本 goroutine，
+	// 必须自行兜底，否则整个维护守护进程退出并漏掉最终状态落盘。
+	defer func() {
+		if recover() == nil {
+			return
+		}
+		_ = s.update(req.ID, "needsRecovery", "completed", "interrupted")
+		s.mu.Lock()
+		s.active = true
+		s.mu.Unlock()
+	}()
+	var plan ApprovedPlan
+	for _, p := range s.cfg.Plans {
+		if p.ID == req.PlanID {
+			plan = p
+			break
+		}
+	}
+	if s.update(req.ID, "preparing", "preparing", "") != nil {
+		return
+	}
+	phase := func(value string) error {
+		switch value {
+		case "preparing", "importing":
+			return s.update(req.ID, "preparing", value, "")
+		case "maintenance":
+			return s.update(req.ID, "maintaining", value, "")
+		case "checking-source", "copying", "checking-copy":
+			return s.progress(req.ID, "preparing", "preparing", value)
+		case "preflight", "stopping", "installing", "validating", "committing", "starting", "health-check", "rolling-back", "recovering-original":
+			return s.progress(req.ID, "maintaining", "maintenance", value)
+		default:
+			return ErrUnavailable
+		}
+	}
+	outcome, err := s.execute(ctx, req, plan, phase)
+	if outcome.State != "succeeded" && outcome.State != "failed" && outcome.State != "needsRecovery" {
+		outcome = Outcome{"needsRecovery", "interrupted"}
+	}
+	if err != nil && outcome.State == "succeeded" {
+		outcome = Outcome{"needsRecovery", "interrupted"}
+	}
+	if outcome.ErrorCode != "" && outcome.ErrorCode != "source_unavailable" && outcome.ErrorCode != "preparation_failed" && outcome.ErrorCode != "import_failed" && outcome.ErrorCode != "maintenance_failed" && outcome.ErrorCode != "interrupted" {
+		outcome.ErrorCode = "unavailable"
+	}
+	if s.update(req.ID, outcome.State, "completed", outcome.ErrorCode) != nil {
+		return
+	}
+	s.mu.Lock()
+	s.active = outcome.State == "needsRecovery"
+	s.mu.Unlock()
+}
+
 func (s *service) progress(id, state, phase, step string) error {
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, ok := s.records[id]

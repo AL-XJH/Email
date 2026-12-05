@@ -380,10 +380,18 @@ func writeMaintenanceBinding(cfg maintenance.Config, binding maintenancePlanBind
 	if err != nil {
 		return maintenance.ErrState
 	}
-	file, err := os.OpenFile(filepath.Join(cfg.StateDir, "install-binding.json"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	bindingPath := filepath.Join(cfg.StateDir, "install-binding.json")
+	file, err := os.OpenFile(bindingPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return maintenance.ErrState
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = file.Close()
+			_ = os.Remove(bindingPath)
+		}
+	}()
 	_, writeErr := file.Write(append(data, '\n'))
 	syncErr := file.Sync()
 	closeErr := file.Close()
@@ -398,6 +406,7 @@ func writeMaintenanceBinding(cfg maintenance.Config, binding maintenancePlanBind
 	if dir.Sync() != nil {
 		return maintenance.ErrState
 	}
+	committed = true
 	return nil
 }
 

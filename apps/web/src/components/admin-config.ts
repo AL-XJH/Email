@@ -68,8 +68,19 @@ export function groupPermissionCatalog(catalog: PermissionInfo[]) {
   return order.map((category) => ({ category, items: grouped.get(category)! }))
 }
 
+const numberFormatters = new Map<string, Intl.NumberFormat>()
+
+function getNumberFormatter(language: string) {
+  let formatter = numberFormatters.get(language)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(language)
+    numberFormatters.set(language, formatter)
+  }
+  return formatter
+}
+
 export function permissionLimitText(value: number, unit: string) {
   return value > 0
-    ? `${new Intl.NumberFormat(getInitialLanguage()).format(value)} ${unit}`
+    ? `${getNumberFormatter(getInitialLanguage()).format(value)} ${unit}`
     : uiText("不限")
 }

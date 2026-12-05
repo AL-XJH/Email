@@ -62,8 +62,12 @@ func (c *ComposeController) EnsureSafePostfixQueues(ctx context.Context, cfg Con
 	if err != nil {
 		return ErrPreservation
 	}
-	defer clearPreservationItems(items)
-	if err := savePreservation(ctx, cfg, identity, items, want); err != nil {
+	saveErr := func() error {
+		defer clearPreservationItems(items)
+		return savePreservation(ctx, cfg, identity, items, want)
+	}()
+	items = nil
+	if saveErr != nil {
 		return ErrPreservation
 	}
 	// Re-read the stopped sources after verifying the actual encrypted file.

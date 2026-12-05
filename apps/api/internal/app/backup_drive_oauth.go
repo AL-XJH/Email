@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -19,9 +20,13 @@ import (
 
 const backupDriveScope = "https://www.googleapis.com/auth/drive.file"
 const backupDriveOAuthPrefix = "backup.drive.oauth.v1."
+const backupDriveOAuthSupersededLimit = 8
 
 var backupDriveStatePattern = regexp.MustCompile(`^([A-Za-z0-9_-]{1,64})\.([a-f0-9]{64})$`)
+var backupDriveOAuthErrorCodePattern = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 var errBackupDriveOAuth = errors.New("backup_drive_authorization_failed")
+var errBackupDriveOAuthSuperseded = errors.New("backup_drive_authorization_superseded")
+var errBackupDriveInvalidToken = errors.New("backup_drive_token_invalid")
 
 type backupDriveOAuthState struct {
 	Version          int       `json:"version"`
@@ -35,6 +40,7 @@ type backupDriveOAuthState struct {
 	Verifier         string    `json:"verifier"`
 	ExpiresAt        time.Time `json:"expiresAt"`
 	Used             bool      `json:"used"`
+	Superseded       []string  `json:"superseded,omitempty"`
 }
 
 func (a *App) backupDriveOAuthConfig() (*oauth2.Config, error) {
@@ -90,6 +96,14 @@ func (a *App) beginBackupDriveOAuth(ctx context.Context, actor, id, revision str
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
+	// 同一定向再次发起授权时保留旧 state 的 hash，旧标签页回跳后可明确
+	// 提示「已被新请求取代」，而不是与真正的失败混在一起。
+	if err == nil && old.Version == 1 && old.ActorID == actor && old.DestinationID == id && !old.Used && old.ExpiresAt.After(a.now()) && old.StateHash != "" {
+		record.Superseded = append([]string{old.StateHash}, old.Superseded...)
+		if len(record.Superseded) > backupDriveOAuthSupersededLimit {
+			record.Superseded = record.Superseded[:backupDriveOAuthSupersededLimit]
+		}
+	}
 	if err := a.backupCAS(ctx, a.db, key, previous, record); err != nil {
 		return "", err
 	}
@@ -109,7 +123,18 @@ func (a *App) consumeBackupDriveOAuth(ctx context.Context, actor, value string) 
 	key := backupDriveStateKey(actor, parts[1])
 	var record backupDriveOAuthState
 	raw, err := a.backupRead(ctx, key, &record)
-	if err != nil || record.Version != 1 || record.Used || record.ActorID != actor || record.DestinationID != parts[1] || record.StateHash != backupDriveHash(value) || !record.ExpiresAt.After(a.now()) || record.ClientID != config.ClientID || record.ClientGeneration != generation || record.RedirectURI != config.RedirectURL || len(record.Verifier) < 43 {
+	if err != nil {
+		return empty, nil, errBackupDriveOAuth
+	}
+	presented := backupDriveHash(value)
+	if record.Version == 1 && record.ActorID == actor && record.DestinationID == parts[1] && record.ExpiresAt.After(a.now()) && record.StateHash != presented {
+		for _, superseded := range record.Superseded {
+			if superseded == presented {
+				return empty, nil, errBackupDriveOAuthSuperseded
+			}
+		}
+	}
+	if record.Version != 1 || record.Used || record.ActorID != actor || record.DestinationID != parts[1] || record.StateHash != presented || !record.ExpiresAt.After(a.now()) || record.ClientID != config.ClientID || record.ClientGeneration != generation || record.RedirectURI != config.RedirectURL || len(record.Verifier) < 43 {
 		return empty, nil, errBackupDriveOAuth
 	}
 	// Consume before network exchange, including denial/error callbacks. A lost
@@ -137,19 +162,36 @@ type backupDriveExchanger func(context.Context, *oauth2.Config, string, string) 
 func (a *App) processBackupDriveCallback(ctx context.Context, actor, state, code, providerError string, exchange backupDriveExchanger) error {
 	record, config, err := a.consumeBackupDriveOAuth(ctx, actor, state)
 	if err != nil {
+		a.log.Warn("backup drive oauth state rejected", "actor", actor, "error", err)
+		if errors.Is(err, errBackupDriveOAuthSuperseded) {
+			return errBackupDriveOAuthSuperseded
+		}
 		return errBackupDriveOAuth
 	}
-	if providerError != "" || code == "" || len(code) > 8192 || strings.IndexAny(code, "\r\n\x00") >= 0 {
+	if providerError != "" {
+		// provider 回调参数是用户可控文本，只记录发生了拒绝，不写原文。
+		a.log.Warn("backup drive oauth provider returned an error", "actor", actor, "destination", record.DestinationID)
+		return errBackupDriveOAuth
+	}
+	if code == "" || len(code) > 8192 || strings.IndexAny(code, "\r\n\x00") >= 0 {
+		a.log.Warn("backup drive oauth callback code rejected", "actor", actor, "destination", record.DestinationID)
 		return errBackupDriveOAuth
 	}
 	token, err := exchange(ctx, config, code, record.Verifier)
-	if err != nil || !validBackupDriveToken(token, true) {
+	if err != nil {
+		a.log.Warn("backup drive oauth token exchange failed", "actor", actor, "destination", record.DestinationID, "error", err)
+		return errBackupDriveOAuth
+	}
+	if !validBackupDriveToken(token, true) {
+		a.log.Warn("backup drive oauth token rejected", "actor", actor, "destination", record.DestinationID)
 		return errBackupDriveOAuth
 	}
 	if !a.driveClientGenerationCurrent(ctx, record.ClientGeneration) {
+		a.log.Warn("backup drive oauth client rotated during authorization", "actor", actor, "destination", record.DestinationID)
 		return errBackupDriveOAuth
 	}
 	if err := a.completeBackupDriveAuthorization(ctx, record.DestinationID, record.Fingerprint, token, record.ClientID, record.ClientGeneration); err != nil {
+		a.log.Warn("backup drive oauth authorization completion failed", "actor", actor, "destination", record.DestinationID, "error", err)
 		return errBackupDriveOAuth
 	}
 	return nil
@@ -173,10 +215,31 @@ func exchangeBackupDriveCode(ctx context.Context, config *oauth2.Config, code, v
 	defer cancel()
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, client)
 	token, err := config.Exchange(ctx, code, oauth2.VerifierOption(verifier))
-	if err != nil || !validBackupDriveToken(token, true) {
-		return nil, errBackupDriveOAuth
+	if err != nil {
+		return nil, backupDriveExchangeError(err)
+	}
+	if !validBackupDriveToken(token, true) {
+		return nil, errBackupDriveInvalidToken
 	}
 	return token, nil
+}
+
+// backupDriveExchangeError 只保留可安全落日志的分类：OAuth 错误码或传输层
+// 错误，用于区分 invalid_client、invalid_grant 与 TLS/代理故障。provider 的
+// error_description 和响应体可能包含用户可控文本，不进入错误或日志。
+func backupDriveExchangeError(err error) error {
+	var retrieve *oauth2.RetrieveError
+	if errors.As(err, &retrieve) {
+		code := strings.ToLower(retrieve.ErrorCode)
+		if backupDriveOAuthErrorCodePattern.MatchString(code) {
+			return fmt.Errorf("backup drive oauth token exchange rejected: %s", code)
+		}
+		if retrieve.Response != nil {
+			return fmt.Errorf("backup drive oauth token exchange rejected: http %d", retrieve.Response.StatusCode)
+		}
+		return errBackupDriveOAuth
+	}
+	return fmt.Errorf("backup drive oauth token exchange failed: %w", err)
 }
 
 func (a *App) handleBackupDriveAuthorize(w http.ResponseWriter, r *http.Request) {
@@ -222,7 +285,10 @@ func (a *App) handleBackupDriveCallback(w http.ResponseWriter, r *http.Request) 
 		return exchangeBackupDriveCode(ctx, c, code, verifier, client)
 	})
 	result := "success"
-	if err != nil {
+	switch {
+	case errors.Is(err, errBackupDriveOAuthSuperseded):
+		result = "superseded"
+	case err != nil:
 		result = "failed"
 	}
 	http.Redirect(w, r, "/admin?section=backups&driveOAuth="+result, http.StatusSeeOther)

@@ -259,12 +259,14 @@ func (c *coordinator) call(ctx context.Context, health bool, action func(context
 }
 
 func (c *coordinator) save(phase, pending string) error {
-	c.state.Phase, c.state.PendingAction = phase, pending
-	if c.journal.save(&c.state) != nil {
+	state := c.state
+	state.Phase, state.PendingAction = phase, pending
+	if c.journal.save(&state) != nil {
 		c.state.NeedsRecovery = true
 		c.state.LastErrorCode = "state_persistence_failed"
 		return ErrState
 	}
+	c.state = state
 	if c.actions.OnProgress != nil {
 		c.actions.OnProgress(c.state)
 	}
@@ -412,10 +414,12 @@ func (c *coordinator) halt(code string) (State, error) {
 	if err := c.save("failed", "stop"); err != nil {
 		return c.state, err
 	}
+	pending := ""
 	if err := c.stop(cleanup); err != nil {
-		c.state.LastErrorCode = "recovery_stop_failed"
+		// 保留触发恢复的根因码，同时把未能确认的清理停止留作待执行动作。
+		pending = "stop"
 	}
-	if err := c.save("failed", ""); err != nil {
+	if err := c.save("failed", pending); err != nil {
 		return c.state, err
 	}
 	return c.state, ErrRecovery

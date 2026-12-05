@@ -55,7 +55,7 @@ async function setup(browser, { logged = false, hydrated = false } = {}) {
           fetchStatus: "idle",
         },
       })
-      localStorage.setItem(
+      sessionStorage.setItem(
         "lanqin:query-cache",
         JSON.stringify({
           at: Date.now(),
@@ -233,7 +233,7 @@ if (require.main === module)
           await page.waitForURL("**/login", { timeout: 3000 })
           await page.locator("input[name=email]").waitFor()
           assert.equal(await page.locator("input[name=email]").count(), 1)
-          const snapshot = await page.evaluate(() => localStorage.getItem("lanqin:query-cache"))
+          const snapshot = await page.evaluate(() => sessionStorage.getItem("lanqin:query-cache"))
           assert.ok(!snapshot?.includes("old-user"), "old account persisted after 401")
           assert.deepEqual(state.errors, [])
           return {
@@ -285,7 +285,7 @@ if (require.main === module)
         await page.locator('[title="刷新邮件"]').evaluate((element) => element.click())
         await page.waitForURL("**/login", { timeout: 3500 })
         await page.locator("input[name=email]").waitFor()
-        const duringExpiry = await page.evaluate(() => localStorage.getItem("lanqin:query-cache"))
+        const duringExpiry = await page.evaluate(() => sessionStorage.getItem("lanqin:query-cache"))
         assert.ok(!duringExpiry?.includes("new-user@example.test"), "expired account persisted")
         state.id = "second-user"
         await login(page)
@@ -293,7 +293,7 @@ if (require.main === module)
         await page.locator(".mail-list-row").first().waitFor()
         await delay(1000)
         assert.equal(page.url(), `${base}/`)
-        const snapshot = await page.evaluate(() => localStorage.getItem("lanqin:query-cache"))
+        const snapshot = await page.evaluate(() => sessionStorage.getItem("lanqin:query-cache"))
         assert.ok(!snapshot?.includes("new-user@example.test"), "previous account re-persisted")
         assert.ok(snapshot?.includes("second-user@example.test"))
         assert.deepEqual(state.errors, [])

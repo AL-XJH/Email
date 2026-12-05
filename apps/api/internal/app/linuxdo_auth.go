@@ -418,7 +418,7 @@ func (a *App) handleLinuxDoRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.verifyTurnstile(r.Context(), req.TurnstileToken, r.RemoteAddr); err != nil {
-		respondError(w, http.StatusUnauthorized, "人机验证失败，请重试")
+		respondTurnstileError(w, err)
 		return
 	}
 	if strings.TrimSpace(req.DomainID) == "" {
@@ -694,6 +694,10 @@ func (a *App) verifyLinuxDoReauthentication(ctx context.Context, userID, passwor
 	if err := a.beginReauth(ctx, email, clientIP); err != nil {
 		return err
 	}
+	// 失败计数由调用方在 verify 返回后记录；这里不能用 defer 在返回时就归还
+	// 名额，否则「释放名额」会早于「失败落库」，并发请求仍能钻这个空档。
+	// 交给请求上下文在 handler 结束时释放。
+	context.AfterFunc(ctx, func() { a.releaseReauthAttempt(email, clientIP) })
 	if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(password)) != nil {
 		return errors.New("invalid password")
 	}

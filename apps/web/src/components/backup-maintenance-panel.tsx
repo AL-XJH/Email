@@ -353,6 +353,7 @@ export function BackupMaintenancePanel({
     setQuarantineConfirmed(false)
     // Credentials are never put in query state or persistent browser storage.
     form.reset()
+    let requestSent = false
     try {
       // Match the server's opaque actor/nonce binding before sending the POST.
       const statusId = await backupMaintenanceRequestId(userId, payload.requestId)
@@ -362,6 +363,7 @@ export function BackupMaintenancePanel({
         sourceJobId: payload.sourceJobId,
         planId: payload.planId,
       })
+      requestSent = true
       const result = await api.createBackupMaintenance(payload)
       client.setQueryData(["admin", "backup-maintenance-status", userId, payload.requestId], result)
     } catch (cause) {
@@ -369,6 +371,9 @@ export function BackupMaintenancePanel({
         setAttempt(null)
         setError(errorMessage(cause))
         if (cause.status === 409) void plans.refetch()
+      } else if (!requestSent) {
+        // The request ID could not be derived, so no POST was sent and retrying is safe.
+        setError("覆盖恢复请求未发出，请重试")
       } else {
         // A lost response is ambiguous. Only GET may follow; never repeat this POST.
         setError("覆盖恢复请求结果待确认")
@@ -446,7 +451,7 @@ export function BackupMaintenancePanel({
           </Button>
         </div>
       )}
-      {progress}
+      {!open && progress}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent
           aria-describedby={undefined}

@@ -117,6 +117,7 @@ func (a *App) requireAdminReauth(w http.ResponseWriter, r *http.Request, passwor
 		}
 		return false
 	}
+	defer a.releaseReauthAttempt(user.Email, ip)
 	if err := a.verifyCurrentPassword(r.Context(), user.ID, password); err != nil {
 		if recordErr := a.recordReauthFailure(r.Context(), user.Email, ip); errors.Is(recordErr, errReauthRateLimited) {
 			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
@@ -187,7 +188,13 @@ func (a *App) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(r.Context(), `INSERT INTO users(id,email,display_name,role,password_hash,disabled,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?)`, id, email, displayName, role, string(passwordHash), boolInt(req.Disabled), now, now); err != nil {
-		badRequest(w, err)
+		if isUniqueViolation(err) {
+			respondError(w, http.StatusConflict, "该邮箱已被注册")
+			return
+		}
+		// 其它错误不回显驱动原文（里面带表名、SQL 片段），只落日志。
+		a.log.Warn("failed to create user", "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to create user")
 		return
 	}
 	permissionGroupIDs := req.PermissionGroupIDs
@@ -272,7 +279,8 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusForbidden, "cannot disable an account with permissions you do not hold")
 		return
 	}
-	if disabled {
+	// 只在本次由启用改为停用时检查收集目标：已停用的账号改显示名不受影响。
+	if disabled && !existing.Disabled {
 		if err := a.collectionTargetInUse(r.Context(), "user", id); err != nil {
 			respondCollectionGuardError(w, err)
 			return
@@ -469,6 +477,13 @@ func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		respondCollectionGuardError(w, err)
 		return
 	}
+	a.collectionMu.Lock()
+	collectionLocked := true
+	defer func() {
+		if collectionLocked {
+			a.collectionMu.Unlock()
+		}
+	}()
 	current := currentUser(r)
 	if current != nil && current.ID == id {
 		badRequest(w, errors.New("cannot delete your own user"))
@@ -491,67 +506,75 @@ func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	if !a.adminDeleteReauth(w, r) {
 		return
 	}
+	if err := a.collectionTargetInUse(r.Context(), "user", id); err != nil {
+		respondCollectionGuardError(w, err)
+		return
+	}
 	// 删用户不能只靠外键级联：messages/attachments 行会消失，但磁盘上的
 	// 邮件原文和附件目录没有任何行再指向它们，永远留在服务器上。先把每个
 	// 邮箱的邮件文件和 maildir 树清掉，再删用户。
-	if err := a.purgeUserMailData(r.Context(), id); err != nil {
+	removeFiles, err := a.purgeUserMailDataRecord(r.Context(), id)
+	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to delete user mail data")
 		return
 	}
+	a.collectionMu.Unlock()
+	collectionLocked = false
+	removeFiles()
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // errMailboxOwnerChanged 表示归属检查通过后邮箱被改派给了别人。
 var errMailboxOwnerChanged = errors.New("mailbox owner changed concurrently")
 
-// deleteMailboxWithFiles 先收集文件路径，再删邮箱行（级联清库），最后删磁盘。
-// 反过来的话 DELETE 失败时邮箱还在、邮件已经没了。
-func (a *App) deleteMailboxWithFiles(ctx context.Context, mailboxID, expectedUserID string) error {
+// deleteMailboxRecord 先收集文件路径，再删邮箱行（级联清库），最后返回删磁盘的回调。
+// 反过来的话 DELETE 失败时邮箱还在、邮件已经没了。调用方可在释放集合锁后再执行回调。
+func (a *App) deleteMailboxRecord(ctx context.Context, mailboxID, expectedUserID string) (func(), error) {
 	var domain, localPart, ownerID string
 	if err := a.db.QueryRowContext(ctx, `SELECT d.name,m.local_part,m.user_id FROM mailboxes m JOIN domains d ON d.id=m.domain_id WHERE m.id=?`, mailboxID).Scan(&domain, &localPart, &ownerID); err != nil {
-		return err
+		return nil, err
 	}
 	// 守卫在事务外通过后邮箱可能被改派给别的用户：把归属写进 DELETE 条件。
 	if expectedUserID != "" && ownerID != expectedUserID {
-		return errMailboxOwnerChanged
+		return nil, errMailboxOwnerChanged
 	}
 	type artifact struct {
 		id, rawPath string
 	}
 	rows, err := a.db.QueryContext(ctx, `SELECT id,COALESCE(raw_path,'') FROM messages WHERE mailbox_id=?`, mailboxID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	artifacts := []artifact{}
 	for rows.Next() {
 		var item artifact
 		if err := rows.Scan(&item.id, &item.rawPath); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
 		artifacts = append(artifacts, item)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return err
+		return nil, err
 	}
 	rows.Close()
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	// 这几张表的 mailbox_id 是裸 TEXT、没有外键，删邮箱不会带走它们。留着的话
 	// 用户仍能在设置页看到并「管理」指向已删邮箱的签名/规则/拦截条目。
 	for _, table := range []string{"mail_signatures", "mail_rules", "blocked_senders", "allowed_senders"} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE mailbox_id=?`, mailboxID); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	// 待重试表没有外键，删邮箱/账号（级联）带不走它；留着就是指向不存在
 	// 账号的孤儿行，还会被清理任务一直留 30 天。
 	if _, err := tx.ExecContext(ctx, `DELETE FROM external_imap_pending_fetches WHERE account_id IN (SELECT id FROM external_imap_accounts WHERE mailbox_id=?)`, mailboxID); err != nil {
-		return err
+		return nil, err
 	}
 	deleteQuery := `DELETE FROM mailboxes WHERE id=?`
 	deleteArgs := []any{mailboxID}
@@ -561,36 +584,47 @@ func (a *App) deleteMailboxWithFiles(ctx context.Context, mailboxID, expectedUse
 	}
 	res, err := tx.ExecContext(ctx, deleteQuery, deleteArgs...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return errNotFound
+		return nil, errNotFound
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return nil, err
 	}
-	for _, item := range artifacts {
-		if item.rawPath != "" {
-			if ok, err := a.pathIsUnderMaildirRoot(item.rawPath); err == nil && ok {
-				if rmErr := os.Remove(item.rawPath); rmErr != nil && !os.IsNotExist(rmErr) {
-					a.log.Warn("failed to remove mailbox message file", "path", item.rawPath, "error", rmErr)
+	return func() {
+		for _, item := range artifacts {
+			if item.rawPath != "" {
+				if ok, err := a.pathIsUnderMaildirRoot(item.rawPath); err == nil && ok {
+					if rmErr := os.Remove(item.rawPath); rmErr != nil && !os.IsNotExist(rmErr) {
+						a.log.Warn("failed to remove mailbox message file", "path", item.rawPath, "error", rmErr)
+					}
+				}
+			}
+			if item.id != "" {
+				if rmErr := os.RemoveAll(filepath.Join(strings.TrimSpace(a.config().DataDir), "attachments", item.id)); rmErr != nil {
+					a.log.Warn("failed to remove mailbox attachments", "message", item.id, "error", rmErr)
 				}
 			}
 		}
-		if item.id != "" {
-			if rmErr := os.RemoveAll(filepath.Join(strings.TrimSpace(a.config().DataDir), "attachments", item.id)); rmErr != nil {
-				a.log.Warn("failed to remove mailbox attachments", "message", item.id, "error", rmErr)
-			}
+		base := filepath.Join(strings.TrimSpace(a.config().MaildirRoot), domain, localPart)
+		if rmErr := os.RemoveAll(base); rmErr != nil && !os.IsNotExist(rmErr) {
+			a.log.Warn("failed to remove mailbox directory", "path", base, "error", rmErr)
 		}
+	}, nil
+}
+
+func (a *App) deleteMailboxWithFiles(ctx context.Context, mailboxID, expectedUserID string) error {
+	removeFiles, err := a.deleteMailboxRecord(ctx, mailboxID, expectedUserID)
+	if err != nil {
+		return err
 	}
-	base := filepath.Join(strings.TrimSpace(a.config().MaildirRoot), domain, localPart)
-	if rmErr := os.RemoveAll(base); rmErr != nil && !os.IsNotExist(rmErr) {
-		a.log.Warn("failed to remove mailbox directory", "path", base, "error", rmErr)
-	}
+	removeFiles()
 	return nil
 }
 
-func (a *App) purgeUserMailData(ctx context.Context, userID string) error {
+// purgeUserMailDataRecord 删除用户及其邮件库记录，返回释放集合锁后再执行的文件清理回调。
+func (a *App) purgeUserMailDataRecord(ctx context.Context, userID string) (func(), error) {
 	type mailboxPath struct {
 		id, domain, localPart string
 	}
@@ -599,39 +633,39 @@ func (a *App) purgeUserMailData(ctx context.Context, userID string) error {
 	}
 	rows, err := a.db.QueryContext(ctx, `SELECT m.id,d.name,m.local_part FROM mailboxes m JOIN domains d ON d.id=m.domain_id WHERE m.user_id=?`, userID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	mailboxes := []mailboxPath{}
 	for rows.Next() {
 		var item mailboxPath
 		if err := rows.Scan(&item.id, &item.domain, &item.localPart); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
 		mailboxes = append(mailboxes, item)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return err
+		return nil, err
 	}
 	rows.Close()
 	artifacts := []messageArtifact{}
 	for _, mb := range mailboxes {
 		msgRows, err := a.db.QueryContext(ctx, `SELECT id,COALESCE(raw_path,'') FROM messages WHERE mailbox_id=?`, mb.id)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for msgRows.Next() {
 			var item messageArtifact
 			if err := msgRows.Scan(&item.id, &item.rawPath); err != nil {
 				msgRows.Close()
-				return err
+				return nil, err
 			}
 			artifacts = append(artifacts, item)
 		}
 		if err := msgRows.Err(); err != nil {
 			msgRows.Close()
-			return err
+			return nil, err
 		}
 		msgRows.Close()
 	}
@@ -639,50 +673,60 @@ func (a *App) purgeUserMailData(ctx context.Context, userID string) error {
 	// 账号还在但邮件已被清空，用户看到的是一个空邮箱。
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `DELETE FROM external_imap_pending_fetches WHERE account_id IN (SELECT id FROM external_imap_accounts WHERE user_id=?)`, userID); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id=?`, userID); err != nil {
-		return err
+		return nil, err
 	}
 	// 偏好与转发验证状态挂在 system_settings 的 `<前缀><userID>:` 键上，用户删了
 	// 也不会被外键带走；不清理会一直留在库里（换同名 id 时会复活）。
 	keyColumn := keyColumnSQL(databaseDriverSQLite)
 	if _, err := tx.ExecContext(ctx, `DELETE FROM system_settings WHERE `+keyColumn+` LIKE ? OR `+keyColumn+` LIKE ?`,
 		"userPreference:"+userID+":%", forwardAddressSettingPrefix+userID+":%"); err != nil {
-		return err
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return nil, err
 	}
-	if path := a.avatarPath(userID); path != "" {
-		if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
-			a.log.Warn("failed to remove purged avatar", "path", path, "error", rmErr)
+	return func() {
+		if path := a.avatarPath(userID); path != "" {
+			if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
+				a.log.Warn("failed to remove purged avatar", "path", path, "error", rmErr)
+			}
 		}
-	}
-	for _, item := range artifacts {
-		if item.rawPath != "" {
-			if ok, err := a.pathIsUnderMaildirRoot(item.rawPath); err == nil && ok {
-				if rmErr := os.Remove(item.rawPath); rmErr != nil && !os.IsNotExist(rmErr) {
-					a.log.Warn("failed to remove purged message file", "path", item.rawPath, "error", rmErr)
+		for _, item := range artifacts {
+			if item.rawPath != "" {
+				if ok, err := a.pathIsUnderMaildirRoot(item.rawPath); err == nil && ok {
+					if rmErr := os.Remove(item.rawPath); rmErr != nil && !os.IsNotExist(rmErr) {
+						a.log.Warn("failed to remove purged message file", "path", item.rawPath, "error", rmErr)
+					}
+				}
+			}
+			if item.id != "" {
+				if rmErr := os.RemoveAll(filepath.Join(strings.TrimSpace(a.config().DataDir), "attachments", item.id)); rmErr != nil {
+					a.log.Warn("failed to remove purged attachments", "message", item.id, "error", rmErr)
 				}
 			}
 		}
-		if item.id != "" {
-			if rmErr := os.RemoveAll(filepath.Join(strings.TrimSpace(a.config().DataDir), "attachments", item.id)); rmErr != nil {
-				a.log.Warn("failed to remove purged attachments", "message", item.id, "error", rmErr)
+		for _, mb := range mailboxes {
+			base := filepath.Join(strings.TrimSpace(a.config().MaildirRoot), mb.domain, mb.localPart)
+			if rmErr := os.RemoveAll(base); rmErr != nil && !os.IsNotExist(rmErr) {
+				a.log.Warn("failed to remove purged mailbox directory", "path", base, "error", rmErr)
 			}
 		}
+	}, nil
+}
+
+func (a *App) purgeUserMailData(ctx context.Context, userID string) error {
+	removeFiles, err := a.purgeUserMailDataRecord(ctx, userID)
+	if err != nil {
+		return err
 	}
-	for _, mb := range mailboxes {
-		base := filepath.Join(strings.TrimSpace(a.config().MaildirRoot), mb.domain, mb.localPart)
-		if rmErr := os.RemoveAll(base); rmErr != nil && !os.IsNotExist(rmErr) {
-			a.log.Warn("failed to remove purged mailbox directory", "path", base, "error", rmErr)
-		}
-	}
+	removeFiles()
 	return nil
 }
 func (a *App) handleListDomains(w http.ResponseWriter, r *http.Request) {
@@ -815,6 +859,10 @@ func (a *App) handleListMailboxes(w http.ResponseWriter, r *http.Request) {
 		m.CreatedAt = parseTime(created)
 		items = append(items, m)
 	}
+	if err := rows.Err(); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to list mailboxes")
+		return
+	}
 	respondJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
@@ -929,6 +977,13 @@ func (a *App) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	a.collectionMu.Lock()
+	collectionLocked := true
+	defer func() {
+		if collectionLocked {
+			a.collectionMu.Unlock()
+		}
+	}()
 	// 部分更新：只改请求里出现的字段。以前省略 quotaMb/status 会被写回 1024/active，
 	// 省略 userId 直接 400——「只改显示名」会把停用邮箱重新启用、把配额重置。
 	var req struct {
@@ -1058,12 +1113,14 @@ func (a *App) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to update mailbox")
 		return
 	}
-	a.removeDetachedMailboxFiles(detached)
 	m, err := a.mailboxByID(r.Context(), id)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load mailbox")
 		return
 	}
+	a.collectionMu.Unlock()
+	collectionLocked = false
+	a.removeDetachedMailboxFiles(detached)
 	respondJSON(w, http.StatusOK, m)
 }
 
@@ -1073,6 +1130,13 @@ func (a *App) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
 		respondCollectionGuardError(w, err)
 		return
 	}
+	a.collectionMu.Lock()
+	collectionLocked := true
+	defer func() {
+		if collectionLocked {
+			a.collectionMu.Unlock()
+		}
+	}()
 	current := currentUser(r)
 	var owner string
 	if err := a.db.QueryRowContext(r.Context(), `SELECT user_id FROM mailboxes WHERE id=?`, id).Scan(&owner); err != nil {
@@ -1096,7 +1160,12 @@ func (a *App) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
 	if !a.adminDeleteReauth(w, r) {
 		return
 	}
-	if err := a.deleteMailboxWithFiles(r.Context(), id, ""); err != nil {
+	if err := a.collectionTargetInUse(r.Context(), "mailbox", id); err != nil {
+		respondCollectionGuardError(w, err)
+		return
+	}
+	removeFiles, err := a.deleteMailboxRecord(r.Context(), id, "")
+	if err != nil {
 		if errors.Is(err, errNotFound) {
 			respondError(w, http.StatusNotFound, "mailbox not found")
 			return
@@ -1105,6 +1174,9 @@ func (a *App) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "failed to delete mailbox")
 		return
 	}
+	a.collectionMu.Unlock()
+	collectionLocked = false
+	removeFiles()
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -1127,6 +1199,10 @@ func (a *App) handleListAliases(w http.ResponseWriter, r *http.Request) {
 		item.Enabled = intBool(enabled)
 		item.CreatedAt = parseTime(created)
 		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to list aliases")
+		return
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -1522,10 +1598,10 @@ func (a *App) handleUpdateAlias(w http.ResponseWriter, r *http.Request) {
 	}
 	// 局部更新（例如只带 enabled）必须沿用库里现有值，否则会把别名改写成
 	// "@domain.tld"——那种别名永不匹配收件地址，邮件静默退信。
-	var domainID, existingSource, existingDestination string
+	var domainID, existingSource, existingDestination, existingCreated string
 	var existingEnabled int
-	if err := a.db.QueryRowContext(r.Context(), `SELECT domain_id,source,destination,enabled FROM aliases WHERE id=?`, id).
-		Scan(&domainID, &existingSource, &existingDestination, &existingEnabled); err != nil {
+	if err := a.db.QueryRowContext(r.Context(), `SELECT domain_id,source,destination,enabled,created_at FROM aliases WHERE id=?`, id).
+		Scan(&domainID, &existingSource, &existingDestination, &existingEnabled, &existingCreated); err != nil {
 		respondError(w, http.StatusNotFound, "alias not found")
 		return
 	}
@@ -1575,7 +1651,7 @@ func (a *App) handleUpdateAlias(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
-	respondJSON(w, http.StatusOK, Alias{ID: id, DomainID: domainID, Source: source, Destination: destination, Enabled: enabled, CreatedAt: a.now().UTC()})
+	respondJSON(w, http.StatusOK, Alias{ID: id, DomainID: domainID, Source: source, Destination: destination, Enabled: enabled, CreatedAt: parseTime(existingCreated)})
 }
 
 func (a *App) handleDeleteAlias(w http.ResponseWriter, r *http.Request) {
@@ -1722,7 +1798,11 @@ func (a *App) ensureFolder(ctx context.Context, mailboxID, folder string) (strin
 			return "", err
 		}
 	}
-	_, err := a.db.ExecContext(ctx, `INSERT INTO folders(id,mailbox_id,name,role,sort_order,uid_validity,uid_next,highest_modseq,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, id, mailboxID, folder, role, sortOrder, a.newUIDValidity(), 1, 1, a.now().UTC().Format(time.RFC3339Nano))
+	uidValidity, err := a.newUIDValidity(ctx, a.db)
+	if err != nil {
+		return "", err
+	}
+	_, err = a.db.ExecContext(ctx, `INSERT INTO folders(id,mailbox_id,name,role,sort_order,uid_validity,uid_next,highest_modseq,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, id, mailboxID, folder, role, sortOrder, uidValidity, 1, 1, a.now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		// 并发下两个请求都查不到、都插入，其中一个必然撞 UNIQUE(mailbox_id,name)。
 		// 这不是错误，另一个请求已经建好了，回查一次即可（GET /mail/messages?folder=x

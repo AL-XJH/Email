@@ -5,6 +5,7 @@ import {
   type BackupDiscoveryEntry,
   type BackupUploadJob,
 } from "@/lib/api"
+import { backupRecipientMode } from "@/lib/backup-targets"
 import { uiText, useLanguage } from "@/lib/language"
 import { errorMessage } from "@/lib/ui-errors"
 import { formatBytes, formatDateTime } from "@/lib/utils"
@@ -28,6 +29,12 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 
+function createRequestId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+    b.toString(16).padStart(2, "0")
+  ).join("")
+}
+
 export function BackupRestoreDialog({
   source,
   destinations,
@@ -46,21 +53,19 @@ export function BackupRestoreDialog({
   onCreated: (job: BackupUploadJob) => void
 }) {
   useLanguage()
+  const isRecoverableDestination = (destinationId: string) =>
+    destinations.some((d) => d.id === destinationId && !d.disabled && d.credentialsSet)
   const choices =
     discoveryEntry && source.kind === "discover"
       ? source.locations
-          .filter((location) =>
-            destinations.some((d) => d.id === location.id && !d.disabled && d.credentialsSet)
-          )
+          .filter((location) => isRecoverableDestination(location.id))
           .map((location) => ({ destination_id: location.id }))
       : source.results.filter(
           (result) =>
             result.state === "succeeded" &&
             !!result.object_key &&
             !source.pruned?.[result.destination_id] &&
-            destinations.some(
-              (d) => d.id === result.destination_id && !d.disabled && d.credentialsSet
-            )
+            isRecoverableDestination(result.destination_id)
         )
   // 恢复大小预检对所有入口生效：发现结果看索引记录，普通任务看归档本身。
   const restoreBytes = discoveryEntry?.bytes || source.artifact.bytes
@@ -99,13 +104,16 @@ export function BackupRestoreDialog({
       twoFactorCode: String(fields.get("twoFactorCode") || "").trim(),
       confirm: true,
     }
-    if (!(payload.identity || payload.backupPassword) || !payload.password) {
-      setError("请填写备份密码或恢复私钥，以及当前管理员密码")
+    const clearSecrets = () => {
       payload.identity = payload.backupPassword = payload.password = payload.twoFactorCode = ""
       fields.delete("identity")
       fields.delete("backupPassword")
       fields.delete("password")
       fields.delete("twoFactorCode")
+    }
+    if (!(payload.identity || payload.backupPassword) || !payload.password) {
+      setError("请填写备份密码或恢复私钥，以及当前管理员密码")
+      clearSecrets()
       return
     }
     busy.current = true
@@ -123,11 +131,7 @@ export function BackupRestoreDialog({
     } catch (e) {
       setError(errorMessage(e))
     } finally {
-      payload.identity = payload.backupPassword = payload.password = payload.twoFactorCode = ""
-      fields.delete("identity")
-      fields.delete("backupPassword")
-      fields.delete("password")
-      fields.delete("twoFactorCode")
+      clearSecrets()
       busy.current = false
       setPending(false)
     }
@@ -150,12 +154,9 @@ export function BackupRestoreDialog({
           setEditor({
             revision,
             destinationId: choices[0].destination_id,
-            requestId: Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
-              b.toString(16).padStart(2, "0")
-            ).join(""),
+            requestId: createRequestId(),
             step: 1,
-            encryptionMode:
-              source.recipient && !source.recipient.startsWith("password:") ? "key" : "password",
+            encryptionMode: backupRecipientMode(source.recipient),
           })
           setError("")
           setConfirmed(false)
@@ -204,9 +205,10 @@ export function BackupRestoreDialog({
                 <Label htmlFor={`${id}-destination`}>{uiText("备份地点")}</Label>
                 <Select
                   value={editor.destinationId}
-                  onValueChange={(destinationId) =>
-                    setEditor((current) => current && { ...current, destinationId })
-                  }
+                  onValueChange={(destinationId) => {
+                    const requestId = createRequestId()
+                    setEditor((current) => current && { ...current, destinationId, requestId })
+                  }}
                 >
                   <SelectTrigger id={`${id}-destination`}>
                     <SelectValue />
@@ -268,9 +270,14 @@ export function BackupRestoreDialog({
                   value={editor?.encryptionMode || "password"}
                   disabled={pending}
                   onValueChange={(value) => {
+                    const requestId = createRequestId()
                     setEditor(
                       (current) =>
-                        current && { ...current, encryptionMode: value as "password" | "key" }
+                        current && {
+                          ...current,
+                          encryptionMode: value as "password" | "key",
+                          requestId,
+                        }
                     )
                     setConfirmed(false)
                     setError("")

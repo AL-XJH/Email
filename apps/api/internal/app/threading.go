@@ -65,19 +65,83 @@ func (a *App) resolveThreadIDWithDB(ctx context.Context, db dbExecutor, mailboxI
 	if mailboxID == "" {
 		return ""
 	}
-	ids := append(messageIDList(references), messageIDList(inReplyTo)...)
-	if q, ok := db.(interface {
-		QueryRowContext(context.Context, string, ...any) *sql.Row
-	}); ok {
-		for _, ref := range ids {
-			var existing string
-			if err := q.QueryRowContext(ctx, `SELECT COALESCE(thread_id,'') FROM messages WHERE mailbox_id=? AND lower(trim(message_id,'<>'))=? LIMIT 1`, mailboxID, ref).Scan(&existing); err == nil && strings.TrimSpace(existing) != "" {
-				return existing
+	refs := messageIDList(references)
+	parents := messageIDList(inReplyTo)
+	ids := capThreadReferenceIDs(threadLookupOrder(refs, parents), maxThreadReferenceIDs)
+	if len(ids) > 0 {
+		if q, ok := db.(interface {
+			QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+		}); ok {
+			placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+			args := make([]any, 0, len(ids)+1)
+			args = append(args, mailboxID)
+			for _, ref := range ids {
+				args = append(args, ref)
+			}
+			// 只查一次：References 由发件人控制，逐条查询会被单个发件人放大成
+			// 事务内的成千上万次往返。
+			rows, err := q.QueryContext(ctx, `SELECT lower(trim(message_id,'<>')), COALESCE(thread_id,'') FROM messages WHERE mailbox_id=? AND lower(trim(message_id,'<>')) IN (`+placeholders+`)`, args...)
+			if err == nil {
+				found := make(map[string]string, len(ids))
+				for rows.Next() {
+					var ref, threadID string
+					if err := rows.Scan(&ref, &threadID); err != nil {
+						break
+					}
+					threadID = strings.TrimSpace(threadID)
+					if threadID != "" {
+						if _, exists := found[ref]; !exists {
+							found[ref] = threadID
+						}
+					}
+				}
+				rows.Close()
+				for _, ref := range ids {
+					if threadID := found[ref]; threadID != "" {
+						return threadID
+					}
+				}
 			}
 		}
 	}
-	if len(ids) > 0 {
-		return ids[0]
+	// 没有任何引用邮件在本地：沿用旧行为，把最老的引用当作线程根；没有
+	// References 时才退到父邮件，最后才是这封自己的 message-id。
+	if len(refs) > 0 {
+		return refs[0]
+	}
+	if len(parents) > 0 {
+		return parents[0]
 	}
 	return normalizeMessageID(messageID)
+}
+
+const maxThreadReferenceIDs = 32
+
+// threadLookupOrder 决定引用查询的优先级：直接父邮件最可能已经有 thread_id，
+// 其次从最新的引用往回找。截断只能砍掉最老的祖先——References 按时间正序排列，
+// 从尾部截断会把父邮件和最近几层（长线程里恰恰是本地已有的那些）一起丢掉，
+// 让回复落成新线程。回退值仍用最老的引用当线程根，和旧行为一致。
+func threadLookupOrder(refs, parents []string) []string {
+	lookup := make([]string, 0, len(refs)+len(parents))
+	seen := make(map[string]bool, len(refs)+len(parents))
+	push := func(id string) {
+		if !seen[id] {
+			seen[id] = true
+			lookup = append(lookup, id)
+		}
+	}
+	for _, id := range parents {
+		push(id)
+	}
+	for i := len(refs) - 1; i >= 0; i-- {
+		push(refs[i])
+	}
+	return lookup
+}
+
+func capThreadReferenceIDs(ids []string, limit int) []string {
+	if len(ids) <= limit {
+		return ids
+	}
+	return ids[:limit]
 }

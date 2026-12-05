@@ -69,13 +69,24 @@ func TestReplyToBackfillStartupRetriesAndPreservesRows(t *testing.T) {
 			t.Fatalf("backfill reply=%q body=%q", reply, body)
 		}
 	}
-	for _, id := range []string{missing, broken, oversize, symlink, outsideID} {
+	// 缺失/不可读/越界的文件仍可重试，不能写一次性标记；永久损坏或超限的头则要标记，
+	// 否则每次启动都会重新读取同一批邮件。
+	for _, id := range []string{missing, symlink, outsideID} {
 		var reply, checkedPath string
 		if err := a.db.QueryRow(`SELECT reply_to,reply_to_checked_path FROM messages WHERE id=?`, id).Scan(&reply, &checkedPath); err != nil {
 			t.Fatal(err)
 		}
 		if reply != "" || checkedPath != "" {
 			t.Fatalf("failed/unsafe raw marked complete: reply=%q checked=%q", reply, checkedPath)
+		}
+	}
+	for _, tc := range []struct{ id, path string }{{broken, filepath.Join(root, "broken")}, {oversize, filepath.Join(root, "oversize")}} {
+		var reply, checkedPath string
+		if err := a.db.QueryRow(`SELECT reply_to,reply_to_checked_path FROM messages WHERE id=?`, tc.id).Scan(&reply, &checkedPath); err != nil {
+			t.Fatal(err)
+		}
+		if reply != "" || checkedPath != tc.path {
+			t.Fatalf("permanently broken header not marked: id=%s reply=%q checked=%q", tc.id, reply, checkedPath)
 		}
 	}
 	var value string
@@ -104,7 +115,7 @@ func TestReplyToBackfillStartupRetriesAndPreservesRows(t *testing.T) {
 			t.Fatalf("after restart reply=%q want=%q err=%v", value, tc.want, err)
 		}
 	}
-	t.Log("105 historical Reply-To rows repaired; unreadable/unsafe/malformed/oversized deferred; missing file repaired on actual restart; existing values and checked empty headers preserved")
+	t.Log("105 historical Reply-To rows repaired; unreadable/unsafe deferred; malformed/oversized marked once; missing file repaired on actual restart; existing values and checked empty headers preserved")
 }
 
 type replyToCountReader struct {

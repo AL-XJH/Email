@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"time"
@@ -68,6 +69,14 @@ func transferBinding(d Destination, c Credentials) string {
 func loadTransfer(ctx context.Context, store CheckpointStore, d Destination, binding string, a *artifact) (*Checkpoint, error) {
 	state, err := store.Load(ctx, d.ID)
 	if err != nil {
+		// 本轮尝试被取消或超时与检查点损坏不同：前者可重试，且应保留真实的
+		// 错误码，不能把一次超时当成上传永久失败。
+		if ctx.Err() != nil {
+			return nil, classify(ctx.Err())
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return nil, classify(err)
+		}
 		return nil, &uploadError{code: "checkpoint_unavailable"}
 	}
 	if state == nil {

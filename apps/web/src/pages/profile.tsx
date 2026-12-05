@@ -202,6 +202,25 @@ const tabs: Record<Tab, { label: string; icon: React.ReactNode }> = {
   stats: { label: "数据统计", icon: <BarChart3 className="h-4 w-4" /> },
 }
 const tabKeys = Object.keys(tabs) as Tab[]
+
+function readSelectedMailboxId() {
+  try {
+    return window.localStorage.getItem("lanqin:selected-mailbox") || ""
+  } catch {
+    // Safari 无痕模式或站点存储被禁用时访问 localStorage 会抛 SecurityError。
+    return ""
+  }
+}
+
+function saveSelectedMailboxId(id: string) {
+  try {
+    if (id) window.localStorage.setItem("lanqin:selected-mailbox", id)
+    else window.localStorage.removeItem("lanqin:selected-mailbox")
+  } catch {
+    // 存储不可用时只保留内存中的选择，不能让整个页面挂载失败。
+  }
+}
+
 export function ProfilePage() {
   useUiLanguage()
 
@@ -244,15 +263,16 @@ export function ProfilePage() {
   const twoFactorFormRef = React.useRef<HTMLFormElement>(null)
   const sidebarPanelRef = React.useRef<PanelImperativeHandle>(null)
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false)
-  const [mailboxId, setMailboxId] = React.useState(
-    () => localStorage.getItem("lanqin:selected-mailbox") || ""
-  )
+  const [mailboxId, setMailboxId] = React.useState(readSelectedMailboxId)
   const [darkMode, setDarkMode] = React.useState(getInitialTheme)
   const [displayMode, setDisplayMode] = useDisplayMode()
   const [blockedMailboxId, setBlockedMailboxId] = React.useState("all")
   // 拦截与白名单是两张独立表单，共用一份邮箱选择会让「在一处切换，另一处跟着变」，
   // 多邮箱用户随手提交就写错作用域。
   const [allowedMailboxId, setAllowedMailboxId] = React.useState("all")
+  // 统计和第三方客户端只是查看配置，不能共用发信身份 mailboxId，否则看一眼就换了发件账号。
+  const [statsMailboxId, setStatsMailboxId] = React.useState("")
+  const [clientsMailboxId, setClientsMailboxId] = React.useState("")
   const [ruleDialogOpen, setRuleDialogOpen] = React.useState(false)
   const [mobileSidebarOpen, setMobileSidebarOpen] = React.useState(false)
   const isMobile = useIsMobile()
@@ -351,6 +371,14 @@ export function ProfilePage() {
     () => mailboxes.data?.items.find((m) => m.id === mailboxId),
     [mailboxes.data?.items, mailboxId]
   )
+  const statsMailbox = React.useMemo(
+    () => mailboxes.data?.items.find((m) => m.id === (statsMailboxId || mailboxId)),
+    [mailboxes.data?.items, statsMailboxId, mailboxId]
+  )
+  const clientsMailbox = React.useMemo(
+    () => mailboxes.data?.items.find((m) => m.id === (clientsMailboxId || mailboxId)),
+    [mailboxes.data?.items, clientsMailboxId, mailboxId]
+  )
   const activeMailboxId = selectedMailbox?.id || ""
   const externalImapEnabled = publicSettings.data?.externalImapEnabled ?? false
   // 服务端只在 OAuth 客户端 ID 与密钥都配好时返回 true；未配置则按钮置灰并说明原因。
@@ -371,9 +399,9 @@ export function ProfilePage() {
   const stats = useQuery({
     // 完整统计（含按文件夹明细）只有本页用；邮件页走 /me/stats/summary。
     // 两者不再共用一个 key，进页面时强制取新，避免读到上次的旧明细。
-    queryKey: ["mail-stats-full", activeMailboxId],
-    queryFn: () => api.mailStats(activeMailboxId),
-    enabled: !!activeMailboxId && canViewStats,
+    queryKey: ["mail-stats-full", statsMailbox?.id || ""],
+    queryFn: () => api.mailStats(statsMailbox?.id || ""),
+    enabled: !!statsMailbox?.id && canViewStats,
     refetchOnMount: "always",
   })
 
@@ -802,14 +830,13 @@ export function ProfilePage() {
     const items = mailboxes.data?.items || []
     if (items.length === 0) {
       if (mailboxId) setMailboxId("")
-      localStorage.removeItem("lanqin:selected-mailbox")
+      saveSelectedMailboxId("")
       return
     }
     if (!mailboxId || !items.some((m) => m.id === mailboxId)) setMailboxId(items[0].id)
   }, [mailboxId, mailboxes.isSuccess, mailboxes.data?.items])
   React.useEffect(() => {
-    if (mailboxId) localStorage.setItem("lanqin:selected-mailbox", mailboxId)
-    else localStorage.removeItem("lanqin:selected-mailbox")
+    saveSelectedMailboxId(mailboxId)
   }, [mailboxId])
   React.useEffect(() => {
     applyTheme(darkMode, themeMountedRef.current)
@@ -1105,7 +1132,7 @@ export function ProfilePage() {
           loading={apiTokens.isLoading}
           pending={createApiToken.isPending || updateApiToken.isPending || deleteApiToken.isPending}
           onCreate={(payload) => createApiToken.mutateAsync(payload)}
-          onUpdate={(id, payload) => updateApiToken.mutate({ id, payload })}
+          onUpdate={(id, payload) => updateApiToken.mutateAsync({ id, payload })}
           onDelete={(id) => deleteApiToken.mutate(id)}
           onCopy={copy}
         />
@@ -1114,9 +1141,10 @@ export function ProfilePage() {
       return (
         <ClientSettingsSection
           mailboxes={mailboxes.data?.items || []}
-          selectedMailboxId={mailboxId}
+          selectedMailboxId={clientsMailbox?.id || ""}
           hostname={publicSettings.data?.publicHostname}
-          onSelectMailbox={setMailboxId}
+          hostnameLoading={publicSettings.isPending}
+          onSelectMailbox={setClientsMailboxId}
           onCopy={copy}
         />
       )
@@ -1212,9 +1240,9 @@ export function ProfilePage() {
           onMailboxChange={setBlockedMailboxId}
           allowedMailboxId={allowedMailboxId}
           onAllowedMailboxChange={setAllowedMailboxId}
-          onCreate={(form) => createBlocked.mutate(form)}
+          onCreate={(form) => createBlocked.mutateAsync(form)}
           onDelete={(id) => deleteBlocked.mutate(id)}
-          onCreateAllowed={(form) => createAllowed.mutate(form)}
+          onCreateAllowed={(form) => createAllowed.mutateAsync(form)}
           onDeleteAllowed={(id) => deleteAllowed.mutate(id)}
           allowedPending={createAllowed.isPending}
           pending={createBlocked.isPending}
@@ -1227,8 +1255,8 @@ export function ProfilePage() {
           loading={stats.isPending}
           failed={stats.isError}
           mailboxes={mailboxes.data?.items || []}
-          onMailboxChange={setMailboxId}
-          mailbox={selectedMailbox}
+          onMailboxChange={setStatsMailboxId}
+          mailbox={statsMailbox}
           onRefresh={() => stats.refetch()}
         />
       )
@@ -2794,24 +2822,30 @@ function ClientSettingsSection({
   mailboxes,
   selectedMailboxId,
   hostname,
+  hostnameLoading,
   onSelectMailbox,
   onCopy,
 }: {
   mailboxes: Mailbox[]
   selectedMailboxId: string
   hostname?: string
+  hostnameLoading: boolean
   onSelectMailbox: (id: string) => void
   onCopy: (text: string) => void
 }) {
   useUiLanguage()
 
   const selected = mailboxes.find((item) => item.id === selectedMailboxId) || mailboxes[0]
-  const server = clientServerHost(hostname, selected?.address)
-  const rows = [
-    { label: "IMAP 服务器", value: `${server}:993`, security: "SSL" },
-    { label: "POP3 服务器", value: `${server}:995`, security: "SSL" },
-    { label: "SMTP 服务器", value: `${server}:465`, security: "SSL" },
-  ]
+  // publicHostname 未配置时不再用 mail.<域名> 猜一个值：猜错的主机名可复制出去，
+  // 客户端会直接连不上，比不显示更糟。
+  const server = (hostname || "").trim()
+  const rows = server
+    ? [
+        { label: "IMAP 服务器", value: `${server}:993`, security: "SSL" },
+        { label: "POP3 服务器", value: `${server}:995`, security: "SSL" },
+        { label: "SMTP 服务器", value: `${server}:465`, security: "SSL" },
+      ]
+    : []
   return (
     <div className="space-y-6">
       <Card>
@@ -2857,41 +2891,50 @@ function ClientSettingsSection({
                       ))}
                     </div>
                   </div>
-                  <StatusBadge tone="success">{uiText("已启用")}</StatusBadge>
                 </div>
               </div>
 
               <div className="rounded-lg bg-muted p-5">
-                <div className="mb-4 font-medium">{uiText("客户端配置")}</div>
-                <div className="space-y-3">
-                  {rows.map((row) => (
-                    <ClientConfigRow
-                      key={row.label}
-                      label={row.label}
-                      value={row.value}
-                      security={row.security}
-                      onCopy={onCopy}
-                    />
-                  ))}
-                </div>
-                <Separator className="my-4" />
-                <div className="grid gap-3 text-sm sm:grid-cols-[120px_minmax(0,1fr)]">
-                  <div className="text-muted-foreground">{uiText("用户名")}</div>
-                  <div className="flex min-w-0 items-center justify-between gap-2">
-                    <span className="truncate text-right sm:text-left">{selected.address}</span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-7"
-                      onClick={() => onCopy(selected.address)}
-                    >
-                      <Copy className="h-4 w-4" />
-                    </Button>
+                {rows.length > 0 ? (
+                  <>
+                    <div className="mb-4 font-medium">{uiText("客户端配置")}</div>
+                    <div className="space-y-3">
+                      {rows.map((row) => (
+                        <ClientConfigRow
+                          key={row.label}
+                          label={row.label}
+                          value={row.value}
+                          security={row.security}
+                          onCopy={onCopy}
+                        />
+                      ))}
+                    </div>
+                    <Separator className="my-4" />
+                    <div className="grid gap-3 text-sm sm:grid-cols-[120px_minmax(0,1fr)]">
+                      <div className="text-muted-foreground">{uiText("用户名")}</div>
+                      <div className="flex min-w-0 items-center justify-between gap-2">
+                        <span className="truncate text-right sm:text-left">{selected.address}</span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-7"
+                          onClick={() => onCopy(selected.address)}
+                        >
+                          <Copy className="h-4 w-4" />
+                        </Button>
+                      </div>
+                      <div className="text-muted-foreground">{uiText("密码")}</div>
+                      <div>{uiText("邮箱登录密码")}</div>
+                    </div>
+                  </>
+                ) : (
+                  <div role="status" className="text-sm text-muted-foreground">
+                    {hostnameLoading
+                      ? uiText("正在加载客户端配置...")
+                      : uiText("服务端尚未配置客户端连接域名，暂时无法显示客户端配置。")}
                   </div>
-                  <div className="text-muted-foreground">{uiText("密码")}</div>
-                  <div>{uiText("邮箱登录密码")}</div>
-                </div>
+                )}
               </div>
             </>
           ) : (
@@ -3001,7 +3044,7 @@ function ApiTokensSection({
       currentPassword?: string
       twoFactorCode?: string
     }
-  ) => void
+  ) => Promise<unknown>
   onDelete: (id: string) => void
   onCopy: (text: string) => void
 }) {
@@ -3315,16 +3358,20 @@ function ApiTokensSection({
               disabled={
                 pending || editingScopes.length === 0 || (editingScopesChanged && !editingPassword)
               }
-              onClick={() => {
-                if (editingToken)
-                  onUpdate(editingToken.id, {
+              onClick={async () => {
+                if (!editingToken) return
+                try {
+                  await onUpdate(editingToken.id, {
                     scopes: editingScopes,
                     currentPassword: editingPassword,
                     twoFactorCode: editingCode,
                   })
-                setEditingToken(null)
-                setEditingPassword("")
-                setEditingCode("")
+                  setEditingToken(null)
+                  setEditingPassword("")
+                  setEditingCode("")
+                } catch {
+                  // Mutation 层已经提示失败原因，保留对话框和密码让用户重试。
+                }
               }}
             >
               {uiText("保存权限")}
@@ -4634,9 +4681,9 @@ function BlockedSection({
   onMailboxChange: (value: string) => void
   allowedMailboxId: string
   onAllowedMailboxChange: (value: string) => void
-  onCreate: (form: FormData) => void
+  onCreate: (form: FormData) => Promise<unknown>
   onDelete: (id: string) => void
-  onCreateAllowed: (form: FormData) => void
+  onCreateAllowed: (form: FormData) => Promise<unknown>
   onDeleteAllowed: (id: string) => void
   allowedPending: boolean
   pending: boolean
@@ -4653,10 +4700,15 @@ function BlockedSection({
         <CardContent>
           <form
             className="space-y-4"
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault()
-              onCreate(new FormData(e.currentTarget))
-              e.currentTarget.reset()
+              const target = e.currentTarget
+              try {
+                await onCreate(new FormData(target))
+                target.reset()
+              } catch {
+                // Mutation 层已经提示失败原因，输入保留给用户修改后重试。
+              }
             }}
           >
             <Field label={uiText("适用邮箱")}>
@@ -4723,10 +4775,15 @@ function BlockedSection({
         <CardContent>
           <form
             className="space-y-4"
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault()
-              onCreateAllowed(new FormData(e.currentTarget))
-              e.currentTarget.reset()
+              const target = e.currentTarget
+              try {
+                await onCreateAllowed(new FormData(target))
+                target.reset()
+              } catch {
+                // Mutation 层已经提示失败原因，输入保留给用户修改后重试。
+              }
             }}
           >
             <Field label={uiText("适用邮箱")}>
@@ -6105,12 +6162,6 @@ function folderLabel(folder: string) {
     Trash: "回收站",
   }
   return labels[folder] ? uiText(labels[folder]) : folder
-}
-function clientServerHost(hostname?: string, address?: string) {
-  const value = (hostname || "").trim()
-  if (value) return value
-  const domain = (address || "").split("@")[1]
-  return domain ? `mail.${domain}` : "mail.example.com"
 }
 function AccountHeader({
   collapsed,

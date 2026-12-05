@@ -97,7 +97,10 @@ func ScanMaildir(ctx context.Context, root *os.Root, limits MaildirLimits) ([]Ma
 						continue // Never descend into a directory inside new/cur.
 					}
 					if !info.Mode().IsRegular() {
-						return ErrUnsafePath
+						// FIFOs, sockets and device nodes cannot hold committed MIME
+						// content. Skip them instead of failing the whole inventory:
+						// one stray node in any scanned mailbox must not abort it.
+						continue
 					}
 					// File.Stat captures identity through the open handle. On
 					// Windows, Lstat may defer loading the file ID until SameFile,
@@ -276,10 +279,13 @@ func NewMaildirIndex(inventory []MaildirEntry) (*MaildirIndex, error) {
 	return index, nil
 }
 
-// ResolveReference allows flag and folder renames only within the exact original
-// mailbox namespace. Multiple matching identities fail even when one is an exact
-// path match: guessing risks selecting a different MIME version. Absence is
-// retryable, never a reason to silently drop the database's referenced message.
+// ResolveReference allows flag, folder and new/cur changes only within the exact
+// original mailbox namespace. A hardlink copy (Dovecot
+// maildir_copy_with_hardlinks, cp -l, Sieve copy) leaves the same identity in
+// several folders, so the candidate still in the referenced folder and new/cur
+// state wins. Without such a candidate, several identities remain ambiguous:
+// guessing risks selecting a different MIME version. Absence is retryable, never
+// a reason to silently drop the database's referenced message.
 func (index *MaildirIndex) ResolveReference(relative string) (MaildirEntry, error) {
 	reference, err := parseMaildirPath(relative)
 	if err != nil {
@@ -291,6 +297,19 @@ func (index *MaildirIndex) ResolveReference(relative string) (MaildirEntry, erro
 	candidates := index.byIdentity[reference.Mailbox+"\x00"+reference.Identity]
 	if len(candidates) == 0 {
 		return MaildirEntry{}, ErrSourceMissing
+	}
+	if len(candidates) > 1 {
+		directory := path.Dir(reference.Path)
+		matched := make([]MaildirEntry, 0, len(candidates))
+		for _, candidate := range candidates {
+			if path.Dir(candidate.Path) == directory {
+				matched = append(matched, candidate)
+			}
+		}
+		candidates = matched
+		if len(candidates) == 0 {
+			return MaildirEntry{}, ErrMaildirAmbiguous
+		}
 	}
 	if len(candidates) != 1 {
 		return MaildirEntry{}, ErrMaildirAmbiguous

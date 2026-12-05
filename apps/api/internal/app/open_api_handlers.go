@@ -328,6 +328,13 @@ func (a *App) handleOpenAPIGetMailbox(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleOpenAPIUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	a.collectionMu.Lock()
+	collectionLocked := true
+	defer func() {
+		if collectionLocked {
+			a.collectionMu.Unlock()
+		}
+	}()
 	current, err := a.mailboxByID(r.Context(), id)
 	if err != nil {
 		respondError(w, http.StatusNotFound, "mailbox not found")
@@ -453,12 +460,14 @@ func (a *App) handleOpenAPIUpdateMailbox(w http.ResponseWriter, r *http.Request)
 		respondError(w, http.StatusInternalServerError, "failed to update mailbox")
 		return
 	}
-	a.removeDetachedMailboxFiles(detached)
 	mailbox, err := a.mailboxByID(r.Context(), id)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load mailbox")
 		return
 	}
+	a.collectionMu.Unlock()
+	collectionLocked = false
+	a.removeDetachedMailboxFiles(detached)
 	respondJSON(w, http.StatusOK, mailbox)
 }
 
@@ -468,6 +477,13 @@ func (a *App) handleOpenAPIDeleteMailbox(w http.ResponseWriter, r *http.Request)
 		respondCollectionGuardError(w, err)
 		return
 	}
+	a.collectionMu.Lock()
+	collectionLocked := true
+	defer func() {
+		if collectionLocked {
+			a.collectionMu.Unlock()
+		}
+	}()
 	var owner string
 	if err := a.db.QueryRowContext(r.Context(), `SELECT user_id FROM mailboxes WHERE id=?`, id).Scan(&owner); err != nil {
 		respondError(w, http.StatusNotFound, "mailbox not found")
@@ -490,7 +506,12 @@ func (a *App) handleOpenAPIDeleteMailbox(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	if err := a.deleteMailboxWithFiles(r.Context(), id, owner); err != nil {
+	if err := a.collectionTargetInUse(r.Context(), "mailbox", id); err != nil {
+		respondCollectionGuardError(w, err)
+		return
+	}
+	removeFiles, err := a.deleteMailboxRecord(r.Context(), id, owner)
+	if err != nil {
 		if errors.Is(err, errMailboxOwnerChanged) {
 			respondError(w, http.StatusConflict, "mailbox was re-assigned by another request; reload and retry")
 			return
@@ -502,6 +523,9 @@ func (a *App) handleOpenAPIDeleteMailbox(w http.ResponseWriter, r *http.Request)
 		respondError(w, http.StatusInternalServerError, "failed to delete mailbox")
 		return
 	}
+	a.collectionMu.Unlock()
+	collectionLocked = false
+	removeFiles()
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -611,7 +635,11 @@ func (a *App) handleOpenAPISendMail(w http.ResponseWriter, r *http.Request) {
 			status = openAPISendStatusFromQueue(item, mb.Address)
 		}
 	}
-	a.applyDeliveryStatus(r.Context(), &status)
+	if err := a.applyDeliveryStatus(r.Context(), &status); err != nil {
+		// 邮件已经入队/发出，不能因为回执查询失败改成 500 让客户端重发。
+		// 查询失败时不带回执，避免把残缺的收件人状态当成完整结果。
+		a.log.Warn("failed to load delivery status after send", "message", status.MessageID, "error", err)
+	}
 	if idempotencyKey != "" {
 		a.finalizeOpenAPISendIdempotency(r.Context(), currentUser(r).ID, idempotencyKey, status.MessageID, status.QueueID)
 	}
@@ -646,7 +674,10 @@ func (a *App) handleOpenAPISendStatus(w http.ResponseWriter, r *http.Request) {
 			mailboxAddress = mb.Address
 		}
 		status := openAPISendStatusFromQueue(item, mailboxAddress)
-		a.applyDeliveryStatus(r.Context(), &status)
+		if err := a.applyDeliveryStatus(r.Context(), &status); err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to load delivery status")
+			return
+		}
 		respondJSON(w, http.StatusOK, status)
 		return
 	}
@@ -866,49 +897,60 @@ func (a *App) reserveOpenAPISendIdempotency(ctx context.Context, userID, key, re
 		return openAPISendStatus{}, false, err
 	}
 	status := openAPISendStatusFromQueue(item, item.MailFrom)
-	a.applyDeliveryStatus(ctx, &status)
+	if err := a.applyDeliveryStatus(ctx, &status); err != nil {
+		a.log.Warn("failed to load delivery status for idempotent replay", "message", status.MessageID, "error", err)
+	}
 	return status, true, nil
 }
 
-func (a *App) applyDeliveryStatus(ctx context.Context, status *openAPISendStatus) {
+func (a *App) applyDeliveryStatus(ctx context.Context, status *openAPISendStatus) error {
 	// 规则转发/转发验证入队的行没有本地 Sent 副本，sent_message_id 是空串。
 	// 用空串去查 delivery_events 会把库里所有同类行的收件地址和拒收原因一起
 	// 混进这条状态里（跨账号泄漏），所以没有 Sent ID 就直接不查。
 	if strings.TrimSpace(status.MessageID) == "" {
-		return
+		return nil
 	}
 	rows, err := a.db.QueryContext(ctx, `SELECT recipient,status,reason,provider,occurred_at FROM delivery_events
 		WHERE sent_message_id=? ORDER BY occurred_at DESC,id DESC`, status.MessageID)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 	seen := map[string]bool{}
 	counts := map[string]int{}
+	statuses := make([]openAPIRecipientStatus, 0, len(status.Recipients))
 	for rows.Next() {
 		var item openAPIRecipientStatus
 		var occurredAt string
-		if rows.Scan(&item.Recipient, &item.Status, &item.Reason, &item.Provider, &occurredAt) != nil || seen[item.Recipient] {
+		if err := rows.Scan(&item.Recipient, &item.Status, &item.Reason, &item.Provider, &occurredAt); err != nil {
+			return err
+		}
+		if seen[item.Recipient] {
 			continue
 		}
 		seen[item.Recipient] = true
 		item.OccurredAt = parseTime(occurredAt)
-		status.RecipientStatuses = append(status.RecipientStatuses, item)
+		statuses = append(statuses, item)
 		counts[item.Status]++
 	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	status.RecipientStatuses = append(status.RecipientStatuses, statuses...)
 	if len(status.RecipientStatuses) == 0 {
-		return
+		return nil
 	}
 	if len(status.RecipientStatuses) < len(status.Recipients) || len(counts) > 1 {
 		status.Status = "partial"
-		return
+		return nil
 	}
 	for _, value := range []string{"complained", "bounced", "rejected", "deferred", "delivered"} {
 		if counts[value] > 0 {
 			status.Status = value
-			return
+			return nil
 		}
 	}
+	return nil
 }
 
 func firstNonEmpty(values ...string) string {
@@ -980,7 +1022,7 @@ func (a *App) resolveMailboxOwnerTx(ctx context.Context, tx *sql.Tx, userID, own
 			return "", err
 		}
 		if intBool(disabled) {
-			return "", errors.New("owner user is disabled")
+			return "", errMailboxOwnerDisabled
 		}
 		return userID, nil
 	}
@@ -989,7 +1031,7 @@ func (a *App) resolveMailboxOwnerTx(ctx context.Context, tx *sql.Tx, userID, own
 		email = address
 	}
 	if !strings.Contains(email, "@") {
-		return "", errors.New("invalid owner email")
+		return "", errMailboxOwnerEmailInvalid
 	}
 	var existing string
 	err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE email=? AND disabled=0`, email).Scan(&existing)
@@ -1018,19 +1060,26 @@ func (a *App) ensureActiveUserExists(ctx context.Context, userID string) error {
 		return err
 	}
 	if intBool(disabled) {
-		return errors.New("owner user is disabled")
+		return errMailboxOwnerDisabled
 	}
 	return nil
 }
 
+var (
+	errMailboxOwnerDisabled     = errors.New("owner user is disabled")
+	errMailboxOwnerEmailInvalid = errors.New("invalid owner email")
+)
+
 func respondMailboxOwnerError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errNotFound) {
+	switch {
+	case errors.Is(err, errNotFound):
 		respondError(w, http.StatusNotFound, "owner user not found")
-		return
-	}
-	if err != nil {
+	case errors.Is(err, errMailboxOwnerDisabled), errors.Is(err, errMailboxOwnerEmailInvalid):
 		badRequest(w, err)
-		return
+	case err != nil:
+		// 数据库故障等内部错误不能按 400 返回 err.Error()，否则
+		// UNIQUE constraint failed 一类库内文案会泄漏给调用方，也会被误当成输入错误。
+		respondError(w, http.StatusInternalServerError, "failed to resolve mailbox owner")
 	}
 }
 

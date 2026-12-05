@@ -211,12 +211,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintln(stdout, "Verified data staged under out/snapshot; READY is present. No live services or ownership were changed.")
-		if err == nil && (manifest.Scope == "online-native-data" || manifest.Scope == "online-data") {
-			reportSHA, reportErr := backup.StagedOnlineReportSHA256(ctx, *output, manifest.Driver)
-			if reportErr != nil {
-				return errors.New("cannot obtain authenticated installation report receipt")
+		var reportSHA string
+		if manifest.Scope == "online-native-data" || manifest.Scope == "online-data" {
+			reportSHA, err = backup.StagedOnlineReportSHA256(ctx, *output, manifest.Driver)
+			if err != nil {
+				return errors.New("data was staged under --out, but cannot obtain authenticated installation report receipt")
 			}
+		}
+		_, err = fmt.Fprintln(stdout, "Verified data staged under out/snapshot; READY is present. No live services or ownership were changed.")
+		if err == nil && reportSHA != "" {
 			_, err = fmt.Fprintln(stdout, "Keep this installation report receipt separately trusted: report-sha256="+reportSHA)
 		}
 		return err
@@ -250,6 +253,17 @@ func publish(destination string, write func(*os.File) error) error {
 	}
 	if err := os.Link(name, destination); err != nil {
 		return errors.New("cannot publish output without replacement; destination must be absent and filesystem must support hard links")
+	}
+	directory, err := os.Open(filepath.Dir(destination))
+	if err != nil {
+		return errors.New("cannot open output directory for sync")
+	}
+	if err := directory.Sync(); err != nil {
+		directory.Close()
+		return errors.New("cannot sync output directory")
+	}
+	if err := directory.Close(); err != nil {
+		return errors.New("cannot close output directory after sync")
 	}
 	return nil
 }

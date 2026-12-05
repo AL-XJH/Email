@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -12,6 +13,8 @@ import (
 )
 
 var errEndpointBlocked = errors.New("destination connection blocked by network policy")
+
+var globalUnicastIPv6 = netip.MustParsePrefix("2000::/3")
 
 // Additional special-use ranges are denied even when Go calls them global
 // unicast: CGNAT, documentation, benchmarking, IPv6 translation/tunneling, etc.
@@ -35,7 +38,7 @@ func publicIP(ip netip.Addr) bool {
 		return false
 	}
 	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || (ip.Is6() && !netip.MustParsePrefix("2000::/3").Contains(ip)) {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || (ip.Is6() && !globalUnicastIPv6.Contains(ip)) {
 		return false
 	}
 	for _, prefix := range specialNetworks {
@@ -61,7 +64,7 @@ func policyDial(ctx context.Context, network, address string, policy *NetworkPol
 	}
 	ips, err := lookup(ctx, "ip", host)
 	if err != nil {
-		return nil, errors.New("destination DNS lookup failed")
+		return nil, fmt.Errorf("destination DNS lookup failed: %w", err)
 	}
 	if len(ips) == 0 || len(ips) > 64 {
 		return nil, errEndpointBlocked
@@ -81,13 +84,15 @@ func policyDial(ctx context.Context, network, address string, policy *NetworkPol
 			return nil, errEndpointBlocked
 		}
 	}
+	var dialErrs []error
 	for _, ip := range ips {
 		conn, err := dial(ctx, network, net.JoinHostPort(ip.String(), port))
 		if err == nil {
 			return conn, nil
 		}
+		dialErrs = append(dialErrs, err)
 	}
-	return nil, errors.New("destination connection failed")
+	return nil, fmt.Errorf("destination connection failed: %w", errors.Join(dialErrs...))
 }
 
 type restrictedTransport struct {

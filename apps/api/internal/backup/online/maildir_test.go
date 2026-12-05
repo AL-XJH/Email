@@ -112,7 +112,7 @@ func TestMaildirReferenceResolutionAllowsMovesButNeverCrossesMailbox(t *testing.
 	}
 }
 
-func TestMaildirReferenceRejectsAmbiguousIdentityEvenWithExactPath(t *testing.T) {
+func TestMaildirReferencePrefersReferencedFolderForHardlinkCopy(t *testing.T) {
 	dir, root := maildirTestRoot(t)
 	original := "example.test/alice/Maildir/new/duplicate"
 	maildirTestWrite(t, dir, original)
@@ -121,8 +121,11 @@ func TestMaildirReferenceRejectsAmbiguousIdentityEvenWithExactPath(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ResolveMaildirReference(original, entries); !errors.Is(err, ErrMaildirAmbiguous) {
-		t.Fatal("ambiguous version was guessed from exact original path", err)
+	if entry, err := ResolveMaildirReference(original, entries); err != nil || entry.Path != original {
+		t.Fatal("hardlink copy outside the referenced folder shadowed the original", err)
+	}
+	if _, err := ResolveMaildirReference("example.test/alice/Maildir/.Sent/new/duplicate", entries); !errors.Is(err, ErrMaildirAmbiguous) {
+		t.Fatal("ambiguous version was guessed without a same-folder candidate", err)
 	}
 }
 

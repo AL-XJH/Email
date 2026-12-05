@@ -6,21 +6,22 @@ import (
 	"path/filepath"
 )
 
-func validateSQLiteGroupSource(data string) error {
+func validateSQLiteGroupSource(data string) (os.FileInfo, error) {
 	info, err := pinnedInfo(filepath.Join(data, "lanqin.db"), false)
 	if err != nil || !sqliteSingleFile(info) {
-		return ErrSwitchUnsafe
+		return nil, ErrSwitchUnsafe
 	}
 	for _, name := range []string{"lanqin-native.jsonl", "lanqin.db-wal", "lanqin.db-shm", "lanqin.db-journal"} {
 		if requireAbsent(filepath.Join(data, name)) != nil {
-			return ErrSwitchUnsafe
+			return nil, ErrSwitchUnsafe
 		}
 	}
-	return nil
+	return info, nil
 }
 
 func setSQLiteGroupAccess(data string, owner Owner, ops switchOps) error {
-	if err := validateSQLiteGroupSource(data); err != nil {
+	pinned, err := validateSQLiteGroupSource(data)
+	if err != nil {
 		return err
 	}
 	db, err := os.OpenFile(filepath.Join(data, "lanqin.db"), os.O_RDWR, 0)
@@ -29,7 +30,22 @@ func setSQLiteGroupAccess(data string, owner Owner, ops switchOps) error {
 	}
 	defer db.Close()
 	info, err := db.Stat()
-	if err != nil || !sqliteSingleFile(info) {
+	if err != nil || !os.SameFile(pinned, info) || !sqliteSingleFile(info) {
+		return ErrSwitchUnsafe
+	}
+	// Pin the directory before touching it. A path swap must not redirect the
+	// operation to another object, so modes are changed through open handles.
+	pinnedDir, err := pinnedInfo(data, true)
+	if err != nil {
+		return ErrSwitchUnsafe
+	}
+	dir, err := os.Open(data)
+	if err != nil {
+		return ErrSwitchUnsafe
+	}
+	defer dir.Close()
+	parent, err := dir.Stat()
+	if err != nil || !os.SameFile(pinnedDir, parent) || !parent.IsDir() {
 		return ErrSwitchUnsafe
 	}
 	if err := db.Chmod(0o640); err != nil {
@@ -40,12 +56,19 @@ func setSQLiteGroupAccess(data string, owner Owner, ops switchOps) error {
 	}
 	// Chown has already completed during cloning, before setting setgid. New
 	// runtime sidecars must inherit the explicitly approved database group.
-	if err := os.Chmod(data, os.ModeSetgid|0o750); err != nil {
+	if err := dir.Chmod(os.ModeSetgid | 0o750); err != nil {
 		return err
 	}
-	parent, err := pinnedInfo(data, true)
+	parent, dirErr := dir.Stat()
 	current, statErr := db.Stat()
-	if err != nil || statErr != nil || !sqliteGroupDirectory(parent, owner.GID) || !sqliteGroupFile(current, parent, owner.GID) {
+	if dirErr != nil || statErr != nil || !sqliteGroupDirectory(parent, owner.GID) || !sqliteGroupFile(current, parent, owner.GID) {
+		return ErrSwitchUnsafe
+	}
+	// The opened objects were changed; the paths must still name those objects
+	// before the clone is published.
+	endDir, dirErr := pinnedInfo(data, true)
+	endDB, dbErr := pinnedInfo(filepath.Join(data, "lanqin.db"), false)
+	if dirErr != nil || dbErr != nil || !os.SameFile(parent, endDir) || !os.SameFile(current, endDB) {
 		return ErrSwitchUnsafe
 	}
 	return ops.syncDir(data)
