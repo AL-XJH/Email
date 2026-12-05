@@ -93,6 +93,20 @@ func TestExtractVerificationCode(t *testing.T) {
 			want:    "739204",
 		},
 		{
+			name:    "Spaceship 新设备警报：验证码单独一行、离关键词很远",
+			subject: "安全警报：检测到新设备或新位置登录尝试",
+			text: "检测到来自新设备或新位置的登录尝试\r\n\r\n你好，Guanquan，\r\n\r\n" +
+				"只需将临时验证码复制并粘贴到 Spaceship 网站上的验证表单中。\r\n\r\ne24df7\r\n\r\n" +
+				"该代码将在发出请求后三十分钟失效。\r\n\r\n用户名：\r\n\r\n1506662962",
+			want: "e24df7",
+		},
+		{
+			name:    "独立成行的 4 位纯数字不当验证码",
+			subject: "",
+			text:    "请输入临时验证码以继续\n\n8800\n\n2026",
+			want:    "",
+		},
+		{
 			name:    "空内容",
 			subject: "",
 			text:    "",

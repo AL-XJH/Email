@@ -22,6 +22,11 @@ const PROMO_CODE = /(?:promo(?:tional|tion)?|coupon|discount)\s+code\s*[:：]?\s
 // 关键词之后最多看这么多个字符
 const VERIFICATION_WINDOW = 24
 
+// 独立成行的验证码：Spaceship 这类模板把码单独放一行、与「临时验证码」那句
+// 隔了上百字符，24 字窗口够不到（实测 e24df7）。关键词之后最多再看 8 行。
+const VERIFICATION_STANDALONE_LINES = 8
+const STANDALONE_CODE = /^[0-9A-Za-z]{4,8}$/
+
 // URL 参数里的数字不算验证码（?code=8800 / /8800.html）
 const GLUE_CHARS = "/=-_.%&?"
 
@@ -44,12 +49,28 @@ function codeInWindow(rest: string): string {
   return ""
 }
 
+function standaloneCode(line: string): string {
+  const trimmed = line.trim().replace(/^[*·•\-—|]+|[*·•\-—|]+$/g, "")
+  if (!STANDALONE_CODE.test(trimmed)) return ""
+  const digits = (trimmed.match(/\d/g) || []).length
+  if (digits === 0) return ""
+  const letters = (trimmed.match(/[A-Za-z]/g) || []).length
+  if (letters === 0 && trimmed.length < 5) return ""
+  return trimmed
+}
+
 // 正文优先、主题兜底：主题里常出现日期、期号这类数字，
 // 真正的验证码基本都在正文那句「验证码：xxxx」里。
 export function extractVerificationCode(subject: string, text: string): string {
   const body = `${text || ""}\n${subject || ""}`.trim()
   if (!body) return ""
-  for (const line of body.split(/\r?\n/)) {
+  let keywordLine = -1
+  const lines = body.split(/\r?\n/)
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]
+    VERIFICATION_KEYWORD.lastIndex = 0
+    if (VERIFICATION_KEYWORD.test(line)) keywordLine = index
+    VERIFICATION_KEYWORD.lastIndex = 0
     if (!/\d/.test(line)) continue
     const instruction = line.match(VERIFICATION_INSTRUCTION)
     if (instruction) {
@@ -62,6 +83,14 @@ export function extractVerificationCode(subject: string, text: string): string {
       if (PROMO_CODE.test(line.slice(0, keyword.index + keyword[0].length))) continue
       const start = keyword.index + keyword[0].length
       const code = codeInWindow(line.slice(start))
+      if (code) return code
+    }
+    if (
+      keywordLine >= 0 &&
+      index > keywordLine &&
+      index - keywordLine <= VERIFICATION_STANDALONE_LINES
+    ) {
+      const code = standaloneCode(line)
       if (code) return code
     }
   }

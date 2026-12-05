@@ -24,7 +24,14 @@ var (
 	verificationInstructionPattern = regexp.MustCompile(`(?i)\b(?:enter|input|type|use|submit)\b[^\n]{0,40}?\bcode\b[^\n]{0,80}?\b(?:verify|verification|confirm|account|login|sign[\s-]?in)\b[^\n]{0,40}?\b(\d{4,8})\b`)
 	verificationNumericPattern     = regexp.MustCompile(`\b(\d{4,8})\b`)
 	verificationMixedPattern       = regexp.MustCompile(`\b([0-9A-Za-z]{5,8})\b`)
+	// 独立成行的验证码：Spaceship 这类模板把码单独放一行、与「临时验证码」那句
+	// 隔了上百字符，24 字窗口够不到（实测 e24df7）。
+	verificationStandalonePattern = regexp.MustCompile(`^[0-9A-Za-z]{4,8}$`)
 )
+
+// verificationStandaloneLines 关键词之后最多再看这么多行：模板通常会在关键词
+// 说明句与验证码之间夹几行空行或链接，8 行足够覆盖，又不至于把后面的营销文扫进来。
+const verificationStandaloneLines = 8
 
 const (
 	// verificationScanLimit 只看正文前若干字符：验证码永远在开头几段，
@@ -79,6 +86,31 @@ func codeInWindow(rest string) string {
 	return ""
 }
 
+// verificationStandaloneCode 判断一行是不是「光秃秃的验证码」。
+// 必须含数字（排除单词），纯数字必须 5-8 位（排除年份 2026、日期、序号）。
+func verificationStandaloneCode(line string) string {
+	line = strings.TrimSpace(strings.Trim(line, "*·•-—|"))
+	if !verificationStandalonePattern.MatchString(line) {
+		return ""
+	}
+	digits, letters := 0, 0
+	for _, r := range line {
+		switch {
+		case r >= '0' && r <= '9':
+			digits++
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'):
+			letters++
+		}
+	}
+	if digits == 0 {
+		return ""
+	}
+	if letters == 0 && len(line) < 5 {
+		return ""
+	}
+	return line
+}
+
 // 正文优先、主题兜底：主题里常出现日期、期号这类数字，
 // 真正的验证码基本都在正文那句「验证码：xxxx」里。
 func extractVerificationCode(subject, text string) string {
@@ -88,7 +120,11 @@ func extractVerificationCode(subject, text string) string {
 	if body == "" {
 		return ""
 	}
-	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+	keywordLine := -1
+	for index, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		if verificationKeywordPattern.MatchString(line) {
+			keywordLine = index
+		}
 		if !strings.ContainsAny(line, "0123456789") {
 			continue
 		}
@@ -104,6 +140,18 @@ func extractVerificationCode(subject, text string) string {
 				return code
 			}
 		}
+		if code := standaloneAfterKeyword(keywordLine, index, line); code != "" {
+			return code
+		}
 	}
 	return ""
+}
+
+// standaloneAfterKeyword 只在关键词后的若干行内接受独立成行的验证码，
+// 避免整封营销邮件里任何一个 6 位数字都被当成验证码。
+func standaloneAfterKeyword(keywordLine, index int, line string) string {
+	if keywordLine < 0 || index <= keywordLine || index-keywordLine > verificationStandaloneLines {
+		return ""
+	}
+	return verificationStandaloneCode(line)
 }

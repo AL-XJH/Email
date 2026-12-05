@@ -118,6 +118,8 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
   const hiddenLabelCount = Math.max((message.labels?.length || 0) - visibleLabels.length, 0)
   const senderName = senderDisplayName(message)
   const readStateLabel = message.isRead ? uiText("已读") : uiText("未读")
+  const verificationCode =
+    message.verificationCode || extractVerificationCode(message.subject, message.snippet)
   return (
     <div
       role="button"
@@ -212,6 +214,7 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
             <span className={cn("truncate", message.isRead ? "font-normal" : "font-semibold")}>
               {message.subject}
             </span>
+            <VerificationCodeChip code={verificationCode} />
             {(message.threadCount || 0) > 1 && (
               <Badge
                 variant="outline"
@@ -279,6 +282,59 @@ export const CompactMessageRow = React.memo(function CompactMessageRow({
   )
 }, messageRowPropsEqual)
 
+// 验证码徽标：列表行（桌面 MessageRow / 手机 CompactMessageRow）共用同一份复制逻辑。
+// 手机端走 CompactMessageRow，之前压根没渲染这个徽标，所以「电脑能看到、手机看不到」。
+function VerificationCodeChip({ code }: { code: string }) {
+  useUiLanguage()
+  const { toast } = useToast()
+  const [copied, setCopied] = React.useState(false)
+  const timer = React.useRef<number | undefined>(undefined)
+  const mounted = React.useRef(true)
+  React.useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      window.clearTimeout(timer.current)
+    }
+  }, [])
+  if (!code) return null
+  return (
+    <button
+      type="button"
+      data-copied={copied ? "true" : undefined}
+      className={cn(
+        "verification-code-chip inline-flex h-[18px] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-1.5 py-0 text-xs leading-4",
+        "transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out-quart",
+        "active:scale-[0.94]",
+        copied
+          ? "border-success-border bg-success-soft text-success-strong ring-1 ring-success-border/60 dark:text-success"
+          : "border-brand/25 bg-brand-soft/60 text-brand-strong hover:border-brand/40 hover:bg-brand-soft"
+      )}
+      title={uiText("复制验证码")}
+      onClick={(event) => {
+        event.stopPropagation()
+        const finish = (ok: boolean) => {
+          if (!mounted.current) return
+          if (!ok) {
+            toast({ title: uiText("复制失败"), variant: "destructive" })
+            return
+          }
+          setCopied(true)
+          window.clearTimeout(timer.current)
+          timer.current = window.setTimeout(() => setCopied(false), 1400)
+        }
+        void copyToClipboard(code).then(finish)
+      }}
+    >
+      <span className={cn("hidden font-medium sm:inline", copied ? "" : "text-brand-strong/80")}>
+        {copied ? uiText("已复制") : uiText("验证码")}
+      </span>
+      <code className="font-mono font-semibold">{code}</code>
+      {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3 opacity-60" />}
+    </button>
+  )
+}
+
 export const MessageRow = React.memo(function MessageRow({
   message,
   active,
@@ -293,7 +349,6 @@ export const MessageRow = React.memo(function MessageRow({
 }: MessageRowProps) {
   useUiLanguage()
   const longPress = useLongPressMenu(onLongPress)
-  const { toast } = useToast()
 
   const visibleLabels = (message.labels || []).slice(0, 2)
   const hiddenLabelCount = Math.max((message.labels?.length || 0) - visibleLabels.length, 0)
@@ -301,16 +356,6 @@ export const MessageRow = React.memo(function MessageRow({
   const readStateLabel = message.isRead ? uiText("已读") : uiText("未读")
   const verificationCode =
     message.verificationCode || extractVerificationCode(message.subject, message.snippet)
-  const [codeCopied, setCodeCopied] = React.useState(false)
-  const codeCopiedTimer = React.useRef<number | undefined>(undefined)
-  const mounted = React.useRef(true)
-  React.useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-      window.clearTimeout(codeCopiedTimer.current)
-    }
-  }, [])
   return (
     <div
       role="button"
@@ -430,50 +475,7 @@ export const MessageRow = React.memo(function MessageRow({
           </div>
           <div className="flex items-center justify-between">
             <div className="mail-list-row-preview flex min-w-0 flex-1 items-center gap-2 text-[13px] leading-[18px] text-muted-foreground">
-              {verificationCode && (
-                <button
-                  type="button"
-                  data-copied={codeCopied ? "true" : undefined}
-                  className={cn(
-                    "verification-code-chip inline-flex h-[18px] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-1.5 py-0 text-xs leading-4",
-                    "transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out-quart",
-                    "active:scale-[0.94]",
-                    codeCopied
-                      ? "border-success-border bg-success-soft text-success-strong ring-1 ring-success-border/60 dark:text-success"
-                      : "border-brand/25 bg-brand-soft/60 text-brand-strong hover:border-brand/40 hover:bg-brand-soft"
-                  )}
-                  title={uiText("复制验证码")}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    const finish = (ok: boolean) => {
-                      if (!mounted.current) return
-                      if (!ok) {
-                        toast({ title: uiText("复制失败"), variant: "destructive" })
-                        return
-                      }
-                      setCodeCopied(true)
-                      window.clearTimeout(codeCopiedTimer.current)
-                      codeCopiedTimer.current = window.setTimeout(() => setCodeCopied(false), 1400)
-                    }
-                    void copyToClipboard(verificationCode).then(finish)
-                  }}
-                >
-                  <span
-                    className={cn(
-                      "hidden font-medium sm:inline",
-                      codeCopied ? "" : "text-brand-strong/80"
-                    )}
-                  >
-                    {codeCopied ? uiText("已复制") : uiText("验证码")}
-                  </span>
-                  <code className="font-mono font-semibold">{verificationCode}</code>
-                  {codeCopied ? (
-                    <Check className="h-3 w-3" />
-                  ) : (
-                    <Copy className="h-3 w-3 opacity-60" />
-                  )}
-                </button>
-              )}
+              <VerificationCodeChip code={verificationCode} />
               {message.snippet && <span className="min-w-0 truncate">{message.snippet}</span>}
             </div>
             {(visibleLabels.length > 0 || hiddenLabelCount > 0) && (
