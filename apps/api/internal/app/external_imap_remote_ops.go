@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
@@ -89,7 +90,7 @@ func (a *App) externalIMAPRemoteFolderForLocal(ctx context.Context, accountID, l
 	}
 	// QQ 的回收站不带 SPECIAL-USE，role 是 "Deleted Messages" 这种非标准值。
 	if role == "Trash" {
-		for _, candidate := range []string{"Deleted Messages", "已删除", "Deleted"} {
+		for _, candidate := range externalIMAPTrashFolderNames {
 			for _, folder := range folders {
 				if strings.EqualFold(folder.Name, candidate) {
 					return folder.Name, true
@@ -99,6 +100,11 @@ func (a *App) externalIMAPRemoteFolderForLocal(ctx context.Context, accountID, l
 	}
 	return "", false
 }
+
+// externalIMAPTrashFolderNames 是服务端没给 SPECIAL-USE Trash 角色时的名称兜底。
+// 找回收站路径与判断「有没有回收站」必须用同一份名单，否则会出现
+// 「说有回收站、却找不到」的错配（QQ、网易、139 只回中文文件夹名）。
+var externalIMAPTrashFolderNames = []string{"Deleted Messages", "已删除", "Deleted", "Trash", "回收站", "已删除邮件"}
 
 // externalIMAPRemoteTrashState 判断账号远端有没有回收站角色。known=false 表示
 // 还没有文件夹快照（同步没跑过），这时不能据此拒绝删除，沿用它原来的本地删除。
@@ -116,7 +122,7 @@ func (a *App) externalIMAPRemoteTrashState(ctx context.Context, accountID string
 		}
 	}
 	// QQ/网易等不带 SPECIAL-USE，role 是 "Deleted Messages" 这种非标准值。
-	for _, candidate := range []string{"Deleted Messages", "已删除", "Deleted", "Trash", "回收站", "已删除邮件"} {
+	for _, candidate := range externalIMAPTrashFolderNames {
 		for _, folder := range folders {
 			if strings.EqualFold(folder.Name, candidate) {
 				return true, true
@@ -151,10 +157,16 @@ func externalIMAPSystemRole(name string) string {
 // externalIMAPFolderUIDValidity 返回某远端文件夹当前的 UIDVALIDITY（0 = 未知）。
 // 映射行里的 UID 只在同一 UID 空间里有效：UIDVALIDITY 变了以后，旧行的 UID
 // 可能指向另一封信，任何远端操作都必须先确认它属于当前空间。
-func (a *App) externalIMAPFolderUIDValidity(ctx context.Context, accountID, remoteFolder string) uint32 {
+func (a *App) externalIMAPFolderUIDValidity(ctx context.Context, accountID, remoteFolder string) (uint32, error) {
 	var validity uint32
-	_ = a.db.QueryRowContext(ctx, `SELECT uid_validity FROM external_imap_folder_states WHERE account_id=? AND remote_folder=?`, accountID, remoteFolder).Scan(&validity)
-	return validity
+	err := a.db.QueryRowContext(ctx, `SELECT uid_validity FROM external_imap_folder_states WHERE account_id=? AND remote_folder=?`, accountID, remoteFolder).Scan(&validity)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("failed to read uid validity of %s: %w", remoteFolder, err)
+	}
+	return validity, nil
 }
 
 // externalIMAPMappingUIDCurrent 判断一条映射是否仍属于该文件夹当前的 UID 空间。
@@ -164,7 +176,13 @@ func (a *App) externalIMAPMappingUIDCurrent(ctx context.Context, mapping externa
 	if mapping.UIDValidity == 0 {
 		return true
 	}
-	current := a.externalIMAPFolderUIDValidity(ctx, mapping.AccountID, mapping.RemoteFolder)
+	current, err := a.externalIMAPFolderUIDValidity(ctx, mapping.AccountID, mapping.RemoteFolder)
+	if err != nil {
+		// 读不出当前 UIDVALIDITY 时无法证明映射过期，保持旧行为（按可用处理），
+		// 但必须留痕：否则「UID 空间判断失效」会静默成「一切正常」。
+		a.log.Warn("failed to read external imap uid validity; treating mapping as current", "account", mapping.AccountID, "folder", mapping.RemoteFolder, "error", err)
+		return true
+	}
 	return current == 0 || mapping.UIDValidity == current
 }
 
@@ -290,7 +308,17 @@ func (a *App) externalIMAPMoveOnServer(ctx context.Context, msg *MailMessage, ta
 		source.AccountID, source.RemoteFolder, source.UIDValidity, source.UID)
 	if hasNewUID {
 		if uidValidity == 0 {
-			uidValidity = source.UIDValidity
+			// 不能拿源文件夹的 UIDVALIDITY 冒充目标：写错会让下一轮同步把这条
+			// 映射判成过期，然后重复导入。先从文件夹快照里补一次。
+			if resolved, resolveErr := a.externalIMAPFolderUIDValidity(ctx, source.AccountID, target); resolveErr != nil {
+				a.log.Warn("failed to resolve destination uid validity after move", "account", source.AccountID, "folder", target, "error", resolveErr)
+			} else {
+				uidValidity = resolved
+			}
+		}
+		if uidValidity == 0 {
+			a.log.Warn("skipping external imap mapping rewrite after move: destination uid validity unknown", "account", source.AccountID, "folder", target)
+			return nil
 		}
 		_, _ = a.db.ExecContext(ctx, `INSERT OR REPLACE INTO external_imap_messages(account_id,remote_folder,uid_validity,uid,message_id,local_message_id,is_read,is_starred,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
 			source.AccountID, target, uidValidity, newUID, source.MessageID, msg.ID, boolInt(source.IsRead), boolInt(source.IsStarred), now, now)
@@ -362,7 +390,6 @@ func (a *App) externalIMAPMoveManyOnServer(ctx context.Context, messages []*Mail
 			return item.items[i].mapping.UID < item.items[j].mapping.UID
 		})
 		uids := make([]uint32, 0, len(item.items))
-		uidValidity := item.items[0].mapping.UIDValidity
 		for _, entry := range item.items {
 			uids = append(uids, entry.mapping.UID)
 		}
@@ -375,13 +402,28 @@ func (a *App) externalIMAPMoveManyOnServer(ctx context.Context, messages []*Mail
 			continue
 		}
 		if destValidity == 0 {
-			destValidity = uidValidity
+			// 不能拿源文件夹的 UIDVALIDITY 冒充目标：写错会让下一轮同步把整批
+			// 映射判成过期，然后重复导入。先从文件夹快照里补一次。
+			if resolved, resolveErr := a.externalIMAPFolderUIDValidity(ctx, item.accountID, target); resolveErr != nil {
+				a.log.Warn("failed to resolve destination uid validity after move", "account", item.accountID, "folder", target, "error", resolveErr)
+			} else {
+				destValidity = resolved
+			}
 		}
 		for _, entry := range item.items {
 			_, _ = a.db.ExecContext(ctx, `DELETE FROM external_imap_messages WHERE account_id=? AND remote_folder=? AND uid_validity=? AND uid=?`,
 				entry.mapping.AccountID, item.source, entry.mapping.UIDValidity, entry.mapping.UID)
 		}
-		if len(newUIDs) == len(item.items) {
+		switch {
+		case destValidity == 0:
+			a.log.Warn("skipping external imap mapping rewrite after move: destination uid validity unknown", "account", item.accountID, "folder", target)
+		case len(newUIDs) != len(item.items):
+			a.log.Warn("skipping external imap mapping rewrite after move: COPYUID returned a different count", "account", item.accountID, "folder", target, "sent", len(item.items), "returned", len(newUIDs))
+		case !sort.SliceIsSorted(newUIDs, func(i, j int) bool { return newUIDs[i] < newUIDs[j] }):
+			// RFC 4315 要求 COPYUID 目标 UID 按源 UID 升序返回；顺序不可信时
+			// 按下标对位会把映射挂到别人的新 UID 上，宁可不写。
+			a.log.Warn("skipping external imap mapping rewrite after move: COPYUID order not ascending", "account", item.accountID, "folder", target)
+		default:
 			for i, entry := range item.items {
 				_, _ = a.db.ExecContext(ctx, `INSERT OR REPLACE INTO external_imap_messages(account_id,remote_folder,uid_validity,uid,message_id,local_message_id,is_read,is_starred,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
 					entry.mapping.AccountID, target, destValidity, newUIDs[i], entry.mapping.MessageID, entry.msg.ID, boolInt(entry.mapping.IsRead), boolInt(entry.mapping.IsStarred), now, now)
@@ -394,13 +436,18 @@ func (a *App) externalIMAPMoveManyOnServer(ctx context.Context, messages []*Mail
 // externalIMAPDeleteMapping 选一封邮件该从哪个远端文件夹彻底删除。
 // 当前在远端回收站里就从回收站删（Gmail 的「所有邮件」不含回收站里的邮件，
 // 拿旧 UID 去 EXPUNGE 是空操作）；否则优先「所有邮件」，一次清干净。
-func (a *App) externalIMAPDeleteMapping(ctx context.Context, msg *MailMessage) (externalIMAPRemoteMapping, bool) {
+// 返回 error 用于区分两种「没有可删映射」：纯本地邮件（没有映射行，什么都不用做）
+// 与映射存在但全部过期/读不出来（远端确实有这封信，但 UID 空间变了，不能假装删成功）。
+func (a *App) externalIMAPDeleteMapping(ctx context.Context, msg *MailMessage) (externalIMAPRemoteMapping, bool, error) {
 	mappings, err := a.externalIMAPMappingsForMessage(ctx, msg.ID)
-	if err != nil || len(mappings) == 0 {
-		return externalIMAPRemoteMapping{}, false
+	if err != nil {
+		return externalIMAPRemoteMapping{}, false, externalIMAPRemoteError("读取外部邮件同步状态失败：%v", err)
+	}
+	if len(mappings) == 0 {
+		return externalIMAPRemoteMapping{}, false, nil
 	}
 	// 旧 UIDVALIDITY 的映射行不能用来 EXPUNGE：UID 在新空间里可能已经是
-	// 另一封信。没有可用映射就退化成「只删本地」。
+	// 另一封信。没有可用映射就报错让上层回滚，别静默只删本地。
 	usable := make([]externalIMAPRemoteMapping, 0, len(mappings))
 	for _, item := range mappings {
 		if a.externalIMAPMappingUIDCurrent(ctx, item) {
@@ -408,7 +455,7 @@ func (a *App) externalIMAPDeleteMapping(ctx context.Context, msg *MailMessage) (
 		}
 	}
 	if len(usable) == 0 {
-		return externalIMAPRemoteMapping{}, false
+		return externalIMAPRemoteMapping{}, false, externalIMAPRemoteError("远端文件夹的 UID 已重新编号，暂时无法定位服务器上的这封邮件，请等同步完成后再试")
 	}
 	primary := a.externalIMAPPrimaryMapping(ctx, msg, usable)
 	chosen := usable[0]
@@ -423,7 +470,7 @@ func (a *App) externalIMAPDeleteMapping(ctx context.Context, msg *MailMessage) (
 			}
 		}
 	}
-	return chosen, true
+	return chosen, true, nil
 }
 
 // externalIMAPDeleteManyOnServer 批量彻底删除：同账号同远端文件夹一条连接、
@@ -440,7 +487,11 @@ func (a *App) externalIMAPDeleteManyOnServer(ctx context.Context, messages []*Ma
 	}
 	groups := map[string]*group{}
 	for _, msg := range messages {
-		mapping, ok := a.externalIMAPDeleteMapping(ctx, msg)
+		mapping, ok, mapErr := a.externalIMAPDeleteMapping(ctx, msg)
+		if mapErr != nil {
+			failed[msg.ID] = mapErr
+			continue
+		}
 		if !ok {
 			continue
 		}
@@ -480,7 +531,10 @@ func (a *App) externalIMAPDeleteManyOnServer(ctx context.Context, messages []*Ma
 
 // externalIMAPDeleteOnServer 真正从远端删掉一封邮件。
 func (a *App) externalIMAPDeleteOnServer(ctx context.Context, msg *MailMessage) error {
-	chosen, ok := a.externalIMAPDeleteMapping(ctx, msg)
+	chosen, ok, err := a.externalIMAPDeleteMapping(ctx, msg)
+	if err != nil {
+		return err
+	}
 	if !ok {
 		return nil
 	}
@@ -527,6 +581,10 @@ type externalIMAPReadFlagBatcher interface {
 // externalIMAPReadSyncBudget 是网页请求里等待远端标志写入的上限。远端不可达
 // 时本地结果照样保留（下一轮同步会按远端状态纠正），但请求不能被拨号拖死。
 const externalIMAPReadSyncBudget = 6 * time.Second
+
+// externalIMAPReadSyncHardBudget 是后台远端写入的硬上限：超过就放弃这次写入
+// （本地状态已改完，下一轮同步会按远端纠正）。
+const externalIMAPReadSyncHardBudget = 45 * time.Second
 
 // externalIMAPStarFlagBatcher 是远端批量星标入口，与已读一样用窄接口，
 // 测试假客户端不必全部实现。
@@ -603,12 +661,14 @@ func (a *App) externalIMAPSyncReadStateOnServer(ctx context.Context, messageIDs 
 	if len(ids) == 0 {
 		return
 	}
-	// 请求返回后远端写入还要继续（页面不需要等 IMAP），所以剥掉取消信号，
-	// 只保留自己的预算。
-	base := context.WithoutCancel(ctx)
+	// 请求返回后远端写入还要继续（页面不需要等 IMAP），所以剥掉取消信号。
+	// 但必须给这段后台工作自己的硬上限：WithoutCancel 连同 deadline 一起剥掉，
+	// 远端卡住时每个请求都会留下一条永久挂着的拨号/登录。
+	base, cancel := context.WithTimeout(context.WithoutCancel(ctx), externalIMAPReadSyncHardBudget)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer cancel()
 		a.externalIMAPSyncReadStateNow(base, ids, read)
 	}()
 	select {

@@ -776,10 +776,13 @@ func (a *App) handleExternalIMAPOAuthCallback(w http.ResponseWriter, r *http.Req
 	if !token.Expiry.IsZero() {
 		expiry = token.Expiry.UTC().Format(time.RFC3339Nano)
 	}
-	authorizedEmail, err := externalIMAPOAuthEmail(provider, token)
-	if err != nil {
-		respondError(w, http.StatusBadRequest, err.Error())
-		return
+	// id_token 里的 email 只作为候选兜底：重授权分支用的是账号现有用户名，
+	// 新建账号也能靠用户自己填的地址登进去。解析失败不该把整次授权挡成 400。
+	authorizedEmail := ""
+	if email, emailErr := externalIMAPOAuthEmail(provider, token); emailErr != nil {
+		a.log.Warn("failed to derive email from oauth token", "provider", provider, "error", emailErr)
+	} else {
+		authorizedEmail = email
 	}
 	// 重新授权：只换 token，账号原有绑定邮箱、用户名和已同步邮件全部保留。
 	// 这里只允许用账号现有的用户名登录；如果用户在授权页选了另一个邮箱，
@@ -2692,17 +2695,17 @@ func (a *App) retryExternalIMAPPendingFetches(ctx context.Context, account exter
 
 // externalIMAPDeletedUIDs 返回某文件夹在指定 UIDVALIDITY 下被本地删掉的 UID。
 // UIDVALIDITY 变了以后 UID 空间重建，旧墓碑不再适用。
-func (a *App) externalIMAPDeletedUIDs(ctx context.Context, accountID, folder string, uidValidity uint32) map[uint32]bool {
+func (a *App) externalIMAPDeletedUIDs(ctx context.Context, accountID, folder string, uidValidity uint32) (map[uint32]bool, error) {
 	out := map[uint32]bool{}
 	if uidValidity == 0 {
-		return out
+		return out, nil
 	}
 	rows, err := a.db.QueryContext(ctx, `SELECT uid FROM external_imap_deleted_messages
 		WHERE account_id=? AND remote_folder=? AND uid_validity=?`, accountID, folder, uidValidity)
 	if err != nil {
-		// 墓碑读失败会把已删邮件当成没导过，下一轮又拉回来。
-		a.log.Warn("external imap tombstones read failed", "account", accountID, "folder", folder, "error", err)
-		return out
+		// 墓碑读失败不能当成「没有墓碑」：那样用户本地删掉的邮件会在下一轮
+		// 被重新导回来。宁可这一轮同步失败（下一轮重试），也不 fail-open。
+		return nil, fmt.Errorf("external imap tombstones read failed: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -2711,7 +2714,10 @@ func (a *App) externalIMAPDeletedUIDs(ctx context.Context, accountID, folder str
 			out[uid] = true
 		}
 	}
-	return out
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("external imap tombstones read failed: %w", err)
+	}
+	return out, nil
 }
 
 // recordExternalIMAPDeletion 在本地彻底删除一封外部导入的邮件时，把它的远端
@@ -2886,7 +2892,10 @@ func (a *App) syncExternalIMAPFolder(ctx context.Context, account externalIMAPAc
 	processed := 0
 	quotaStop := false
 	fetchAborted := false
-	deletedUIDs := a.externalIMAPDeletedUIDs(ctx, account.ID, folder.Name, folder.UIDValidity)
+	deletedUIDs, tombstoneErr := a.externalIMAPDeletedUIDs(ctx, account.ID, folder.Name, folder.UIDValidity)
+	if tombstoneErr != nil {
+		return imported, skipped, failed, tombstoneErr
+	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	for !pendingStop && processed < externalIMAPSyncMaxPerRun {
 		batchLimit := min(externalIMAPSyncBatchSize, externalIMAPSyncMaxPerRun-processed)
@@ -3895,7 +3904,11 @@ func (a *App) externalIMAPOAuthAccessToken(ctx context.Context, account external
 	}
 	var expiry time.Time
 	var expiryRaw sql.NullString
-	_ = a.db.QueryRowContext(ctx, `SELECT oauth_expiry FROM external_imap_accounts WHERE id=?`, account.ID).Scan(&expiryRaw)
+	if err := a.db.QueryRowContext(ctx, `SELECT oauth_expiry FROM external_imap_accounts WHERE id=?`, account.ID).Scan(&expiryRaw); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// 读不到过期时间不能当成「永不过期」：access token 过期后会一直拿旧的
+		// 去连，每次失败又不会触发刷新。
+		return "", fmt.Errorf("failed to load oauth expiry: %w", err)
+	}
 	if expiryRaw.Valid && strings.TrimSpace(expiryRaw.String) != "" {
 		expiry = parseTime(expiryRaw.String)
 	}
@@ -3934,7 +3947,16 @@ func (a *App) externalIMAPOAuthAccessToken(ctx context.Context, account external
 	if !token.Expiry.IsZero() {
 		expiryText = token.Expiry.UTC().Format(time.RFC3339Nano)
 	}
-	_, _ = a.db.ExecContext(ctx, `UPDATE external_imap_accounts SET oauth_access_token_ciphertext=?,oauth_refresh_token_ciphertext=?,oauth_expiry=?,updated_at=? WHERE id=?`, accessCipher, refreshCipher, expiryText, a.now().UTC().Format(time.RFC3339Nano), account.ID)
+	// CAS：只覆盖读到的那份 access token 还没被别人换掉的行，避免并发刷新
+	// 交错写回旧值（刷新 token 会轮换，写回旧值等于把账号锁死）。
+	res, execErr := a.db.ExecContext(ctx, `UPDATE external_imap_accounts SET oauth_access_token_ciphertext=?,oauth_refresh_token_ciphertext=?,oauth_expiry=?,updated_at=? WHERE id=? AND oauth_access_token_ciphertext=?`,
+		accessCipher, refreshCipher, expiryText, a.now().UTC().Format(time.RFC3339Nano), account.ID, account.OAuthAccessTokenCiphertext)
+	if execErr != nil {
+		// 写不进新 token 不算致命：本次已经拿到可用 token，下一轮会再刷一次。
+		a.log.Warn("failed to persist refreshed oauth token", "account", account.ID, "error", execErr)
+	} else if affected, affectedErr := res.RowsAffected(); affectedErr == nil && affected == 0 {
+		a.log.Info("refreshed oauth token not persisted: account credentials changed concurrently", "account", account.ID)
+	}
 	return token.AccessToken, nil
 }
 

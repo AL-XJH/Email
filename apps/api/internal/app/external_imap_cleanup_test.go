@@ -160,7 +160,7 @@ func TestExternalIMAPReconnectCleanupClearsTombstonesAndSnapshot(t *testing.T) {
 		t.Fatalf("reconnect cleanup left %d tombstones; the rescan will skip every imported UID", tombstones)
 	}
 	for _, folder := range []string{"INBOX", "Sent"} {
-		if got := a.externalIMAPDeletedUIDs(ctx, accountID, folder, 7); len(got) != 0 {
+		if got, err := a.externalIMAPDeletedUIDs(ctx, accountID, folder, 7); err != nil || len(got) != 0 {
 			t.Fatalf("tombstone set for %s after cleanup = %v, want empty", folder, got)
 		}
 	}
@@ -773,11 +773,14 @@ func TestRecordExternalIMAPDeletionLeavesTombstone(t *testing.T) {
 	if mappings != 0 {
 		t.Fatalf("mapping rows=%d, want 0", mappings)
 	}
-	deleted := a.externalIMAPDeletedUIDs(ctx, accountID, "INBOX", 7)
+	deleted, err := a.externalIMAPDeletedUIDs(ctx, accountID, "INBOX", 7)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !deleted[42] {
 		t.Fatalf("uid 42 must be tombstoned, got %v", deleted)
 	}
-	if other := a.externalIMAPDeletedUIDs(ctx, accountID, "INBOX", 8); len(other) != 0 {
+	if other, err := a.externalIMAPDeletedUIDs(ctx, accountID, "INBOX", 8); err != nil || len(other) != 0 {
 		t.Fatalf("tombstone must not leak into another UIDVALIDITY, got %v", other)
 	}
 }

@@ -90,6 +90,7 @@ type App struct {
 	syncEventClients               map[chan struct{}]string
 	sseConnections                 map[string]int
 	externalIMAP                   externalIMAPClientFactory
+	externalIMAPFolderMu           sync.Mutex
 	linuxDoOAuth                   linuxDoOAuthClient
 	telegramAPIBaseURL             string
 	messageSearchFTS               bool

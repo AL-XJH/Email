@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
@@ -218,7 +219,7 @@ func (a *App) translateTexts(ctx context.Context, texts []string, target string)
 	copy(out, texts)
 
 	provider := normalizeTranslateProvider(a.config().TranslateProvider)
-	if provider == translateProviderAI && !a.aiTranslateConfigured() {
+	if provider == translateProviderAI && (!a.aiTranslateConfigured() || translateAIInCooldown(a.now())) {
 		provider = translateProviderBuiltin
 	}
 
@@ -255,7 +256,24 @@ func (a *App) translateTexts(ctx context.Context, texts []string, target string)
 		if a.log != nil {
 			a.log.Warn("ai translate failed; falling back to builtin engines", "error", err)
 		}
+		// 冷却一小段时间：AI 端点挂了（密钥错、限流、网络不通）时不能让每个
+		// 请求都白等 30 秒超时再退回免费接口。
+		translateAIStartCooldown(a.now())
 		provider = translateProviderBuiltin
+		// 上次退回 builtin 时写入的是 builtin 键，这里要重新吃一遍缓存，否则
+		// 同一封邮件每次打开都会再打一次免费接口。
+		remaining := pending[:0]
+		for _, i := range pending {
+			if cached, ok := translateCacheGet(provider, target, strings.TrimSpace(texts[i])); ok {
+				out[i] = cached
+				continue
+			}
+			remaining = append(remaining, i)
+		}
+		pending = remaining
+		if len(pending) == 0 {
+			return out, "", nil
+		}
 	}
 
 	// 1. dict-chrome-ex，可批量
@@ -274,6 +292,7 @@ func (a *App) translateTexts(ctx context.Context, texts []string, target string)
 	failures = append(failures, "dict: "+err.Error())
 
 	// 2. gtx，逐条
+	gtxDone := make(map[int]bool, len(pending))
 	for n, i := range pending {
 		value, src, gerr := googleGTXTranslate(ctx, strings.TrimSpace(texts[i]), target)
 		if gerr != nil {
@@ -284,6 +303,7 @@ func (a *App) translateTexts(ctx context.Context, texts []string, target string)
 			source = src
 		}
 		out[i] = value
+		gtxDone[i] = true
 		translateCachePut(provider, target, strings.TrimSpace(texts[i]), value)
 		if n == len(pending)-1 {
 			return out, source, nil
@@ -297,6 +317,11 @@ func (a *App) translateTexts(ctx context.Context, texts []string, target string)
 	// 一个前台请求占死一个 goroutine，还会连带拖慢 Telegram 翻译。
 	attempted := 0
 	for _, i := range pending {
+		if gtxDone[i] {
+			// gtx 中途失败前翻好的那些不要再交给 MyMemory 重翻一遍（会把
+			// 更通顺的译文覆盖成免费接口的版本）。
+			continue
+		}
 		if attempted >= translateMyMemoryMaxItems {
 			break
 		}
@@ -419,14 +444,16 @@ func parseChromeDictResponse(raw any) ([]string, string, error) {
 	}
 	out := make([]string, 0, len(items))
 	source := ""
-	for _, item := range items {
+	for index, item := range items {
 		pair, ok := item.([]any)
 		if !ok || len(pair) == 0 {
-			continue
+			// 跳过坏项会让后面的译文整体错位（第 n 条译文对到第 n+1 个节点），
+			// 宁可整批失败退回下一个引擎。
+			return nil, "", fmt.Errorf("malformed dict response item %d", index)
 		}
 		text, ok := pair[0].(string)
 		if !ok {
-			continue
+			return nil, "", fmt.Errorf("malformed dict response item %d", index)
 		}
 		if len(pair) > 1 && source == "" {
 			if lang, ok := pair[1].(string); ok {
@@ -506,9 +533,20 @@ func myMemoryTranslate(ctx context.Context, text, target string) (string, error)
 	if err := json.NewDecoder(io.LimitReader(res.Body, 2*1024*1024)).Decode(&payload); err != nil {
 		return "", err
 	}
+	// 免费额度用尽时 MyMemory 仍回 HTTP 200，正文是
+	// "MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY..."。
+	// 不查 responseStatus 就会把这句警告当成译文写进缓存。
+	if status, isString := payload.ResponseStatus.(string); isString {
+		if code := strings.TrimSpace(status); code != "" && !strings.EqualFold(code, "200") {
+			return "", fmt.Errorf("mymemory response status %s", code)
+		}
+	}
 	value := strings.TrimSpace(payload.ResponseData.TranslatedText)
 	if value == "" {
 		return "", errors.New("empty mymemory translation")
+	}
+	if strings.HasPrefix(strings.ToUpper(value), "MYMEMORY WARNING") {
+		return "", errors.New("mymemory quota exhausted")
 	}
 	return value, nil
 }
@@ -594,7 +632,9 @@ func shouldSkipHTMLTranslationElement(tag string) bool {
 
 func containsTranslatableLetter(value string) bool {
 	for _, r := range value {
-		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '\u4e00' && r <= '\u9fff') {
+		// 用 unicode 的字母类而不是 ASCII+CJK 白名单：以前俄语、希腊语、日文
+		// 假名、韩文、阿拉伯语的整封邮件都被判成「没有可译内容」。
+		if unicode.IsLetter(r) {
 			return true
 		}
 	}

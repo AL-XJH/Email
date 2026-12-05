@@ -36,6 +36,11 @@ func (a *App) reconcileExternalIMAPFolders(ctx context.Context, account external
 	if len(folders) == 0 {
 		return
 	}
+	// 后台同步与手动「立即同步」会同时进来：改名不是幂等的，两条路径交错会把
+	// 同一份状态行挪两次、把新名字的镜像文件夹删掉又重建。对账本身只有几条
+	// SQL，用进程内互斥串行化最省事。
+	a.externalIMAPFolderMu.Lock()
+	defer a.externalIMAPFolderMu.Unlock()
 	states, err := a.externalIMAPFolderStates(ctx, account.ID)
 	if err != nil {
 		a.log.Warn("external imap folder reconcile skipped", "account", account.ID, "error", err)
@@ -110,6 +115,13 @@ func (a *App) reconcileExternalIMAPFolders(ctx context.Context, account external
 			a.renameExternalIMAPFolderState(ctx, account, state, fresh[j].Name)
 			continue
 		}
+		if state.UIDValidity == 0 {
+			// 状态行的 UIDVALIDITY 是 0（STATUS 失败时写进去的）。没有它就无法
+			// 判断「这个名字消失」是不是改名，按删除处理会把还存在的文件夹断开、
+			// 清掉全部映射，下一轮再整箱重导一遍。宁可这一轮留着不动。
+			a.log.Warn("external imap folder vanish not confirmed: unknown uid validity", "account", account.ID, "folder", state.RemoteFolder)
+			continue
+		}
 		a.detachExternalIMAPFolder(ctx, account, state)
 	}
 }
@@ -149,17 +161,52 @@ func (a *App) renameExternalIMAPFolderState(ctx context.Context, account externa
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
-	// 新名字在改名被识别之前可能已经同步过几封（先建了空镜像），同 (uid_validity,uid)
-	// 的行以旧名字那份为准，否则下面的 UPDATE 会撞主键。
-	if _, err := tx.ExecContext(ctx, `DELETE FROM external_imap_messages
-		WHERE account_id=? AND remote_folder=? AND EXISTS (
-			SELECT 1 FROM external_imap_messages keep
-			WHERE keep.account_id=? AND keep.remote_folder=?
-				AND keep.uid_validity=external_imap_messages.uid_validity
-				AND keep.uid=external_imap_messages.uid)`,
-		account.ID, target, account.ID, state.RemoteFolder); err != nil {
+	// 新名字在改名被识别之前可能已经同步过几封（先建了空镜像）。先把两边的 (uid_validity, uid) 都读出来，在 Go 里求交集再逐条删：自引用
+	// 的 DELETE ... WHERE EXISTS (SELECT ... FROM 同表) 在 MySQL 上是 1093；
+	// 而同 (uid_validity,uid) 的行以旧名字那份为准，否则下面的 UPDATE 撞主键。
+	type mappingKey struct {
+		validity uint32
+		uid      uint32
+	}
+	readKeys := func(folder string) ([]mappingKey, error) {
+		rows, err := tx.QueryContext(ctx, `SELECT uid_validity, uid FROM external_imap_messages WHERE account_id=? AND remote_folder=?`, account.ID, folder)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var keys []mappingKey
+		for rows.Next() {
+			var key mappingKey
+			if err := rows.Scan(&key.validity, &key.uid); err != nil {
+				return nil, err
+			}
+			keys = append(keys, key)
+		}
+		return keys, rows.Err()
+	}
+	sourceKeys, err := readKeys(state.RemoteFolder)
+	if err != nil {
 		a.log.Warn("external imap folder rename failed", "account", account.ID, "from", state.RemoteFolder, "to", target, "error", err)
 		return
+	}
+	targetKeys, err := readKeys(target)
+	if err != nil {
+		a.log.Warn("external imap folder rename failed", "account", account.ID, "from", state.RemoteFolder, "to", target, "error", err)
+		return
+	}
+	keep := make(map[mappingKey]bool, len(sourceKeys))
+	for _, key := range sourceKeys {
+		keep[key] = true
+	}
+	for _, key := range targetKeys {
+		if !keep[key] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM external_imap_messages WHERE account_id=? AND remote_folder=? AND uid_validity=? AND uid=?`,
+			account.ID, target, key.validity, key.uid); err != nil {
+			a.log.Warn("external imap folder rename failed", "account", account.ID, "from", state.RemoteFolder, "to", target, "error", err)
+			return
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE external_imap_messages SET remote_folder=?, updated_at=? WHERE account_id=? AND remote_folder=?`,
 		target, now, account.ID, state.RemoteFolder); err != nil {
@@ -201,11 +248,11 @@ func (a *App) renameExternalIMAPFolderState(ctx context.Context, account externa
 	// 改名被识别之前为新名字建的空镜像文件夹现在没人引用了：留着会在侧栏多一个
 	// 同名空文件夹，而 folders 表还有 UNIQUE(mailbox_id,name)，不删掉旧镜像改不过名。
 	if orphanLocalFolderID != "" && orphanLocalFolderID != state.LocalFolderID {
-		var count int
-		if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE folder_id=?`, orphanLocalFolderID).Scan(&count); err == nil && count == 0 {
-			if _, err := a.db.ExecContext(ctx, `DELETE FROM folders WHERE id=? AND mailbox_id=?`, orphanLocalFolderID, account.MailboxID); err != nil {
-				a.log.Warn("failed to delete orphaned external imap folder", "folder", orphanLocalFolderID, "error", err)
-			}
+		// 一条语句里带「没有邮件」条件：先 COUNT 再 DELETE 的话，中间并发导入
+		// 一封信就会被 folders 的 ON DELETE CASCADE 连邮件一起删掉。
+		if _, err := a.db.ExecContext(ctx, `DELETE FROM folders WHERE id=? AND mailbox_id=? AND NOT EXISTS (SELECT 1 FROM messages WHERE folder_id=?)`,
+			orphanLocalFolderID, account.MailboxID, orphanLocalFolderID); err != nil {
+			a.log.Warn("failed to delete orphaned external imap folder", "folder", orphanLocalFolderID, "error", err)
 		}
 	}
 	a.log.Info("external imap folder renamed on server", "account", account.ID, "from", state.RemoteFolder, "to", target)

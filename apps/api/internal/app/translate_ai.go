@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -31,6 +32,21 @@ const translateAIDefaultPrompt = `你是邮件翻译引擎。用户会给你一�
 3. 已经是目标语言的元素原样返回，不要改写。`
 
 var translateAIHTTPClient = &http.Client{Timeout: translateAITimeout}
+
+// 冷却窗口：AI 端点失败（密钥错、限流、网络不通）后的一段时间里直接走内置
+// 免费接口。没有这个冷却，每个请求都要先白等 translateAITimeout 才退回。
+const translateAICooldownWindow = 5 * time.Minute
+
+var translateAICooldownUntil atomic.Int64 // unix nano
+
+func translateAIStartCooldown(now time.Time) {
+	translateAICooldownUntil.Store(now.Add(translateAICooldownWindow).UnixNano())
+}
+
+func translateAIInCooldown(now time.Time) bool {
+	until := translateAICooldownUntil.Load()
+	return until > 0 && now.UnixNano() < until
+}
 
 type translateAIChatRequest struct {
 	Model       string               `json:"model"`
