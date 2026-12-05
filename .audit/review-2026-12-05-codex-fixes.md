@@ -98,6 +98,8 @@ tsc -b + vite build）通过。
 ## 已知残留
 
 - `queueTimestamp`（`apps/api/internal/app/util.go`）统一为定宽后，历史
-  `send_queue` / `delivery_events` 行仍是变宽 RFC3339Nano，无迁移；同秒内混排可能差一拍。
+  `send_queue` / `delivery_events` 行仍是变宽 RFC3339Nano：已由 `bf61ba6` 的
+  `migrateQueueTimestampFixedWidth`（`apps/api/internal/app/queue_timestamp_migration.go`）
+  在启动时一次性重写，标记 `system_settings.queueTimestampFixedWidth=v1`。
 - 恢复侧冒号策略放宽到「Linux 允许」，若将来支持 Windows 恢复，需按 ADS 语义重审。
 - codex 逐条判定的依据以代码摘录为准，行号可能偏移 1–60 行。
