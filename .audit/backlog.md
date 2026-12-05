@@ -2913,3 +2913,16 @@ XJH，你好：
 口径：目前只有「黑名单发件人」一条路径会自动把邮件搬进垃圾邮件，所以这就是全部来源。历史邮件不回溯（上线前已经在垃圾箱里的不补记）。
 
 门禁：`gofmt -l .` 无输出；`go vet ./...` + 全量 `go test -parallel 2 ./... -count=1` 12 包全绿（internal/app 见提交记录）；`pnpm run check` 绿（vite build ✓ 648ms）。
+
+## 2026-12-05 十项体验改造（commit 577d1b2）
+
+- 垃圾判定：收信时 `X-Spam-Status: Yes` 记入 `spam_interceptions`（reason=`rspamd`），
+  存量按 spam 角色文件夹回填一次（marker `spamVerdictBackfill`）；统计卡「垃圾拦截」改名「垃圾判定」。
+- 内联图：`NewHTMLPolicy` 放行 `data:` 图片；存量含 `data:image/` 的邮件重建 body_html
+  （marker `dataURIImageBodiesRebuilt`）。
+- AI 翻译：密钥指纹 `translateAiKeyHint`；`translateAiThinking`（default/on/off）透传 `thinking`。
+- 清理页并入数据统计；统计页删重复三格、平均邮件大小移入存储卡。
+- 日系配色：统计用浅葱 #33A6B8/藍 #0D5661，成功绿统一常磐緑 #1B813E（token 化）。
+- Switch 几何：h-5/w-9、16px 滑块、4px/2px 同心圆角。
+
+门禁：go vet + go test 12 包绿（internal/app 314.5s），前端 check 绿。未部署。
