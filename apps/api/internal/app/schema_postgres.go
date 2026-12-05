@@ -53,8 +53,10 @@ func postgresFreshSchema() []string {
 			user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 			token_hash VARCHAR(255) NOT NULL UNIQUE,
 			expires_at VARCHAR(35) NOT NULL,
+			attempts INTEGER NOT NULL DEFAULT 0,
 			created_at VARCHAR(35) NOT NULL
 		)`,
+		`CREATE INDEX idx_login_challenges_expires ON login_challenges(expires_at)`,
 		`CREATE TABLE login_rate_limits (
 			scope VARCHAR(16) NOT NULL CHECK(scope IN ('account','ip')),
 			subject_hash VARCHAR(64) NOT NULL,

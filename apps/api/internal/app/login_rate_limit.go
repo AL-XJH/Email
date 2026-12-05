@@ -216,6 +216,9 @@ func (a *App) beginReauth(ctx context.Context, email, clientIP string) error {
 func (a *App) recordReauthFailure(ctx context.Context, email, clientIP string) error {
 	retryAfter, err := a.recordLoginFailure(ctx, email, clientIP)
 	if err != nil {
+		// 调用方只把 errReauthRateLimited 当回事，其余错误一律走普通 401；
+		// 不在这里留日志，写库失败（限流失效）就完全看不见。
+		a.log.Warn("failed to record reauthentication failure", "error", err)
 		return err
 	}
 	if retryAfter > 0 {

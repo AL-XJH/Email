@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base32"
 	"encoding/base64"
@@ -80,7 +81,8 @@ func matchTOTPCounter(secret, code string, now time.Time) (int64, bool) {
 	}
 	counter := now.Unix() / 30
 	for delta := int64(-1); delta <= 1; delta++ {
-		if generateTOTPForCounter(key, counter+delta) == code {
+		// 常量时间比较：普通 == 会在第一个不同的字节短路，泄漏「前几位对了」。
+		if subtle.ConstantTimeCompare([]byte(generateTOTPForCounter(key, counter+delta)), []byte(code)) == 1 {
 			return counter + delta, true
 		}
 	}
@@ -92,20 +94,35 @@ func matchTOTPCounter(secret, code string, now time.Time) (int64, bool) {
 // The conditional UPDATE is the whole point: it both records the step and rejects
 // any code from a step already used, including two concurrent requests carrying the
 // same code, since only one can move the column forward.
-func (a *App) consumeTOTP(ctx context.Context, userID, secret, code string) bool {
+// sqlExecer 是 *sql.DB 与 *sql.Tx 的交集：需要「和在同一个事务里」的写入
+// 可以直接把 tx 传进来。
+type sqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func (a *App) consumeTOTP(ctx context.Context, userID, secret, code string) (bool, error) {
+	return a.consumeTOTPIn(ctx, a.db, userID, secret, code)
+}
+
+func (a *App) consumeTOTPIn(ctx context.Context, db sqlExecer, userID, secret, code string) (bool, error) {
 	counter, ok := matchTOTPCounter(secret, code, a.now().UTC())
 	if !ok {
-		return false
+		return false, nil
 	}
-	result, err := a.db.ExecContext(ctx,
+	result, err := db.ExecContext(ctx,
 		`UPDATE users SET two_factor_last_counter=? WHERE id=? AND two_factor_last_counter<?`,
 		counter, userID, counter)
 	if err != nil {
 		a.log.Warn("failed to record TOTP counter", "error", err)
-		return false
+		// 不能把「写库失败」折成「验证码错误」：那会把一次基础设施故障记成
+		// 一次暴破尝试（重验锁定、审计里都是失败），真正的错误也查不出来。
+		return false, fmt.Errorf("failed to consume totp counter: %w", err)
 	}
 	affected, err := result.RowsAffected()
-	return err == nil && affected == 1
+	if err != nil {
+		return false, fmt.Errorf("failed to read totp update result: %w", err)
+	}
+	return affected == 1, nil
 }
 
 func decodeTOTPSecret(secret string) ([]byte, error) {
@@ -157,6 +174,29 @@ func (a *App) loginChallengeByToken(ctx context.Context, token string) (*loginCh
 
 func (a *App) deleteLoginChallenge(ctx context.Context, id string) {
 	_, _ = a.db.ExecContext(ctx, `DELETE FROM login_challenges WHERE id=?`, id)
+}
+
+// loginChallengeMaxAttempts 限制同一个二次验证挑战能被试错的次数：
+// 挑战在密码通过后签发，5 分钟内一直有效；不设上限时错误验证码可以无限试。
+const loginChallengeMaxAttempts = 5
+
+// bumpLoginChallengeAttempts 记一次失败并返回挑战是否已被作废。
+// 写入失败按「未超限」处理（限流仍在外层兜底），不因为记录失败把用户挡在门外。
+func (a *App) bumpLoginChallengeAttempts(ctx context.Context, id string) bool {
+	if _, err := a.db.ExecContext(ctx, `UPDATE login_challenges SET attempts=attempts+1 WHERE id=?`, id); err != nil {
+		a.log.Warn("failed to record two-factor attempt", "challenge", id, "error", err)
+		return false
+	}
+	var attempts int
+	if err := a.db.QueryRowContext(ctx, `SELECT attempts FROM login_challenges WHERE id=?`, id).Scan(&attempts); err != nil {
+		a.log.Warn("failed to read two-factor attempts", "challenge", id, "error", err)
+		return false
+	}
+	if attempts < loginChallengeMaxAttempts {
+		return false
+	}
+	a.deleteLoginChallenge(ctx, id)
+	return true
 }
 
 // totpSecretEncryptionPrefix marks a stored seed as ciphertext.
@@ -393,16 +433,24 @@ func (a *App) handleTwoFactorEnable(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("two-factor secret not set"))
 		return
 	}
-	if !a.consumeTOTP(r.Context(), user.ID, secret, req.Code) {
-		respondError(w, http.StatusUnauthorized, "invalid verification code")
-		return
-	}
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to start transaction")
 		return
 	}
 	defer tx.Rollback()
+	// 验证在同一事务里：后面任一语句失败整体回滚，防重放计数不会被烧掉
+	// （以前先烧计数再开事务，一次写失败就要等下一个 30 秒窗口才能重试）。
+	totpOK, totpErr := a.consumeTOTPIn(r.Context(), tx, user.ID, secret, req.Code)
+	if totpErr != nil {
+		a.log.Warn("failed to verify two-factor code", "stage", "enable", "error", totpErr)
+		respondError(w, http.StatusInternalServerError, "failed to verify verification code")
+		return
+	}
+	if !totpOK {
+		respondError(w, http.StatusUnauthorized, "invalid verification code")
+		return
+	}
 	if _, err := tx.ExecContext(r.Context(), `UPDATE users SET two_factor_enabled=1, updated_at=? WHERE id=?`, a.now().UTC().Format(time.RFC3339Nano), user.ID); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to enable two-factor authentication")
 		return
@@ -470,13 +518,21 @@ func (a *App) handleTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusUnauthorized, "当前密码错误")
 		return
 	}
-	if strings.TrimSpace(secret) != "" && current.TwoFactorEnabled && !a.consumeTOTP(r.Context(), user.ID, secret, req.Code) {
-		if recordErr := a.recordReauthFailure(r.Context(), user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
-			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+	if strings.TrimSpace(secret) != "" && current.TwoFactorEnabled {
+		totpOK, totpErr := a.consumeTOTP(r.Context(), user.ID, secret, req.Code)
+		if totpErr != nil {
+			a.log.Warn("failed to verify two-factor code", "stage", "disable", "error", totpErr)
+			respondError(w, http.StatusInternalServerError, "failed to verify verification code")
 			return
 		}
-		respondError(w, http.StatusUnauthorized, "invalid verification code")
-		return
+		if !totpOK {
+			if recordErr := a.recordReauthFailure(r.Context(), user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
+				respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+				return
+			}
+			respondError(w, http.StatusUnauthorized, "invalid verification code")
+			return
+		}
 	}
 	if err := a.clearLoginAccountFailures(r.Context(), user.Email); err != nil {
 		a.log.Warn("failed to clear reauthentication failures", "error", err)

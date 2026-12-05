@@ -96,6 +96,8 @@ func TestMailboxShareRenewalRequiresNewExpiry(t *testing.T) {
 	}
 	// 400 时响应体是错误对象，不能用 *MailboxShare 解；给个一次性目标。
 	update(http.StatusBadRequest, &MailboxShare{})
+	// R2-075：撤销后「不提交有效期」的普通保存也不能把人放回来（老实现两个
+	// UPDATE 都无条件清 revoked_at/left_at，撤销形同虚设）。
 	var revived MailboxShare
 	if code := owner.do("POST", "/api/me/mailbox-shares/"+share.ID, map[string]any{
 		"scope": "all", "folderIds": []string{}, "labelIds": []string{}, "includeStarred": false,

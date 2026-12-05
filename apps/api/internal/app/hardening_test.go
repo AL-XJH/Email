@@ -33,11 +33,11 @@ func TestTOTPCannotBeReplayed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !a.consumeTOTP(t.Context(), userID, secret, code) {
-		t.Fatal("first use of a valid code was rejected")
+	if ok, err := a.consumeTOTP(t.Context(), userID, secret, code); err != nil || !ok {
+		t.Fatalf("first use of a valid code was rejected: ok=%v err=%v", ok, err)
 	}
-	if a.consumeTOTP(t.Context(), userID, secret, code) {
-		t.Error("the same code was accepted twice")
+	if ok, err := a.consumeTOTP(t.Context(), userID, secret, code); err != nil || ok {
+		t.Errorf("the same code was accepted twice: ok=%v err=%v", ok, err)
 	}
 	// A later step is still accepted, so the guard does not lock the account out.
 	clock = clock.Add(31 * time.Second)
@@ -45,8 +45,8 @@ func TestTOTPCannotBeReplayed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !a.consumeTOTP(t.Context(), userID, secret, next) {
-		t.Error("a code from a later step was rejected")
+	if ok, err := a.consumeTOTP(t.Context(), userID, secret, next); err != nil || !ok {
+		t.Errorf("a code from a later step was rejected: ok=%v err=%v", ok, err)
 	}
 }
 
@@ -640,8 +640,8 @@ func TestTOTPPlaintextSecretsKeepWorking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !a.consumeTOTP(t.Context(), userID, stored, code) {
-		t.Error("a pre-encryption seed no longer verifies")
+	if ok, err := a.consumeTOTP(t.Context(), userID, stored, code); err != nil || !ok {
+		t.Errorf("a pre-encryption seed no longer verifies: ok=%v err=%v", ok, err)
 	}
 }
 

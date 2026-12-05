@@ -565,7 +565,13 @@ func (a *App) handleLinuxDoTwoFactor(w http.ResponseWriter, r *http.Request) {
 		respondLoginRateLimited(w, retryAfter)
 		return
 	}
-	if !a.consumeTOTP(r.Context(), user.ID, secret, req.Code) {
+	totpOK, totpErr := a.consumeTOTP(r.Context(), user.ID, secret, req.Code)
+	if totpErr != nil {
+		a.log.Warn("failed to verify two-factor code", "stage", "linuxdo_totp", "error", totpErr)
+		respondError(w, http.StatusInternalServerError, "登录失败，请稍后重试")
+		return
+	}
+	if !totpOK {
 		retryAfter, recordErr := a.recordLoginFailure(r.Context(), user.Email, clientIP)
 		if recordErr != nil {
 			a.log.Warn("failed to record authentication failure", "stage", "linuxdo_totp", "error", recordErr)
@@ -573,6 +579,10 @@ func (a *App) handleLinuxDoTwoFactor(w http.ResponseWriter, r *http.Request) {
 		a.auditLoginAttempt("linuxdo_totp", "failed", user.Email, clientIP)
 		if retryAfter > 0 {
 			respondLoginRateLimited(w, retryAfter)
+			return
+		}
+		if a.bumpLoginChallengeAttempts(r.Context(), challenge.ID) {
+			respondError(w, http.StatusUnauthorized, "验证码错误次数过多，请重新登录")
 			return
 		}
 		respondError(w, http.StatusUnauthorized, "验证码错误")
@@ -690,8 +700,14 @@ func (a *App) verifyLinuxDoReauthentication(ctx context.Context, userID, passwor
 	if err != nil {
 		return err
 	}
-	if intBool(enabled) && !a.consumeTOTP(ctx, userID, plainSecret, code) {
-		return errors.New("invalid two-factor code")
+	if intBool(enabled) {
+		ok, err := a.consumeTOTP(ctx, userID, plainSecret, code)
+		if err != nil {
+			return fmt.Errorf("verify two-factor code: %w", err)
+		}
+		if !ok {
+			return errors.New("invalid two-factor code")
+		}
 	}
 	if err := a.clearLoginAccountFailures(ctx, email); err != nil {
 		a.log.Warn("failed to clear reauthentication failures", "error", err)

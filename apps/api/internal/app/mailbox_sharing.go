@@ -278,6 +278,15 @@ func (a *App) handleUpdateMailboxShare(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("该共享已过期，请选择新的有效期后再保存"))
 		return
 	}
+	// 已撤销 / 受分享者已退出的共享不能被一次普通保存「复活」：老实现两个
+	// UPDATE 都无条件写 revoked_at=NULL,left_at=NULL，编辑一下权限就把人放
+	// 回来了，撤销形同虚设。恢复共享必须显式给一个有效期（新的期限，或明确
+	// 「永久」= expiresInDays 0），这跟过期共享的续期口径保持一致。
+	reviving := share.RevokedAt != nil || share.LeftAt != nil
+	if reviving && expiresAt == nil {
+		badRequest(w, errors.New("该共享已被撤销或对方已退出，请重新选择有效期后再保存"))
+		return
+	}
 	allowAttachments := share.AllowAttachments
 	if req.AllowAttachments != nil {
 		allowAttachments = *req.AllowAttachments
@@ -293,11 +302,15 @@ func (a *App) handleUpdateMailboxShare(w http.ResponseWriter, r *http.Request) {
 	if expiresAt == nil {
 		// 保持原 expires_at：永久共享必须显式传 expiresInDays=0，
 		// 「没选有效期」不再等价于「永不过期」。
-		result, err = tx.ExecContext(r.Context(), `UPDATE mailbox_shares SET scope=?,include_starred=?,allow_attachments=?,revoked_at=NULL,left_at=NULL,version=version+1,updated_at=?
-			WHERE id=? AND owner_user_id=? AND mailbox_id=? AND version=?`, req.Scope, req.IncludeStarred, allowAttachments, stamp, id, user.ID, mb.ID, req.Version)
-	} else {
+		result, err = tx.ExecContext(r.Context(), `UPDATE mailbox_shares SET scope=?,include_starred=?,allow_attachments=?,version=version+1,updated_at=?
+			WHERE id=? AND owner_user_id=? AND mailbox_id=? AND version=? AND revoked_at IS NULL AND left_at IS NULL`, req.Scope, req.IncludeStarred, allowAttachments, stamp, id, user.ID, mb.ID, req.Version)
+	} else if reviving {
+		// 显式给了新有效期：这里是唯一允许清掉 revoked_at/left_at 的路径。
 		result, err = tx.ExecContext(r.Context(), `UPDATE mailbox_shares SET scope=?,include_starred=?,allow_attachments=?,expires_at=?,revoked_at=NULL,left_at=NULL,version=version+1,updated_at=?
 			WHERE id=? AND owner_user_id=? AND mailbox_id=? AND version=?`, req.Scope, req.IncludeStarred, allowAttachments, *expiresAt, stamp, id, user.ID, mb.ID, req.Version)
+	} else {
+		result, err = tx.ExecContext(r.Context(), `UPDATE mailbox_shares SET scope=?,include_starred=?,allow_attachments=?,expires_at=?,version=version+1,updated_at=?
+			WHERE id=? AND owner_user_id=? AND mailbox_id=? AND version=? AND revoked_at IS NULL AND left_at IS NULL`, req.Scope, req.IncludeStarred, allowAttachments, *expiresAt, stamp, id, user.ID, mb.ID, req.Version)
 	}
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to update mailbox share")
@@ -506,7 +519,8 @@ func (a *App) mailboxReadAccessWithID(r *http.Request, mailboxID string) (*mailb
 		ms.id,ms.scope,ms.include_starred,ms.allow_attachments,u.email
 		FROM mailbox_shares ms JOIN mailboxes mb ON mb.id=ms.mailbox_id JOIN domains d ON d.id=mb.domain_id JOIN users u ON u.id=mb.user_id
 		WHERE ms.mailbox_id=? AND ms.shared_with_user_id=? AND ms.owner_user_id=mb.user_id
-		AND ms.revoked_at IS NULL AND ms.left_at IS NULL AND (ms.expires_at IS NULL OR ms.expires_at>?) AND mb.status='active' AND d.status='active'`, mailboxID, user.ID, a.now().UTC().Format(time.RFC3339Nano))
+		AND ms.revoked_at IS NULL AND ms.left_at IS NULL AND (ms.expires_at IS NULL OR ms.expires_at>?) AND mb.status='active' AND d.status='active'
+		AND u.disabled=0`, mailboxID, user.ID, a.now().UTC().Format(time.RFC3339Nano))
 	var mb Mailbox
 	var created, shareID, scope, sharedBy string
 	var includeStarred, allowAttachments bool

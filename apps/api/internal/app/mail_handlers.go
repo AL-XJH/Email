@@ -1484,7 +1484,8 @@ func (a *App) sendMailWithSource(ctx context.Context, user *User, mb *Mailbox, r
 	}
 	// 配额在真的存下来之后才扣：以前先扣再建 MIME，配额已满的尝试也会烧掉
 	// 一次每日额度，几次之后连正常发信都被限速挡住。
-	if err := a.recordSMTPRate(ctx, user, mb, len(allRecipients)); err != nil {
+	chargeID, err := a.recordSMTPRate(ctx, user, mb, len(allRecipients))
+	if err != nil {
 		a.deleteMessage(ctx, sentID)
 		return nil, err
 	}
@@ -1492,6 +1493,8 @@ func (a *App) sendMailWithSource(ctx context.Context, user *User, mb *Mailbox, r
 	// 收到「已接受」却永远等不到终态事件。
 	queueID, err := a.enqueueSend(ctx, sendQueueInput{UserID: user.ID, MailboxID: mb.ID, SentMessageID: sentID, MessageID: messageID, Source: source, MailFrom: fromAddress, HeaderFrom: fromAddress, Recipients: allRecipients, MIMEBytes: mimeBytes, Now: now})
 	if err != nil {
+		// 信根本没进队列，这次额度也退回去，否则重试几次就把当天额度烧光。
+		a.releaseSMTPRateCharge(ctx, chargeID)
 		a.deleteMessage(ctx, sentID)
 		a.recordSendAudit(ctx, sendAuditFailed, sendQueueStatusFailed, sendAuditInput{UserID: user.ID, MailboxID: mb.ID, SentMessageID: sentID, Source: source, MailFrom: fromAddress, HeaderFrom: fromAddress, Recipients: allRecipients, Error: "failed to enqueue delivery"})
 		return nil, fmt.Errorf("failed to enqueue delivery: %w", err)
@@ -1820,13 +1823,15 @@ func (a *App) handleAuthPolicy(w http.ResponseWriter, r *http.Request) {
 // throttle request rate, not volume, and operators have already configured values in
 // that unit — reinterpreting them as recipients would silently make a legitimate
 // 30-address send impossible under the default of 20.
-func (a *App) recordSMTPRate(ctx context.Context, user *User, mb *Mailbox, recipients int) error {
+// recordSMTPRate 扣一次发信额度并返回这次扣减的事件 ID（空串表示没扣：
+// 管理员或未配置限额）。返回 ID 是为了让调用方在后续步骤失败时能退回额度。
+func (a *App) recordSMTPRate(ctx context.Context, user *User, mb *Mailbox, recipients int) (string, error) {
 	if user == nil || mb == nil || user.Role == "admin" {
-		return nil
+		return "", nil
 	}
 	limits := user.Limits
 	if limits.SMTPDailyLimit == 0 && limits.SMTPMinuteLimit == 0 {
-		return nil
+		return "", nil
 	}
 	if recipients < 1 {
 		recipients = 1
@@ -1834,34 +1839,49 @@ func (a *App) recordSMTPRate(ctx context.Context, user *User, mb *Mailbox, recip
 	now := a.now().UTC()
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer tx.Rollback()
 	if err := a.lockUserQuotaRowTx(ctx, tx, user.ID); err != nil {
-		return err
+		return "", err
 	}
 	if limits.SMTPDailyLimit > 0 {
 		var used int
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(recipients),0) FROM smtp_send_events WHERE user_id=? AND created_at>=?`, user.ID, now.Add(-24*time.Hour).Format(time.RFC3339Nano)).Scan(&used); err != nil {
-			return err
+			return "", err
 		}
 		if used+recipients > limits.SMTPDailyLimit {
-			return fmt.Errorf("%w: daily limit %d", errSMTPRateLimited, limits.SMTPDailyLimit)
+			return "", fmt.Errorf("%w: daily limit %d", errSMTPRateLimited, limits.SMTPDailyLimit)
 		}
 	}
 	if limits.SMTPMinuteLimit > 0 {
 		var count int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM smtp_send_events WHERE user_id=? AND created_at>=?`, user.ID, now.Add(-time.Minute).Format(time.RFC3339Nano)).Scan(&count); err != nil {
-			return err
+			return "", err
 		}
 		if count >= limits.SMTPMinuteLimit {
-			return fmt.Errorf("%w: per-minute limit %d", errSMTPRateLimited, limits.SMTPMinuteLimit)
+			return "", fmt.Errorf("%w: per-minute limit %d", errSMTPRateLimited, limits.SMTPMinuteLimit)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO smtp_send_events(id,user_id,mailbox_id,created_at,recipients) VALUES(?,?,?,?,?)`, newID("smtp"), user.ID, mb.ID, now.Format(time.RFC3339Nano), recipients); err != nil {
-		return err
+	chargeID := newID("smtp")
+	if _, err := tx.ExecContext(ctx, `INSERT INTO smtp_send_events(id,user_id,mailbox_id,created_at,recipients) VALUES(?,?,?,?,?)`, chargeID, user.ID, mb.ID, now.Format(time.RFC3339Nano), recipients); err != nil {
+		return "", err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return chargeID, nil
+}
+
+// releaseSMTPRateCharge 撤销一次额度扣减：调用方在扣减之后失败（入队失败、
+// 附件写盘失败等）时要退回去，否则重试几次就把当天额度烧光。
+func (a *App) releaseSMTPRateCharge(ctx context.Context, chargeID string) {
+	if strings.TrimSpace(chargeID) == "" {
+		return
+	}
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM smtp_send_events WHERE id=?`, chargeID); err != nil {
+		a.log.Warn("failed to release smtp rate charge", "charge", chargeID, "error", err)
+	}
 }
 
 func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {

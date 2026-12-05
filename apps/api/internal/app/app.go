@@ -345,8 +345,10 @@ func (a *App) migrate(ctx context.Context) error {
 			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 			token_hash TEXT NOT NULL UNIQUE,
 			expires_at TEXT NOT NULL,
+			attempts INTEGER NOT NULL DEFAULT 0,
 			created_at TEXT NOT NULL
 		)`,
+		`CREATE INDEX IF NOT EXISTS idx_login_challenges_expires ON login_challenges(expires_at)`,
 		`CREATE TABLE IF NOT EXISTS login_rate_limits (
 			scope TEXT NOT NULL CHECK(scope IN ('account','ip')),
 			subject_hash TEXT NOT NULL,
@@ -981,6 +983,14 @@ func (a *App) migrate(ctx context.Context) error {
 		return err
 	}
 	if _, err := a.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_scheduled_sends_batch ON scheduled_sends(batch_id)`); err != nil {
+		return err
+	}
+	// 二次验证挑战要按失败次数作废：没这列时错误验证码可以拿同一个挑战
+	// 一直试到 5 分钟过期（密码 + Turnstile 只挡了第一道）。
+	if err := a.ensureTableColumn(ctx, "login_challenges", "attempts", `ALTER TABLE login_challenges ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	if _, err := a.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_login_challenges_expires ON login_challenges(expires_at)`); err != nil {
 		return err
 	}
 	// 删除草稿/邮件时按 draft_id 取消排期（每条删信路径跑两次查询），

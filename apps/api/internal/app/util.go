@@ -280,7 +280,9 @@ func NewHTMLPolicy() *HTMLPolicy {
 
 func (p *HTMLPolicy) Sanitize(s string) string {
 	if p == nil || p.policy == nil {
-		return s
+		// 策略没构造出来时不能原样放行（那是把未过滤的 HTML 直接写进阅读器）；
+		// 退到 strict：保留文本、丢掉全部标记。
+		return bluemonday.StrictPolicy().Sanitize(s)
 	}
 	styles, withoutStyles := extractSafeEmailStyles(s)
 	clean := p.policy.Sanitize(withoutStyles)
@@ -325,7 +327,7 @@ func safeEmailCSSBlock(value string) bool {
 	}
 	// CSS 允许反斜杠转义（@\69 mport、u\72 l），只查字面量会被绕过；
 	// 邮件 CSS 不需要 @ 规则或转义，直接拒绝这两个字符。
-	unsafe := []string{"expression", "javascript:", "vbscript:", "data:", "behavior", "-moz-binding", "@import", "</", "url(", "\\", "@"}
+	unsafe := []string{"expression", "javascript:", "vbscript:", "data:", "behavior", "-moz-binding", "@import", "</", "url(", "image-set(", "cross-fade(", "element(", "src(", "attr(", "\\", "@"}
 	for _, token := range unsafe {
 		if strings.Contains(value, token) {
 			return false
@@ -559,6 +561,11 @@ func nullableTime(v sql.NullString) *time.Time {
 		return nil
 	}
 	t := parseTime(v.String)
+	// parseTime 吞错返回零值：库里存了非 RFC3339 的字符串时不能当成 0001-01-01
+	// 这个「真实时间」往外吐，那会变成「从未过期」「排在所有记录之前」。
+	if t.IsZero() {
+		return nil
+	}
 	return &t
 }
 

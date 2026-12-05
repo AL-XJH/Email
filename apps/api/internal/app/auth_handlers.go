@@ -88,7 +88,13 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 			respondLoginRateLimited(w, retryAfter)
 			return
 		}
-		if !a.consumeTOTP(r.Context(), user.ID, secret, req.TwoFactorCode) {
+		totpOK, totpErr := a.consumeTOTP(r.Context(), user.ID, secret, req.TwoFactorCode)
+		if totpErr != nil {
+			a.log.Warn("failed to verify two-factor code", "stage", "totp", "error", totpErr)
+			respondError(w, http.StatusInternalServerError, "登录失败，请稍后重试")
+			return
+		}
+		if !totpOK {
 			retryAfter, recordErr := a.recordLoginFailure(r.Context(), user.Email, clientIP)
 			if recordErr != nil {
 				a.log.Warn("failed to record authentication failure", "stage", "totp", "error", recordErr)
@@ -98,6 +104,11 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 			a.auditLoginAttempt("totp", "failed", user.Email, clientIP)
 			if retryAfter > 0 {
 				respondLoginRateLimited(w, retryAfter)
+				return
+			}
+			// 同一个挑战连续试错到上限就作废，逼回密码 + Turnstile 那一关。
+			if a.bumpLoginChallengeAttempts(r.Context(), challenge.ID) {
+				respondError(w, http.StatusUnauthorized, "验证码错误次数过多，请重新登录")
 				return
 			}
 			respondError(w, http.StatusUnauthorized, "验证码错误")
@@ -267,6 +278,13 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 		mailboxLocalPart = cleaned
 	} else {
 		if err := a.db.QueryRowContext(r.Context(), `SELECT id FROM domains WHERE status='active' ORDER BY created_at ASC LIMIT 1`).Scan(&mailboxDomainID); err != nil {
+			// 只有「一个启用域名都没有」才是真的没有默认域名；查库失败被当成
+			// 「无域名」会静默注册出一个没有邮箱的账号，还回 201。
+			if !errors.Is(err, sql.ErrNoRows) {
+				a.log.Error("failed to resolve default domain for registration", "error", err)
+				respondError(w, http.StatusInternalServerError, "注册暂不可用，请稍后重试")
+				return
+			}
 			mailboxDomainID = ""
 		}
 		if mailboxDomainID != "" {

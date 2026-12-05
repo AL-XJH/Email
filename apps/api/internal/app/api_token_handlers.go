@@ -87,7 +87,13 @@ func (a *App) reauthenticateForToken(w http.ResponseWriter, r *http.Request, use
 			respondError(w, http.StatusUnauthorized, "该账号已开启两步验证，请填写动态验证码")
 			return false
 		}
-		if !a.consumeTOTP(r.Context(), user.ID, secret, code) {
+		totpOK, totpErr := a.consumeTOTP(r.Context(), user.ID, secret, code)
+		if totpErr != nil {
+			a.log.Warn("failed to verify two-factor code", "stage", "api_token", "error", totpErr)
+			respondError(w, http.StatusInternalServerError, "验证失败，请稍后重试")
+			return false
+		}
+		if !totpOK {
 			if recordErr := a.recordReauthFailure(r.Context(), user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
 				respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
 				return false

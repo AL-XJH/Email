@@ -408,13 +408,25 @@ func (a *App) submitSMTPMessage(ctx context.Context, user *User, mb *Mailbox, ma
 	}
 	// 配额只在内容真的可发送之后才扣：以前先扣再解析，From 不匹配/超限的
 	// 反复重试会把一天额度烧光，正常发信全被 452。
+	chargeID := ""
+	// 额度已扣但信还没交出去时，任何失败分支都要退回去：重试几次就会把当天
+	// 额度烧光（把扣减挪到「内容可发送之后」只解决了一半）。
+	chargeKept := true
 	if !duplicateSubmission {
-		if err := a.recordSMTPRate(ctx, user, mb, len(recipients)); err != nil {
-			if errors.Is(err, errSMTPRateLimited) {
-				return smtpError(452, smtpserver.EnhancedCode{4, 7, 0}, err.Error())
+		var chargeErr error
+		chargeID, chargeErr = a.recordSMTPRate(ctx, user, mb, len(recipients))
+		if chargeErr != nil {
+			if errors.Is(chargeErr, errSMTPRateLimited) {
+				return smtpError(452, smtpserver.EnhancedCode{4, 7, 0}, chargeErr.Error())
 			}
-			return err
+			return chargeErr
 		}
+		chargeKept = false
+		defer func() {
+			if !chargeKept {
+				a.releaseSMTPRateCharge(context.WithoutCancel(ctx), chargeID)
+			}
+		}()
 	}
 	if resubmitSentCopyID != "" {
 		if err := a.refreshSentCopyForResubmission(ctx, resubmitSentCopyID, msg, attachments); err != nil {
@@ -464,8 +476,15 @@ func (a *App) submitSMTPMessage(ctx context.Context, user *User, mb *Mailbox, ma
 		a.recordSendAudit(ctx, sendAuditAccepted, sendQueueStatusQueued, sendAuditInput{UserID: user.ID, MailboxID: mb.ID, SentMessageID: sentID, Source: sendSourceSubmission, MailFrom: mailFrom, HeaderFrom: msg.From, Recipients: recipients})
 	}
 	if sentID != "" && strings.TrimSpace(a.config().SMTPHost) == "" {
-		return a.deliverLocalRecipients(ctx, sentID, recipients, msg, attachments)
+		chargeKept = true
+		if err := a.deliverLocalRecipients(ctx, sentID, recipients, msg, attachments); err != nil {
+			chargeKept = false
+			return err
+		}
+		return nil
 	}
+	// 已入队（或重复提交）：这次额度就算数了。
+	chargeKept = true
 	return nil
 }
 
@@ -504,6 +523,10 @@ func (a *App) prepareSubmittedMessage(ctx context.Context, user *User, raw []byt
 		header.Set("Date", sentAt.Format(time.RFC1123Z))
 	}
 	header.Del("Bcc")
+	// 显示名也换成邮箱/域名上的名字：客户端写什么就发什么，等于允许
+	// 「From: PayPal Security <me@example.com>」这种伪造，而落库的
+	// msg.FromName 用的是真名，收件人看到的和 Sent 里存的、审计记的三份不一致。
+	header.Set("From", formatAddressHeader(fromName, authAddress))
 	prepared := serializeMessage(header, body)
 	if err := validateOutboundMessageSize(*a.config(), int64(len(prepared))); err != nil {
 		return nil, storedMessage{}, nil, smtpError(552, smtpserver.EnhancedCode{5, 3, 4}, err.Error())
@@ -884,10 +907,46 @@ func smtpError(code int, enhanced smtpserver.EnhancedCode, message string) *smtp
 
 // smtpResubmitNeedsRequeue 判断同一 Message-ID 再次通过 SMTP 提交时要不要重新入队。
 // 队列里没有记录、或上一轮失败/被取消 → 需要；已投递或还在排队/发送中 → 不需要。
+// localDeliveryNeedsRequeue 判断本地投递部署下「这封信还需要再投一次吗」。
+// 只要还有 queued/sending 的 job（在队列里）或已经 delivered，这次重复提交
+// 就按成功处理；全部终态失败（或压根没有 job）才允许重投。
+func (a *App) localDeliveryNeedsRequeue(ctx context.Context, sourceID string) (bool, error) {
+	rows, err := a.db.QueryContext(ctx, `SELECT status FROM local_delivery_jobs WHERE source_id=?`, sourceID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	needsRequeue := false
+	for rows.Next() {
+		var status string
+		if err := rows.Scan(&status); err != nil {
+			return false, err
+		}
+		switch status {
+		case "queued", "sending", "delivered":
+			return false, nil
+		case "failed", "canceled":
+			needsRequeue = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	// 一条 job 都没有：要么已投递并被保留期清掉，要么这封信压根没有本地
+	// 收件人。两种情况都按「已发出」处理——重复投递比丢一次重投更糟，
+	// 与 send_queue 里「结果未知」的处理口径保持一致。
+	return needsRequeue, nil
+}
+
 func (a *App) smtpResubmitNeedsRequeue(ctx context.Context, sentMessageID string) (bool, error) {
 	var status, lastError string
 	err := a.db.QueryRowContext(ctx, `SELECT status, COALESCE(last_error,'') FROM send_queue WHERE sent_message_id=? ORDER BY created_at DESC LIMIT 1`, sentMessageID).Scan(&status, &lastError)
 	if errors.Is(err, sql.ErrNoRows) {
+		// 纯本地投递（没配 SMTPHost）根本不写 send_queue 行，去重要看
+		// local_delivery_jobs：否则重复提交判定恒假，同一封会被再投一遍。
+		if strings.TrimSpace(a.config().SMTPHost) == "" {
+			return a.localDeliveryNeedsRequeue(ctx, sentMessageID)
+		}
 		return true, nil
 	}
 	if err != nil {

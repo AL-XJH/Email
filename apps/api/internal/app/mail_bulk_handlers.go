@@ -20,6 +20,10 @@ const (
 // 重导（映射还在），等于静默丢信。
 var errExternalMirrorFolderRequired = errors.New("外部邮箱邮件只能移到该账号的镜像文件夹")
 
+// errExternalMessageAmbiguousAccount：同一封本地邮件被多个外部账号引用，
+// 批量路径只能挑一个账号操作，挑哪个都会让另一个账号的视图丢信。
+var errExternalMessageAmbiguousAccount = errors.New("该邮件同时属于多个外部账号，请在对应账号的视图里单独操作")
+
 // errMessageAlreadyInFolder：移动目标解析后就是邮件当前所在文件夹。旧代码在
 // 批量路径返回 200 并计入 updated，界面弹「已处理 N 封」但邮件没动。
 var errMessageAlreadyInFolder = errors.New("邮件已在该文件夹中")
@@ -473,6 +477,10 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 	// 账号的镜像文件夹决定，不能拿普通文件夹名兜底（Gmail/QQ 没有 Archive，
 	// 搬进普通 Archive 后外部视图按 folder_id 过滤就再也看不到这封信）。
 	externalAccounts := map[string]string{}
+	// 同一 local_message_id 可能被两个外部账号同时引用（跨账号重复导入）。
+	// 批量路径（远端 MOVE、镜像文件夹、twins 清理）只认一个 account_id，
+	// 猜哪个都会让另一个账号的视图里这封信消失，所以这类邮件单独拎出来报错。
+	ambiguousExternal := map[string]bool{}
 	if len(ids) > 0 {
 		marks := make([]string, 0, len(ids))
 		args := make([]any, 0, len(ids)+1)
@@ -486,15 +494,34 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 			args = append(args, accountID)
 		}
 		rows, err := a.db.QueryContext(r.Context(), query, args...)
-		if err == nil {
-			for rows.Next() {
-				var id, accountID string
-				if rows.Scan(&id, &accountID) == nil {
-					externalAccounts[id] = accountID
-				}
-			}
-			rows.Close()
+		if err != nil {
+			// 以前这里是 `if err == nil { ... }`：查询瞬时失败就当「没有导入件」，
+			// 于是导入件被按普通本地邮件搬走/删掉，接口还回 ok=true。
+			respondError(w, http.StatusInternalServerError, "failed to load external message mappings")
+			return
 		}
+		for rows.Next() {
+			var id, accountID string
+			if err := rows.Scan(&id, &accountID); err != nil {
+				rows.Close()
+				respondError(w, http.StatusInternalServerError, "failed to load external message mappings")
+				return
+			}
+			if prev, ok := externalAccounts[id]; ok && prev != accountID {
+				ambiguousExternal[id] = true
+				continue
+			}
+			externalAccounts[id] = accountID
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			respondError(w, http.StatusInternalServerError, "failed to load external message mappings")
+			return
+		}
+		rows.Close()
+	}
+	for id := range ambiguousExternal {
+		delete(externalAccounts, id)
 	}
 	mirrorForAccount := map[string]string{}
 	mirrorFolderFor := func(accountID string) string {
@@ -612,6 +639,10 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 		// 每封独立的错误变量：之前复用外层的 err，前面某封建文件夹失败后，
 		// 后面命中 folderIDs 缓存、根本没尝试移动的邮件也会被算成失败。
 		var itemErr error
+		if ambiguousExternal[id] {
+			failed = append(failed, id)
+			continue
+		}
 		switch action {
 		case "read":
 			itemErr = a.applyMessageRead(r.Context(), msg, true)
@@ -689,6 +720,9 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 	}
 	if reason == "" && alreadyThere > 0 && alreadyThere == len(failed) {
 		reason = errMessageAlreadyInFolder.Error()
+	}
+	if reason == "" && len(ambiguousExternal) > 0 && len(ambiguousExternal) == len(failed) {
+		reason = errExternalMessageAmbiguousAccount.Error()
 	}
 	// 批量标记已读同样要推远端：Gmail/QQ 上几十封逐封开连接会超时，这里按
 	// 账号+远端文件夹合并成一条 STORE（helper 内部分组）。

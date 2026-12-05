@@ -189,10 +189,19 @@ func (a *App) handleRequestForwardAddressVerification(w http.ResponseWriter, r *
 		return
 	}
 	if err := a.enqueueForwardVerification(r.Context(), user, mb, email, code); err != nil {
+		// 回滚到请求前的状态：冷却期（LastSentAt）和验证码必须一起退回去，
+		// 否则用户手上没有可用验证码却要等整段冷却。用值做 CAS，避免把
+		// 并发请求刚写进去的新状态覆盖成旧快照。
+		current := jsonEncode(state)
 		if previous != nil {
-			_ = a.saveForwardAddressState(r.Context(), user.ID, *previous)
-		} else {
-			_ = a.deleteForwardAddressState(r.Context(), user.ID, id)
+			ok, casErr := a.compareAndSwapForwardAddressState(r.Context(), user.ID, current, *previous)
+			if casErr != nil {
+				a.log.Error("failed to roll back forward address state", "forwardAddress", id, "error", casErr)
+			} else if !ok {
+				a.log.Warn("forward address state changed concurrently, rollback skipped", "forwardAddress", id)
+			}
+		} else if delErr := a.deleteForwardAddressStateIfValue(r.Context(), user.ID, id, current); delErr != nil {
+			a.log.Error("failed to delete forward address state after queue failure", "forwardAddress", id, "error", delErr)
 		}
 		respondError(w, http.StatusBadGateway, "failed to queue verification email")
 		return
@@ -317,9 +326,11 @@ func (a *App) forwardAddressReferencedRules(ctx context.Context, userID, email s
 }
 
 func (a *App) enqueueForwardVerification(ctx context.Context, user *User, mb *Mailbox, email, code string) error {
-	if err := a.recordSMTPRate(ctx, user, mb, 1); err != nil {
+	chargeID, err := a.recordSMTPRate(ctx, user, mb, 1)
+	if err != nil {
 		return err
 	}
+	refund := func() { a.releaseSMTPRateCharge(ctx, chargeID) }
 	now := a.now().UTC()
 	domain := strings.TrimSpace(a.config().PublicHostname)
 	if parts := strings.SplitN(mb.Address, "@", 2); len(parts) == 2 && parts[1] != "" {
@@ -333,17 +344,21 @@ func (a *App) enqueueForwardVerification(ctx context.Context, user *User, mb *Ma
 		MessageID: messageID, Date: now,
 	})
 	if err != nil {
+		refund()
 		return err
 	}
 	mimeBytes = append([]byte("Auto-Submitted: auto-generated\r\n"), mimeBytes...)
 	a.recordSendAudit(ctx, sendAuditAccepted, sendQueueStatusQueued, sendAuditInput{
 		UserID: user.ID, MailboxID: mb.ID, Source: sendSourceForwardVerification, MailFrom: mb.Address, HeaderFrom: mb.Address, Recipients: []string{email},
 	})
-	_, err = a.enqueueSend(ctx, sendQueueInput{
+	if _, err = a.enqueueSend(ctx, sendQueueInput{
 		UserID: user.ID, MailboxID: mb.ID, MessageID: messageID, Source: sendSourceForwardVerification,
 		MailFrom: mb.Address, HeaderFrom: mb.Address, Recipients: []string{email}, MIMEBytes: mimeBytes, Now: now,
-	})
-	return err
+	}); err != nil {
+		refund()
+		return err
+	}
+	return nil
 }
 
 func randomForwardVerificationCode() (string, error) {
@@ -429,6 +444,14 @@ func (a *App) compareAndSwapForwardAddressState(ctx context.Context, userID, pre
 func (a *App) deleteForwardAddressState(ctx context.Context, userID, id string) error {
 	keyColumn := keyColumnSQL(databaseDriverSQLite)
 	_, err := a.db.ExecContext(ctx, `DELETE FROM system_settings WHERE `+keyColumn+`=?`, forwardAddressSettingKey(userID, id))
+	return err
+}
+
+// deleteForwardAddressStateIfValue 只在当前值仍是调用方写入的那份时才删：
+// 回滚不能把并发请求新写的状态删掉。
+func (a *App) deleteForwardAddressStateIfValue(ctx context.Context, userID, id, value string) error {
+	keyColumn := keyColumnSQL(databaseDriverSQLite)
+	_, err := a.db.ExecContext(ctx, `DELETE FROM system_settings WHERE `+keyColumn+`=? AND value=?`, forwardAddressSettingKey(userID, id), value)
 	return err
 }
 
@@ -532,18 +555,31 @@ func (a *App) enqueueRuleForward(ctx context.Context, mailboxID, messageID, rule
 	if err != nil || suppressed {
 		return err
 	}
-	if err := a.recordSMTPRate(ctx, user, mb, len(targets)); err != nil {
+	chargeID, err := a.recordSMTPRate(ctx, user, mb, len(targets))
+	if err != nil {
 		return err
 	}
 	now := a.now().UTC()
-	a.recordSendAudit(ctx, sendAuditAccepted, sendQueueStatusQueued, sendAuditInput{
-		UserID: user.ID, MailboxID: mb.ID, Source: source, MailFrom: mb.Address, HeaderFrom: stored.From, Recipients: targets,
-	})
-	_, err = a.enqueueSend(ctx, sendQueueInput{
+	queueID, err := a.enqueueSend(ctx, sendQueueInput{
 		UserID: user.ID, MailboxID: mb.ID, MessageID: queueMessageID, Source: source,
 		MailFrom: mb.Address, HeaderFrom: stored.From, Recipients: targets, MIMEBytes: mimeBytes, Now: now,
 	})
-	return err
+	if err != nil {
+		a.releaseSMTPRateCharge(ctx, chargeID)
+		return err
+	}
+	if queueID == "" {
+		// SMTP 未配置时 enqueueSend 直接返回空 ID、什么都没入队：审计不能再
+		// 记一条 accepted/queued（以前先记后入队，失败与未配置都留下假审计），
+		// 已经扣掉的额度也要退回去。
+		a.releaseSMTPRateCharge(ctx, chargeID)
+		return nil
+	}
+	a.recordSendAudit(ctx, sendAuditAccepted, sendQueueStatusQueued, sendAuditInput{
+		QueueID: queueID, UserID: user.ID, MailboxID: mb.ID, Source: source, MailFrom: mb.Address,
+		HeaderFrom: stored.From, Recipients: targets,
+	})
+	return nil
 }
 
 func (a *App) ruleForwardMIME(ctx context.Context, messageID string, msg storedMessage, forwardedBy string) ([]byte, bool, error) {
