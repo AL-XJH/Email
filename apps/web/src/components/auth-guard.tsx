@@ -10,8 +10,9 @@ const AUTH_WAIT_TIMEOUT_MS = 15_000
 export function AuthGuard({ children }: { children: React.ReactNode }) {
   const me = useMe()
   const location = useLocation()
-  const waitingForMe =
-    !me.isUnauthorized && !me.isError && (me.isLoading || !me.isFetchedAfterMount)
+  // useMe 已经把本页尚未验证过的水合缓存挡成 undefined，所以 data 为空就等于
+  // 「还在等这一次 /api/me」，不必再看 isFetchedAfterMount（那是按 observer 算的）。
+  const waitingForMe = !me.isUnauthorized && !me.isError && !me.data
   const [waitTimedOut, setWaitTimedOut] = React.useState(false)
 
   React.useEffect(() => {

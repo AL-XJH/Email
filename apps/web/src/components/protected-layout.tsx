@@ -99,12 +99,15 @@ function ProtectedContent() {
   const location = useLocation()
   const logout = useLogout()
 
-  const user = me.data!.user
+  const user = me.data?.user
   const pathname = location.pathname.toLowerCase()
   const isMailRoute = pathname === "/" || pathname.startsWith("/mail")
   const isProfileRoute = pathname.startsWith("/profile")
   const isAdminRoute = pathname.startsWith("/admin")
   const adminSection = new URLSearchParams(location.search).get("section") || "overview"
+  // AuthGuard 到这里时 me.data 应当已经就绪；仍然兜一层，避免 undefined.user
+  // 把整页顶进错误边界。
+  if (!user) return null
   const visibleAdminSections = adminSections.filter((item) =>
     item.superAdminOnly ? user.role === "admin" : hasAnyPermission(user, item.permissions)
   )
