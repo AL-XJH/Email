@@ -1060,6 +1060,9 @@ func (a *App) migrate(ctx context.Context) error {
 	if err := a.migrateMessageReceivedAtFixedWidth(ctx); err != nil {
 		return err
 	}
+	if err := a.migrateQueueTimestampFixedWidth(ctx); err != nil {
+		return err
+	}
 	// 这两步要读 maildir 原始文件；它们跑在 loadPersistedSystemSettings 之前，
 	// 必须先把库里保存的 maildirRoot 同步进配置，否则会把整批邮件当成越界跳过。
 	a.applyPersistedMaildirRoot(ctx)
