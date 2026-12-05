@@ -161,9 +161,13 @@ func New(cfg Config, logger *slog.Logger) (*App, error) {
 	a.backupAbortTransfer = storage.AbortCheckpoint
 	a.backupPrepareSnapshot = PrepareOnlineBackup
 	a.linuxDoOAuth = newLinuxDoHTTPClient()
-	if err := a.configureSQLite(context.Background()); err != nil {
-		db.Close()
-		return nil, err
+	// 只对 SQLite 执行 PRAGMA：openDatabase 支持 mysql/postgres，这里无条件跑
+	// 会在其它后端上直接失败的 SQL。
+	if cfg.DBDriver == databaseDriverSQLite {
+		if err := a.configureSQLite(context.Background()); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	if err := a.migrate(context.Background()); err != nil {
 		db.Close()
@@ -203,7 +207,12 @@ func New(cfg Config, logger *slog.Logger) (*App, error) {
 	a.startWorker(func() { a.externalIMAPWorker(workerCtx) })
 	a.startWorker(func() { a.smtpEventsCleanupWorker(workerCtx) })
 	a.startWorker(func() { a.sessionCleanupWorker(workerCtx) })
-	if _, err := a.backupCipher(); err == nil {
+	if _, err := a.backupCipher(); err != nil {
+		// 静默跳过会让「备份计划从此不执行」变成没人发现的故障。
+		if a.log != nil {
+			a.log.Error("backup workers not started: backup cipher unavailable", "error", err)
+		}
+	} else {
 		a.startWorker(func() { a.backupUploadWorker(workerCtx) })
 		a.startWorker(func() { a.backupScheduleWorker(workerCtx) })
 	}
@@ -535,6 +544,7 @@ func (a *App) migrate(ctx context.Context) error {
 			rule_id TEXT NOT NULL,
 			payload_json TEXT NOT NULL,
 			attempt_count INTEGER NOT NULL DEFAULT 0,
+			delivered_parts INTEGER NOT NULL DEFAULT 0,
 			next_attempt_at TEXT NOT NULL,
 			last_error TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL,
@@ -978,6 +988,10 @@ func (a *App) migrate(ctx context.Context) error {
 	if _, err := a.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_scheduled_sends_draft ON scheduled_sends(draft_id)`); err != nil {
 		return err
 	}
+	// 超预算拆成多条推送时记下已发到第几段：中途失败重试不能从头再发一遍。
+	if err := a.ensureTableColumn(ctx, "telegram_notification_outbox", "delivered_parts", `ALTER TABLE telegram_notification_outbox ADD COLUMN delivered_parts INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
 	if err := a.migrateMessagesFromName(ctx); err != nil {
 		return err
 	}
@@ -1123,6 +1137,16 @@ func (a *App) migrateMessageThreads(ctx context.Context) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
+	if len(items) == 0 {
+		return nil
+	}
+	// 逐条 autocommit 时，一次百万行的老库要在启动路径上刷百万次 fsync；中途
+	// 出错还会留下「一部分补了一半」的会话归属。整体一个事务。
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	for _, item := range items {
 		threadID := item.threadID
 		if threadID == "" {
@@ -1130,12 +1154,12 @@ func (a *App) migrateMessageThreads(ctx context.Context) error {
 			if threadID == "" {
 				threadID = item.id
 			}
-			if _, err := a.db.ExecContext(ctx, `UPDATE messages SET thread_id=? WHERE id=?`, threadID, item.id); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE messages SET thread_id=? WHERE id=?`, threadID, item.id); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (a *App) migrateMailboxSharing(ctx context.Context) error {
@@ -2141,18 +2165,28 @@ func (a *App) migrateMessageReceivedAtUTC(ctx context.Context) error {
 		return err
 	}
 	rows.Close()
+	failed := 0
 	for _, item := range pending {
 		parsed, parseErr := time.Parse(time.RFC3339Nano, item.receivedAt)
 		if parseErr != nil {
 			if a.log != nil {
 				a.log.Warn("skipping unparseable received_at", "message", item.id, "value", item.receivedAt, "error", parseErr)
 			}
+			failed++
 			continue
 		}
 		// SQLite 单连接：先收集再更新，边遍历边 UPDATE 会自锁。
 		if _, err := a.db.ExecContext(ctx, `UPDATE messages SET received_at=? WHERE id=?`, parsed.UTC().Format(time.RFC3339Nano), item.id); err != nil {
 			return err
 		}
+	}
+	if failed > 0 {
+		// 有解析不了的行时不能写 v1 标记：写了以后再也不会重试这批邮件，
+		// 它们会永远停在非 UTC 上，排序和日期过滤都会偏。下次启动再来。
+		if a.log != nil {
+			a.log.Warn("received_at normalization incomplete; retrying on next start", "failed", failed)
+		}
+		return nil
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	_, err = a.db.ExecContext(ctx, `INSERT INTO system_settings(key,value,updated_at) VALUES('messageReceivedAtUTC','v1',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, now)
@@ -2235,10 +2269,11 @@ func (a *App) seed(ctx context.Context) error {
 		// 密码明文散出去。改成写一个仅 root 可读的文件，启动日志只说位置。
 		pwPath := filepath.Join(a.config().DataDir, "initial-admin-password.txt")
 		if err := os.WriteFile(pwPath, []byte(adminPassword+"\n"), 0o600); err != nil {
-			a.log.Warn("LANQIN_ADMIN_PASSWORD not set; generated random password but failed to persist it", "path", pwPath, "error", err)
-		} else {
-			a.log.Warn("LANQIN_ADMIN_PASSWORD not set; generated random password", "path", pwPath)
+			// 口令没落盘 = 建了一个没人知道密码的超管，而且下次启动 users 非空
+			// 不会再生成。宁可启动失败，让运维补 LANQIN_ADMIN_PASSWORD 或修权限。
+			return fmt.Errorf("failed to persist generated admin password to %s: %w", pwPath, err)
 		}
+		a.log.Warn("LANQIN_ADMIN_PASSWORD not set; generated random password", "path", pwPath)
 	}
 	passwordHash, err := bcrypt.GenerateFromPassword([]byte(adminPassword), bcrypt.DefaultCost)
 	if err != nil {

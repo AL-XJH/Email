@@ -228,8 +228,16 @@ func TestMaildirRenameKeepsSyntheticMessageID(t *testing.T) {
 func TestUnregisteredCatchAllAdoptsRenamedFile(t *testing.T) {
 	a := newTestApp(t)
 	ctx := context.Background()
-	oldPath := filepath.Join(t.TempDir(), "old-missing")
-	newPath := filepath.Join(t.TempDir(), "renamed-file")
+	// 必须在 MaildirRoot 之下：认领前的越界路径检查会跳过库里的外部路径。
+	// 测试默认配置里 MaildirRoot 为空，这里显式给一个临时目录。
+	maildirRoot := t.TempDir()
+	a.updateConfig(func(cfg *Config) { cfg.MaildirRoot = maildirRoot })
+	maildirBase := filepath.Join(maildirRoot, "example.test", "catch", "catch")
+	if err := os.MkdirAll(filepath.Join(maildirBase, "new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := filepath.Join(maildirBase, "new", "old-missing")
+	newPath := filepath.Join(maildirBase, "cur", "renamed-file")
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	if _, err := a.db.ExecContext(ctx, `INSERT INTO messages(id,mailbox_id,recipient_addr,message_uid,message_id,subject,from_addr,to_addrs,sent_at,received_at,snippet,body_text,body_html,raw_path,created_at,updated_at)
 		VALUES(?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, newID("msg"), "catch@example.test", newID("uid"), "<catchall@example.test>", "catch-all", "sender@example.test", "[]", now, now, "", "body", "", oldPath, now, now); err != nil {

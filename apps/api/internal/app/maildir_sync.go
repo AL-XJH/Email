@@ -315,7 +315,14 @@ func (a *App) syncMaildirOnceDetailed(ctx context.Context) (maildirSyncCounts, e
 		}
 		after, err := statMaildirDirectory(dir)
 		if err != nil {
-			return counts, err
+			// 目录正好在这时被改名/删除（别的客户端在动）不该中止整轮：
+			// 剩下所有目录都会因为这一条要么跳过、要么重复解析。丢掉这条缓存，
+			// 下一轮重新 stat。
+			if a.log != nil {
+				a.log.Warn("maildir signature re-stat failed", "dir", dir, "error", err)
+			}
+			delete(a.maildirDirs, dir)
+			continue
 		}
 		// 单个坏文件不能让整个目录每 5 秒重解析一遍：目录签名没变就保留
 		// 缓存，坏文件靠周期性全量扫描重试；只有目录真的变了才清缓存。
@@ -1146,6 +1153,12 @@ func (a *App) unregisteredMaildirMessageExists(ctx context.Context, rawPath, mes
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	for _, item := range candidates {
 		if item.path != "" {
+			// raw_path 是库里的值，历史数据里可能有绝对路径或越界路径；
+			// 直接 os.Stat 等于让库内容决定我们去看哪个文件。
+			ok, rootErr := a.pathIsUnderMaildirRoot(item.path)
+			if rootErr != nil || !ok {
+				continue
+			}
 			if _, statErr := os.Stat(item.path); !os.IsNotExist(statErr) {
 				continue
 			}

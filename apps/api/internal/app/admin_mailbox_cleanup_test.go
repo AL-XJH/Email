@@ -103,7 +103,7 @@ func TestDeleteMailboxRemovesOwnedSettingsRows(t *testing.T) {
 	// 待重试表没有外键，删邮箱时要显式清掉该账号的行。
 	account := insertExternalIMAPPendingTestAccount(t, a, "ximap_mailbox_delete", owner.ID, mailbox.ID)
 	seedExternalIMAPPendingRow(t, a, account.ID, 7, 3, a.now().UTC().Add(-time.Minute))
-	if err := a.deleteMailboxWithFiles(ctx, mailbox.ID); err != nil {
+	if err := a.deleteMailboxWithFiles(ctx, mailbox.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	var pending int

@@ -164,6 +164,18 @@ func defaultPermissionLimits() PermissionLimits {
 	}
 }
 
+// 未知字段/省略字段一律补默认值：零值同时表示 Go 的缺省和「不限」，直接
+// json.Unmarshal 进结构体会让「只提交 maxMailboxes」把其余配额静默变成不限。
+func (limits *PermissionLimits) UnmarshalJSON(data []byte) error {
+	type plainLimits PermissionLimits
+	next := defaultPermissionLimits()
+	if err := json.Unmarshal(data, (*plainLimits)(&next)); err != nil {
+		return err
+	}
+	*limits = next
+	return nil
+}
+
 func normalizePermissionLimits(limits PermissionLimits) (PermissionLimits, error) {
 	if limits.MaxAttachmentMB < 0 {
 		return PermissionLimits{}, errors.New("maxAttachmentMb cannot be negative")
@@ -1117,6 +1129,19 @@ func (a *App) writeUserPermissionGroups(ctx context.Context, tx *sql.Tx, userID 
 		if !isAssignablePermissionGroupID(groupID) {
 			return fmt.Errorf("permission group not assignable: %s", groupID)
 		}
+	}
+	// 没有调用方事务时自己开一个：先 DELETE 全部成员关系再逐条 INSERT，
+	// 中途失败会把用户留在「只剩部分权限组」甚至零权限组的状态。
+	if tx == nil {
+		ownTx, err := a.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer ownTx.Rollback()
+		if err := a.writeUserPermissionGroups(ctx, ownTx, userID, groupIDs); err != nil {
+			return err
+		}
+		return ownTx.Commit()
 	}
 	exec := func(query string, args ...any) error {
 		var err error

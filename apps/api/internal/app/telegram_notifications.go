@@ -268,7 +268,7 @@ func (a *App) handleTestTelegramSettings(w http.ResponseWriter, r *http.Request)
 		respondError(w, http.StatusTooManyRequests, "please wait before testing Telegram again")
 		return
 	}
-	if err := a.deliverTelegramMessage(r.Context(), settings, telegramNotificationPayload{Text: "LanQin Email Telegram 通知测试成功。"}); err != nil {
+	if err := a.deliverTelegramMessage(r.Context(), settings, telegramNotificationPayload{Text: "LanQin Email Telegram 通知测试成功。"}, "", "", 0); err != nil {
 		a.recordTelegramSettingsError(r.Context(), user.ID, err)
 		respondError(w, http.StatusBadGateway, err.Error())
 		return
@@ -694,10 +694,10 @@ func (a *App) processDueTelegramNotifications(ctx context.Context) error {
 	if strings.TrimSpace(a.config().NotificationSecretKey) == "" {
 		return nil
 	}
-	_, _ = a.db.ExecContext(ctx, `DELETE FROM telegram_notification_outbox WHERE updated_at<? AND (delivered_at IS NOT NULL OR attempt_count>=?)`, a.now().UTC().Add(-30*24*time.Hour).Format(time.RFC3339Nano), telegramNotificationMaxAttempts)
+	_, _ = a.db.ExecContext(ctx, `DELETE FROM telegram_notification_outbox WHERE julianday(updated_at)<julianday(?) AND (delivered_at IS NOT NULL OR attempt_count>=?)`, a.now().UTC().Add(-30*24*time.Hour).Format(time.RFC3339Nano), telegramNotificationMaxAttempts)
 	nowText := a.now().UTC().Format(time.RFC3339Nano)
 	rows, err := a.db.QueryContext(ctx, `SELECT id FROM telegram_notification_outbox
-		WHERE delivered_at IS NULL AND attempt_count<? AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) ORDER BY next_attempt_at,created_at LIMIT 20`, telegramNotificationMaxAttempts, nowText, nowText)
+		WHERE delivered_at IS NULL AND attempt_count<? AND julianday(next_attempt_at)<=julianday(?) AND (lease_until IS NULL OR julianday(lease_until)<=julianday(?)) ORDER BY next_attempt_at,created_at LIMIT 20`, telegramNotificationMaxAttempts, nowText, nowText)
 	if err != nil {
 		return err
 	}
@@ -755,7 +755,7 @@ func (a *App) processDueTelegramNotifications(ctx context.Context) error {
 		}
 		// 外文邮件先翻成中文再发；翻不动就原样发。
 		payload = a.translateTelegramPayload(ctx, payload)
-		if err := a.deliverTelegramMessage(ctx, settings, payload); err != nil {
+		if err := a.deliverTelegramMessage(ctx, settings, payload, value.id, value.leaseToken, value.deliveredParts); err != nil {
 			a.failTelegramNotification(ctx, value.id, value.userID, value.attempt, value.leaseToken, err)
 			continue
 		}
@@ -774,14 +774,14 @@ func (a *App) processDueTelegramNotifications(ctx context.Context) error {
 
 type telegramNotificationOutboxItem struct {
 	id, userID, mailboxID, messageID, payload, leaseToken string
-	attempt                                               int
+	attempt, deliveredParts                               int
 }
 
 func (a *App) claimTelegramNotification(ctx context.Context, id string) (telegramNotificationOutboxItem, error) {
 	now := a.now().UTC()
 	nowText := now.Format(time.RFC3339Nano)
 	token := newID("lease")
-	res, err := a.db.ExecContext(ctx, `UPDATE telegram_notification_outbox SET attempt_count=attempt_count+1,updated_at=?,lease_owner=?,lease_token=?,lease_until=? WHERE id=? AND delivered_at IS NULL AND attempt_count<? AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?)`, nowText, a.workerID, token, now.Add(outboxLeaseDuration).Format(time.RFC3339Nano), id, telegramNotificationMaxAttempts, nowText, nowText)
+	res, err := a.db.ExecContext(ctx, `UPDATE telegram_notification_outbox SET attempt_count=attempt_count+1,updated_at=?,lease_owner=?,lease_token=?,lease_until=? WHERE id=? AND delivered_at IS NULL AND attempt_count<? AND julianday(next_attempt_at)<=julianday(?) AND (lease_until IS NULL OR julianday(lease_until)<=julianday(?))`, nowText, a.workerID, token, now.Add(outboxLeaseDuration).Format(time.RFC3339Nano), id, telegramNotificationMaxAttempts, nowText, nowText)
 	if err != nil {
 		return telegramNotificationOutboxItem{}, err
 	}
@@ -789,7 +789,7 @@ func (a *App) claimTelegramNotification(ctx context.Context, id string) (telegra
 		return telegramNotificationOutboxItem{}, sql.ErrNoRows
 	}
 	var item telegramNotificationOutboxItem
-	err = a.db.QueryRowContext(ctx, `SELECT id,user_id,mailbox_id,message_id,payload_json,attempt_count,lease_token FROM telegram_notification_outbox WHERE id=? AND lease_token=?`, id, token).Scan(&item.id, &item.userID, &item.mailboxID, &item.messageID, &item.payload, &item.attempt, &item.leaseToken)
+	err = a.db.QueryRowContext(ctx, `SELECT id,user_id,mailbox_id,message_id,payload_json,attempt_count,delivered_parts,lease_token FROM telegram_notification_outbox WHERE id=? AND lease_token=?`, id, token).Scan(&item.id, &item.userID, &item.mailboxID, &item.messageID, &item.payload, &item.attempt, &item.deliveredParts, &item.leaseToken)
 	return item, err
 }
 
@@ -830,7 +830,9 @@ func (a *App) lookupTelegramBot(ctx context.Context, token string) (string, erro
 	return strings.TrimSpace(response.Result.Username), nil
 }
 
-func (a *App) deliverTelegramMessage(ctx context.Context, settings telegramSettingsRecord, payload telegramNotificationPayload) error {
+// deliverTelegramMessage 发送拆段后的推送。alreadySent 是上次尝试已经发出去的
+// 段数：重试时跳过它们，否则第 2 段失败会让用户把第 1 段再收一遍。
+func (a *App) deliverTelegramMessage(ctx context.Context, settings telegramSettingsRecord, payload telegramNotificationPayload, outboxID, leaseToken string, alreadySent int) error {
 	token, err := a.decryptNotificationSecret(settings.BotTokenCiphertext)
 	if err != nil {
 		return &telegramDeliveryError{message: "failed to decrypt Telegram credentials", permanent: true}
@@ -839,7 +841,16 @@ func (a *App) deliverTelegramMessage(ctx context.Context, settings telegramSetti
 	if len(parts) == 0 {
 		parts = []string{payload.Text}
 	}
+	if alreadySent < 0 {
+		alreadySent = 0
+	}
+	if alreadySent > len(parts) {
+		alreadySent = len(parts)
+	}
 	for i, part := range parts {
+		if i < alreadySent {
+			continue
+		}
 		body := map[string]any{
 			"chat_id":                  settings.ChatID,
 			"text":                     part,
@@ -865,6 +876,14 @@ func (a *App) deliverTelegramMessage(ctx context.Context, settings telegramSetti
 		}
 		if err != nil {
 			return err
+		}
+		// 每发完一段就落库，续租约的同时把进度记下来。
+		if outboxID != "" {
+			now := a.now().UTC()
+			if _, err := a.db.ExecContext(ctx, `UPDATE telegram_notification_outbox SET delivered_parts=?,updated_at=?,lease_until=? WHERE id=? AND delivered_at IS NULL AND lease_token=?`,
+				i+1, now.Format(time.RFC3339Nano), now.Add(outboxLeaseDuration).Format(time.RFC3339Nano), outboxID, leaseToken); err != nil {
+				a.log.Warn("failed to persist Telegram delivery progress", "error", err, "outbox", outboxID)
+			}
 		}
 		if i < len(parts)-1 {
 			select {

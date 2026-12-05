@@ -336,15 +336,34 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	// 事务内重读当前角色/停用状态：请求没显式改的字段一律沿用库里的值，
+	// 免得把并发发生的停用又写回启用（那种情况下面的会话撤销也不会执行）。
+	var liveRole string
+	var liveDisabled int
+	if err := tx.QueryRowContext(r.Context(), `SELECT role,disabled FROM users WHERE id=?`, id).Scan(&liveRole, &liveDisabled); err != nil {
+		respondError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if req.Role == nil {
+		role = liveRole
+	}
+	if req.Disabled == nil {
+		disabled = intBool(liveDisabled)
+	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	if _, err := tx.ExecContext(r.Context(), `UPDATE users SET display_name=?, role=?, disabled=?, updated_at=? WHERE id=?`,
 		displayName, role, boolInt(disabled), now, id); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to update user")
 		return
 	}
+	// 事务内再检查一次：事务外的预检查看不到并发的另一个降级请求。
+	if err := a.ensureAdminRemainsWith(r.Context(), tx, id, role, disabled); err != nil {
+		badRequest(w, err)
+		return
+	}
 	// 停用是 containment 动作：不撤销现有会话的话，被停用的账号在管理员
 	// 重新启用时，所有旧 Cookie 和 90 天 API token 会一起复活。
-	if disabled && !existing.Disabled {
+	if disabled && !intBool(liveDisabled) {
 		if err := revokeUserSessionsTx(r.Context(), tx, id, ""); err != nil {
 			respondError(w, http.StatusInternalServerError, "failed to revoke sessions")
 			return
@@ -482,12 +501,19 @@ func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// errMailboxOwnerChanged 表示归属检查通过后邮箱被改派给了别人。
+var errMailboxOwnerChanged = errors.New("mailbox owner changed concurrently")
+
 // deleteMailboxWithFiles 先收集文件路径，再删邮箱行（级联清库），最后删磁盘。
 // 反过来的话 DELETE 失败时邮箱还在、邮件已经没了。
-func (a *App) deleteMailboxWithFiles(ctx context.Context, mailboxID string) error {
-	var domain, localPart string
-	if err := a.db.QueryRowContext(ctx, `SELECT d.name,m.local_part FROM mailboxes m JOIN domains d ON d.id=m.domain_id WHERE m.id=?`, mailboxID).Scan(&domain, &localPart); err != nil {
+func (a *App) deleteMailboxWithFiles(ctx context.Context, mailboxID, expectedUserID string) error {
+	var domain, localPart, ownerID string
+	if err := a.db.QueryRowContext(ctx, `SELECT d.name,m.local_part,m.user_id FROM mailboxes m JOIN domains d ON d.id=m.domain_id WHERE m.id=?`, mailboxID).Scan(&domain, &localPart, &ownerID); err != nil {
 		return err
+	}
+	// 守卫在事务外通过后邮箱可能被改派给别的用户：把归属写进 DELETE 条件。
+	if expectedUserID != "" && ownerID != expectedUserID {
+		return errMailboxOwnerChanged
 	}
 	type artifact struct {
 		id, rawPath string
@@ -527,7 +553,13 @@ func (a *App) deleteMailboxWithFiles(ctx context.Context, mailboxID string) erro
 	if _, err := tx.ExecContext(ctx, `DELETE FROM external_imap_pending_fetches WHERE account_id IN (SELECT id FROM external_imap_accounts WHERE mailbox_id=?)`, mailboxID); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM mailboxes WHERE id=?`, mailboxID)
+	deleteQuery := `DELETE FROM mailboxes WHERE id=?`
+	deleteArgs := []any{mailboxID}
+	if expectedUserID != "" {
+		deleteQuery = `DELETE FROM mailboxes WHERE id=? AND user_id=?`
+		deleteArgs = append(deleteArgs, expectedUserID)
+	}
+	res, err := tx.ExecContext(ctx, deleteQuery, deleteArgs...)
 	if err != nil {
 		return err
 	}
@@ -835,6 +867,17 @@ func (a *App) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 		quotaMB = *req.QuotaMB
 	}
 	address := local + "@" + domain.Name
+	// 反向检查：地址已被某个别名当来源时也不能建邮箱——入站会先投邮箱再展开
+	// 同名别名（一封信投两份），且别名主人能拿这个地址当 From 发信。
+	var aliasSourceCount int
+	if err := a.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM aliases WHERE LOWER(source)=?`, strings.ToLower(address)).Scan(&aliasSourceCount); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to validate mailbox address")
+		return
+	}
+	if aliasSourceCount > 0 {
+		respondError(w, http.StatusConflict, "该地址已被现有别名使用，请先删除该别名")
+		return
+	}
 	// 委派管理员不能把超管的邮箱地址删掉再建到自己名下；创建同样要过 dominance。
 	if !a.adminTargetGuard(w, r, userID) {
 		return
@@ -1053,7 +1096,7 @@ func (a *App) handleDeleteMailbox(w http.ResponseWriter, r *http.Request) {
 	if !a.adminDeleteReauth(w, r) {
 		return
 	}
-	if err := a.deleteMailboxWithFiles(r.Context(), id); err != nil {
+	if err := a.deleteMailboxWithFiles(r.Context(), id, ""); err != nil {
 		if errors.Is(err, errNotFound) {
 			respondError(w, http.StatusNotFound, "mailbox not found")
 			return
@@ -1434,6 +1477,11 @@ func (a *App) handleCreateAlias(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("invalid alias"))
 		return
 	}
+	// 空 local part 会拼出 "@domain" 这种永不匹配任何收件地址的别名。
+	if localPart, _, found := strings.Cut(source, "@"); !found || strings.TrimSpace(localPart) == "" {
+		badRequest(w, errors.New("invalid alias"))
+		return
+	}
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
@@ -1464,16 +1512,20 @@ func (a *App) handleCreateAlias(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleUpdateAlias(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var req struct {
-		Source      string `json:"source"`
-		Destination string `json:"destination"`
-		Enabled     *bool  `json:"enabled"`
+		Source      *string `json:"source"`
+		Destination *string `json:"destination"`
+		Enabled     *bool   `json:"enabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		badRequest(w, err)
 		return
 	}
-	var domainID string
-	if err := a.db.QueryRowContext(r.Context(), `SELECT domain_id FROM aliases WHERE id=?`, id).Scan(&domainID); err != nil {
+	// 局部更新（例如只带 enabled）必须沿用库里现有值，否则会把别名改写成
+	// "@domain.tld"——那种别名永不匹配收件地址，邮件静默退信。
+	var domainID, existingSource, existingDestination string
+	var existingEnabled int
+	if err := a.db.QueryRowContext(r.Context(), `SELECT domain_id,source,destination,enabled FROM aliases WHERE id=?`, id).
+		Scan(&domainID, &existingSource, &existingDestination, &existingEnabled); err != nil {
 		respondError(w, http.StatusNotFound, "alias not found")
 		return
 	}
@@ -1482,16 +1534,26 @@ func (a *App) handleUpdateAlias(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "domain not found")
 		return
 	}
-	source := normalizeEmail(req.Source)
-	if !strings.Contains(source, "@") {
-		source = normalizeLocalPart(source) + "@" + domain.Name
+	source := existingSource
+	if req.Source != nil {
+		source = normalizeEmail(*req.Source)
+		if !strings.Contains(source, "@") {
+			source = normalizeLocalPart(source) + "@" + domain.Name
+		}
 	}
-	destination := normalizeEmail(req.Destination)
+	destination := existingDestination
+	if req.Destination != nil {
+		destination = normalizeEmail(*req.Destination)
+	}
 	if source == "" || !strings.HasSuffix(source, "@"+domain.Name) || destination == "" || !strings.Contains(destination, "@") {
 		badRequest(w, errors.New("invalid alias"))
 		return
 	}
-	enabled := true
+	if localPart, _, found := strings.Cut(source, "@"); !found || strings.TrimSpace(localPart) == "" {
+		badRequest(w, errors.New("invalid alias"))
+		return
+	}
+	enabled := intBool(existingEnabled)
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
@@ -1565,8 +1627,18 @@ func (a *App) adminUserByID(ctx context.Context, id string) (*AdminUser, error) 
 	return &item, nil
 }
 
+// dbRowsQueryer 是 *sql.DB 与 *sql.Tx 的公共子集：检查必须在同一个事务里
+// 看到自己刚写的那一行，否则两个管理员同时互降级时都会通过。
+type dbRowsQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
 func (a *App) ensureAdminRemains(ctx context.Context, targetID, nextRole string, nextDisabled bool) error {
-	rows, err := a.db.QueryContext(ctx, `SELECT id,role,disabled FROM users`)
+	return a.ensureAdminRemainsWith(ctx, a.db, targetID, nextRole, nextDisabled)
+}
+
+func (a *App) ensureAdminRemainsWith(ctx context.Context, db dbRowsQueryer, targetID, nextRole string, nextDisabled bool) error {
+	rows, err := db.QueryContext(ctx, `SELECT id,role,disabled FROM users`)
 	if err != nil {
 		return err
 	}
@@ -1585,6 +1657,9 @@ func (a *App) ensureAdminRemains(ctx context.Context, targetID, nextRole string,
 		if role == "admin" && disabled == 0 {
 			admins++
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
 	}
 	if admins == 0 {
 		return errors.New("at least one active admin is required")

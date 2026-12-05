@@ -1088,12 +1088,25 @@ func (a *App) archiveReadInbox(ctx context.Context, mailboxID string) (int64, er
 	if err := rows.Close(); err != nil {
 		return 0, err
 	}
+	var moved int64
+	var firstErr error
 	for _, id := range ids {
 		if err := a.moveMessageMaildir(ctx, id, archiveID); err != nil {
-			return 0, err
+			// 前几封已经挪走了，整批返回 0 会让界面说「归档 0 封」而实际动了 N 封。
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
+		moved++
 	}
-	return int64(len(ids)), nil
+	if moved == 0 && firstErr != nil {
+		return 0, firstErr
+	}
+	if firstErr != nil && a.log != nil {
+		a.log.Warn("archive read inbox partially failed", "moved", moved, "total", len(ids), "error", firstErr)
+	}
+	return moved, nil
 }
 
 func scanContact(row messageSummaryScanner) (Contact, error) {
@@ -2116,12 +2129,26 @@ func (a *App) applyRuleToExistingMessages(ctx context.Context, userID, mailboxID
 	}
 	rows.Close()
 
-	messages := make([]ruleMessage, 0, 32)
+	// 单封失败不中止整批：以前第一封 rename 失败就把后面的邮件全跳过，
+	// 接口仍返回 201，用户只看到「已应用 N 封」而不知道有一批没动。
+	//
+	// 命中就立刻应用，不要把匹配到的邮件攒起来：ruleMessage 带整段 body_text，
+	// 十万封的邮箱攒满就是几百 MB，而且是「等全部扫完才开始动第一封」。
+	var applied, failed int64
+	var applyErrs []error
+	applyOne := func(msg ruleMessage) {
+		if err := a.applyRuleActions(ctx, msg.MailboxID, msg.ID, rule.ID, existingActions, false); err != nil {
+			failed++
+			applyErrs = append(applyErrs, fmt.Errorf("%s: %w", msg.ID, err))
+			return
+		}
+		applied++
+	}
 	for start := 0; start < len(ids); start += ruleApplyScanBatch {
 		end := min(start+ruleApplyScanBatch, len(ids))
 		batch, err := a.ruleMessagesByIDs(ctx, ids[start:end])
 		if err != nil {
-			return 0, 0, err
+			return applied, failed, err
 		}
 		for _, msg := range batch {
 			// 「应用到已有邮件」不动回收站/垃圾邮件里的信：这两处是用户已经
@@ -2131,21 +2158,9 @@ func (a *App) applyRuleToExistingMessages(ctx context.Context, userID, mailboxID
 				continue
 			}
 			if ruleMatches(rule, msg) {
-				messages = append(messages, msg)
+				applyOne(msg)
 			}
 		}
-	}
-	// 单封失败不中止整批：以前第一封 rename 失败就把后面的邮件全跳过，
-	// 接口仍返回 201，用户只看到「已应用 N 封」而不知道有一批没动。
-	var applied, failed int64
-	var applyErrs []error
-	for _, msg := range messages {
-		if err := a.applyRuleActions(ctx, msg.MailboxID, msg.ID, rule.ID, existingActions, false); err != nil {
-			failed++
-			applyErrs = append(applyErrs, fmt.Errorf("%s: %w", msg.ID, err))
-			continue
-		}
-		applied++
 	}
 	return applied, failed, errors.Join(applyErrs...)
 }

@@ -252,18 +252,24 @@ func (a *App) handleOpenAPICreateMailbox(w http.ResponseWriter, r *http.Request)
 			ownerEmail = normalizeEmail(address)
 		}
 		if ownerEmail != "" {
-			var existingOwner int
-			_ = a.db.QueryRowContext(r.Context(), `SELECT COUNT(1) FROM users WHERE email=? AND disabled=0`, ownerEmail).Scan(&existingOwner)
-			if existingOwner == 0 && !userHasPermission(currentUser(r), PermissionUsersCreate) {
-				respondError(w, http.StatusForbidden, "admin.users.create permission required to create a new owner")
-				return
-			}
-			if existingOwner > 0 {
-				var existingID string
-				if err := a.db.QueryRowContext(r.Context(), `SELECT id FROM users WHERE email=? AND disabled=0`, ownerEmail).Scan(&existingID); err == nil && !a.canAdministerTarget(r, existingID) {
+			var existingID string
+			err := a.db.QueryRowContext(r.Context(), `SELECT id FROM users WHERE email=? AND disabled=0`, ownerEmail).Scan(&existingID)
+			switch {
+			case err == nil:
+				if !a.canAdministerTarget(r, existingID) {
 					respondError(w, http.StatusForbidden, "cannot manage an account with permissions you do not hold")
 					return
 				}
+			case errors.Is(err, sql.ErrNoRows):
+				if !userHasPermission(currentUser(r), PermissionUsersCreate) {
+					respondError(w, http.StatusForbidden, "admin.users.create permission required to create a new owner")
+					return
+				}
+			default:
+				// 查询失败不能当成「账号不存在」：那样会既跳过 admin.users.create
+				// 门禁又不做 dominance 检查。
+				respondError(w, http.StatusInternalServerError, "failed to resolve mailbox owner")
+				return
 			}
 		}
 	}
@@ -484,7 +490,11 @@ func (a *App) handleOpenAPIDeleteMailbox(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	if err := a.deleteMailboxWithFiles(r.Context(), id); err != nil {
+	if err := a.deleteMailboxWithFiles(r.Context(), id, owner); err != nil {
+		if errors.Is(err, errMailboxOwnerChanged) {
+			respondError(w, http.StatusConflict, "mailbox was re-assigned by another request; reload and retry")
+			return
+		}
 		if errors.Is(err, errNotFound) {
 			respondError(w, http.StatusNotFound, "mailbox not found")
 			return

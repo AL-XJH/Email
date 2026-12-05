@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2809,16 +2811,30 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 	item := ScheduledSend{ID: newID("sched"), MailboxID: mb.ID, DraftID: draftID, Subject: payload.Subject, To: payload.To, Snippet: snippetFrom(payload.Text, payload.HTML), SendAt: sendAt.UTC(), Status: "pending", CreatedAt: parseTime(now), UpdatedAt: parseTime(now)}
 	payloadJSON := jsonEncode(payload)
 	// 排程请求没有幂等键：响应丢失后前端重试（或用户连点两次）会插出两条
-	// 一模一样的排期，到点各发一封。按「同一邮箱 + 同一发送时刻 + 同一 payload」
-	// 认作同一次排程，已存在 pending/sending 行就直接返回那一条。
-	var existingID string
-	if err := a.db.QueryRowContext(r.Context(), `SELECT id FROM scheduled_sends WHERE user_id=? AND mailbox_id=? AND send_at=? AND payload_json=? AND status IN ('pending','sending') ORDER BY created_at ASC LIMIT 1`, currentUser(r).ID, mb.ID, item.SendAt.Format(time.RFC3339Nano), payloadJSON).Scan(&existingID); err == nil && existingID != "" {
-		item.ID = existingID
-		respondJSON(w, http.StatusOK, item)
+	// 一模一样的排期，到点各发一封。主键由「用户 + 邮箱 + 发送时刻 + payload」
+	// 算出来，靠唯一约束挡第二条——原来的 SELECT-then-INSERT 在并发下两条都能插进去。
+	digest := sha256.Sum256([]byte(strings.Join([]string{currentUser(r).ID, mb.ID, item.SendAt.Format(time.RFC3339Nano), payloadJSON}, "\x00")))
+	item.ID = "sched_" + hex.EncodeToString(digest[:12])
+	scheduleAt := item.SendAt.Format(time.RFC3339Nano)
+	result, err := a.db.ExecContext(r.Context(), insertIgnoreSQL(databaseDriverSQLite, `INSERT INTO scheduled_sends(id,user_id,mailbox_id,draft_id,batch_id,payload_json,send_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, `(id)`), item.ID, currentUser(r).ID, mb.ID, nullableString(draftID), batchID, payloadJSON, scheduleAt, item.Status, now, now)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to schedule send")
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO scheduled_sends(id,user_id,mailbox_id,draft_id,batch_id,payload_json,send_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, item.ID, currentUser(r).ID, mb.ID, nullableString(draftID), batchID, payloadJSON, item.SendAt.Format(time.RFC3339Nano), item.Status, now, now); err != nil {
-		respondError(w, http.StatusInternalServerError, "failed to schedule send")
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		// 已存在同一份排期：把库里那条原样回给前端（原来的行可能是 pending
+		// 或已经发完，发完的不能再假装新建成功）。
+		var status string
+		if err := a.db.QueryRowContext(r.Context(), `SELECT status FROM scheduled_sends WHERE id=?`, item.ID).Scan(&status); err != nil {
+			respondError(w, http.StatusInternalServerError, "failed to schedule send")
+			return
+		}
+		if status != "pending" && status != "sending" {
+			respondError(w, http.StatusConflict, "该邮件已有相同时间的排期："+status)
+			return
+		}
+		item.Status = status
+		respondJSON(w, http.StatusOK, item)
 		return
 	}
 	respondJSON(w, http.StatusCreated, item)
@@ -3072,8 +3088,17 @@ func (a *App) markScheduledSendFailed(ctx context.Context, id, message string) {
 	// payload，整份清空后界面只剩「(no subject)」，用户根本不知道哪封失败。
 	// 附件 base64 是唯一的体积来源，失败时只剥掉附件，其余预览字段保留。
 	payload := a.scheduledSendFailurePayload(ctx, id)
-	if _, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='failed',error=?,payload_json=?,updated_at=? WHERE id=?`, message, payload, a.now().UTC().Format(time.RFC3339Nano), id); err != nil {
+	// 带 status 条件：发送成功的分支会写 status='sent'，无条件 UPDATE 会把
+	// 一封已经发出去的信改回 failed（并发重试或收尾顺序颠倒时就会发生）。
+	// 但 worker 领取时会把行标成 'sending'，失败路径必须还能改它，否则会卡在
+	// 'sending' 上永不回收。
+	result, err := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='failed',error=?,payload_json=?,updated_at=? WHERE id=? AND status IN ('pending','sending')`, message, payload, a.now().UTC().Format(time.RFC3339Nano), id)
+	if err != nil {
 		a.log.Warn("failed to mark scheduled send failed", "id", id, "error", err)
+		return
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		a.log.Warn("scheduled send was no longer pending; kept its current status", "id", id, "error", message)
 	}
 }
 
