@@ -228,7 +228,13 @@ func (a *App) syncMaildirOnceDetailed(ctx context.Context) (maildirSyncCounts, e
 		}
 		for rows.Next() {
 			var path string
-			if err := rows.Scan(&path); err == nil && path != "" {
+			if err := rows.Scan(&path); err != nil {
+				if a.log != nil {
+					a.log.Warn("failed to scan maildir backfill row", "error", err)
+				}
+				continue
+			}
+			if path != "" {
 				knownFiles[path] = knownMaildirFile{}
 			}
 		}

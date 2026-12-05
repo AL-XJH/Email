@@ -735,7 +735,7 @@ func (a *App) refreshSentCopyForResubmission(ctx context.Context, sentID string,
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	if _, err := tx.ExecContext(ctx, `UPDATE messages SET subject=?,from_addr=?,from_name=?,to_addrs=?,cc_addrs=?,bcc_addrs=?,sent_at=?,received_at=?,snippet=?,body_text=?,body_html=?,has_attachments=?,size_bytes=?,reply_to=?,in_reply_to=?,msg_references=?,thread_id=?,is_read=1,updated_at=? WHERE id=?`,
 		validUTF8(msg.Subject), validUTF8(msg.From), validUTF8(msg.FromName), jsonEncode(msg.To), jsonEncode(msg.CC), jsonEncode(msg.BCC),
-		msg.SentAt.UTC().Format(time.RFC3339Nano), msg.ReceivedAt.UTC().Format(time.RFC3339Nano),
+		msg.SentAt.UTC().Format(time.RFC3339Nano), messageTimestamp(msg.ReceivedAt),
 		validUTF8(msg.Snippet), validUTF8(msg.BodyText), validUTF8(msg.BodyHTML), boolInt(len(attachments) > 0), newSize,
 		validUTF8(msg.ReplyTo), validUTF8(msg.InReplyTo), validUTF8(msg.References), threadID, now, sentID); err != nil {
 		return err

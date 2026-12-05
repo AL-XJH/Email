@@ -155,22 +155,32 @@ func (a *App) backfillFolderIMAPUIDs(ctx context.Context, folderID string) error
 	if err := rows.Close(); err != nil {
 		return err
 	}
+	// 整批回填补在一个事务里：以前每封邮件两条独立语句（各自一次 fsync），
+	// 十万封能把启动期拖到几十分钟，中途失败还会留下「已发号、uid_next 已推进」
+	// 的半成品，重跑继续跳号。
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	for _, messageID := range messageIDs {
-		meta, err := a.nextIMAPMetadata(ctx, a.db, folderID)
+		meta, err := a.nextIMAPMetadata(ctx, tx, folderID)
 		if err != nil {
 			return err
 		}
-		if _, err := a.db.ExecContext(ctx, `UPDATE messages SET imap_uid=?,imap_modseq=? WHERE id=?`, meta.UID, meta.ModSeq, messageID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE messages SET imap_uid=?,imap_modseq=? WHERE id=?`, meta.UID, meta.ModSeq, messageID); err != nil {
 			return err
 		}
 	}
 	var maxUID, maxModSeq int64
-	if err := a.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(imap_uid),0),COALESCE(MAX(imap_modseq),1) FROM messages WHERE folder_id=?`, folderID).Scan(&maxUID, &maxModSeq); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(imap_uid),0),COALESCE(MAX(imap_modseq),1) FROM messages WHERE folder_id=?`, folderID).Scan(&maxUID, &maxModSeq); err != nil {
 		return err
 	}
 	query := `UPDATE folders SET uid_next=` + scalarMaxSQL(databaseDriverSQLite, "uid_next", "?") + `,highest_modseq=` + scalarMaxSQL(databaseDriverSQLite, "highest_modseq", "?") + ` WHERE id=?`
-	_, err = a.db.ExecContext(ctx, query, maxUID+1, maxModSeq, folderID)
-	return err
+	if _, err := tx.ExecContext(ctx, query, maxUID+1, maxModSeq, folderID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (a *App) newUIDValidity() int64 {
@@ -212,7 +222,9 @@ func (a *App) nextIMAPMetadata(ctx context.Context, db dbExecutor, folderID stri
 	}
 	rowDB, ok := db.(dbQueryer)
 	if !ok {
-		return imapMetadata{}, nil
+		// 返回零值时调用方会插 imap_uid=0 的行并以为发号成功，之后一批邮件
+		// 全都是 UID 0；显式报错。
+		return imapMetadata{}, fmt.Errorf("imap metadata: unsupported database handle %T", db)
 	}
 	var meta imapMetadata
 	query := `UPDATE folders SET uid_next=` + imapClampSQL(databaseDriverSQLite, "uid_next", 1) + `+1,` +
@@ -234,13 +246,15 @@ func (a *App) bumpFolderModSeqWithDB(ctx context.Context, db dbExecutor, folderI
 	}
 	rowDB, ok := db.(dbQueryer)
 	if !ok {
-		return 0, nil
+		return 0, fmt.Errorf("imap modseq: unsupported database handle %T", db)
 	}
 	var next int64
 	query := `UPDATE folders SET highest_modseq=` + imapClampSQL(databaseDriverSQLite, "highest_modseq", 0) + `+1 WHERE id=? RETURNING highest_modseq`
 	if err := rowDB.QueryRowContext(ctx, query, folderID).Scan(&next); err != nil {
+		// 文件夹行不存在（并发删除）不能返回 0：那会让下一次写入从 0 重新
+		// 起算，CONDSTORE 客户端看到的 MODSEQ 回退（RFC 7162 要求单调递增）。
 		if err == sql.ErrNoRows {
-			return 0, nil
+			return 0, fmt.Errorf("imap modseq: folder %s no longer exists", folderID)
 		}
 		return 0, err
 	}

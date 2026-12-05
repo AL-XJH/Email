@@ -1045,6 +1045,9 @@ func (a *App) migrate(ctx context.Context) error {
 	if err := a.migrateMessageReceivedAtUTC(ctx); err != nil {
 		return err
 	}
+	if err := a.migrateMessageReceivedAtFixedWidth(ctx); err != nil {
+		return err
+	}
 	// 这两步要读 maildir 原始文件；它们跑在 loadPersistedSystemSettings 之前，
 	// 必须先把库里保存的 maildirRoot 同步进配置，否则会把整批邮件当成越界跳过。
 	a.applyPersistedMaildirRoot(ctx)
@@ -2220,7 +2223,7 @@ func (a *App) migrateMessageReceivedAtUTC(ctx context.Context) error {
 			continue
 		}
 		// SQLite 单连接：先收集再更新，边遍历边 UPDATE 会自锁。
-		if _, err := a.db.ExecContext(ctx, `UPDATE messages SET received_at=? WHERE id=?`, parsed.UTC().Format(time.RFC3339Nano), item.id); err != nil {
+		if _, err := a.db.ExecContext(ctx, `UPDATE messages SET received_at=? WHERE id=?`, messageTimestamp(parsed), item.id); err != nil {
 			return err
 		}
 	}
@@ -2234,6 +2237,70 @@ func (a *App) migrateMessageReceivedAtUTC(ctx context.Context) error {
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	_, err = a.db.ExecContext(ctx, `INSERT INTO system_settings(key,value,updated_at) VALUES('messageReceivedAtUTC','v1',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, now)
+	return err
+}
+
+// migrateMessageReceivedAtFixedWidth 把 received_at 统一成定宽 UTC 文本
+// （`2006-01-02T15:04:05.000000000Z`）。
+//
+// 列里原本是 time.RFC3339Nano，尾部零被裁掉、小数位宽度可变；而分页游标、
+// after/before 过滤都拿这个字段做字符串（行值）比较，".12Z" 的字典序排在
+// ".1Z" 之前，翻页时会跳过或重复一段邮件。写入侧已改成定宽，这里补一次存量。
+func (a *App) migrateMessageReceivedAtFixedWidth(ctx context.Context) error {
+	var marker string
+	err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key='messageReceivedAtFixedWidth'`).Scan(&marker)
+	if err == nil && marker == "v1" {
+		return nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT id,received_at FROM messages WHERE received_at<>'' AND length(received_at)<>30`)
+	if err != nil {
+		return err
+	}
+	type pendingMessage struct {
+		id         string
+		receivedAt string
+	}
+	var pending []pendingMessage
+	for rows.Next() {
+		var item pendingMessage
+		if err := rows.Scan(&item.id, &item.receivedAt); err != nil {
+			rows.Close()
+			return err
+		}
+		pending = append(pending, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	failed := 0
+	for _, item := range pending {
+		parsed, parseErr := time.Parse(time.RFC3339Nano, item.receivedAt)
+		if parseErr != nil || parsed.IsZero() {
+			if a.log != nil {
+				a.log.Warn("skipping unparseable received_at", "message", item.id, "value", item.receivedAt)
+			}
+			failed++
+			continue
+		}
+		// SQLite 单连接：先收集再更新，边遍历边 UPDATE 会自锁。
+		if _, err := a.db.ExecContext(ctx, `UPDATE messages SET received_at=? WHERE id=?`, messageTimestamp(parsed), item.id); err != nil {
+			return err
+		}
+	}
+	if failed > 0 {
+		// 留着标记不写，下次启动再试：否则这几封会永远停在变宽格式上。
+		if a.log != nil {
+			a.log.Warn("received_at fixed-width normalization incomplete; retrying on next start", "failed", failed)
+		}
+		return nil
+	}
+	now := a.now().UTC().Format(time.RFC3339Nano)
+	_, err = a.db.ExecContext(ctx, `INSERT INTO system_settings(key,value,updated_at) VALUES('messageReceivedAtFixedWidth','v1',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, now)
 	return err
 }
 

@@ -15,7 +15,7 @@ type messageListCursor struct {
 }
 
 func encodeMessageListCursor(receivedAt time.Time, id string) string {
-	payload, _ := json.Marshal(messageListCursor{ReceivedAt: receivedAt.UTC().Format(time.RFC3339Nano), ID: id})
+	payload, _ := json.Marshal(messageListCursor{ReceivedAt: messageTimestamp(receivedAt), ID: id})
 	return base64.RawURLEncoding.EncodeToString(payload)
 }
 
@@ -38,8 +38,11 @@ func parseMessageListCursor(raw string) (receivedAt, id string, offset int, err 
 	if err := json.Unmarshal(data, &cursor); err != nil || cursor.ReceivedAt == "" || cursor.ID == "" {
 		return "", "", 0, errors.New("invalid cursor")
 	}
-	if _, err := time.Parse(time.RFC3339Nano, cursor.ReceivedAt); err != nil {
+	parsed, err := time.Parse(time.RFC3339Nano, cursor.ReceivedAt)
+	if err != nil {
 		return "", "", 0, errors.New("invalid cursor")
 	}
-	return cursor.ReceivedAt, cursor.ID, 0, nil
+	// 游标可能来自旧版本（变宽小数）或带时区偏移，直接拿去和按 UTC 定宽存的列
+	// 做字典序比较会错页；这里统一重排成定宽 UTC。
+	return messageTimestamp(parsed), cursor.ID, 0, nil
 }

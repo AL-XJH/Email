@@ -2089,7 +2089,7 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	updateSQL := `UPDATE messages SET subject=?,to_addrs=?,cc_addrs=?,bcc_addrs=?,sent_at=?,received_at=?,snippet=?,body_text=?,body_html=?,is_read=1,has_attachments=?,size_bytes=?,in_reply_to=?,msg_references=?,imap_modseq=CASE WHEN ? > 0 THEN ? ELSE imap_modseq END,updated_at=? WHERE id=?`
 	updateArgs := []any{
-		subject, jsonEncode(compose.To), jsonEncode(compose.CC), jsonEncode(compose.BCC), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), snippetFrom(compose.Text, compose.HTML), compose.Text, compose.HTML, boolInt(hasAttachments), size, compose.InReplyTo, compose.References, modSeq, modSeq, now.Format(time.RFC3339Nano), draftID,
+		subject, jsonEncode(compose.To), jsonEncode(compose.CC), jsonEncode(compose.BCC), now.Format(time.RFC3339Nano), messageTimestamp(now), snippetFrom(compose.Text, compose.HTML), compose.Text, compose.HTML, boolInt(hasAttachments), size, compose.InReplyTo, compose.References, modSeq, modSeq, now.Format(time.RFC3339Nano), draftID,
 	}
 	if req.BaseModseq != nil {
 		updateSQL += ` AND imap_modseq=?`
@@ -3328,10 +3328,14 @@ func (a *App) handleMove(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
-	if _, err := normalizeFolderNameForUser(req.Folder); err != nil {
+	normalizedFolder, err := normalizeFolderNameForUser(req.Folder)
+	if err != nil {
 		badRequest(w, err)
 		return
 	}
+	// 不归一化就往下走时，前端传 "inbox"/" sent " 会让「已在该文件夹」的 409
+	// 守卫查不到行，接口回 200 而邮件原地不动。
+	req.Folder = normalizedFolder
 	// 外部账号视图里「移入垃圾邮件/回收站」要落到镜像文件夹，不能新建同名系统
 	// 文件夹：外部列表只认镜像文件夹，落到别处等于邮件消失。调用方带上
 	// externalAccountId 才走这条路径，普通视图行为不变。
@@ -3895,7 +3899,7 @@ func (a *App) insertMessageWithDB(ctx context.Context, db dbExecutor, msg stored
 	// Postgres/MySQL 的 TEXT 会直接拒绝，导致这封信每一轮同步都导入失败。
 	// 在唯一的写入口统一兜一层，比在每条解析路径上分别处理可靠。
 	_, err := db.ExecContext(ctx, `INSERT INTO messages(id,mailbox_id,folder_id,recipient_addr,message_uid,message_id,thread_id,subject,from_addr,from_name,to_addrs,cc_addrs,bcc_addrs,sent_at,received_at,snippet,body_text,body_html,is_read,is_starred,has_attachments,size_bytes,auth_results,auth_spf,auth_dkim,auth_dmarc,received_spf,raw_path,imap_uid,imap_modseq,created_at,updated_at,reply_to,in_reply_to,msg_references)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, mailboxID, folderID, recipientAddr, msg.MessageUID, msg.MessageID, threadID, validUTF8(msg.Subject), validUTF8(msg.From), validUTF8(msg.FromName), jsonEncode(msg.To), jsonEncode(msg.CC), jsonEncode(msg.BCC), msg.SentAt.UTC().Format(time.RFC3339Nano), msg.ReceivedAt.UTC().Format(time.RFC3339Nano), validUTF8(msg.Snippet), validUTF8(msg.BodyText), validUTF8(msg.BodyHTML), boolInt(msg.IsRead), boolInt(msg.IsStarred), boolInt(hasAttachments), size, auth.AuthenticationResults, auth.SPF, auth.DKIM, auth.DMARC, auth.ReceivedSPF, msg.RawPath, imapUID, imapModSeq, now, now, validUTF8(msg.ReplyTo), validUTF8(msg.InReplyTo), validUTF8(msg.References))
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, mailboxID, folderID, recipientAddr, msg.MessageUID, msg.MessageID, threadID, validUTF8(msg.Subject), validUTF8(msg.From), validUTF8(msg.FromName), jsonEncode(msg.To), jsonEncode(msg.CC), jsonEncode(msg.BCC), msg.SentAt.UTC().Format(time.RFC3339Nano), messageTimestamp(msg.ReceivedAt), validUTF8(msg.Snippet), validUTF8(msg.BodyText), validUTF8(msg.BodyHTML), boolInt(msg.IsRead), boolInt(msg.IsStarred), boolInt(hasAttachments), size, auth.AuthenticationResults, auth.SPF, auth.DKIM, auth.DMARC, auth.ReceivedSPF, msg.RawPath, imapUID, imapModSeq, now, now, validUTF8(msg.ReplyTo), validUTF8(msg.InReplyTo), validUTF8(msg.References))
 	if err != nil {
 		return "", err
 	}

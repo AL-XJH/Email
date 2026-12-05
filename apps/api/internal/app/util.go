@@ -556,6 +556,20 @@ func parseTime(v string) time.Time {
 	return t
 }
 
+// messageTimestampLayout 是 messages 里时间列的存储格式。
+//
+// 必须是定宽（小数固定 9 位）：分页游标、after/before 过滤都拿 received_at 做
+// 字符串（行值）比较，而 time.RFC3339Nano 会裁掉尾部零，`.12Z` 的字典序排在
+// `.1Z` 之前——与时间顺序相反，翻页会跳过或重复邮件。
+const messageTimestampLayout = "2006-01-02T15:04:05.000000000Z"
+
+func messageTimestamp(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(messageTimestampLayout)
+}
+
 func nullableTime(v sql.NullString) *time.Time {
 	if !v.Valid || v.String == "" {
 		return nil

@@ -106,11 +106,14 @@ func insertAdminPaginationMessages(t *testing.T, a *App, mailboxID, folderID str
 	}
 	ids := make([]string, 0, count)
 	stamp := receivedAt.Format(time.RFC3339Nano)
+	// received_at 走定宽 UTC：列表分页游标按这个字段做字符串比较，
+	// 变宽小数（RFC3339Nano 裁零）会让下一页查不到本页之后的邮件。
+	receivedStamp := messageTimestamp(receivedAt)
 	for i := 0; i < count; i++ {
 		id := newID("mail")
 		if _, err := a.db.Exec(`INSERT INTO messages(id,mailbox_id,folder_id,recipient_addr,message_uid,message_id,subject,from_addr,from_name,to_addrs,cc_addrs,bcc_addrs,sent_at,received_at,snippet,body_text,body_html,is_read,is_starred,has_attachments,size_bytes,created_at,updated_at)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			id, mailboxValue, folderValue, recipient, newID("uid"), "<"+newID("admin-pagination")+"@example.test>", marker, "sender@example.test", "Sender", "[]", "[]", "[]", stamp, stamp, marker, marker, "", 0, 0, 0, len(marker), stamp, stamp); err != nil {
+			id, mailboxValue, folderValue, recipient, newID("uid"), "<"+newID("admin-pagination")+"@example.test>", marker, "sender@example.test", "Sender", "[]", "[]", "[]", stamp, receivedStamp, marker, marker, "", 0, 0, 0, len(marker), stamp, stamp); err != nil {
 			t.Fatal(err)
 		}
 		ids = append(ids, id)

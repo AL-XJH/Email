@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -698,7 +699,9 @@ func (a *App) handleCreateBlockedSender(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	email := normalizeEmail(req.Email)
-	if email == "" || !strings.Contains(email, "@") {
+	// 以前只查「含 @」，`a@b@c`、`x@` 这类能存进名单；匹配用的是
+	// normalizeEmail(from) 精确比较，这种条目永远命中不了。
+	if !validRecipientAddress(email) {
 		badRequest(w, errors.New("invalid email"))
 		return
 	}
@@ -784,7 +787,9 @@ func (a *App) handleCreateAllowedSender(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	email := normalizeEmail(req.Email)
-	if email == "" || !strings.Contains(email, "@") {
+	// 以前只查「含 @」，`a@b@c`、`x@` 这类能存进名单；匹配用的是
+	// normalizeEmail(from) 精确比较，这种条目永远命中不了。
+	if !validRecipientAddress(email) {
 		badRequest(w, errors.New("invalid email"))
 		return
 	}
@@ -1858,6 +1863,11 @@ func parseRuleSizeValue(raw string) (int64, bool) {
 	}
 	n, err := strconv.ParseInt(value, 10, 64)
 	if err != nil || n < 0 {
+		return 0, false
+	}
+	// 溢出会让 size 条件静默定成败（回绕成负数 → gt 恒不命中 / lt 恒命中），
+	// 直接判为非法值，由规则编辑器回校验错误。
+	if multiplier > 0 && n > math.MaxInt64/multiplier {
 		return 0, false
 	}
 	return n * multiplier, true
