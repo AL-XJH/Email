@@ -127,7 +127,9 @@ func (a *App) translateMailContent(w http.ResponseWriter, r *http.Request, bodyT
 	text, truncated := truncateRunes(text, maxChars)
 	translated, source, err := a.translateTexts(r.Context(), []string{text}, target)
 	if err != nil || len(translated) == 0 {
-		a.log.Warn("mail translation failed", "target", target, "error", err)
+		if a.log != nil {
+			a.log.Warn("mail translation failed", "target", target, "error", err)
+		}
 		respondError(w, http.StatusBadGateway, "translation service unavailable, please retry later")
 		return
 	}
@@ -292,6 +294,9 @@ func (a *App) translateTexts(ctx context.Context, texts []string, target string)
 	failures = append(failures, "dict: "+err.Error())
 
 	// 2. gtx，逐条
+	// succeeded 显式记「真的拿回译文」的次数：下面的成功判定不能靠「译文 != 原文」，
+	// 否则整封都是 Re:/型号/专有名词时会被判成整单失败回 502。
+	succeeded := 0
 	gtxDone := make(map[int]bool, len(pending))
 	for n, i := range pending {
 		value, src, gerr := googleGTXTranslate(ctx, strings.TrimSpace(texts[i]), target)
@@ -303,6 +308,7 @@ func (a *App) translateTexts(ctx context.Context, texts []string, target string)
 			source = src
 		}
 		out[i] = value
+		succeeded++
 		gtxDone[i] = true
 		translateCachePut(provider, target, strings.TrimSpace(texts[i]), value)
 		if n == len(pending)-1 {
@@ -336,18 +342,11 @@ func (a *App) translateTexts(ctx context.Context, texts []string, target string)
 			continue
 		}
 		out[i] = value
+		succeeded++
 		translateCachePut(provider, target, trimmed, value)
 	}
-	// 只要有一段真的翻出来了就算成功。以前用「译文 == 原文」判断失败，
-	// 但专有名词、`Re:` 这种短句翻完本来就等于原文，会被误判成整单失败（502）。
-	translatedAny := false
-	for _, i := range pending {
-		if out[i] != texts[i] {
-			translatedAny = true
-			break
-		}
-	}
-	if !translatedAny {
+	// 只要有一段真的翻出来了就算成功（按调用成功计数，不比较译文与原文）。
+	if succeeded == 0 {
 		return out, source, fmt.Errorf("%s", strings.Join(failures, "; "))
 	}
 	return out, source, nil
@@ -477,10 +476,13 @@ func googleGTXTranslate(ctx context.Context, text, target string) (string, strin
 	params.Set("tl", target)
 	params.Set("dt", "t")
 	params.Set("q", text)
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, googleGTXEndpoint+"?"+params.Encode(), nil)
+	// 走 POST 表单而不是把正文塞 GET 的 q：8000 rune 的正文百分号编码后能到
+	// 几十 KB，URL 一长就被 414/431 或中间层静默截断，这一级回退等于只对小段有效。
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, googleGTXEndpoint, strings.NewReader(params.Encode()))
 	if err != nil {
 		return "", "", err
 	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("User-Agent", "Mozilla/5.0")
 	res, err := translateHTTPClient.Do(req)
 	if err != nil {

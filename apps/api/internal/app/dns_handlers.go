@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,7 +19,7 @@ func (a *App) handleDNSRecords(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "domain not found")
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"items": a.dnsRecordsFor(domain)})
+	respondJSON(w, http.StatusOK, map[string]any{"items": a.dnsRecordsForContext(r.Context(), domain)})
 }
 
 func (a *App) handleDNSCheck(w http.ResponseWriter, r *http.Request) {
@@ -33,6 +35,10 @@ func (a *App) handleDNSCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) dnsRecordsFor(d *Domain) []DNSRecord {
+	return a.dnsRecordsForContext(context.Background(), d)
+}
+
+func (a *App) dnsRecordsForContext(ctx context.Context, d *Domain) []DNSRecord {
 	name := strings.TrimSuffix(d.Name, ".")
 	host := strings.TrimSuffix(a.config().PublicHostname, ".")
 	records := []DNSRecord{
@@ -44,7 +50,7 @@ func (a *App) dnsRecordsFor(d *Domain) []DNSRecord {
 	}
 	return append(records,
 		DNSRecord{Type: "TXT", Name: d.DKIMSelector + "._domainkey." + name, Value: "v=DKIM1; k=rsa; p=" + d.DKIMPublicKey, TTL: 300},
-		DNSRecord{Type: "TXT", Name: "_dmarc." + name, Value: "v=DMARC1; p=quarantine; rua=mailto:" + a.dmarcReportAddress(d), TTL: 300},
+		DNSRecord{Type: "TXT", Name: "_dmarc." + name, Value: "v=DMARC1; p=quarantine; rua=mailto:" + a.dmarcReportAddressContext(ctx, d), TTL: 300},
 	)
 }
 
@@ -52,8 +58,14 @@ func (a *App) dnsRecordsFor(d *Domain) []DNSRecord {
 // postmaster@：这个前缀在保留名单里，用户不能自助申请，也不一定开 catch-all，
 // 聚合报告会被全部退掉，管理员永远看不到 DMARC 数据。
 func (a *App) dmarcReportAddress(d *Domain) string {
+	return a.dmarcReportAddressContext(context.Background(), d)
+}
+
+// dmarcReportAddressContext 用请求的 ctx：这个函数在 DNS 记录生成路径上，
+// 客户端断开后不值得再占着一条查询。
+func (a *App) dmarcReportAddressContext(ctx context.Context, d *Domain) string {
 	name := strings.TrimSuffix(d.Name, ".")
-	rows, err := a.db.QueryContext(context.Background(), `SELECT address FROM mailboxes WHERE domain_id=? AND status='active' ORDER BY CASE WHEN local_part='postmaster' THEN 0 ELSE 1 END, created_at LIMIT 1`, d.ID)
+	rows, err := a.db.QueryContext(ctx, `SELECT address FROM mailboxes WHERE domain_id=? AND status='active' ORDER BY CASE WHEN local_part='postmaster' THEN 0 ELSE 1 END, created_at LIMIT 1`, d.ID)
 	if err == nil {
 		defer rows.Close()
 		if rows.Next() {
@@ -61,6 +73,10 @@ func (a *App) dmarcReportAddress(d *Domain) string {
 			if rows.Scan(&address) == nil && strings.TrimSpace(address) != "" {
 				return strings.TrimSpace(address)
 			}
+		}
+		// 游标中途出错时不能当成「没有可用邮箱」静默回退。
+		if err := rows.Err(); err != nil && a.log != nil {
+			a.log.Warn("failed to scan dmarc report address", "domain", d.ID, "error", err)
 		}
 	}
 	return "postmaster@" + name
@@ -70,12 +86,24 @@ func (a *App) checkDNS(ctx context.Context, d *Domain) DNSCheckResult {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	resolver := net.DefaultResolver
+	resolve := func(ctx context.Context) *spfLookup {
+		return &spfLookup{
+			txt: func(c context.Context, name string) ([]string, error) { return resolver.LookupTXT(c, name) },
+			mx:  func(c context.Context, name string) ([]*net.MX, error) { return resolver.LookupMX(c, name) },
+			ips: func(c context.Context, name string) ([]net.IP, error) { return resolver.LookupIP(c, "ip", name) },
+		}
+	}
 	checks := map[string]DNSCheckStatus{}
 
 	mx, err := resolver.LookupMX(ctx, d.Name)
-	if err != nil || len(mx) == 0 {
+	switch {
+	case err != nil && !dnsNotFound(err):
+		// 解析器超时／SERVFAIL 与「没有记录」是两回事：报成后者会让人去改一条
+		// 本来正确的配置，还把 error 状态写进 dns_status。
+		checks["mx"] = DNSCheckStatus{OK: false, Message: "MX 查询失败，未能判定（" + err.Error() + "），请稍后重试"}
+	case err != nil || len(mx) == 0:
 		checks["mx"] = DNSCheckStatus{OK: false, Message: "未找到 MX 记录"}
-	} else {
+	default:
 		found := make([]string, 0, len(mx))
 		ok := false
 		for _, item := range mx {
@@ -92,27 +120,44 @@ func (a *App) checkDNS(ctx context.Context, d *Domain) DNSCheckResult {
 	// 本机发信出口：公网主机名解析出的地址。SPF 必须授权它，否则自己发出的
 	// 邮件会在接收方 SPF 校验失败——只判断「有没有 SPF 记录」等于没检查。
 	hostIPs, _ := resolver.LookupIP(ctx, "ip", heloName)
-	lookups := &spfLookup{
-		txt: func(c context.Context, name string) ([]string, error) { return resolver.LookupTXT(c, name) },
-		mx:  func(c context.Context, name string) ([]*net.MX, error) { return resolver.LookupMX(c, name) },
-		ips: func(c context.Context, name string) ([]net.IP, error) { return resolver.LookupIP(c, "ip", name) },
-	}
 
-	rootTXT, _ := resolver.LookupTXT(ctx, d.Name)
-	checks["spf"] = spfCheckStatus(ctx, lookups, rootTXT, "域名 SPF", heloName, hostIPs)
+	// 域名 SPF 与 HELO SPF 各用一份查询预算：SPF 的 10 次上限是每次求值独立的，
+	// 共用一份会让第二次检查带着第一次的消耗，正确的 HELO 记录被判 unresolved。
+	rootTXT, rootErr := resolver.LookupTXT(ctx, d.Name)
+	if rootErr != nil && !dnsNotFound(rootErr) {
+		checks["spf"] = DNSCheckStatus{OK: false, Message: "域名 SPF 查询失败，未能判定（" + rootErr.Error() + "），请稍后重试"}
+	} else {
+		checks["spf"] = spfCheckStatus(ctx, resolve(ctx), rootTXT, "域名 SPF", heloName, hostIPs)
+	}
 
 	heloTXT := rootTXT
+	heloErr := rootErr
 	if !strings.EqualFold(strings.TrimSuffix(d.Name, "."), heloName) {
-		heloTXT, _ = resolver.LookupTXT(ctx, heloName)
+		heloTXT, heloErr = resolver.LookupTXT(ctx, heloName)
 	}
-	checks["helo_spf"] = spfCheckStatus(ctx, lookups, heloTXT, "HELO 主机 "+heloName+" 的 SPF", heloName, hostIPs)
+	switch {
+	case heloErr != nil && !dnsNotFound(heloErr):
+		checks["helo_spf"] = DNSCheckStatus{OK: false, Message: "HELO 主机 " + heloName + " 的 SPF 查询失败，未能判定（" + heloErr.Error() + "），请稍后重试"}
+	case heloErr != nil:
+		checks["helo_spf"] = DNSCheckStatus{OK: false, Message: "未找到 HELO 主机 " + heloName + " 的 SPF 记录"}
+	default:
+		checks["helo_spf"] = spfCheckStatus(ctx, resolve(ctx), heloTXT, "HELO 主机 "+heloName+" 的 SPF", heloName, hostIPs)
+	}
 
 	dkimName := d.DKIMSelector + "._domainkey." + d.Name
-	dkimTXT, _ := resolver.LookupTXT(ctx, dkimName)
-	checks["dkim"] = dkimCheckStatus(dkimTXT, d.DKIMPublicKey)
+	dkimTXT, dkimErr := resolver.LookupTXT(ctx, dkimName)
+	if dkimErr != nil && !dnsNotFound(dkimErr) {
+		checks["dkim"] = DNSCheckStatus{OK: false, Message: "DKIM 查询失败，未能判定（" + dkimErr.Error() + "），请稍后重试"}
+	} else {
+		checks["dkim"] = dkimCheckStatus(dkimTXT, d.DKIMPublicKey)
+	}
 
-	dmarcTXT, _ := resolver.LookupTXT(ctx, "_dmarc."+d.Name)
-	checks["dmarc"] = dmarcCheckStatus(dmarcTXT)
+	dmarcTXT, dmarcErr := resolver.LookupTXT(ctx, "_dmarc."+d.Name)
+	if dmarcErr != nil && !dnsNotFound(dmarcErr) {
+		checks["dmarc"] = DNSCheckStatus{OK: false, Message: "DMARC 查询失败，未能判定（" + dmarcErr.Error() + "），请稍后重试"}
+	} else {
+		checks["dmarc"] = dmarcCheckStatus(dmarcTXT)
+	}
 
 	status := "ok"
 	for _, c := range checks {
@@ -122,6 +167,16 @@ func (a *App) checkDNS(ctx context.Context, d *Domain) DNSCheckResult {
 		}
 	}
 	return DNSCheckResult{Domain: d.Name, Status: status, Checks: checks}
+}
+
+// dnsNotFound 区分「记录不存在」与「解析器本身故障」：前者该去改配置，后者只是
+// 瞬时故障。都报「未找到」会把运维引向错误结论。
+func dnsNotFound(err error) bool {
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return dnsErr.IsNotFound
+	}
+	return false
 }
 
 // spfLookup 是 SPF 授权检查要用的那三个查询，抽成函数字段好在测试里喂假数据。
@@ -228,9 +283,19 @@ func spfAuthorizes(ctx context.Context, lookups *spfLookup, record, domain strin
 		case strings.HasPrefix(lower, "ip4:") || strings.HasPrefix(lower, "ip6:"):
 			matched = spfIPMatches(qualified[4:], localIPs)
 		case lower == "a" || strings.HasPrefix(lower, "a:") || strings.HasPrefix(lower, "a/"):
-			host := domain
+			rest := ""
 			if strings.HasPrefix(lower, "a:") {
-				host = qualified[2:]
+				rest = qualified[2:]
+			} else if strings.HasPrefix(lower, "a/") {
+				rest = qualified[1:]
+			}
+			// a/24、a:host/24 的掩码必须参与比对：忽略掩码只查域名的单个 A
+			// 记录，会把覆盖同网段的正确 SPF 报成「未授权」。
+			host, mask, maskOK := spfSplitHostMask(rest, domain)
+			if !maskOK {
+				unresolved = true
+				evaluated = false
+				break
 			}
 			if !lookups.spend() {
 				unresolved = true
@@ -243,11 +308,19 @@ func spfAuthorizes(ctx context.Context, lookups *spfLookup, record, domain strin
 				evaluated = false
 				break
 			}
-			matched = spfIPsIntersect(ips, localIPs)
+			matched = spfIPsMatchMask(ips, localIPs, mask)
 		case lower == "mx" || strings.HasPrefix(lower, "mx:") || strings.HasPrefix(lower, "mx/"):
-			host := domain
+			rest := ""
 			if strings.HasPrefix(lower, "mx:") {
-				host = qualified[3:]
+				rest = qualified[3:]
+			} else if strings.HasPrefix(lower, "mx/") {
+				rest = qualified[2:]
+			}
+			host, mask, maskOK := spfSplitHostMask(rest, domain)
+			if !maskOK {
+				unresolved = true
+				evaluated = false
+				break
 			}
 			if !lookups.spend() {
 				unresolved = true
@@ -270,7 +343,7 @@ func spfAuthorizes(ctx context.Context, lookups *spfLookup, record, domain strin
 					unresolved = true
 					continue
 				}
-				if spfIPsIntersect(ips, localIPs) {
+				if spfIPsMatchMask(ips, localIPs, mask) {
 					matched = true
 					break
 				}
@@ -359,6 +432,70 @@ func spfIPsIntersect(left, right []net.IP) bool {
 		for _, b := range right {
 			if a.Equal(b) {
 				return true
+			}
+		}
+	}
+	return false
+}
+
+// spfSplitHostMask 拆出 SPF 机制里的「域名 + 双栈掩码」：a、a/24、a:host、
+// a:host/24（mx 同理）。rest 为空表示沿用默认域名、无掩码；以 "/" 开头表示只有
+// 掩码。掩码非法时 ok=false，调用方按「无法静态判定」处理，不猜。
+func spfSplitHostMask(rest, defaultHost string) (string, int, bool) {
+	rest = strings.TrimSpace(rest)
+	if rest == "" {
+		return defaultHost, -1, true
+	}
+	if strings.HasPrefix(rest, "/") {
+		mask, ok := spfParseMask(rest[1:])
+		return defaultHost, mask, ok
+	}
+	if index := strings.LastIndexByte(rest, '/'); index >= 0 {
+		mask, ok := spfParseMask(rest[index+1:])
+		if !ok {
+			return "", 0, false
+		}
+		host := strings.TrimSpace(rest[:index])
+		if host == "" {
+			return "", 0, false
+		}
+		return host, mask, true
+	}
+	return rest, -1, true
+}
+
+func spfParseMask(raw string) (int, bool) {
+	mask, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || mask < 0 || mask > 128 {
+		return 0, false
+	}
+	return mask, true
+}
+
+// spfIPsMatchMask 在两个集合里找「按掩码同网段」的一对。mask<0 表示无掩码，
+// 退化成精确比对。
+func spfIPsMatchMask(ips, localIPs []net.IP, mask int) bool {
+	if mask < 0 {
+		return spfIPsIntersect(ips, localIPs)
+	}
+	for _, left := range ips {
+		for _, right := range localIPs {
+			left4, right4 := left.To4(), right.To4()
+			switch {
+			case left4 != nil && right4 != nil:
+				if mask > 32 {
+					continue
+				}
+				if (&net.IPNet{IP: left4.Mask(net.CIDRMask(mask, 32)), Mask: net.CIDRMask(mask, 32)}).Contains(right4) {
+					return true
+				}
+			case left4 == nil && right4 == nil:
+				if mask > 128 {
+					continue
+				}
+				if (&net.IPNet{IP: left.Mask(net.CIDRMask(mask, 128)), Mask: net.CIDRMask(mask, 128)}).Contains(right) {
+					return true
+				}
 			}
 		}
 	}
