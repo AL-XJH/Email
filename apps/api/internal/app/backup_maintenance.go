@@ -126,7 +126,14 @@ func (a *App) handleCreateBackupMaintenanceRequest(w http.ResponseWriter, r *htt
 	}
 	req.Password, req.TwoFactorCode = "", ""
 	job, _, err := a.backupReadJob(r.Context(), req.SourceJobID)
-	if err != nil || job.Kind != "restore" || job.Status != "succeeded" || job.CancelRequested || job.Restore == nil || !job.Restore.Ready || job.Restore.Manifest == nil {
+	if err != nil {
+		// 读不出来（库/解密故障）不是「源任务不合法」，别折成 409 让人去
+		// 换一个源任务，真正原因在日志里。
+		a.log.Warn("failed to read restore source job", "job", req.SourceJobID, "error", err)
+		backupError(w, err)
+		return
+	}
+	if job.Kind != "restore" || job.Status != "succeeded" || job.CancelRequested || job.Restore == nil || !job.Restore.Ready || job.Restore.Manifest == nil {
 		backupError(w, errBackupRestoreSource)
 		return
 	}

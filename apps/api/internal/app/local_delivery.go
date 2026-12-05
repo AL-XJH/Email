@@ -216,16 +216,31 @@ func (a *App) localDeliveryWorker(ctx context.Context) {
 			now := a.now().UTC().Format(time.RFC3339Nano)
 			rows, err := a.db.QueryContext(ctx, "SELECT id FROM local_delivery_jobs WHERE (status='queued' AND next_attempt_at<=?) OR (status='sending' AND lease_until<=?) ORDER BY created_at LIMIT 50", now, now)
 			if err != nil {
+				if ctx.Err() == nil {
+					// 查询失败以前完全静默：本地投递卡住时看不出是队列坏了还是没任务。
+					a.log.Warn("failed to load local delivery jobs", "error", err)
+				}
 				continue
 			}
 			ids := []string{}
+			var scanErr error
 			for rows.Next() {
 				var id string
-				if rows.Scan(&id) == nil {
-					ids = append(ids, id)
+				if err := rows.Scan(&id); err != nil {
+					if scanErr == nil {
+						scanErr = err
+					}
+					continue
 				}
+				ids = append(ids, id)
+			}
+			if err := rows.Err(); err != nil && scanErr == nil {
+				scanErr = err
 			}
 			rows.Close()
+			if scanErr != nil {
+				a.log.Warn("failed to scan local delivery jobs", "error", scanErr)
+			}
 			for _, id := range ids {
 				if ctx.Err() != nil {
 					return

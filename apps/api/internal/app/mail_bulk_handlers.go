@@ -653,6 +653,12 @@ func (a *App) handleBulkMessageAction(w http.ResponseWriter, r *http.Request) {
 		case "unstar":
 			itemErr = a.applyMessageStar(r.Context(), msg, false)
 		case "delete":
+			if remoteErr := remoteFailed[msg.ID]; remoteErr != nil {
+				// 远端批量删除/移动失败时不能继续删本地：本地删了远端还在，
+				// 下一轮同步会把信重新导回来，用户以为删掉了、其实没删。
+				itemErr = remoteErr
+				break
+			}
 			if batchDeleted[msg.ID] {
 				own := map[string]bool{}
 				if acct := externalAccounts[msg.ID]; acct != "" {

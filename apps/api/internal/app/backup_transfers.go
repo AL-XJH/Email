@@ -58,7 +58,12 @@ func (s *backupTransferStore) active(ctx context.Context) (backupRegistry, strin
 		return registry, "", backupJob{}, "", errBackupConflict
 	}
 	job, jobRaw, err := a.backupReadJob(ctx, s.lease.ID)
-	if err != nil || job.Status != "running" || job.WorkerToken != s.lease.Token || job.CancelRequested && !s.allowCancellation || job.Kind == "restore" {
+	if err != nil {
+		// 读取失败与租约被抢不是同一类：前者要按真实错误上抛，转成
+		// errBackupConflict 会让调用方以为可以重试抢租约，掩盖库故障。
+		return registry, "", job, "", err
+	}
+	if job.Status != "running" || job.WorkerToken != s.lease.Token || job.CancelRequested && !s.allowCancellation || job.Kind == "restore" {
 		return registry, "", job, "", errBackupConflict
 	}
 	return registry, registryRaw, job, jobRaw, nil

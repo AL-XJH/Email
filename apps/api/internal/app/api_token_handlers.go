@@ -60,6 +60,9 @@ func (a *App) handleListAPITokens(w http.ResponseWriter, r *http.Request) {
 // 两步验证时的动态码，共用改密/2FA 的失败计数与锁定。只验密码等于给 2FA 用户
 // 留一条 90 天的绕过路径——偷到会话的人可以签一枚 token 然后彻底不需要 2FA。
 func (a *App) reauthenticateForToken(w http.ResponseWriter, r *http.Request, user *User, password, code string) bool {
+	// 失败计数与锁定是安全状态：客户端中途断连（r.Context() 被 cancel）也必须写进去，
+	// 否则「打一发就断」可以无限试密码而不涨计数。
+	stateCtx := context.WithoutCancel(r.Context())
 	clientIP := r.RemoteAddr
 	if err := a.beginReauth(r.Context(), user.Email, clientIP); err != nil {
 		if errors.Is(err, errReauthRateLimited) {
@@ -70,7 +73,7 @@ func (a *App) reauthenticateForToken(w http.ResponseWriter, r *http.Request, use
 		return false
 	}
 	if err := a.verifyCurrentPassword(r.Context(), user.ID, password); err != nil {
-		if recordErr := a.recordReauthFailure(r.Context(), user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
+		if recordErr := a.recordReauthFailure(stateCtx, user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
 			respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
 			return false
 		}
@@ -94,7 +97,7 @@ func (a *App) reauthenticateForToken(w http.ResponseWriter, r *http.Request, use
 			return false
 		}
 		if !totpOK {
-			if recordErr := a.recordReauthFailure(r.Context(), user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
+			if recordErr := a.recordReauthFailure(stateCtx, user.Email, clientIP); errors.Is(recordErr, errReauthRateLimited) {
 				respondError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
 				return false
 			}
@@ -102,7 +105,7 @@ func (a *App) reauthenticateForToken(w http.ResponseWriter, r *http.Request, use
 			return false
 		}
 	}
-	if err := a.clearLoginAccountFailures(r.Context(), user.Email); err != nil {
+	if err := a.clearLoginAccountFailures(stateCtx, user.Email); err != nil {
 		a.log.Warn("failed to clear reauthentication failures", "error", err)
 	}
 	return true
@@ -161,7 +164,8 @@ func (a *App) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 	}
 	id := newID("apt")
 	token := "lq_" + randomToken()
-	now := a.now().UTC().Format(time.RFC3339Nano)
+	nowTime := a.now().UTC()
+	now := nowTime.Format(time.RFC3339Nano)
 	var expiresValue any
 	if expiresAt != nil {
 		expiresValue = expiresAt.UTC().Format(time.RFC3339Nano)
@@ -173,8 +177,10 @@ func (a *App) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 	}
 	item, err := a.apiTokenByID(r.Context(), user.ID, id)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "failed to load api token")
-		return
+		// token 已经落库，明文只在这次响应里出现一次：读回失败不能把 201 变成
+		// 500，否则用户拿不到 token，库里却留下一条永远无法使用的记录。
+		a.log.Warn("failed to read back created api token", "id", id, "error", err)
+		item = APIToken{ID: id, Name: name, ExpiresAt: expiresAt, Scopes: scopes, CreatedAt: nowTime, UpdatedAt: nowTime}
 	}
 	respondJSON(w, http.StatusCreated, map[string]any{"token": token, "item": item})
 }
@@ -200,7 +206,11 @@ func (a *App) handleUpdateAPIToken(w http.ResponseWriter, r *http.Request) {
 	}
 	current, err := a.apiTokenByID(r.Context(), user.ID, id)
 	if err != nil {
-		respondError(w, http.StatusNotFound, "api token not found")
+		if errors.Is(err, sql.ErrNoRows) {
+			respondError(w, http.StatusNotFound, "api token not found")
+			return
+		}
+		respondError(w, http.StatusInternalServerError, "failed to load api token")
 		return
 	}
 	name := current.Name

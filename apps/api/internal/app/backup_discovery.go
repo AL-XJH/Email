@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -159,7 +160,12 @@ func (a *App) enqueueBackupDiscovery(ctx context.Context, actor string, req back
 	}
 	job := backupJob{Kind: "discover", Phase: "queued", Version: 1, ID: id, Status: "queued", CreatedAt: a.now().UTC(), Targets: []backupTarget{{ID: config.ID, Name: config.Name, Fingerprint: backupTargetFingerprint(*selected), Config: config}}, Results: []storage.Result{}, RequestFingerprint: requestFingerprint, Discovery: &backupDiscoveryState{SourceFolderID: folder}}
 	sealed, err := a.backupSeal(backupJobPrefix+job.ID, job)
-	if err != nil || len(sealed) > 32<<10 {
+	if err != nil {
+		// 加密封装失败（密钥不可用、marshal 出错）与「对象太大」是两回事：
+		// 折成 413 backup_limit 会让人一直去删备份，而真正的原因是密钥/封装。
+		return empty, fmt.Errorf("seal backup discovery job: %w", err)
+	}
+	if len(sealed) > 32<<10 {
 		return empty, errBackupLimit
 	}
 	registry.Pending = append(registry.Pending, job.ID)

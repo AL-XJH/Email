@@ -293,7 +293,12 @@ func checkNativeRestoreActivation(ctx context.Context, db *sql.DB, driver string
 	key, _ := nativeIdentifier(driver, "key")
 	var exists int
 	err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM system_settings WHERE "+key+"=?", nativeRestorePendingKey).Scan(&exists)
-	if err != nil || exists != 0 {
+	if err != nil {
+		// 查询失败不等于「恢复未激活」：这条文案会让人去跑维护安装，
+		// 而真正的问题是库读不出来。按备份链通用错误上抛。
+		return errNativeDatabaseBackup
+	}
+	if exists != 0 {
 		return errors.New("native restored database is not activated; complete verified maintenance installation before starting services")
 	}
 	active, _, activeErr := readNativeRestoreMarker(ctx, db, driver, nativeRestoreActiveKey, false)

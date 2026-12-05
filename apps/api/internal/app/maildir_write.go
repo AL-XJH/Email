@@ -53,10 +53,7 @@ func (a *App) rewriteMessageMaildir(ctx context.Context, messageID string) error
 	// 线程头与 Reply-To 单独取，且允许失败：storedMessageByID 也会被原生备份
 	// 拿冻结库（可能是 .177 之前的旧 schema）调用，把新列塞进公共 SELECT 会让
 	// 旧库上的草稿重建直接判无效。缺列时只是不写这三个头，不影响其余字段。
-	var replyTo, inReplyTo, references string
-	if err := a.db.QueryRowContext(ctx, `SELECT COALESCE(reply_to,''),COALESCE(in_reply_to,''),COALESCE(msg_references,'') FROM messages WHERE id=?`, messageID).Scan(&replyTo, &inReplyTo, &references); err == nil {
-		msg.ReplyTo, msg.InReplyTo, msg.References = replyTo, inReplyTo, references
-	}
+	msg.ReplyTo, msg.InReplyTo, msg.References = a.messageThreadingHeaders(ctx, messageID)
 	attachments, err := a.attachmentInputsForMessageRaw(ctx, messageID)
 	if err != nil {
 		return err
@@ -68,6 +65,16 @@ func (a *App) rewriteMessageMaildir(ctx context.Context, messageID string) error
 	return a.writeRawMessageToMaildir(ctx, messageID, raw, true)
 }
 
+// messageThreadingHeaders 读线程头与 Reply-To。单独查询、允许失败：公共的
+// storedMessageByID 也会在原生备份里对冻结库执行（可能缺 .177 之前的列），
+// 不能把这几列塞进那里的 SELECT。缺列时返回空串，MIME 只是少几个头。
+func (a *App) messageThreadingHeaders(ctx context.Context, messageID string) (replyTo, inReplyTo, references string) {
+	if err := a.db.QueryRowContext(ctx, `SELECT COALESCE(reply_to,''),COALESCE(in_reply_to,''),COALESCE(msg_references,'') FROM messages WHERE id=?`, messageID).Scan(&replyTo, &inReplyTo, &references); err != nil {
+		return "", "", ""
+	}
+	return replyTo, inReplyTo, references
+}
+
 func (a *App) writeRawMessageToMaildir(ctx context.Context, messageID string, raw []byte, replace bool) error {
 	state, err := a.maildirMessageState(ctx, messageID)
 	if err != nil {
@@ -76,7 +83,13 @@ func (a *App) writeRawMessageToMaildir(ctx context.Context, messageID string, ra
 	return a.writeRawMessageToMaildirFolder(ctx, messageID, state.FolderID, raw, replace, false)
 }
 
+// writeRawMessageToMaildirFolder 串行化同一封邮件的读改写，再交给内部实现。
 func (a *App) writeRawMessageToMaildirFolder(ctx context.Context, messageID, folderID string, raw []byte, replace bool, updateFolder bool, stableFilename ...string) error {
+	defer a.lockMaildirMessage(messageID)()
+	return a.writeRawMessageToMaildirFolderLocked(ctx, messageID, folderID, raw, replace, updateFolder, stableFilename...)
+}
+
+func (a *App) writeRawMessageToMaildirFolderLocked(ctx context.Context, messageID, folderID string, raw []byte, replace bool, updateFolder bool, stableFilename ...string) error {
 	if strings.TrimSpace(a.config().MaildirRoot) == "" {
 		return nil
 	}
@@ -176,18 +189,28 @@ func (a *App) writeRawMessageToMaildirFolder(ctx context.Context, messageID, fol
 	// 先让库指向新文件，再删旧文件。顺序反过来的话 UPDATE 一旦失败
 	// （单连接下 SQLITE_BUSY 很常见），旧文件已经没了、新文件没人引用。
 	if (replace || state.RawPath != "") && !sameMaildirPath(state.RawPath, finalPath) {
-		a.removeMaildirPath(ctx, state.RawPath)
+		if removeErr := a.removeMaildirPath(ctx, state.RawPath); removeErr != nil {
+			// 库里已经指向新文件，旧文件删不掉只留下一个孤儿；
+			// 记下来便于排查磁盘增长，不能让整次写入失败。
+			a.log.Warn("failed to remove replaced maildir file", "path", state.RawPath, "error", removeErr)
+		}
 	}
 	return nil
 }
 
 func (a *App) moveMessageMaildir(ctx context.Context, messageID, targetFolderID string) error {
+	defer a.lockMaildirMessage(messageID)()
 	if strings.TrimSpace(a.config().MaildirRoot) == "" {
 		state, stateErr := a.maildirMessageState(ctx, messageID)
 		if stateErr != nil {
 			return stateErr
 		}
-		if state.FolderID != "" && state.FolderID != targetFolderID {
+		if state.FolderID != "" && state.FolderID == targetFolderID {
+			// 已经在目标文件夹：与 maildir 分支同口径直接返回，
+			// 否则 UID/MODSEQ 白涨一次，CONDSTORE 客户端看到不存在的变更。
+			return nil
+		}
+		if state.FolderID != "" {
 			if _, err := a.bumpFolderModSeq(ctx, state.FolderID); err != nil {
 				return err
 			}
@@ -298,6 +321,9 @@ func (a *App) writeMessageToNewMaildirFolder(ctx context.Context, messageID, fol
 		return err
 	}
 	msg.FolderID = folderID
+	// 缺 raw_path 时按库重建 MIME，线程头必须一起带上，否则搬文件夹后
+	// 会话线程断掉（与 rewriteMessageMaildir 同口径）。
+	msg.ReplyTo, msg.InReplyTo, msg.References = a.messageThreadingHeaders(ctx, messageID)
 	attachments, err := a.attachmentInputsForMessageRaw(ctx, messageID)
 	if err != nil {
 		return err
@@ -306,7 +332,7 @@ func (a *App) writeMessageToNewMaildirFolder(ctx context.Context, messageID, fol
 	if err != nil {
 		return err
 	}
-	return a.writeRawMessageToMaildirFolder(ctx, messageID, folderID, raw, true, true)
+	return a.writeRawMessageToMaildirFolderLocked(ctx, messageID, folderID, raw, true, true)
 }
 
 func (a *App) deleteMessageMaildirFile(ctx context.Context, messageID string) error {
@@ -323,6 +349,7 @@ func (a *App) deleteMessageMaildirFile(ctx context.Context, messageID string) er
 }
 
 func (a *App) updateMessageMaildirFlags(ctx context.Context, messageID string, read, starred *bool) error {
+	defer a.lockMaildirMessage(messageID)()
 	if strings.TrimSpace(a.config().MaildirRoot) == "" {
 		return nil
 	}
@@ -773,6 +800,11 @@ func (a *App) removeMaildirFolderIfEmpty(mailboxID, folderName string) {
 		return
 	}
 	folderBase := maildirFolderPath(filepath.Join(root, mb.Domain, mb.LocalPart, "Maildir"), folderName)
+	if ok, err := a.pathIsUnderMaildirRoot(folderBase); err != nil || !ok {
+		// 名字异常（含分隔符、`.`/`..`）时宁可不删，也不能 RemoveAll 到根目录之外。
+		a.log.Warn("refusing to remove maildir folder outside root", "folder", folderBase, "error", err)
+		return
+	}
 	for _, sub := range []string{"cur", "new", "tmp"} {
 		entries, readErr := os.ReadDir(filepath.Join(folderBase, sub))
 		if readErr != nil || len(entries) > 0 {

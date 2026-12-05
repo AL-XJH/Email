@@ -65,8 +65,9 @@ func (a *App) handleOpenAPIDeliveryWebhook(w http.ResponseWriter, r *http.Reques
 	var payload struct {
 		Events []deliveryWebhookEvent `json:"events"`
 	}
+	// 第三方（邮局/中继）的回执里常带自家扩展字段，DisallowUnknownFields 会让
+	// 整批 100 条有效回执因为一个陌生键一起 400。这里只求解析出认识的字段。
 	dec := json.NewDecoder(strings.NewReader(string(body)))
-	dec.DisallowUnknownFields()
 	if err := dec.Decode(&payload); err != nil || len(payload.Events) == 0 || len(payload.Events) > 100 {
 		badRequest(w, errors.New("events must contain between 1 and 100 items"))
 		return
@@ -78,9 +79,14 @@ func (a *App) handleOpenAPIDeliveryWebhook(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer tx.Rollback()
-	for _, event := range payload.Events {
+	for index, event := range payload.Events {
 		inserted, err := a.storeDeliveryEvent(r, tx, event)
 		if err != nil {
+			if errors.Is(err, errDeliveryEventInvalid) {
+				// 格式错误是调用方 bug：回 400 让它改，别悄悄丢回执。
+				badRequest(w, fmt.Errorf("event %d: %w", index+1, err))
+				return
+			}
 			if errors.Is(err, errDeliveryEventSkipped) {
 				a.log.Warn("skipped delivery event", "provider", event.Provider, "event", event.ID, "reason", err)
 				skipped++
@@ -104,6 +110,10 @@ func (a *App) handleOpenAPIDeliveryWebhook(w http.ResponseWriter, r *http.Reques
 // 一批回执里有一条过期的（send_queue 已清理）不能把其余 99 条有效回执一起回滚。
 var errDeliveryEventSkipped = errors.New("delivery event skipped")
 
+// errDeliveryEventInvalid 表示这条回执本身格式不对（缺必填键、状态值不认识、
+// 时间解析不了）。与 skipped 分开：调用方写错了要回 400，而不是 200 假装收下。
+var errDeliveryEventInvalid = errors.New("invalid delivery event")
+
 func (a *App) storeDeliveryEvent(r *http.Request, tx *sql.Tx, event deliveryWebhookEvent) (bool, error) {
 	event.ID = strings.TrimSpace(event.ID)
 	event.Provider = strings.ToLower(strings.TrimSpace(event.Provider))
@@ -113,14 +123,14 @@ func (a *App) storeDeliveryEvent(r *http.Request, tx *sql.Tx, event deliveryWebh
 	event.Recipient = normalizeEmail(event.Recipient)
 	event.Status = strings.ToLower(strings.TrimSpace(event.Status))
 	if event.ID == "" || len(event.ID) > 200 || event.Provider == "" || len(event.Provider) > 80 || event.Recipient == "" || len(event.Recipient) > 320 || len(event.Reason) > 2000 || !validDeliveryEventStatus(event.Status) {
-		return false, fmt.Errorf("%w: invalid delivery event", errDeliveryEventSkipped)
+		return false, fmt.Errorf("%w: missing or out-of-range required fields", errDeliveryEventInvalid)
 	}
 	if event.QueueID == "" && event.MessageID == "" && event.RFCMessageID == "" {
-		return false, fmt.Errorf("%w: queueId, messageId, or rfcMessageId is required", errDeliveryEventSkipped)
+		return false, fmt.Errorf("%w: queueId, messageId, or rfcMessageId is required", errDeliveryEventInvalid)
 	}
 	occurredAt, err := time.Parse(time.RFC3339Nano, event.OccurredAt)
 	if err != nil {
-		return false, fmt.Errorf("%w: occurredAt must be an RFC3339 timestamp", errDeliveryEventSkipped)
+		return false, fmt.Errorf("%w: occurredAt must be an RFC3339 timestamp", errDeliveryEventInvalid)
 	}
 	var queueID, sentMessageID, rfcMessageID string
 	// 三次点查代替一条 OR：`a=? OR b=? OR c=?` 在 SQLite 里只能全表扫，

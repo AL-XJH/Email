@@ -459,8 +459,9 @@ func (a *App) handleLinuxDoRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	domainID := strings.TrimSpace(req.DomainID)
 	var domain string
-	if err := tx.QueryRowContext(r.Context(), `SELECT name FROM domains WHERE id=? AND status='active'`, strings.TrimSpace(req.DomainID)).Scan(&domain); err != nil {
+	if err := tx.QueryRowContext(r.Context(), `SELECT name FROM domains WHERE id=? AND status='active'`, domainID).Scan(&domain); err != nil {
 		respondError(w, http.StatusBadRequest, "邮箱域名不可用")
 		return
 	}
@@ -476,7 +477,7 @@ func (a *App) handleLinuxDoRegister(w http.ResponseWriter, r *http.Request) {
 	// Loading a *User here would also have to read permission groups outside
 	// this transaction, where the new row is not yet visible. The counter is
 	// still incremented by the call below.
-	if _, err := a.createMailboxWithPasswordHashTx(r.Context(), tx, userID, req.DomainID, localPart, displayName, string(passwordHash), 1024, "active", nil); err != nil {
+	if _, err := a.createMailboxWithPasswordHashTx(r.Context(), tx, userID, domainID, localPart, displayName, string(passwordHash), 1024, "active", nil); err != nil {
 		a.respondLinuxDoRegistrationDBError(w, err)
 		return
 	}

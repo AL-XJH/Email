@@ -83,6 +83,8 @@ type App struct {
 	health                         *appHealthState
 	maildirHealth                  *maildirSyncHealthTracker
 	maildirSyncMu                  sync.Mutex
+	maildirMessageLocksMu          sync.Mutex
+	maildirMessageLocks            map[string]*maildirMessageLock
 	maildirDirs                    map[string]maildirDirectorySignature
 	maildirSkippedFolders          map[string]bool
 	maildirRuns                    uint64
@@ -106,6 +108,38 @@ type App struct {
 	backupDeleteRemote             func(context.Context, storage.Destination, string, string, int64, storage.Credentials, func(context.Context) error) error
 	backupAbortTransfer            func(context.Context, storage.Destination, storage.Checkpoint, string, int64, storage.Credentials) error
 	backupMaintenanceClientFactory func(string) backupMaintenanceClient
+}
+
+// maildirMessageLock 是按邮件 ID 的可重入引用计数锁的节点：几处 maildir 改动
+// 都是「读库状态 → 改文件名 → 回写 raw_path」的读改写，串行化同一封邮件即可，
+// 不同邮件之间不该互相等。
+type maildirMessageLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func (a *App) lockMaildirMessage(messageID string) func() {
+	a.maildirMessageLocksMu.Lock()
+	if a.maildirMessageLocks == nil {
+		a.maildirMessageLocks = map[string]*maildirMessageLock{}
+	}
+	entry := a.maildirMessageLocks[messageID]
+	if entry == nil {
+		entry = &maildirMessageLock{}
+		a.maildirMessageLocks[messageID] = entry
+	}
+	entry.refs++
+	a.maildirMessageLocksMu.Unlock()
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		a.maildirMessageLocksMu.Lock()
+		entry.refs--
+		if entry.refs <= 0 {
+			delete(a.maildirMessageLocks, messageID)
+		}
+		a.maildirMessageLocksMu.Unlock()
+	}
 }
 
 func New(cfg Config, logger *slog.Logger) (*App, error) {

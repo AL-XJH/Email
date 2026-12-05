@@ -24,7 +24,7 @@ func (a *App) backupUploadWorker(ctx context.Context) {
 		}
 		lease, err := a.claimBackupUpload(ctx)
 		if err != nil && !errors.Is(err, errBackupConflict) && ctx.Err() == nil {
-			a.log.Warn("backup queue unavailable")
+			a.log.Warn("backup queue unavailable", "error", err)
 			// A corrupted/unavailable queue must not produce a log storm or a
 			// tight retry loop competing with normal mail database operations.
 			timer := time.NewTimer(10 * time.Second)
@@ -111,6 +111,8 @@ func (a *App) monitorBackupUpload(ctx context.Context, lease backupLease, cancel
 func (a *App) runBackupUpload(parent context.Context, lease backupLease) {
 	job, _, err := a.backupReadJob(parent, lease.ID)
 	if err != nil {
+		// 租约已经拿到却读不出 job：只能等 TTL 过期回收，这里至少留下是谁失败了。
+		a.log.Warn("failed to load claimed backup job", "job", lease.ID, "error", err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(parent, time.Hour)

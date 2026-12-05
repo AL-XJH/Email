@@ -1,6 +1,7 @@
 package app
 
 import (
+	"database/sql"
 	"errors"
 	"net/http"
 	"strings"
@@ -130,7 +131,13 @@ func (a *App) handleCreatePermissionGroup(w http.ResponseWriter, r *http.Request
 	systemColumn := permissionGroupSystemColumnSQL(databaseDriverSQLite)
 	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO permission_groups(id,name,description,permissions_json,limits_json,`+systemColumn+`,created_at,updated_at)
 		VALUES(?,?,?,?,?,0,?,?)`, id, name, strings.TrimSpace(req.Description), encodePermissions(permissions), encodePermissionLimits(limits), now, now); err != nil {
-		badRequest(w, err)
+		if isUniqueViolation(err) {
+			respondError(w, http.StatusConflict, "同名权限组已存在")
+			return
+		}
+		// 其它错误不回显驱动原文（里面带表名、SQL 片段），只落日志。
+		a.log.Warn("failed to create permission group", "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to create permission group")
 		return
 	}
 	group, err := a.permissionGroupByID(r.Context(), id)
@@ -146,6 +153,11 @@ func (a *App) handleUpdatePermissionGroup(w http.ResponseWriter, r *http.Request
 	var existingSystem int
 	systemColumn := permissionGroupSystemColumnSQL(databaseDriverSQLite)
 	if err := a.db.QueryRowContext(r.Context(), `SELECT `+systemColumn+` FROM permission_groups WHERE id=?`, id).Scan(&existingSystem); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			a.log.Warn("failed to load permission group", "id", id, "error", err)
+			respondError(w, http.StatusInternalServerError, "failed to load permission group")
+			return
+		}
 		respondError(w, http.StatusNotFound, "permission group not found")
 		return
 	}

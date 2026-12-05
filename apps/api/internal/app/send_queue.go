@@ -489,10 +489,18 @@ func (a *App) markSendQueueFailed(ctx context.Context, item sendQueueItem, sendE
 	status := sendQueueStatusFailed
 	permanent := permanentSMTPFailure(sendErr)
 	nextAttempt := now.Add(sendRetryDelay(item.AttemptCount))
-	if item.AttemptCount >= item.MaxAttempts || permanent {
+	terminal := item.AttemptCount >= item.MaxAttempts || permanent
+	if terminal {
 		nextAttempt = now.Add(365 * 24 * time.Hour)
 	}
-	res, err := a.db.ExecContext(ctx, `UPDATE send_queue SET status=?,next_attempt_at=?,last_error=?,updated_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status=? AND lease_token=?`, status, nextAttempt.Format(time.RFC3339Nano), sendErr.Error(), now.Format(time.RFC3339Nano), item.ID, sendQueueStatusSending, item.LeaseToken)
+	// 只有「正文已写完但没读到 250」这类结果未知的行才清掉报文：重发等于
+	// 重复投递，报文再留着也没人会发。普通 5xx 终态保留报文——列表页的
+	// 手工「重试」要靠它，7 天后由清理任务统一清空（清空后接口标不可重试）。
+	clearMIME := 0
+	if terminal && errors.Is(sendErr, errDeliveryUnknown) {
+		clearMIME = 1
+	}
+	res, err := a.db.ExecContext(ctx, `UPDATE send_queue SET status=?,next_attempt_at=?,last_error=?,updated_at=?,mime_base64=CASE WHEN ?=1 THEN '' ELSE mime_base64 END,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status=? AND lease_token=?`, status, nextAttempt.Format(time.RFC3339Nano), sendErr.Error(), now.Format(time.RFC3339Nano), clearMIME, item.ID, sendQueueStatusSending, item.LeaseToken)
 	if err != nil {
 		a.log.Warn("failed to mark send queue failed", "id", item.ID, "error", err)
 		return
@@ -501,7 +509,7 @@ func (a *App) markSendQueueFailed(ctx context.Context, item sendQueueItem, sendE
 		return
 	}
 	event := sendAuditRetry
-	if item.AttemptCount >= item.MaxAttempts || permanent {
+	if terminal {
 		event = sendAuditFailed
 	}
 	a.recordSendAudit(ctx, event, status, sendAuditInputFromQueue(item, sendErr.Error()))
@@ -618,8 +626,9 @@ func (a *App) recordSendAudit(ctx context.Context, event, status string, in send
 		return
 	}
 	if err := a.enqueueStatusWebhook(ctx, tx, "audit:"+id, "send."+event, in.MailboxID, item); err != nil {
+		// webhook 只是外发通知，入队失败不能把审计行一起回滚：
+		// 审计是本地唯一可信记录，丢了就查不到这封信发生过什么。
 		a.log.Warn("failed to enqueue send status webhook", "event", event, "error", err)
-		return
 	}
 	if err := tx.Commit(); err != nil {
 		a.log.Warn("failed to commit send audit", "event", event, "error", err)
