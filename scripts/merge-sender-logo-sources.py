@@ -711,7 +711,10 @@ def main() -> None:
         dest.write_bytes(src.read_bytes())
         copied += 1
     for stale in (assets_dir / ".incoming").glob("*"):
-        if stale.stem not in used_slugs:
+        dest = assets_dir / f"{stale.stem}{stale.suffix}"
+        # staged files whose asset is now in place (or that nothing asked for) are
+        # pure duplication; leaving them would double the logo payload of the image
+        if stale.stem not in used_slugs or dest.is_file():
             stale.unlink()
     (assets_dir / ".incoming").exists() and not any((assets_dir / ".incoming").iterdir()) and (assets_dir / ".incoming").rmdir()
 
