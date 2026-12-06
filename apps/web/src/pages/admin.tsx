@@ -2959,12 +2959,13 @@ function SystemSettingsSection({
               />
               <SwitchRow
                 label={uiText("允许 HTTP 调试")}
+                description={uiText("允许通过 HTTP 访问站点，仅用于本地调试。")}
                 checked={allowInsecureHttp}
                 onCheckedChange={setAllowInsecureHttp}
                 className="md:col-span-2"
               />
               {canUpdateSettings && (
-                <div className="flex flex-wrap items-center gap-2 md:col-span-2">
+                <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/30 p-3 md:col-span-2">
                   <Label>{uiText("网站图标")}</Label>
                   <Input
                     ref={faviconInput}
@@ -3065,6 +3066,7 @@ function SystemSettingsSection({
                 />
                 <SwitchRow
                   label={uiText("外部中继强制 TLS")}
+                  description={uiText("外部中继使用 STARTTLS（587）或 TLS（465）。")}
                   checked={smtpRequireTls}
                   onCheckedChange={setSmtpRequireTls}
                   className="md:col-span-2"
@@ -3081,12 +3083,14 @@ function SystemSettingsSection({
                 <CardTitle>{uiText("存储设置")}</CardTitle>
               </CardHeader>
               <CardContent>
-                <Field
-                  name="maildirRoot"
-                  label={uiText("Maildir 根目录")}
-                  defaultValue={settings?.maildirRoot || ""}
-                  required={false}
-                />
+                <div className="rounded-lg bg-muted/30 p-4">
+                  <Field
+                    name="maildirRoot"
+                    label={uiText("Maildir 根目录")}
+                    defaultValue={settings?.maildirRoot || ""}
+                    required={false}
+                  />
+                </div>
               </CardContent>
             </Card>
             <MaildirSyncHealthCard
@@ -3105,20 +3109,22 @@ function SystemSettingsSection({
             <CardHeader>
               <CardTitle>{uiText("邮件设置")}</CardTitle>
             </CardHeader>
-            <CardContent className="space-y-5">
+            <CardContent className="space-y-3">
               <SwitchRow
                 label={uiText("无人收件")}
+                description={uiText("发往本域不存在地址的邮件仍会收下，不直接退信。")}
                 checked={catchAllEnabled}
                 onCheckedChange={setCatchAllEnabled}
               />
-              <Separator />
+              <Separator className="my-2" />
               <SwitchRow
                 label={uiText("用户自助申请邮箱")}
+                description={uiText("允许用户在自己可用的域名下创建邮箱。")}
                 checked={userMailboxApplyEnabled}
                 onCheckedChange={setUserMailboxApplyEnabled}
               />
               {userMailboxApplyEnabled && (
-                <div className="space-y-5 border-t pt-5">
+                <div className="space-y-5 rounded-lg bg-muted/30 p-4">
                   <div className="space-y-3">
                     <Label>{uiText("开放域名")}</Label>
                     <div className="grid gap-2 md:grid-cols-2">
@@ -3161,14 +3167,15 @@ function SystemSettingsSection({
                   </div>
                 </div>
               )}
-              <Separator />
+              <Separator className="my-2" />
               <SwitchRow
                 label={uiText("自动刷新")}
+                description={uiText("邮件列表按设定间隔自动刷新。")}
                 checked={mailAutoRefresh}
                 onCheckedChange={setMailAutoRefresh}
               />
               {mailAutoRefresh && (
-                <div className="border-t pt-5">
+                <div className="rounded-lg bg-muted/30 p-4">
                   <Field
                     name="mailRefreshSeconds"
                     label={uiText("刷新间隔秒数")}
@@ -3178,16 +3185,19 @@ function SystemSettingsSection({
                   />
                 </div>
               )}
-              <Separator />
+              <Separator className="my-2" />
               <SwitchRow
                 label={uiText("启用邮件翻译")}
+                description={uiText("在邮件详情中提供翻译入口。")}
                 checked={mailTranslateEnabled}
                 onCheckedChange={setMailTranslateEnabled}
               />
               {mailTranslateEnabled && (
-                <div className="space-y-5 border-t pt-5">
+                <div className="space-y-5 rounded-lg bg-muted/30 p-4">
                   <SwitchRow
+                    bare
                     label={uiText("Telegram 推送自动翻译")}
+                    description={uiText("推送到 Telegram 的通知自动翻译。")}
                     checked={telegramTranslateEnabled}
                     onCheckedChange={setTelegramTranslateEnabled}
                   />
@@ -3262,41 +3272,44 @@ function SystemSettingsSection({
             <CardHeader>
               <CardTitle>{uiText("外部 IMAP 接入")}</CardTitle>
             </CardHeader>
-            <CardContent className="space-y-5">
-              <div className="rounded-lg border border-border/70 bg-muted/30 p-4 text-sm text-muted-foreground">
-                {uiText("默认关闭。关闭后用户端会隐藏外部 IMAP 接入，相关后端接口也会返回禁用。")}
-              </div>
+            <CardContent className="space-y-3">
               <SwitchRow
                 label={uiText("启用外部 IMAP")}
+                description={uiText(
+                  "允许用户接入外部邮箱；关闭后用户端隐藏入口，相关后端接口也会返回禁用。"
+                )}
                 checked={externalImapEnabled}
                 onCheckedChange={setExternalImapEnabled}
               />
               {externalImapEnabled && (
-                <div className="space-y-5 border-t pt-5">
-                  <div className="grid gap-4 md:grid-cols-2">
-                    <SecretField
-                      name="externalImapSecretKey"
-                      isSet={settings?.externalImapSecretSet}
-                      hint={settings?.externalImapSecretHint}
-                      label={uiText("密码加密密钥")}
-                      type="password"
-                      required={!settings?.externalImapSecretSet}
-                    />
-                    <Field
-                      name="externalImapSyncSeconds"
-                      label={uiText("后台同步间隔秒数")}
-                      type="number"
-                      min={30}
-                      defaultValue={String(settings?.externalImapSyncSeconds || 300)}
+                <div className="space-y-3">
+                  <div className="space-y-4 rounded-lg bg-muted/30 p-4">
+                    <div className="grid gap-4 md:grid-cols-2">
+                      <SecretField
+                        name="externalImapSecretKey"
+                        isSet={settings?.externalImapSecretSet}
+                        hint={settings?.externalImapSecretHint}
+                        label={uiText("密码加密密钥")}
+                        type="password"
+                        required={!settings?.externalImapSecretSet}
+                      />
+                      <Field
+                        name="externalImapSyncSeconds"
+                        label={uiText("后台同步间隔秒数")}
+                        type="number"
+                        min={30}
+                        defaultValue={String(settings?.externalImapSyncSeconds || 300)}
+                      />
+                    </div>
+                    <SwitchRow
+                      bare
+                      label={uiText("允许 localhost / 内网 / link-local IMAP 主机")}
+                      description={uiText("仅用于调试；开启后可能访问内网地址。")}
+                      checked={externalImapAllowPrivateHosts}
+                      onCheckedChange={setExternalImapAllowPrivateHosts}
                     />
                   </div>
-                  <SwitchRow
-                    label={uiText("允许 localhost / 内网 / link-local IMAP 主机")}
-                    checked={externalImapAllowPrivateHosts}
-                    onCheckedChange={setExternalImapAllowPrivateHosts}
-                  />
-                  <Separator />
-                  <div className="space-y-3">
+                  <div className="space-y-3 rounded-lg bg-muted/30 p-4">
                     <div>
                       <div className="text-sm font-semibold">Gmail OAuth2</div>
                       <div className="text-xs text-muted-foreground">
@@ -3325,8 +3338,7 @@ function SystemSettingsSection({
                       />
                     </div>
                   </div>
-                  <Separator />
-                  <div className="space-y-3">
+                  <div className="space-y-3 rounded-lg bg-muted/30 p-4">
                     <div>
                       <div className="text-sm font-semibold">Microsoft 365 / Outlook OAuth2</div>
                       <div className="text-xs text-muted-foreground">
@@ -3366,35 +3378,37 @@ function SystemSettingsSection({
             <CardHeader>
               <CardTitle>{uiText("安全设置")}</CardTitle>
             </CardHeader>
-            <CardContent className="space-y-5">
+            <CardContent className="space-y-3">
               <SwitchRow
                 label={uiText("开放注册")}
+                description={uiText("允许访客自行注册普通账号。")}
                 checked={openRegistration}
                 onCheckedChange={setOpenRegistration}
               />
               <SwitchRow
                 label={uiText("邀请码注册")}
+                description={uiText(
+                  "普通注册关闭时，用户可凭有效邀请码注册；两者都关闭时不允许普通账号注册。"
+                )}
                 checked={inviteRegistrationEnabled}
                 onCheckedChange={setInviteRegistrationEnabled}
               />
-              <div className="text-xs text-muted-foreground">
-                {uiText("普通注册关闭时，用户可凭有效邀请码注册；两者都关闭时不允许普通账号注册。")}
-              </div>
               {isSuperAdmin && <RegistrationInvitesPanel />}
-              <Separator />
+              <Separator className="my-2" />
               <SwitchRow
                 label={uiText("双因素认证 (2FA)")}
+                description={uiText("登录时要求输入动态验证码，作为密码之外的第二重验证。")}
                 checked={twoFactorEnabled}
                 onCheckedChange={setTwoFactorEnabled}
               />
-              <Separator />
               <SwitchRow
                 label="Cloudflare Turnstile"
+                description={uiText("注册与登录前进行 Cloudflare 人机验证。")}
                 checked={turnstileEnabled}
                 onCheckedChange={setTurnstileEnabled}
               />
               {turnstileEnabled && (
-                <div className="grid gap-4 border-t pt-5 md:grid-cols-2">
+                <div className="grid gap-4 rounded-lg bg-muted/30 p-4 md:grid-cols-2">
                   <Field
                     name="turnstileSiteKey"
                     label={uiText("站点密钥")}
@@ -3411,9 +3425,9 @@ function SystemSettingsSection({
                   />
                 </div>
               )}
-              <Separator />
-              <div className="space-y-5">
-                <div>
+              <Separator className="my-2" />
+              <div className="space-y-3">
+                <div className="px-1">
                   <div className="text-sm font-semibold">Linux.do SSO</div>
                   <div className="text-xs text-muted-foreground">
                     {uiText("关闭 SSO 不会删除用户已有的 Linux.do 绑定。")}
@@ -3421,16 +3435,18 @@ function SystemSettingsSection({
                 </div>
                 <SwitchRow
                   label={uiText("启用 Linux.do 登录")}
+                  description={uiText("允许使用 Linux.do 账号登录本站。")}
                   checked={linuxDoSSOEnabled}
                   onCheckedChange={setLinuxDoSSOEnabled}
                 />
                 <SwitchRow
                   label={uiText("允许 Linux.do 用户注册本站账号")}
+                  description={uiText("首次 Linux.do 登录时自动创建本站账号。")}
                   checked={linuxDoRegistrationEnabled}
                   onCheckedChange={setLinuxDoRegistrationEnabled}
                 />
                 {linuxDoRegistrationEnabled && isSuperAdmin && (
-                  <div className="space-y-2">
+                  <div className="space-y-2 rounded-lg bg-muted/30 p-4">
                     <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
                       <Label>{uiText("Linux.do 注册后加入的用户组")}</Label>
                       <span className="text-xs text-muted-foreground">
@@ -3461,29 +3477,31 @@ function SystemSettingsSection({
                     </Select>
                   </div>
                 )}
-                <div className="grid gap-4 md:grid-cols-2">
+                <div className="space-y-4 rounded-lg bg-muted/30 p-4">
+                  <div className="grid gap-4 md:grid-cols-2">
+                    <Field
+                      name="linuxDoClientId"
+                      label={uiText("客户端 ID")}
+                      defaultValue={settings?.linuxDoClientId || ""}
+                      required={linuxDoSSOEnabled}
+                    />
+                    <SecretField
+                      name="linuxDoClientSecret"
+                      isSet={settings?.linuxDoClientSecretSet}
+                      label="Client Secret"
+                      hint={settings?.linuxDoClientSecretHint}
+                      type="password"
+                      required={linuxDoSSOEnabled && !settings?.linuxDoClientSecretSet}
+                    />
+                  </div>
                   <Field
-                    name="linuxDoClientId"
-                    label={uiText("客户端 ID")}
-                    defaultValue={settings?.linuxDoClientId || ""}
-                    required={linuxDoSSOEnabled}
-                  />
-                  <SecretField
-                    name="linuxDoClientSecret"
-                    isSet={settings?.linuxDoClientSecretSet}
-                    label="Client Secret"
-                    hint={settings?.linuxDoClientSecretHint}
-                    type="password"
-                    required={linuxDoSSOEnabled && !settings?.linuxDoClientSecretSet}
+                    name="linuxDoCallbackUrl"
+                    label={uiText("回调地址")}
+                    value={settings?.linuxDoCallbackUrl || ""}
+                    readOnly
+                    required={false}
                   />
                 </div>
-                <Field
-                  name="linuxDoCallbackUrl"
-                  label={uiText("回调地址")}
-                  value={settings?.linuxDoCallbackUrl || ""}
-                  readOnly
-                  required={false}
-                />
               </div>
             </CardContent>
           </Card>
@@ -3575,7 +3593,7 @@ function RegistrationInvitesPanel() {
     create.mutate()
   }
   return (
-    <div className="space-y-3 border-t pt-5">
+    <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="font-medium">{uiText("邀请码")}</div>
@@ -5921,23 +5939,40 @@ function numericSettingProblem(form: FormData): string | null {
   }
   return null
 }
+// 开关行与 /profile「界面设置」同一版型：浅灰圆角块 + 左侧标题/说明 + 右侧开关。
+// bare 只用于开关与其依赖配置需要同处一个灰框时，避免灰框套灰框。
 function SwitchRow({
   label,
+  description,
   checked,
   onCheckedChange,
   className = "",
+  bare = false,
 }: {
   label: string
+  description?: string
   checked: boolean
   onCheckedChange: (checked: boolean) => void
   className?: string
+  bare?: boolean
 }) {
   useUiLanguage()
 
   return (
-    <div className={`flex min-h-11 items-center justify-between gap-3 ${className}`}>
-      <Label>{uiText(label)}</Label>
-      <Switch checked={checked} onCheckedChange={onCheckedChange} />
+    <div
+      className={cn(
+        "flex items-center justify-between gap-4",
+        bare ? "py-1" : "rounded-lg bg-muted/30 p-3",
+        className
+      )}
+    >
+      <div className="min-w-0 space-y-1">
+        <div className="text-sm font-medium">{uiText(label)}</div>
+        {description && (
+          <p className="text-xs leading-relaxed text-muted-foreground">{uiText(description)}</p>
+        )}
+      </div>
+      <Switch aria-label={uiText(label)} checked={checked} onCheckedChange={onCheckedChange} />
     </div>
   )
 }
