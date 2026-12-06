@@ -897,6 +897,7 @@ export type BackupUploadJob = {
     messages: number
     drafts: number
     attachments: number
+    attachmentsMissing?: number
     unindexed: number
     dkimKeys: number
     externalCachedMessagesOnly: number

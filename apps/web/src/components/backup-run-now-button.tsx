@@ -5,6 +5,7 @@ import { api, type BackupDestination, type BackupUploadJob } from "@/lib/api"
 import {
   backupDestinationReady,
   backupRecipientUsesPassword,
+  backupUnavailableText,
   newBackupRequestId,
 } from "@/lib/backup-targets"
 import { uiText, useLanguage } from "@/lib/language"
@@ -43,6 +44,14 @@ export function BackupRunNowButton({
     backupDestinationReady(destination) &&
     !!capabilities.data?.onlineBackupAvailable &&
     backupRecipientUsesPassword(capabilities.data.recipient)
+  // 灰按钮必须给出原因：权限、地点未就绪、能力不可用、缺备份密码各说一句。
+  const unavailable = available
+    ? ""
+    : !editable
+      ? uiText("当前账号无权执行备份")
+      : capabilities.data
+        ? backupUnavailableText(destination, capabilities.data)
+        : ""
   async function execute() {
     if (!available || busy.current) return
     busy.current = true
@@ -90,6 +99,11 @@ export function BackupRunNowButton({
       {error && (
         <div role="alert" className="text-sm text-destructive">
           {uiText(error)}
+        </div>
+      )}
+      {unavailable && !error && (
+        <div role="status" className="text-sm text-muted-foreground">
+          {unavailable}
         </div>
       )}
     </div>

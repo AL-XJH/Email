@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Clock3, Download, Plus, RefreshCcw, Upload } from "lucide-react"
 import { api, type BackupDestination, type BackupUploadJob } from "@/lib/api"
 import {
+  backupCapabilityText,
   backupDestinationReady,
   backupRecipientUsesPassword,
   newBackupRequestId,
@@ -61,15 +62,6 @@ function jobStatusText(job: BackupUploadJob) {
     if (job.status === "failed") return uiText("备份失败")
   }
   return statusText(job.status)
-}
-
-function capabilityText(reason?: string) {
-  if (reason === "database_unsupported") return uiText("当前数据库类型不支持在线备份")
-  if (reason === "workspace_unavailable")
-    return uiText("私有备份工作区不可用，请联系管理员检查配置")
-  if (reason === "configuration_required")
-    return uiText("请先设置备份密码，并确认服务器的私有工作区和归档目录可用")
-  return uiText("在线备份暂不可用，请检查服务器配置")
 }
 
 function statusText(status: string) {
@@ -448,7 +440,7 @@ export function BackupUploadPanel({
         )}
         {capabilities.data && !capabilities.data.onlineBackupAvailable && (
           <div role="status" className="text-sm text-muted-foreground">
-            {capabilityText(capabilities.data.reason)}
+            {backupCapabilityText(capabilities.data.reason)}
           </div>
         )}
         {!destinations.some((d) => !d.disabled) && (
@@ -758,6 +750,13 @@ export function BackupUploadPanel({
                       detail.data.summary.externalCachedMessagesOnly,
                     ])}
                   </div>
+                  {!!detail.data.summary.attachmentsMissing && (
+                    <div className="text-muted-foreground">
+                      {uiText("另有 {0} 个附件文件已丢失，本次备份已跳过，不影响其余数据", [
+                        detail.data.summary.attachmentsMissing,
+                      ])}
+                    </div>
+                  )}
                 </div>
               )}
               {detail.data.errorCode && (

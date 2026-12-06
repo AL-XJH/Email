@@ -8,6 +8,7 @@ import (
 	"io"
 	"lanqin-email-api/internal/backup"
 	"lanqin-email-api/internal/backup/catalog"
+	"lanqin-email-api/internal/backup/online"
 	"net/http"
 	"os"
 	"runtime"
@@ -155,6 +156,36 @@ func (a *App) backupProtectedArtifacts(ctx context.Context, extra string) (map[s
 	return protected, nil
 }
 
+// backupSnapshotFailureClass reduces a preparation error to a stable code safe
+// for logs. The wrapped errors can carry private paths and message IDs, so only
+// the class ever crosses this boundary.
+func backupSnapshotFailureClass(err error) string {
+	switch {
+	case err == nil:
+		return "none"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	case errors.Is(err, online.ErrSourceMissing):
+		return "source_missing"
+	case errors.Is(err, online.ErrSourceChanged):
+		return "source_changed"
+	case errors.Is(err, online.ErrUnsafePath):
+		return "unsafe_path"
+	case errors.Is(err, online.ErrFileLimit):
+		return "file_limit"
+	case errors.Is(err, online.ErrFileIO):
+		return "file_io"
+	case errors.Is(err, errBackupSnapshotInvalid):
+		return "snapshot_invalid"
+	case errors.Is(err, errBackupExportRuntime):
+		return "export_runtime"
+	default:
+		return "other"
+	}
+}
+
 // Returns only safe stage codes. The prepared private report with paths and
 // message IDs is never persisted in task JSON or returned by HTTP.
 func (a *App) createBackupArtifact(ctx context.Context, lease backupLease, job backupJob) (backupJob, string) {
@@ -186,6 +217,7 @@ func (a *App) createBackupArtifact(ctx context.Context, lease backupLease, job b
 	opts.MaxBytes = backupMaxBytes - (128 << 20)
 	prepared, err := prepare(ctx, *a.config(), a.config().BackupWorkspace, opts)
 	if err != nil {
+		a.log.Warn("backup snapshot preparation failed", "job", job.ID, "class", backupSnapshotFailureClass(err))
 		return job, "snapshot_failed"
 	}
 	defer prepared.Close()

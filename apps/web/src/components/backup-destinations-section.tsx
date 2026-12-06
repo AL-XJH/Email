@@ -396,10 +396,12 @@ export function BackupDestinationsSection() {
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium">{item.name}</span>
-                        <span className="mt-1 flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
-                          <span>{storageTypeName(item.type)}</span>
-                          <span aria-hidden>·</span>
-                          <span className="inline-flex items-center gap-1">
+                        <span className="mt-1 flex items-center gap-1.5 whitespace-nowrap text-xs font-normal text-muted-foreground">
+                          <span className="min-w-0 truncate">{storageTypeName(item.type)}</span>
+                          <span aria-hidden className="shrink-0">
+                            ·
+                          </span>
+                          <span className="inline-flex shrink-0 items-center gap-1">
                             {item.disabled ? (
                               <CirclePause aria-hidden="true" className="!h-3 !w-3" />
                             ) : (

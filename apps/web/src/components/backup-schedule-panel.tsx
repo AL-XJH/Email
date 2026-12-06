@@ -8,7 +8,11 @@ import {
   type BackupSchedulePeriod,
   type BackupScheduleUnit,
 } from "@/lib/api"
-import { backupDestinationReady, backupRecipientUsesPassword } from "@/lib/backup-targets"
+import {
+  backupDestinationReady,
+  backupRecipientUsesPassword,
+  backupUnavailableText,
+} from "@/lib/backup-targets"
 import { uiText, useLanguage } from "@/lib/language"
 import { errorMessage } from "@/lib/ui-errors"
 import { formatDateTime } from "@/lib/utils"
@@ -305,6 +309,11 @@ export function BackupSchedulePanel({
           {uiText(errorMessage(schedules.error))}
         </div>
       )}
+      {capabilities.data && !canEnable && (
+        <div role="status" className="mt-3 text-sm text-muted-foreground">
+          {backupUnavailableText(destination, capabilities.data)}
+        </div>
+      )}
       {schedule && !schedules.isError && (
         <dl className="mt-4 grid min-w-0 gap-3 text-sm tabular-nums sm:grid-cols-2">
           <div className="min-w-0">
@@ -373,6 +382,11 @@ export function BackupSchedulePanel({
                 onCheckedChange={(enabled) => setEditor((value) => value && { ...value, enabled })}
               />
             </div>
+            {!editor?.enabled && !canEnable && (
+              <div role="status" className="rounded-md bg-muted/60 p-3 text-sm text-muted-foreground">
+                {backupUnavailableText(destination, capabilities.data)}
+              </div>
+            )}
             <div className="space-y-2">
               <Label htmlFor="backup-plan-period">{uiText("执行周期")}</Label>
               <Select
@@ -564,11 +578,6 @@ export function BackupSchedulePanel({
                 <div className="break-all rounded-md bg-muted/60 p-3 font-mono text-xs">
                   {uiText("管理员设置的备份密码")}
                 </div>
-              </div>
-            )}
-            {!canEnable && (
-              <div role="status" className="rounded-md bg-muted/60 p-3 text-sm">
-                {uiText("启用计划需要可用的备份配置和已启用地点")}
               </div>
             )}
             <div role="status" className="rounded-md bg-muted/60 p-3 text-sm">

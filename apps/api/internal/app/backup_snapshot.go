@@ -48,6 +48,7 @@ type OnlineBackupSummary struct {
 	Messages                   int       `json:"messages"`
 	Drafts                     int       `json:"drafts"`
 	Attachments                int       `json:"attachments"`
+	AttachmentsMissing         int       `json:"attachmentsMissing"`
 	Unindexed                  int       `json:"unindexed"`
 	DKIMKeys                   int       `json:"dkimKeys"`
 	ExternalCachedMessagesOnly int       `json:"externalCachedMessagesOnly"`
@@ -568,22 +569,27 @@ func (r backupSnapshotReader) Read(p []byte) (int, error) {
 }
 
 func collectBackupAttachments(ctx context.Context, frozen backupSnapshotQuery, cfg Config, data, output *os.Root, budget *backupSnapshotBudget) error {
-	rows, err := frozen.QueryContext(ctx, `SELECT a.id,a.message_id,a.storage_path,a.size_bytes,m.id FROM attachments a LEFT JOIN messages m ON m.id=a.message_id ORDER BY a.id`)
+	rows, err := frozen.QueryContext(ctx, `SELECT a.id,a.message_id,a.storage_path,a.size_bytes,m.id,
+		CASE WHEN EXISTS(SELECT 1 FROM folders f WHERE f.id=m.folder_id AND f.mailbox_id=m.mailbox_id AND f.role='drafts') THEN 1 ELSE 0 END
+		FROM attachments a LEFT JOIN messages m ON m.id=a.message_id ORDER BY a.id`)
 	if err != nil {
 		return errBackupSnapshotInvalid
 	}
 	type attachment struct {
 		id, message, path string
 		size              int64
+		required          bool
 	}
 	items := []attachment{}
 	for rows.Next() {
 		var item attachment
 		var parent sql.NullString
-		if len(items) >= budget.entries || rows.Scan(&item.id, &item.message, &item.path, &item.size, &parent) != nil || !parent.Valid || item.size < 0 {
+		var required int
+		if len(items) >= budget.entries || rows.Scan(&item.id, &item.message, &item.path, &item.size, &parent, &required) != nil || !parent.Valid || item.size < 0 {
 			rows.Close()
 			return errBackupSnapshotInvalid
 		}
+		item.required = required != 0
 		items = append(items, item)
 	}
 	err = rows.Err()
@@ -592,6 +598,8 @@ func collectBackupAttachments(ctx context.Context, frozen backupSnapshotQuery, c
 		return errBackupSnapshotInvalid
 	}
 	mappings := make([]online.FileMapping, 0, len(items))
+	owners := make([]attachment, 0, len(items))
+	missing := 0
 	for i := range items {
 		item := &items[i]
 		rel, err := backupRelativePath(cfg.DataDir, item.path)
@@ -599,18 +607,42 @@ func collectBackupAttachments(ctx context.Context, frozen backupSnapshotQuery, c
 		if err != nil || len(parts) != 3 || parts[0] != "attachments" || parts[1] != item.message || !strings.HasPrefix(parts[2], item.id+"_") {
 			return online.ErrUnsafePath
 		}
-		mappings = append(mappings, online.FileMapping{Source: rel, Destination: "data/" + rel, ExpectedBytes: &item.size})
+		// 附件行还在、文件已丢是既有数据损坏（外部 IMAP 只缓存了元数据等）。
+		// 非草稿的这类缺失在收集开始时就能确定，不该让整份备份永久失败；跳过
+		// 并计数，让报告如实写出丢了几个。草稿的附件是重建 MIME 的输入，必须
+		// 保留失败语义。若文件在收集途中消失，CopyFiles 仍会报 ErrSourceMissing
+		// 并触发重试，不会被这里放过。
+		info, err := data.Stat(rel)
+		if errors.Is(err, fs.ErrNotExist) {
+			// 草稿要按附件重建 MIME，缺一个就无法忠实重建；交回 ErrSourceMissing
+			// 让上层换一代快照重试（并发删行时新快照里就没有这条了）。
+			if item.required {
+				return online.ErrSourceMissing
+			}
+			missing++
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			return online.ErrFileIO
+		}
+		mapping := online.FileMapping{Source: rel, Destination: "data/" + rel, ExpectedInfo: info}
+		if info.Size() == item.size {
+			mapping.ExpectedBytes = &item.size
+		}
+		mappings = append(mappings, mapping)
+		owners = append(owners, *item)
 	}
 	collected, err := budget.copy(ctx, data, output, mappings)
 	if err != nil {
 		return err
 	}
 	for i, file := range collected {
-		if err := budget.account("attachment", items[i].message, items[i].id, file); err != nil {
+		if err := budget.account("attachment", owners[i].message, owners[i].id, file); err != nil {
 			return err
 		}
 	}
-	budget.report.Summary.Attachments = len(items)
+	budget.report.Summary.Attachments = len(owners)
+	budget.report.Summary.AttachmentsMissing = missing
 	return nil
 }
 

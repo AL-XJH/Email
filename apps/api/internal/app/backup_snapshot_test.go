@@ -275,7 +275,7 @@ func TestPrepareOnlineBackupRetriesScanReplacementAndDeletedAttachment(t *testin
 }
 
 func TestPrepareOnlineBackupFailureBoundsAndSourceOwnership(t *testing.T) {
-	for _, scenario := range []string{"missing-attachment", "missing-raw", "foreign-mailbox", "foreign-attachment", "entry-limit", "byte-limit", "mime-limit", "source-workspace", "cancelled"} {
+	for _, scenario := range []string{"missing-raw", "foreign-mailbox", "foreign-attachment", "entry-limit", "byte-limit", "mime-limit", "source-workspace", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := snapshotFixture(t)
 			opts := DefaultOnlineBackupOptions()
@@ -284,10 +284,6 @@ func TestPrepareOnlineBackupFailureBoundsAndSourceOwnership(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			switch scenario {
-			case "missing-attachment":
-				if err := os.Remove(f.attachment); err != nil {
-					t.Fatal(err)
-				}
 			case "missing-raw":
 				if err := os.Remove(f.raw); err != nil {
 					t.Fatal(err)
@@ -328,6 +324,28 @@ func TestPrepareOnlineBackupFailureBoundsAndSourceOwnership(t *testing.T) {
 				t.Fatal("source directory removed", err)
 			}
 		})
+	}
+}
+
+func TestPrepareOnlineBackupSkipsStaleAttachmentRows(t *testing.T) {
+	f := snapshotFixture(t)
+	// 把附件行挪到非草稿邮件上，并让文件保持不存在：这类既有损坏应跳过并计数。
+	var id string
+	if err := f.db.QueryRow(`SELECT id FROM attachments`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(f.cfg.DataDir, "attachments", "msg_received", id+"_stale.pdf")
+	if _, err := f.db.Exec(`UPDATE attachments SET message_id='msg_received',storage_path=? WHERE id=?`, stale, id); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareOnlineBackup(t.Context(), f.cfg, f.workspace, DefaultOnlineBackupOptions())
+	if err != nil {
+		t.Fatalf("stale attachment row must not block the snapshot: %v", err)
+	}
+	defer prepared.Close()
+	summary := prepared.Report.Summary
+	if summary.Attachments != 0 || summary.AttachmentsMissing != 1 {
+		t.Fatalf("wrong attachment accounting: %+v", summary)
 	}
 }
 
