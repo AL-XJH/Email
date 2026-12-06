@@ -383,7 +383,10 @@ export function BackupSchedulePanel({
               />
             </div>
             {!editor?.enabled && !canEnable && (
-              <div role="status" className="rounded-md bg-muted/60 p-3 text-sm text-muted-foreground">
+              <div
+                role="status"
+                className="rounded-md bg-muted/60 p-3 text-sm text-muted-foreground"
+              >
                 {backupUnavailableText(destination, capabilities.data)}
               </div>
             )}

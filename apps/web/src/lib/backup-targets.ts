@@ -44,7 +44,8 @@ export function backupUnavailableText(
   destination: BackupDestination,
   capabilities?: BackupCapabilityState
 ): string {
-  if (!backupDestinationReady(destination)) return uiText("备份地点尚未就绪，请先完成授权或启用地点")
+  if (!backupDestinationReady(destination))
+    return uiText("备份地点尚未就绪，请先完成授权或启用地点")
   if (!capabilities) return uiText("正在检查备份配置…")
   if (!capabilities.onlineBackupAvailable) return backupCapabilityText(capabilities.reason)
   if (!backupRecipientUsesPassword(capabilities.recipient))
