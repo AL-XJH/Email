@@ -4109,11 +4109,11 @@ export function MailPage() {
           {selected && (
             <div className="flex h-full min-h-0 flex-col">
               <div className="border-b border-border/70 p-5 sm:p-6">
-                <div className="mb-4 flex items-center justify-between gap-3">
-                  <h2 className="min-w-0 flex-1 break-words pr-2 text-xl font-semibold tracking-tight">
+                <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                  <h2 className="min-w-0 flex-1 basis-full break-words pr-2 text-xl font-semibold tracking-tight sm:basis-0">
                     {selected.subject}
                   </h2>
-                  <div className="flex flex-wrap justify-end gap-2">
+                  <div className="flex shrink-0 flex-wrap justify-end gap-2">
                     {canSendSelectedMailbox && (
                       <Button variant="default" size="sm" onClick={() => openReply(selected)}>
                         <Reply className="h-4 w-4" />

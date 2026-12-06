@@ -624,9 +624,7 @@ export function TranslatableMailBody({
                     uiText(translationTargetLabel(language)),
                     showTranslated ? "显示译文" : "显示原文",
                   ])
-                : uiText("检测到邮件可能不是当前语言，可翻译为 {0}", [
-                    translationTargetLabel(language),
-                  ])}
+                : uiText("检测到邮件可能不是当前语言，可翻译为中文")}
               {truncated && <span className="ml-1">{uiText("（内容较长，仅翻译前半部分）")}</span>}
             </div>
             <div className="flex items-center gap-2">

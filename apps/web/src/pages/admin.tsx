@@ -3471,11 +3471,8 @@ function SystemSettingsSection({
                   <SecretField
                     name="linuxDoClientSecret"
                     isSet={settings?.linuxDoClientSecretSet}
-                    label={
-                      settings?.linuxDoClientSecretSet
-                        ? uiText("Client Secret（留空不变）")
-                        : "Client Secret"
-                    }
+                    label="Client Secret"
+                    hint={settings?.linuxDoClientSecretHint}
                     type="password"
                     required={linuxDoSSOEnabled && !settings?.linuxDoClientSecretSet}
                   />
@@ -5962,7 +5959,7 @@ function SecretField({
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex min-h-6 items-center justify-between gap-2">
         <Label>{uiText(label)}</Label>
         {isSet && !pendingClear && (
           <Button
@@ -6009,7 +6006,9 @@ function Field({
 
   return (
     <div className="space-y-2">
-      <Label>{uiText(label)}</Label>
+      <div className="flex min-h-6 items-center">
+        <Label>{uiText(label)}</Label>
+      </div>
       <Input required={required} {...props} />
     </div>
   )
