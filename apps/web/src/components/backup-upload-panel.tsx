@@ -757,6 +757,13 @@ export function BackupUploadPanel({
                       ])}
                     </div>
                   )}
+                  {!!detail.data.summary.attachmentsOrphaned && (
+                    <div className="text-muted-foreground">
+                      {uiText("另有 {0} 条附件记录所属邮件已删除，本次备份已跳过", [
+                        detail.data.summary.attachmentsOrphaned,
+                      ])}
+                    </div>
+                  )}
                 </div>
               )}
               {detail.data.errorCode && (

@@ -349,6 +349,27 @@ func TestPrepareOnlineBackupSkipsStaleAttachmentRows(t *testing.T) {
 	}
 }
 
+func TestPrepareOnlineBackupSkipsOrphanAttachmentRows(t *testing.T) {
+	f := snapshotFixture(t)
+	// 附件行指向已删除的邮件：没有恢复对象，应跳过并计数而不是整份失败。
+	var id string
+	if err := f.db.QueryRow(`SELECT id FROM attachments`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Exec(`UPDATE attachments SET message_id='msg_gone' WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareOnlineBackup(t.Context(), f.cfg, f.workspace, DefaultOnlineBackupOptions())
+	if err != nil {
+		t.Fatalf("orphan attachment row must not block the snapshot: %v", err)
+	}
+	defer prepared.Close()
+	summary := prepared.Report.Summary
+	if summary.Attachments != 0 || summary.AttachmentsOrphaned != 1 || summary.AttachmentsMissing != 0 {
+		t.Fatalf("wrong attachment accounting: %+v", summary)
+	}
+}
+
 func TestPrepareOnlineBackupExplicitRootAliasesAndReportContract(t *testing.T) {
 	f := snapshotFixture(t)
 	aliasParent := t.TempDir()

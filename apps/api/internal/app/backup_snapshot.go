@@ -49,6 +49,7 @@ type OnlineBackupSummary struct {
 	Drafts                     int       `json:"drafts"`
 	Attachments                int       `json:"attachments"`
 	AttachmentsMissing         int       `json:"attachmentsMissing"`
+	AttachmentsOrphaned        int       `json:"attachmentsOrphaned"`
 	Unindexed                  int       `json:"unindexed"`
 	DKIMKeys                   int       `json:"dkimKeys"`
 	ExternalCachedMessagesOnly int       `json:"externalCachedMessagesOnly"`
@@ -581,13 +582,20 @@ func collectBackupAttachments(ctx context.Context, frozen backupSnapshotQuery, c
 		required          bool
 	}
 	items := []attachment{}
+	orphaned := 0
 	for rows.Next() {
 		var item attachment
 		var parent sql.NullString
 		var required int
-		if len(items) >= budget.entries || rows.Scan(&item.id, &item.message, &item.path, &item.size, &parent, &required) != nil || !parent.Valid || item.size < 0 {
+		if len(items) >= budget.entries || rows.Scan(&item.id, &item.message, &item.path, &item.size, &parent, &required) != nil || item.size < 0 {
 			rows.Close()
 			return errBackupSnapshotInvalid
+		}
+		if !parent.Valid {
+			// 附件行还在、所属邮件已删（外部 IMAP 清理只删消息）：没有消息就
+			// 没有恢复对象，跳过并计数，别让这类既有垃圾永久卡住备份。
+			orphaned++
+			continue
 		}
 		item.required = required != 0
 		items = append(items, item)
@@ -643,6 +651,7 @@ func collectBackupAttachments(ctx context.Context, frozen backupSnapshotQuery, c
 	}
 	budget.report.Summary.Attachments = len(owners)
 	budget.report.Summary.AttachmentsMissing = missing
+	budget.report.Summary.AttachmentsOrphaned = orphaned
 	return nil
 }
 
