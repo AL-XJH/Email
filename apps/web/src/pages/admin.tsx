@@ -218,57 +218,60 @@ export function AdminPage() {
     (group) => group.id !== "pg_super_admin" && group.id !== "pg_regular_user"
   )
   return (
-    <ScrollArea className="h-[calc(100svh-3rem)] md:h-svh">
-      <main className="mx-auto w-full max-w-6xl p-4 sm:p-6">
-        <header className="mb-6 hidden border-b border-border/70 pb-4 md:block">
+    <div className="flex h-[calc(100svh-3rem)] flex-col md:h-svh">
+      <header className="hidden h-20 shrink-0 items-center border-b border-border/70 md:flex">
+        <div className="mx-auto flex w-full max-w-6xl items-center px-6">
           <h1 className="text-2xl font-semibold tracking-tight">
             {uiText(sectionLabels[section])}
           </h1>
-        </header>
+        </div>
+      </header>
+      <ScrollArea className="min-h-0 flex-1">
+        <main className="mx-auto w-full max-w-6xl p-4 sm:p-6">
+          {section === "overview" && canOverview && <OverviewMetrics overview={overview.data} />}
 
-        {section === "overview" && canOverview && <OverviewMetrics overview={overview.data} />}
-
-        {section === "overview" && (
-          <OverviewSection
-            overview={overview.data}
-            domains={domainItems}
-            settings={settings.data}
-            visibleSections={visibleSections}
-            onSectionChange={(next) => setParams(next === "overview" ? {} : { section: next })}
-          />
-        )}
-        {section === "users" && canUsersView && (
-          <UsersSection
-            users={userItems}
-            permissionGroups={assignablePermissionGroups}
-            loading={users.isPending}
-            failed={users.isError}
-            refreshing={users.isFetching}
-            onRefresh={() => void users.refetch()}
-          />
-        )}
-        {section === "permissionGroups" && (
-          <PermissionGroupsSection
-            groups={permissionGroups.data?.items || []}
-            catalog={(permissionGroups.data?.catalog || []).map(localizePermissionInfo)}
-          />
-        )}
-        {section === "domains" && <DomainsSection domains={domainItems} />}
-        {section === "mailboxes" && (
-          <MailboxesSection mailboxes={mailboxItems} users={userItems} domains={domainItems} />
-        )}
-        {section === "aliases" && <AliasesSection aliases={aliasItems} domains={domainItems} />}
-        {section === "messages" && <AdminMessagesSection mailboxes={mailboxItems} />}
-        {section === "sendAudit" && <AdminSendAuditSection mailboxes={mailboxItems} />}
-        {section === "deliveryQueue" && (
-          <AdminDeliveryQueueSection canUpdate={canSettingsUpdate} enabled={canSettingsView} />
-        )}
-        {section === "settings" && (
-          <SystemSettingsSection settings={settings.data} domains={domainItems} />
-        )}
-        {section === "backups" && user?.role === "admin" && <BackupDestinationsSection />}
-      </main>
-    </ScrollArea>
+          {section === "overview" && (
+            <OverviewSection
+              overview={overview.data}
+              domains={domainItems}
+              settings={settings.data}
+              visibleSections={visibleSections}
+              onSectionChange={(next) => setParams(next === "overview" ? {} : { section: next })}
+            />
+          )}
+          {section === "users" && canUsersView && (
+            <UsersSection
+              users={userItems}
+              permissionGroups={assignablePermissionGroups}
+              loading={users.isPending}
+              failed={users.isError}
+              refreshing={users.isFetching}
+              onRefresh={() => void users.refetch()}
+            />
+          )}
+          {section === "permissionGroups" && (
+            <PermissionGroupsSection
+              groups={permissionGroups.data?.items || []}
+              catalog={(permissionGroups.data?.catalog || []).map(localizePermissionInfo)}
+            />
+          )}
+          {section === "domains" && <DomainsSection domains={domainItems} />}
+          {section === "mailboxes" && (
+            <MailboxesSection mailboxes={mailboxItems} users={userItems} domains={domainItems} />
+          )}
+          {section === "aliases" && <AliasesSection aliases={aliasItems} domains={domainItems} />}
+          {section === "messages" && <AdminMessagesSection mailboxes={mailboxItems} />}
+          {section === "sendAudit" && <AdminSendAuditSection mailboxes={mailboxItems} />}
+          {section === "deliveryQueue" && (
+            <AdminDeliveryQueueSection canUpdate={canSettingsUpdate} enabled={canSettingsView} />
+          )}
+          {section === "settings" && (
+            <SystemSettingsSection settings={settings.data} domains={domainItems} />
+          )}
+          {section === "backups" && user?.role === "admin" && <BackupDestinationsSection />}
+        </main>
+      </ScrollArea>
+    </div>
   )
 }
 function OverviewSection({
