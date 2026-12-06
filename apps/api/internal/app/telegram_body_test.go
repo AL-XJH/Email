@@ -51,8 +51,8 @@ func TestEmailPlainBodyPrefersTextPart(t *testing.T) {
 // 消息会一直留在聊天里：「今天」第二天再看就是错的，必须写绝对日期。
 func TestTelegramReceivedStampUsesAbsoluteDate(t *testing.T) {
 	got := telegramReceivedStamp("2026-12-04T10:53:21Z")
-	if ok, _ := regexp.MatchString(`^12/04 · \d{2}:\d{2}$`, got); !ok {
-		t.Fatalf("收信时间应写绝对日期 12/04 HH:MM，实际 %q", got)
+	if ok, _ := regexp.MatchString(`^12/04 \d{2}:\d{2}$`, got); !ok {
+		t.Fatalf("收信时间应写绝对日期 12/04 HH:MM（无分隔点），实际 %q", got)
 	}
 	if strings.Contains(got, "今天") {
 		t.Fatalf("不应出现相对时间，实际 %q", got)

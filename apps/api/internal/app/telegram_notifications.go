@@ -77,7 +77,7 @@ type telegramNotificationPayload struct {
 	Body    string `json:"body,omitempty"`
 	Mailbox string `json:"mailbox,omitempty"`
 	From    string `json:"from,omitempty"`
-	// SentAt 是收信时间（RFC3339Nano），用来在消息末尾显示「01/02 · 15:04」。
+	// SentAt 是收信时间（RFC3339Nano），用来在消息末尾显示「01/02 15:04」。
 	SentAt string `json:"sentAt,omitempty"`
 }
 
@@ -494,7 +494,7 @@ func telegramDisplayName(from string) string {
 	return telegramCleanLine(value, "未知发件人")
 }
 
-// telegramReceivedStamp 收信时间：固定写绝对时间「12/04 · 17:41」。
+// telegramReceivedStamp 收信时间：固定写绝对时间「12/04 17:41」。
 // 不用「今天」这种相对说法——消息留在聊天里，第二天再看就是错的。
 // 时间按 LANQIN_RULE_TIMEZONE 折算，和规则里的日期条件保持同一个时区。
 func telegramReceivedStamp(receivedAt string) string {
@@ -502,7 +502,7 @@ func telegramReceivedStamp(receivedAt string) string {
 	if received.IsZero() {
 		return ""
 	}
-	return received.In(ruleDateLocation()).Format("01/02 · 15:04")
+	return received.In(ruleDateLocation()).Format("01/02 15:04")
 }
 
 // telegramTruncateRunes 按可见字符数截断，超出时补省略号。
