@@ -84,7 +84,7 @@ func TestTranslateTelegramPayloadTranslatesEnglish(t *testing.T) {
 	if len(got.Parts) == 0 || !strings.Contains(got.Parts[0], "机器翻译") {
 		t.Fatalf("正文没翻译: %#v", got.Parts)
 	}
-	if !strings.HasPrefix(got.Parts[0], "<b>这是机器翻译的中文内容。</b>\nStripe\n") {
+	if !strings.HasPrefix(got.Parts[0], "<b>这是机器翻译的中文内容。</b>\n<code>Stripe</code>\n<blockquote>") {
 		t.Fatalf("消息头应为译文主题、发件人: %q", got.Parts[0])
 	}
 	if strings.Contains(got.Parts[0], "user@example.test") {
@@ -194,11 +194,11 @@ func TestTelegramWorkerSendsTranslatedText(t *testing.T) {
 	if strings.Contains(first, "Your monthly invoice is now available") {
 		t.Fatalf("原文没被替换掉: %q", first)
 	}
-	if !strings.HasPrefix(first, "<b>这是译文正文。</b>\nStripe Billing\n") {
+	if !strings.HasPrefix(first, "<b>这是译文正文。</b>\n<code>Stripe Billing</code>\n<blockquote>") {
 		t.Fatalf("第一行应为译文主题、第二行发件人: %q", first)
 	}
-	if strings.Contains(first, "<blockquote>") {
-		t.Fatalf("正文不应再进引用块: %q", first)
+	if !strings.Contains(first, "</blockquote>") {
+		t.Fatalf("正文应进引用块: %q", first)
 	}
 	if strings.Contains(first, "user@example.test") {
 		t.Fatalf("收件人不应出现在推送里: %q", first)

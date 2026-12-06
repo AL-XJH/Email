@@ -517,21 +517,21 @@ func telegramTruncateRunes(value string, max int) string {
 	return strings.TrimSpace(string(runes[:max])) + "…"
 }
 
-// telegramHeaderHTML 消息头：主题一行加粗，发信人一行常规字重。
+// telegramHeaderHTML 消息头：主题一行加粗，发信人一行等宽。
 // 不写「新邮件」「发件人」这类标签——每条推送都是邮件，标签只占字数。
 func telegramHeaderHTML(from, subject string) string {
 	title := telegramTruncateRunes(telegramCleanLine(subject, "(无主题)"), 80)
 	sender := telegramTruncateRunes(telegramCleanLine(telegramDisplayName(from), "未知发件人"), 60)
-	return "<b>" + telegramEscapeText(title) + "</b>\n" + telegramEscapeText(sender)
+	return "<b>" + telegramEscapeText(title) + "</b>\n<code>" + telegramEscapeText(sender) + "</code>"
 }
 
-// telegramFooterHTML 收信时间，斜体，放整条消息的最后一行。
+// telegramFooterHTML 收信时间，等宽，放整条消息的最后一行。
 func telegramFooterHTML(receivedAt string) string {
 	stamp := telegramReceivedStamp(receivedAt)
 	if stamp == "" {
 		return ""
 	}
-	return "<i>" + telegramEscapeText(stamp) + "</i>"
+	return "<code>" + telegramEscapeText(stamp) + "</code>"
 }
 
 // telegramVisibleRuneLen 数 Telegram 解析后真正显示出来的字符：
@@ -571,12 +571,12 @@ func telegramMessagePartsAt(from, subject, body, receivedAt string, budget int) 
 // telegramMessagePartsFor 版式：
 //
 //	<b>主题</b>
-//	发信人
-//	正文
-//	…                    （只有截断时出现，在正文末尾）
-//	12/04 · 17:41         （斜体，最后一行）
+//	`发信人`              （等宽）
+//	> 正文                （引用块）
+//	> …                   （只有截断时出现，仍在引用块内）
+//	`12/04 · 17:41`       （等宽，引用块外、整条最后一行）
 //
-// 只有主题加粗；不写「新邮件」「发件人」标签，正文不进引用块。
+// 只有主题加粗；不写「新邮件」「发件人」标签。
 func telegramMessagePartsFor(content telegramMessageContent) []string {
 	budget := content.Budget
 	if budget <= 0 {
@@ -611,10 +611,11 @@ func telegramMessagePartsFor(content telegramMessageContent) []string {
 		body = chunk
 		truncated = true
 	}
-	message := head + "\n" + telegramChunkHTML(body, links)
+	message := head + "\n<blockquote>" + telegramChunkHTML(body, links)
 	if truncated {
 		message += "\n" + telegramEscapeText(telegramTruncatedHint)
 	}
+	message += "</blockquote>"
 	if foot != "" {
 		message += "\n" + foot
 	}
