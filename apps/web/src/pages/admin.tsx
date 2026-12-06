@@ -3437,9 +3437,15 @@ function SystemSettingsSection({
                   checked={inviteRegistrationEnabled}
                   onCheckedChange={setInviteRegistrationEnabled}
                 />
-                {isSuperAdmin && <RegistrationInvitesPanel />}
               </CardContent>
             </Card>
+            {isSuperAdmin && (
+              <Card>
+                <CardContent className="pt-6">
+                  <RegistrationInvitesPanel />
+                </CardContent>
+              </Card>
+            )}
             <Card>
               <CardHeader>
                 <CardTitle>{uiText("登录保护")}</CardTitle>
