@@ -69,15 +69,18 @@ func TestTelegramMessagePartsShortBodySingleMessage(t *testing.T) {
 		t.Fatalf("短邮件不该分段，实际 %d 段", len(parts))
 	}
 	lines := strings.Split(parts[0], "\n")
-	// 消息头：第一行「新邮件（加粗）· 主题」，第二行「发件人（加粗）· 昵称」；验证码只留按钮。
-	if lines[0] != "<b>新邮件</b> · 您的临时验证码" {
-		t.Fatalf("第一行应该是「新邮件」加粗 · 主题，实际 %q", lines[0])
+	// 版式：主题加粗 / 发信人 / 正文，无标签无引用块。
+	if lines[0] != "<b>您的临时验证码</b>" {
+		t.Fatalf("第一行应该是加粗主题，实际 %q", lines[0])
 	}
-	if lines[1] != "<b>发件人</b> · ChatGPT" {
-		t.Fatalf("第二行应该是「发件人」加粗 · 昵称，实际 %q（整条：%s）", lines[1], parts[0])
+	if lines[1] != "ChatGPT" {
+		t.Fatalf("第二行应该是发信人，实际 %q（整条：%s）", lines[1], parts[0])
 	}
-	if lines[2] != "" || lines[3] != "<blockquote>正文：" {
-		t.Fatalf("消息头后应空一行再接引用块开头的「正文：」，实际 %q / %q", lines[2], lines[3])
+	if lines[2] != "输入此临时验证码以继续：857149" {
+		t.Fatalf("第三行应该是正文，实际 %q", lines[2])
+	}
+	if strings.Contains(parts[0], "<blockquote>") {
+		t.Fatalf("正文不应再进引用块:\n%s", parts[0])
 	}
 	if strings.Contains(parts[0], "验证码:") {
 		t.Fatalf("推送正文不该再重复验证码行:\n%s", parts[0])
@@ -96,7 +99,7 @@ func TestTelegramMessagePartsMatchesWebOrder(t *testing.T) {
 	if len(parts) != 1 {
 		t.Fatalf("短邮件不该分段，实际 %d 段", len(parts))
 	}
-	wantPrefix := "<b>新邮件</b> · 用验证码 362185 登录\n<b>发件人</b> · Meta\n\n<blockquote>正文：\n"
+	wantPrefix := "<b>用验证码 362185 登录</b>\nMeta\n"
 	if !strings.HasPrefix(parts[0], wantPrefix) {
 		t.Fatalf("推送顺序应为「新邮件 · 主题」「发件人 · 昵称」「正文：」，实际:\n%s", parts[0])
 	}
@@ -136,14 +139,14 @@ func TestTelegramMessagePartsRespectsBudget(t *testing.T) {
 	if n := telegramVisibleRuneLen(parts[0]); n > telegramNotificationTextBudget+20 {
 		t.Fatalf("推送可见 %d 字，超过预算 %d", n, telegramNotificationTextBudget)
 	}
-	if !strings.HasSuffix(parts[0], "\n…</blockquote>") {
-		t.Fatalf("超长邮件截断后只留一个「…」（在引用块内），别再写「点打开邮件」:\n%.200q", parts[0])
+	if !strings.HasSuffix(parts[0], "\n…") {
+		t.Fatalf("超长邮件截断后只留一个「…」，别再写「点打开邮件」:\n%.200q", parts[0])
 	}
 	if strings.Contains(parts[0], "已截断") {
 		t.Fatalf("不再提示「已截断」:\n%.200q", parts[0])
 	}
-	if !strings.HasPrefix(parts[0], "<b>新邮件</b> · 长邮件\n<b>发件人</b> · Sender\n\n<blockquote>正文：\n") {
-		t.Fatalf("消息头应为「新邮件」加粗 · 主题、「发件人」加粗 · 昵称:\n%.160q", parts[0])
+	if !strings.HasPrefix(parts[0], "<b>长邮件</b>\nSender\n") {
+		t.Fatalf("消息头应为加粗主题接发信人:\n%.160q", parts[0])
 	}
 }
 
@@ -156,8 +159,8 @@ func TestTelegramMessagePartsTruncatesAbsurdBody(t *testing.T) {
 	if n := telegramVisibleRuneLen(parts[0]); n > telegramNotificationTextBudget+20 {
 		t.Fatalf("推送可见 %d 字，超过预算 %d", n, telegramNotificationTextBudget)
 	}
-	if !strings.HasSuffix(parts[0], "\n…</blockquote>") {
-		t.Fatalf("超长正文应截断并在引用块内留一个「…」")
+	if !strings.HasSuffix(parts[0], "\n…") {
+		t.Fatalf("超长正文应截断并留一个「…」")
 	}
 }
 
@@ -243,12 +246,12 @@ Outstanding invoice OD-7K2M9R4Q — $84.00 not yet paid.`
 }
 
 // 曾经为 Linux.do（Discourse）通知做过另一套消息头、剥尾巴、按钮跳话题；
-// 用户要求取消这套特殊处理，所有邮件统一「新邮件 / 发件人」，正文原样推送。
+// 用户要求取消这套特殊处理，所有邮件统一「主题 / 发信人 / 正文」，正文原样推送。
 func TestTelegramHeaderIgnoresSenderDomain(t *testing.T) {
 	body := "vipdon 回复了你的话题\n\n看看这个 vps\n\n---\n\n[访问话题](https://linux.do/t/topic/3298994/26)或者回复此电子邮件以进行回复。"
 	parts := telegramMessageParts("noreply@linux.do", "[福利羊毛] nodaroo免费vps", body, 0)
 	text := parts[0]
-	if !strings.HasPrefix(text, "<b>新邮件</b> · [福利羊毛] nodaroo免费vps\n<b>发件人</b> · noreply\n\n<blockquote>正文：\n") {
+	if !strings.HasPrefix(text, "<b>[福利羊毛] nodaroo免费vps</b>\nnoreply\n") {
 		t.Fatalf("Linux.do 邮件也应当走普通消息头：%q", text)
 	}
 	if !strings.Contains(text, "看看这个 vps") {

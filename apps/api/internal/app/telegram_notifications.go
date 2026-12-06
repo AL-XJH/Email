@@ -517,16 +517,15 @@ func telegramTruncateRunes(value string, max int) string {
 	return strings.TrimSpace(string(runes[:max])) + "…"
 }
 
-// telegramHeaderHTML 消息头的 HTML 版本：只有「新邮件」「发件人」两个标签加粗，
-// 主题和昵称保持常规字重；收信时间紧跟在发件人下面。
+// telegramHeaderHTML 消息头：主题一行加粗，发信人一行常规字重。
+// 不写「新邮件」「发件人」这类标签——每条推送都是邮件，标签只占字数。
 func telegramHeaderHTML(from, subject string) string {
 	title := telegramTruncateRunes(telegramCleanLine(subject, "(无主题)"), 80)
 	sender := telegramTruncateRunes(telegramCleanLine(telegramDisplayName(from), "未知发件人"), 60)
-	return "<b>新邮件</b> · " + telegramEscapeText(title) + "\n" +
-		"<b>发件人</b> · " + telegramEscapeText(sender)
+	return "<b>" + telegramEscapeText(title) + "</b>\n" + telegramEscapeText(sender)
 }
 
-// telegramFooterHTML 收信时间，斜体，紧跟在发件人下面（不进消息末尾）。
+// telegramFooterHTML 收信时间，斜体，放整条消息的最后一行。
 func telegramFooterHTML(receivedAt string) string {
 	stamp := telegramReceivedStamp(receivedAt)
 	if stamp == "" {
@@ -571,53 +570,54 @@ func telegramMessagePartsAt(from, subject, body, receivedAt string, budget int) 
 
 // telegramMessagePartsFor 版式：
 //
-//	<b>新邮件</b> · 主题
-//	<b>发件人</b> · 昵称
-//	12/04 · 17:41          （斜体，紧跟发件人）
-//	                        （空行）
-//	> 正文：
-//	> （引用块正文）
-//	> …                     （只有截断时出现，在引用块内）
+//	<b>主题</b>
+//	发信人
+//	正文
+//	…                    （只有截断时出现，在正文末尾）
+//	12/04 · 17:41         （斜体，最后一行）
 //
-// 只有「新邮件」「发件人」两个标签加粗；正文整体进引用块。
+// 只有主题加粗；不写「新邮件」「发件人」标签，正文不进引用块。
 func telegramMessagePartsFor(content telegramMessageContent) []string {
 	budget := content.Budget
 	if budget <= 0 {
 		budget = telegramNotificationTextBudget
 	}
 	head := telegramHeaderHTML(content.From, content.Subject)
-	if footer := telegramFooterHTML(content.ReceivedAt); footer != "" {
-		head += "\n" + footer
-	}
+	foot := telegramFooterHTML(content.ReceivedAt)
 	body, links := protectLongLinks(normalizePlainBody(content.Body))
 	body = strings.TrimSpace(body)
 	if body == "" {
+		if foot != "" {
+			return []string{head + "\n" + foot}
+		}
 		return []string{head}
 	}
-	const bodyLabel = "正文："
 	headLen := telegramVisibleRuneLen(head)
+	footLen := telegramVisibleRuneLen(foot)
 	hintLen := telegramVisibleRuneLen(telegramTruncatedHint)
-	// 一个空行（头↔引用块）+ 正文标签占一行 + 「…」那行的换行。
-	available := budget - headLen - len([]rune(bodyLabel)) - 4
+	// 换行：头↔正文 + 正文↔尾 + 「…」那行 + 尾部换行。
+	gaps := 1
+	if foot != "" {
+		gaps++
+	}
+	available := budget - headLen - footLen - gaps - 1 - hintLen
 	if available < 1 {
 		available = 1
 	}
 	truncated := false
 	bodyRunes := []rune(body)
 	if len(bodyRunes) > available {
-		cutLen := available - hintLen - 2 // 留出「…」和它前面的换行
-		if cutLen < 1 {
-			cutLen = 1
-		}
-		chunk, _ := takeTelegramChunk(bodyRunes, cutLen)
+		chunk, _ := takeTelegramChunk(bodyRunes, available)
 		body = chunk
 		truncated = true
 	}
-	message := head + "\n\n<blockquote>" + telegramEscapeText(bodyLabel) + "\n" + telegramChunkHTML(body, links)
+	message := head + "\n" + telegramChunkHTML(body, links)
 	if truncated {
 		message += "\n" + telegramEscapeText(telegramTruncatedHint)
 	}
-	message += "</blockquote>"
+	if foot != "" {
+		message += "\n" + foot
+	}
 	return []string{message}
 }
 
