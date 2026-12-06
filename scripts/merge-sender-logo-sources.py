@@ -16,14 +16,19 @@ Sources
        pages, so their domains are never trusted automatically.
   man  Hand verified big-brand domains (CN + global), matched to an asset that
        exists in one of the three libraries above.
+  lg   logotyp.us: crawled brand pages state the brand's own website, so this
+       source is domain-keyed like vlz/gb (see fetch-logotyp-logos.py).
+  fav  favicon fallback for domains no library covers (low resolution, last resort).
 
-New assets are named with a source prefix (vlz-, gb-, si-) so they can never
-collide with a logohub slug.
+New assets are named with a source prefix (vlz-, gb-, si-, lg-, fav-) so they can
+never collide with a logohub slug.
 
 Usage:
   merge-sender-logo-sources.py --base-map apps/api/internal/app/sender_logo_map.json \
       --assets logos --vlz <dir> --gb <dir> --si-json <simple-icons.json> \
-      --out apps/api/internal/app/sender_logo_map.json [--apply] [--report FILE]
+      --logotyp-json <logotyp.json> --favicons-json <favicon-map.json> \
+      --upgrade-favicons --out apps/api/internal/app/sender_logo_map.json \
+      [--apply] [--report FILE]
 """
 from __future__ import annotations
 
@@ -311,6 +316,12 @@ BLOCK_DOMAINS = {
     "godoc.org",           # -> Go docs, library metadata pointed at a GitHub repo
     "hermesengine.dev",    # -> GitHub rate-limit page
     "freenom.world",       # -> connection check page
+    # Source libraries carry a different company (or a wordless mark) for these
+    # domains; a stranger's brand on real mail is worse than no logo.
+    "gree.com.cn",         # logotyp's GREE is the Japanese game studio, not 格力
+    "orix.co.jp",          # red flag device does not belong to ORIX
+    "relic.com",           # badge mark, not Relic Entertainment
+    "assat.com",           # abstract disc with no wordmark
 }
 
 SVG_ASPECT_OK = 1.75  # widest aspect ratio that still reads at 28px
@@ -345,6 +356,9 @@ def main() -> None:
     ap.add_argument("--gb")
     ap.add_argument("--si-json")
     ap.add_argument("--favicons-json", help="domain -> slug map from fetch-sender-favicons.py")
+    ap.add_argument("--logotyp-json", help="crawl output from fetch-logotyp-logos.py (domain -> brand/svg)")
+    ap.add_argument("--upgrade-favicons", action="store_true",
+                    help="replace a base-map fav-* entry when a vector source covers the same domain")
     ap.add_argument("--out", required=True)
     ap.add_argument("--report")
     ap.add_argument("--apply", action="store_true")
@@ -358,6 +372,10 @@ def main() -> None:
     preexisting_assets = set(existing_assets)
 
     skip = set(_base.SKIP_DOMAINS) | EXTRA_SKIP | BLOCK_DOMAINS
+
+    # logotyp ships a few SVG files byte-identical under two unrelated brands, so
+    # at least one of them shows the wrong company. No logo beats a wrong logo.
+    LG_DROP_SLUGS = {"air-arabia", "air-india-express"}
 
     # claims[domain] = list of dict(source, slug, brand, score)
     claims: dict[str, list[dict]] = defaultdict(list)
@@ -425,6 +443,106 @@ def main() -> None:
                 brand_domains[brand["name"]].add(dom)
             names_claims[norm(brand["name"])].add(slug)
 
+    # ---- logotyp.us (crawled brand pages carry the brand's own website) ----
+    lg_stats = {"rows": 0, "picked": 0, "downloaded": 0, "cached": 0,
+                "covered_by_base": 0, "unrelated_brand": 0, "skipped_wide": 0, "failed": 0}
+
+    def logotyp_pick(dom: str, cands: list[dict]) -> dict | None:
+        """Pick the page whose brand actually is this domain.
+
+        logotyp is brand-indexed and every product page of a company points at the
+        same website (apple.com is claimed by Safari, iPhone, ...), so a blind
+        last-wins pick lands the wrong logo. Require the brand to match the domain
+        root; when nothing does, leave the domain to the favicon pass.
+        """
+        root = re.sub(r"[^a-z0-9]", "", dom.split(".")[0])
+        best, best_score = None, 0
+        for c in cands:
+            brand = re.sub(r"[^a-z0-9]", "", norm(c.get("brand") or ""))
+            slug = re.sub(r"[^a-z0-9]", "", c["slug"])
+            score = 0
+            if brand and brand == root:
+                score = 3
+            elif brand and min(len(brand), len(root)) >= 4 and (
+                brand.startswith(root) or root.startswith(brand)
+            ):
+                score = 2
+            elif slug == root:
+                score = 2
+            if score > best_score:
+                best, best_score = c, score
+        return best if best_score >= 2 else None
+
+    if args.logotyp_json:
+        import urllib.request
+        from concurrent.futures import ThreadPoolExecutor
+
+        raw = json.loads(Path(args.logotyp_json).read_text(encoding="utf-8"))
+        cands: dict[str, list[dict]] = raw.get("cands") or {
+            dom: [row] for dom, row in (raw.get("rows") or {}).items()
+        }
+        lg_stats["rows"] = sum(len(v) for v in cands.values())
+        incoming = Path(args.assets) / ".incoming"
+        incoming.mkdir(parents=True, exist_ok=True)
+
+        pending: dict[str, tuple[str, dict]] = {}
+        for dom, cl in cands.items():
+            dom = dom.strip().lower()
+            if dom in skip or "." not in dom:
+                continue
+            base_hit = base_domains.get(dom)
+            if base_hit and not base_hit.startswith("fav-"):
+                # a real vector logo already covers this domain
+                lg_stats["covered_by_base"] += 1
+                continue
+            pick = logotyp_pick(dom, cl)
+            if pick is None or not pick.get("svg"):
+                lg_stats["unrelated_brand"] += 1
+                continue
+            if pick["slug"] in LG_DROP_SLUGS:
+                lg_stats["unrelated_brand"] += 1
+                continue
+            slug = f"lg-{pick['slug']}"
+            if slug in existing_assets:
+                lg_stats["cached"] += 1
+            pending[dom] = (slug, pick)
+
+        def download(item):
+            dom, (slug, row) = item
+            dest = incoming / f"{slug}.svg"
+            if dest.is_file() and dest.stat().st_size > 0:
+                return dom, slug, row, dest
+            try:
+                req = urllib.request.Request(row["svg"], headers={"User-Agent": "lanqin-email logo sync"})
+                with urllib.request.urlopen(req, timeout=25) as resp:
+                    data = resp.read()
+                if not data.lstrip().startswith(b"<svg") and b"<svg" not in data[:400]:
+                    return dom, slug, row, None
+                dest.write_bytes(data)
+                return dom, slug, row, dest
+            except Exception:  # noqa: BLE001
+                return dom, slug, row, None
+
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            for dom, slug, row, dest in pool.map(download, pending.items()):
+                if dest is None:
+                    lg_stats["failed"] += 1
+                    continue
+                ratio = svg_ratio(dest)
+                if ratio is not None and ratio > SVG_ASPECT_OK:
+                    lg_stats["skipped_wide"] += 1
+                    dest.unlink(missing_ok=True)
+                    continue
+                asset_plan[slug] = dest
+                if dom not in claims:
+                    lg_stats["picked"] += 1
+                    lg_stats["downloaded"] += 1
+                claims.setdefault(dom, [{"source": "lg", "slug": slug,
+                                         "brand": row.get("brand") or row["slug"], "asset": dest}])
+                brand_domains[row.get("brand") or row["slug"]].add(dom)
+                names_claims[norm(row.get("brand") or row["slug"])].add(slug)
+
+
     # ---- Simple Icons (assets + tint only; domains come from MANUAL_DOMAINS) ----
     si_stats = {"icons": 0}
     if args.si_json:
@@ -488,11 +606,16 @@ def main() -> None:
 
     # ---- resolve domains ----
     added: dict[str, str] = {}
+    upgraded: dict[str, str] = {}
     conflicts = []
     ambiguous = []
     for dom in sorted(claims):
         if dom in base_domains:
-            continue
+            existing = base_domains[dom]
+            if not existing.startswith("fav-"):
+                continue
+            if not args.upgrade_favicons or claims[dom][0]["source"] == "fav":
+                continue
         if dom in skip:
             continue
         if len(dom.split(".")) < 2:
@@ -523,6 +646,7 @@ def main() -> None:
             conflicts.append((dom, best["slug"], sorted({c["source"] for c in cl})))
 
     # ---- resolve names ----
+    upgraded = {d: s for d, s in added.items() if d in base_domains}
     added_names: dict[str, str] = {}
     name_ambiguous = 0
     for name, slugs in names_claims.items():
@@ -557,8 +681,9 @@ def main() -> None:
 
     report = {
         "base": {"domains": len(base_domains), "names": len(base_names)},
-        "sources": {"vlz": vlz_stats, "gb": gb_stats, "si": si_stats},
-        "added": {"domains": len(added), "names": len(added_names), "assets": len(to_copy)},
+        "added": {"domains": len(added), "names": len(added_names), "assets": len(to_copy),
+                  "upgraded_from_favicon": len(upgraded)},
+        "sources": {"vlz": vlz_stats, "gb": gb_stats, "si": si_stats, "logotyp": lg_stats},
         "total": {"domains": len(domains), "names": len(names)},
         "conflicts_same_brand": len(conflicts),
         "ambiguous_skipped": len(ambiguous),
@@ -589,6 +714,21 @@ def main() -> None:
         if stale.stem not in used_slugs:
             stale.unlink()
     (assets_dir / ".incoming").exists() and not any((assets_dir / ".incoming").iterdir()) and (assets_dir / ".incoming").rmdir()
+
+    # A favicon PNG replaced by a proper vector logo (or a library asset that lost
+    # its last domain) must not linger in the image. Only prefixed names are ours
+    # to delete; logohub slugs never carry a source prefix.
+    pruned = 0
+    for p in assets_dir.iterdir():
+        if not p.is_file() or p.stem in used_slugs:
+            continue
+        if p.suffix.lower() not in {".svg", ".png", ".ico"}:
+            continue
+        if not p.stem.startswith(("vlz-", "gb-", "si-", "fav-", "lg-")):
+            continue
+        p.unlink()
+        pruned += 1
+    print(f"pruned {pruned} unused generated assets")
 
     out = Path(args.out)
     out.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

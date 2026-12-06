@@ -40,7 +40,7 @@ RE_SVG = re.compile(r'https://logotyp\.us/file/([a-z0-9._-]+)\.svg')
 def load(out: Path) -> dict:
     if out.exists():
         return json.loads(out.read_text(encoding="utf-8"))
-    return {"rows": {}, "done": [], "failed": []}
+    return {"rows": {}, "cands": {}, "done": [], "failed": []}
 
 
 def fetch_page(sess: requests.Session, path: str) -> dict | None:
@@ -103,6 +103,8 @@ def main() -> int:
             if row is None:
                 state["failed"].append(path)
             else:
+                state.setdefault("cands", {}).setdefault(row["domain"], []).append(
+                    {"slug": row["slug"], "brand": row["brand"], "svg": row["svg"]})
                 state["rows"][row["domain"]] = row
         return row
 
