@@ -10,6 +10,8 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 COPY apps/web apps/web
 ARG VITE_APP_VERSION=""
 ARG VITE_RELEASE_URL=""
+ENV VITE_APP_VERSION=$VITE_APP_VERSION
+ENV VITE_RELEASE_URL=$VITE_RELEASE_URL
 RUN pnpm --dir apps/web run build
 
 FROM nginx:1.31-alpine

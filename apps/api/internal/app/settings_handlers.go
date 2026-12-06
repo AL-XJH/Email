@@ -18,49 +18,55 @@ import (
 )
 
 type SystemSettings struct {
-	PublicHostname                     string   `json:"publicHostname"`
-	PublicBaseURL                      string   `json:"publicBaseUrl"`
-	SiteTitle                          string   `json:"siteTitle"`
-	SMTPHost                           string   `json:"smtpHost"`
-	SMTPPort                           string   `json:"smtpPort"`
-	SMTPUsername                       string   `json:"smtpUsername"`
-	SMTPPasswordSet                    bool     `json:"smtpPasswordSet"`
-	SMTPRequireTLS                     bool     `json:"smtpRequireTls"`
-	MaildirRoot                        string   `json:"maildirRoot"`
-	MaildirScanSeconds                 int      `json:"maildirScanSeconds"`
-	SessionTTLHours                    int      `json:"sessionTtlHours"`
-	AllowInsecureHTTP                  bool     `json:"allowInsecureHttp"`
-	OpenRegistration                   bool     `json:"openRegistration"`
-	InviteRegistrationEnabled          bool     `json:"inviteRegistrationEnabled"`
-	TwoFactorEnabled                   bool     `json:"twoFactorEnabled"`
-	TurnstileEnabled                   bool     `json:"turnstileEnabled"`
-	TurnstileSiteKey                   string   `json:"turnstileSiteKey"`
-	TurnstileSecretSet                 bool     `json:"turnstileSecretSet"`
-	LinuxDoSSOEnabled                  bool     `json:"linuxDoSSOEnabled"`
-	LinuxDoRegistrationEnabled         bool     `json:"linuxDoRegistrationEnabled"`
-	LinuxDoClientID                    string   `json:"linuxDoClientId"`
-	LinuxDoClientSecretSet             bool     `json:"linuxDoClientSecretSet"`
-	LinuxDoCallbackURL                 string   `json:"linuxDoCallbackUrl"`
-	LinuxDoRegistrationGroupIDs        []string `json:"linuxDoRegistrationGroupIds"`
-	CatchAllEnabled                    bool     `json:"catchAllEnabled"`
-	MailAutoRefresh                    bool     `json:"mailAutoRefresh"`
-	MailRefreshSeconds                 int      `json:"mailRefreshSeconds"`
-	UserMailboxApplyEnabled            bool     `json:"userMailboxApplyEnabled"`
-	UserMailboxDomainIDs               []string `json:"userMailboxDomainIds"`
-	ReservedMailboxPrefixes            string   `json:"reservedMailboxPrefixes"`
-	ExternalIMAPEnabled                bool     `json:"externalImapEnabled"`
-	ExternalIMAPSecretSet              bool     `json:"externalImapSecretSet"`
-	ExternalIMAPSyncSeconds            int      `json:"externalImapSyncSeconds"`
-	ExternalIMAPAllowPrivateHosts      bool     `json:"externalImapAllowPrivateHosts"`
-	ExternalIMAPGmailClientID          string   `json:"externalImapGmailClientId"`
-	ExternalIMAPGmailClientSecretSet   bool     `json:"externalImapGmailClientSecretSet"`
-	ExternalIMAPOutlookClientID        string   `json:"externalImapOutlookClientId"`
-	ExternalIMAPOutlookClientSecretSet bool     `json:"externalImapOutlookClientSecretSet"`
-	MailTranslateEnabled               bool     `json:"mailTranslateEnabled"`
-	TelegramTranslateEnabled           bool     `json:"telegramTranslateEnabled"`
-	TranslateProvider                  string   `json:"translateProvider"`
-	TranslateAIBaseURL                 string   `json:"translateAiBaseUrl"`
-	TranslateAIKeySet                  bool     `json:"translateAiKeySet"`
+	PublicHostname                      string   `json:"publicHostname"`
+	PublicBaseURL                       string   `json:"publicBaseUrl"`
+	SiteTitle                           string   `json:"siteTitle"`
+	SMTPHost                            string   `json:"smtpHost"`
+	SMTPPort                            string   `json:"smtpPort"`
+	SMTPUsername                        string   `json:"smtpUsername"`
+	SMTPPasswordSet                     bool     `json:"smtpPasswordSet"`
+	SMTPPasswordHint                    string   `json:"smtpPasswordHint"`
+	SMTPRequireTLS                      bool     `json:"smtpRequireTls"`
+	MaildirRoot                         string   `json:"maildirRoot"`
+	MaildirScanSeconds                  int      `json:"maildirScanSeconds"`
+	SessionTTLHours                     int      `json:"sessionTtlHours"`
+	AllowInsecureHTTP                   bool     `json:"allowInsecureHttp"`
+	OpenRegistration                    bool     `json:"openRegistration"`
+	InviteRegistrationEnabled           bool     `json:"inviteRegistrationEnabled"`
+	TwoFactorEnabled                    bool     `json:"twoFactorEnabled"`
+	TurnstileEnabled                    bool     `json:"turnstileEnabled"`
+	TurnstileSiteKey                    string   `json:"turnstileSiteKey"`
+	TurnstileSecretSet                  bool     `json:"turnstileSecretSet"`
+	TurnstileSecretHint                 string   `json:"turnstileSecretHint"`
+	LinuxDoSSOEnabled                   bool     `json:"linuxDoSSOEnabled"`
+	LinuxDoRegistrationEnabled          bool     `json:"linuxDoRegistrationEnabled"`
+	LinuxDoClientID                     string   `json:"linuxDoClientId"`
+	LinuxDoClientSecretSet              bool     `json:"linuxDoClientSecretSet"`
+	LinuxDoClientSecretHint             string   `json:"linuxDoClientSecretHint"`
+	LinuxDoCallbackURL                  string   `json:"linuxDoCallbackUrl"`
+	LinuxDoRegistrationGroupIDs         []string `json:"linuxDoRegistrationGroupIds"`
+	CatchAllEnabled                     bool     `json:"catchAllEnabled"`
+	MailAutoRefresh                     bool     `json:"mailAutoRefresh"`
+	MailRefreshSeconds                  int      `json:"mailRefreshSeconds"`
+	UserMailboxApplyEnabled             bool     `json:"userMailboxApplyEnabled"`
+	UserMailboxDomainIDs                []string `json:"userMailboxDomainIds"`
+	ReservedMailboxPrefixes             string   `json:"reservedMailboxPrefixes"`
+	ExternalIMAPEnabled                 bool     `json:"externalImapEnabled"`
+	ExternalIMAPSecretSet               bool     `json:"externalImapSecretSet"`
+	ExternalIMAPSecretHint              string   `json:"externalImapSecretHint"`
+	ExternalIMAPSyncSeconds             int      `json:"externalImapSyncSeconds"`
+	ExternalIMAPAllowPrivateHosts       bool     `json:"externalImapAllowPrivateHosts"`
+	ExternalIMAPGmailClientID           string   `json:"externalImapGmailClientId"`
+	ExternalIMAPGmailClientSecretSet    bool     `json:"externalImapGmailClientSecretSet"`
+	ExternalIMAPGmailClientSecretHint   string   `json:"externalImapGmailClientSecretHint"`
+	ExternalIMAPOutlookClientID         string   `json:"externalImapOutlookClientId"`
+	ExternalIMAPOutlookClientSecretSet  bool     `json:"externalImapOutlookClientSecretSet"`
+	ExternalIMAPOutlookClientSecretHint string   `json:"externalImapOutlookClientSecretHint"`
+	MailTranslateEnabled                bool     `json:"mailTranslateEnabled"`
+	TelegramTranslateEnabled            bool     `json:"telegramTranslateEnabled"`
+	TranslateProvider                   string   `json:"translateProvider"`
+	TranslateAIBaseURL                  string   `json:"translateAiBaseUrl"`
+	TranslateAIKeySet                   bool     `json:"translateAiKeySet"`
 	// TranslateAIKeyHint 是已存密钥的辨认指纹（dd37******e7a1），明文不出后端。
 	TranslateAIKeyHint  string `json:"translateAiKeyHint"`
 	TranslateAIModel    string `json:"translateAiModel"`
@@ -884,53 +890,59 @@ func (a *App) systemSettingsSnapshot() SystemSettings {
 	// 会让响应里一半字段来自旧配置、一半来自新配置。
 	snap := *a.config()
 	return SystemSettings{
-		PublicHostname:                     snap.PublicHostname,
-		PublicBaseURL:                      snap.PublicBaseURL,
-		SiteTitle:                          snap.SiteTitle,
-		SMTPHost:                           snap.SMTPHost,
-		SMTPPort:                           snap.SMTPPort,
-		SMTPUsername:                       snap.SMTPUsername,
-		SMTPPasswordSet:                    strings.TrimSpace(snap.SMTPPassword) != "",
-		SMTPRequireTLS:                     snap.SMTPRequireTLS,
-		MaildirRoot:                        snap.MaildirRoot,
-		MaildirScanSeconds:                 snap.MaildirScanSeconds,
-		SessionTTLHours:                    snap.SessionTTLHours,
-		AllowInsecureHTTP:                  snap.AllowInsecureHTTP,
-		OpenRegistration:                   snap.OpenRegistration,
-		InviteRegistrationEnabled:          snap.InviteRegistrationEnabled,
-		TwoFactorEnabled:                   snap.TwoFactorEnabled,
-		TurnstileEnabled:                   snap.TurnstileEnabled,
-		TurnstileSiteKey:                   snap.TurnstileSiteKey,
-		TurnstileSecretSet:                 strings.TrimSpace(snap.TurnstileSecretKey) != "",
-		LinuxDoSSOEnabled:                  snap.LinuxDoSSOEnabled,
-		LinuxDoRegistrationEnabled:         snap.LinuxDoRegistrationEnabled,
-		LinuxDoClientID:                    snap.LinuxDoClientID,
-		LinuxDoClientSecretSet:             strings.TrimSpace(snap.LinuxDoClientSecret) != "",
-		LinuxDoCallbackURL:                 linuxDoCallbackURLForConfig(snap),
-		LinuxDoRegistrationGroupIDs:        cleanIDList(strings.Split(snap.LinuxDoRegistrationGroupIDs, ",")),
-		CatchAllEnabled:                    snap.CatchAllEnabled,
-		MailAutoRefresh:                    snap.MailAutoRefresh,
-		MailRefreshSeconds:                 snap.MailRefreshSeconds,
-		UserMailboxApplyEnabled:            snap.UserMailboxApplyEnabled,
-		UserMailboxDomainIDs:               cleanIDList(strings.Split(snap.UserMailboxDomainIDs, ",")),
-		ReservedMailboxPrefixes:            strings.Join(parseReservedPrefixes(snap.ReservedMailboxPrefixes), "\n"),
-		ExternalIMAPEnabled:                snap.ExternalIMAPEnabled,
-		ExternalIMAPSecretSet:              strings.TrimSpace(snap.ExternalIMAPSecretKey) != "",
-		ExternalIMAPSyncSeconds:            snap.ExternalIMAPSyncSeconds,
-		ExternalIMAPAllowPrivateHosts:      snap.ExternalIMAPAllowPrivateHosts,
-		ExternalIMAPGmailClientID:          snap.ExternalIMAPGmailClientID,
-		ExternalIMAPGmailClientSecretSet:   strings.TrimSpace(snap.ExternalIMAPGmailClientSecret) != "",
-		ExternalIMAPOutlookClientID:        snap.ExternalIMAPOutlookClientID,
-		ExternalIMAPOutlookClientSecretSet: strings.TrimSpace(snap.ExternalIMAPOutlookClientSecret) != "",
-		MailTranslateEnabled:               snap.MailTranslateEnabled,
-		TelegramTranslateEnabled:           snap.TelegramTranslateEnabled,
-		TranslateProvider:                  normalizeTranslateProvider(snap.TranslateProvider),
-		TranslateAIBaseURL:                 snap.TranslateAIBaseURL,
-		TranslateAIKeySet:                  strings.TrimSpace(snap.TranslateAIKey) != "",
-		TranslateAIKeyHint:                 maskSettingSecret(snap.TranslateAIKey),
-		TranslateAIModel:                   snap.TranslateAIModel,
-		TranslateAIPrompt:                  snap.TranslateAIPrompt,
-		TranslateAIThinking:                normalizeTranslateAIThinking(snap.TranslateAIThinking),
+		PublicHostname:                      snap.PublicHostname,
+		PublicBaseURL:                       snap.PublicBaseURL,
+		SiteTitle:                           snap.SiteTitle,
+		SMTPHost:                            snap.SMTPHost,
+		SMTPPort:                            snap.SMTPPort,
+		SMTPUsername:                        snap.SMTPUsername,
+		SMTPPasswordSet:                     strings.TrimSpace(snap.SMTPPassword) != "",
+		SMTPPasswordHint:                    maskSettingSecret(snap.SMTPPassword),
+		SMTPRequireTLS:                      snap.SMTPRequireTLS,
+		MaildirRoot:                         snap.MaildirRoot,
+		MaildirScanSeconds:                  snap.MaildirScanSeconds,
+		SessionTTLHours:                     snap.SessionTTLHours,
+		AllowInsecureHTTP:                   snap.AllowInsecureHTTP,
+		OpenRegistration:                    snap.OpenRegistration,
+		InviteRegistrationEnabled:           snap.InviteRegistrationEnabled,
+		TwoFactorEnabled:                    snap.TwoFactorEnabled,
+		TurnstileEnabled:                    snap.TurnstileEnabled,
+		TurnstileSiteKey:                    snap.TurnstileSiteKey,
+		TurnstileSecretSet:                  strings.TrimSpace(snap.TurnstileSecretKey) != "",
+		TurnstileSecretHint:                 maskSettingSecret(snap.TurnstileSecretKey),
+		LinuxDoSSOEnabled:                   snap.LinuxDoSSOEnabled,
+		LinuxDoRegistrationEnabled:          snap.LinuxDoRegistrationEnabled,
+		LinuxDoClientID:                     snap.LinuxDoClientID,
+		LinuxDoClientSecretSet:              strings.TrimSpace(snap.LinuxDoClientSecret) != "",
+		LinuxDoClientSecretHint:             maskSettingSecret(snap.LinuxDoClientSecret),
+		LinuxDoCallbackURL:                  linuxDoCallbackURLForConfig(snap),
+		LinuxDoRegistrationGroupIDs:         cleanIDList(strings.Split(snap.LinuxDoRegistrationGroupIDs, ",")),
+		CatchAllEnabled:                     snap.CatchAllEnabled,
+		MailAutoRefresh:                     snap.MailAutoRefresh,
+		MailRefreshSeconds:                  snap.MailRefreshSeconds,
+		UserMailboxApplyEnabled:             snap.UserMailboxApplyEnabled,
+		UserMailboxDomainIDs:                cleanIDList(strings.Split(snap.UserMailboxDomainIDs, ",")),
+		ReservedMailboxPrefixes:             strings.Join(parseReservedPrefixes(snap.ReservedMailboxPrefixes), "\n"),
+		ExternalIMAPEnabled:                 snap.ExternalIMAPEnabled,
+		ExternalIMAPSecretSet:               strings.TrimSpace(snap.ExternalIMAPSecretKey) != "",
+		ExternalIMAPSecretHint:              maskSettingSecret(snap.ExternalIMAPSecretKey),
+		ExternalIMAPSyncSeconds:             snap.ExternalIMAPSyncSeconds,
+		ExternalIMAPAllowPrivateHosts:       snap.ExternalIMAPAllowPrivateHosts,
+		ExternalIMAPGmailClientID:           snap.ExternalIMAPGmailClientID,
+		ExternalIMAPGmailClientSecretSet:    strings.TrimSpace(snap.ExternalIMAPGmailClientSecret) != "",
+		ExternalIMAPGmailClientSecretHint:   maskSettingSecret(snap.ExternalIMAPGmailClientSecret),
+		ExternalIMAPOutlookClientID:         snap.ExternalIMAPOutlookClientID,
+		ExternalIMAPOutlookClientSecretSet:  strings.TrimSpace(snap.ExternalIMAPOutlookClientSecret) != "",
+		ExternalIMAPOutlookClientSecretHint: maskSettingSecret(snap.ExternalIMAPOutlookClientSecret),
+		MailTranslateEnabled:                snap.MailTranslateEnabled,
+		TelegramTranslateEnabled:            snap.TelegramTranslateEnabled,
+		TranslateProvider:                   normalizeTranslateProvider(snap.TranslateProvider),
+		TranslateAIBaseURL:                  snap.TranslateAIBaseURL,
+		TranslateAIKeySet:                   strings.TrimSpace(snap.TranslateAIKey) != "",
+		TranslateAIKeyHint:                  maskSettingSecret(snap.TranslateAIKey),
+		TranslateAIModel:                    snap.TranslateAIModel,
+		TranslateAIPrompt:                   snap.TranslateAIPrompt,
+		TranslateAIThinking:                 normalizeTranslateAIThinking(snap.TranslateAIThinking),
 	}
 }
 

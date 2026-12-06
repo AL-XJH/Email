@@ -118,11 +118,8 @@ type PendingConfirm = {
   onConfirm: (password?: string) => void
 }
 const projectRepositoryUrl = "https://github.com/LanQin996/LanQin-Email"
-const projectTelegramUrl = "https://t.me/+EhII7MSyi3QwNDQ5"
 const projectTag = import.meta.env.VITE_APP_VERSION || ""
-const projectReleaseUrl =
-  import.meta.env.VITE_RELEASE_URL ||
-  (projectTag ? `${projectRepositoryUrl}/releases/tag/${projectTag}` : "")
+const projectReleaseUrl = import.meta.env.VITE_RELEASE_URL || `${projectRepositoryUrl}/releases`
 const projectRepositorySlug = new URL(projectRepositoryUrl).pathname.replace(/^\/+/, "")
 
 // 队列操作直接跟后端的取消/重试守卫保持一致，桌面端与移动端共用同一条件，
@@ -222,12 +219,12 @@ export function AdminPage() {
   )
   return (
     <ScrollArea className="h-[calc(100svh-3rem)] md:h-svh">
-      <main className="p-4 sm:p-6">
-        <div className="mb-6 hidden md:flex md:flex-row md:items-center md:justify-between">
+      <main className="mx-auto w-full max-w-6xl p-4 sm:p-6">
+        <header className="mb-6 hidden border-b border-border/70 pb-4 md:block">
           <h1 className="text-2xl font-semibold tracking-tight">
             {uiText(sectionLabels[section])}
           </h1>
-        </div>
+        </header>
 
         {section === "overview" && canOverview && <OverviewMetrics overview={overview.data} />}
 
@@ -3054,9 +3051,10 @@ function SystemSettingsSection({
                 <SecretField
                   name="smtpPassword"
                   isSet={settings?.smtpPasswordSet}
+                  hint={settings?.smtpPasswordHint}
                   label={
                     settings?.smtpPasswordSet
-                      ? uiText("中继密码（留空不变）")
+                      ? uiText("中继密码")
                       : uiText("中继密码（内置 Postfix 留空）")
                   }
                   type="password"
@@ -3276,11 +3274,8 @@ function SystemSettingsSection({
                     <SecretField
                       name="externalImapSecretKey"
                       isSet={settings?.externalImapSecretSet}
-                      label={
-                        settings?.externalImapSecretSet
-                          ? uiText("密码加密密钥（留空不变）")
-                          : uiText("密码加密密钥")
-                      }
+                      hint={settings?.externalImapSecretHint}
+                      label={uiText("密码加密密钥")}
                       type="password"
                       required={!settings?.externalImapSecretSet}
                     />
@@ -3300,7 +3295,7 @@ function SystemSettingsSection({
                   <Separator />
                   <div className="space-y-3">
                     <div>
-                      <div className="font-medium">Gmail OAuth2</div>
+                      <div className="text-sm font-semibold">Gmail OAuth2</div>
                       <div className="text-xs text-muted-foreground">
                         {uiText("回调地址：{0}/api/external-imap-oauth/gmail/callback", [
                           (settings?.publicBaseUrl || "${LANQIN_PUBLIC_BASE_URL}").replace(
@@ -3320,11 +3315,8 @@ function SystemSettingsSection({
                       <SecretField
                         name="externalImapGmailClientSecret"
                         isSet={settings?.externalImapGmailClientSecretSet}
-                        label={
-                          settings?.externalImapGmailClientSecretSet
-                            ? uiText("Gmail Client Secret（留空不变）")
-                            : "Gmail Client Secret"
-                        }
+                        hint={settings?.externalImapGmailClientSecretHint}
+                        label="Gmail Client Secret"
                         type="password"
                         required={false}
                       />
@@ -3333,7 +3325,7 @@ function SystemSettingsSection({
                   <Separator />
                   <div className="space-y-3">
                     <div>
-                      <div className="font-medium">Microsoft 365 / Outlook OAuth2</div>
+                      <div className="text-sm font-semibold">Microsoft 365 / Outlook OAuth2</div>
                       <div className="text-xs text-muted-foreground">
                         {uiText("回调地址：{0}/api/external-imap-oauth/outlook/callback", [
                           (settings?.publicBaseUrl || "${LANQIN_PUBLIC_BASE_URL}").replace(
@@ -3353,11 +3345,8 @@ function SystemSettingsSection({
                       <SecretField
                         name="externalImapOutlookClientSecret"
                         isSet={settings?.externalImapOutlookClientSecretSet}
-                        label={
-                          settings?.externalImapOutlookClientSecretSet
-                            ? uiText("Outlook Client Secret（留空不变）")
-                            : "Outlook Client Secret"
-                        }
+                        hint={settings?.externalImapOutlookClientSecretHint}
+                        label="Outlook Client Secret"
                         type="password"
                         required={false}
                       />
@@ -3397,7 +3386,7 @@ function SystemSettingsSection({
               />
               <Separator />
               <SwitchRow
-                label="Turnstile"
+                label="Cloudflare Turnstile"
                 checked={turnstileEnabled}
                 onCheckedChange={setTurnstileEnabled}
               />
@@ -3412,9 +3401,8 @@ function SystemSettingsSection({
                   <SecretField
                     name="turnstileSecretKey"
                     isSet={settings?.turnstileSecretSet}
-                    label={
-                      settings?.turnstileSecretSet ? uiText("Secret Key（留空不变）") : "Secret Key"
-                    }
+                    hint={settings?.turnstileSecretHint}
+                    label="Secret Key"
                     type="password"
                     required={!settings?.turnstileSecretSet}
                   />
@@ -3423,7 +3411,7 @@ function SystemSettingsSection({
               <Separator />
               <div className="space-y-5">
                 <div>
-                  <div className="font-medium">Linux.do SSO</div>
+                  <div className="text-sm font-semibold">Linux.do SSO</div>
                   <div className="text-xs text-muted-foreground">
                     {uiText("关闭 SSO 不会删除用户已有的 Linux.do 绑定。")}
                   </div>
@@ -4014,32 +4002,22 @@ function AboutProjectCard() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>{uiText("关于")}</CardTitle>
+        <CardTitle>{uiText("我们的项目")}</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4 text-sm">
         <AboutRow label={uiText("版本")}>
           {projectTag ? (
             <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                className="h-11 justify-start px-4 text-base font-normal"
-                asChild
-              >
+              <Button type="button" variant="outline" className="justify-start font-normal" asChild>
                 <a href={projectReleaseUrl} target="_blank" rel="noreferrer">
-                  <GitBranch className="h-5 w-5 text-primary" />
+                  <GitBranch className="h-4 w-4 text-primary" />
                   {projectTag}
                 </a>
               </Button>
               {updateAvailable && latestRelease.data && (
-                <Button
-                  type="button"
-                  variant="default"
-                  className="h-11 px-4 text-base font-normal"
-                  asChild
-                >
+                <Button type="button" variant="default" className="font-normal" asChild>
                   <a href={latestRelease.data.html_url} target="_blank" rel="noreferrer">
-                    <ExternalLink className="h-5 w-5" />
+                    <ExternalLink className="h-4 w-4" />
                     {uiText("新版本 {0}", [latestRelease.data.tag_name])}
                   </a>
                 </Button>
@@ -4049,92 +4027,51 @@ function AboutProjectCard() {
               )}
             </div>
           ) : (
-            <Button
-              type="button"
-              variant="outline"
-              className="h-11 justify-start px-4 text-base font-normal"
-              disabled
-            >
-              <GitBranch className="h-5 w-5 text-muted-foreground" />
+            <Button type="button" variant="outline" className="justify-start font-normal" disabled>
+              <GitBranch className="h-4 w-4 text-muted-foreground" />
               {uiText("未发布版本")}
             </Button>
           )}
         </AboutRow>
         <AboutRow label={uiText("交流")}>
           <div className="flex flex-wrap gap-3">
-            <Button
-              type="button"
-              variant="outline"
-              className="h-11 justify-start px-4 text-base font-normal"
-              asChild
-            >
+            <Button type="button" variant="outline" className="justify-start font-normal" asChild>
               <a href={projectRepositoryUrl} target="_blank" rel="noreferrer">
-                <GitBranch className="h-5 w-5" />
+                <GitBranch className="h-4 w-4" />
                 GitHub
               </a>
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              className="h-11 justify-start px-4 text-base font-normal"
-              asChild
-            >
+            <Button type="button" variant="outline" className="justify-start font-normal" asChild>
               <a href={`${projectRepositoryUrl}/issues`} target="_blank" rel="noreferrer">
-                <Circle className="h-5 w-5 text-muted-foreground" />
+                <Circle className="h-4 w-4 text-muted-foreground" />
                 {uiText("问题反馈")}
-              </a>
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              className="h-11 justify-start px-4 text-base font-normal"
-              asChild
-            >
-              <a href={projectTelegramUrl} target="_blank" rel="noreferrer">
-                <ExternalLink className="h-5 w-5 text-sky-500" />
-                {uiText("Telegram 群组")}
               </a>
             </Button>
           </div>
         </AboutRow>
         <AboutRow label={uiText("支持")}>
-          <Button
-            type="button"
-            variant="outline"
-            className="h-11 justify-start px-4 text-base font-normal"
-            asChild
-          >
+          <Button type="button" variant="outline" className="justify-start font-normal" asChild>
             <a href={projectRepositoryUrl} target="_blank" rel="noreferrer">
-              <Star className="h-5 w-5 mail-star-color" />
+              <Star className="h-4 w-4 mail-star-color" />
               {uiText("给项目点 Star")}
             </a>
           </Button>
         </AboutRow>
         <AboutRow label={uiText("帮助")}>
           <div className="flex flex-wrap gap-3">
-            <Button
-              type="button"
-              variant="outline"
-              className="h-11 justify-start px-4 text-base font-normal"
-              asChild
-            >
+            <Button type="button" variant="outline" className="justify-start font-normal" asChild>
               <a href={`${projectRepositoryUrl}#readme`} target="_blank" rel="noreferrer">
-                <BookOpen className="h-5 w-5 text-sky-500" />
+                <BookOpen className="h-4 w-4 text-sky-500" />
                 {uiText("项目文档")}
               </a>
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              className="h-11 justify-start px-4 text-base font-normal"
-              asChild
-            >
+            <Button type="button" variant="outline" className="justify-start font-normal" asChild>
               <a
                 href={`${projectRepositoryUrl}/blob/main/LICENSE`}
                 target="_blank"
                 rel="noreferrer"
               >
-                <Scale className="h-5 w-5 text-success dark:text-success" />
+                <Scale className="h-4 w-4 text-success dark:text-success" />
                 {uiText("开源协议")}
               </a>
             </Button>

@@ -85,7 +85,7 @@ import {
   UserNotification,
   UserPreferences,
 } from "@/lib/api"
-import { cn, formatBytes } from "@/lib/utils"
+import { cn } from "@/lib/utils"
 import { applyTheme, getInitialTheme } from "@/lib/theme"
 import { DisplayMode, useDisplayMode } from "@/lib/display-mode"
 import {
@@ -1021,7 +1021,9 @@ export function ProfilePage() {
                   <div className="h-svh">{sidebarContent}</div>
                 </SheetContent>
               </Sheet>
-              <div className="min-w-0 flex-1 text-sm font-semibold">{uiText(tabs[tab].label)}</div>
+              <div className="min-w-0 flex-1 text-lg font-semibold tracking-tight">
+                {uiText(tabs[tab].label)}
+              </div>
               <Button
                 type="button"
                 variant="ghost"
@@ -1065,9 +1067,11 @@ export function ProfilePage() {
             <ResizableHandle />
             <ResizablePanel defaultSize="85%" minSize="60%">
               <section className="flex h-full min-h-0 flex-col">
-                <header className="flex h-16 shrink-0 items-center border-b border-border/70">
+                <header className="flex h-20 shrink-0 items-center border-b border-border/70">
                   <div className="mx-auto flex w-full max-w-4xl items-center px-6">
-                    <div className="text-sm font-semibold">{uiText(tabs[tab].label)}</div>
+                    <div className="text-2xl font-semibold tracking-tight">
+                      {uiText(tabs[tab].label)}
+                    </div>
                   </div>
                 </header>
                 <ScrollArea className="min-h-0 flex-1">
@@ -1532,7 +1536,7 @@ function ProfileOverview({
               </SelectContent>
             </Select>
           </Field>
-          <div className="flex items-start justify-between gap-4 rounded-lg bg-muted/30 p-3">
+          <div className="flex items-center justify-between gap-4 rounded-lg bg-muted/30 p-3">
             <div className="space-y-1">
               <div className="text-sm font-medium">{uiText("默认显示远程图片")}</div>
               <p className="text-xs text-muted-foreground">
@@ -1547,7 +1551,7 @@ function ProfileOverview({
               disabled={updatePreferences.isPending}
             />
           </div>
-          <div className="flex items-start justify-between gap-4 rounded-lg bg-muted/30 p-3">
+          <div className="flex items-center justify-between gap-4 rounded-lg bg-muted/30 p-3">
             <div className="space-y-1">
               <div className="text-sm font-medium">{uiText("显示发件人图标")}</div>
               <p className="text-xs text-muted-foreground">
@@ -6106,78 +6110,25 @@ function AdminConsoleCard() {
 function StatsSummary({ stats }: { stats?: MailStats }) {
   useUiLanguage()
 
-  const quotaLabel = stats?.quotaBytes
-    ? `${formatBytes(stats.storageBytes || 0)} / ${formatBytes(stats.quotaBytes)}`
-    : formatBytes(stats?.storageBytes || 0)
-  const quotaPct = Math.min(Math.max(stats?.quotaUsedPct || 0, 0), 100)
-  const quotaDanger = !!stats?.quotaBytes && quotaPct >= 90
-  const cards: { id: string; label: string; value: string | number; dense?: boolean }[] = [
+  // 只放「别处没有」的指标：未读在「阅读状态」卡、附件与容量在「存储用量」卡，
+  // 这里再列一遍就是同一屏里同一数字出现两次。
+  const cards: { id: string; label: string; value: string | number }[] = [
     { id: "total", label: "总邮件", value: stats?.totalMessages || 0 },
-    { id: "unread", label: "未读", value: stats?.unreadMessages || 0 },
     { id: "starred", label: "星标", value: stats?.starredMessages || 0 },
     { id: "spam", label: "垃圾判定", value: stats?.autoSpamCount || 0 },
-    {
-      id: "attachments",
-      label: "附件",
-      value: `${stats?.attachmentCount || 0} / ${formatBytes(stats?.attachmentBytes || 0)}`,
-      dense: true,
-    },
-    {
-      id: "quota",
-      label: stats?.quotaBytes
-        ? uiText("容量 {0}%", [Math.min(stats.quotaUsedPct || 0, 999).toFixed(1)])
-        : "容量",
-      value: quotaLabel,
-      dense: true,
-    },
   ]
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>{uiText("使用情况")}</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <div className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-6 lg:gap-x-0">
-          {cards.map((c) => (
-            <div
-              key={c.id}
-              className="min-w-0 lg:border-l lg:border-border/60 lg:pl-4 lg:first:border-l-0 lg:first:pl-0"
-            >
-              <div
-                className={cn(
-                  "text-xs",
-                  c.id === "quota" && quotaDanger ? "text-destructive" : "text-muted-foreground"
-                )}
-              >
-                {uiText(c.label)}
-              </div>
-              <div
-                className={`mt-1 font-semibold tabular-nums tracking-tight ${
-                  c.dense ? "text-base" : "text-lg"
-                }`}
-              >
-                {c.value}
-              </div>
-              {c.id === "quota" && stats?.quotaBytes ? (
-                <div
-                  role="progressbar"
-                  aria-label={uiText("容量使用率")}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={Math.round(quotaPct)}
-                  className="mt-2 h-1 overflow-hidden rounded-full bg-foreground/20 dark:bg-foreground/30"
-                >
-                  <div
-                    className={`h-full rounded-full transition-[width] duration-500 ease-out-quart ${
-                      quotaPct >= 90 ? "bg-destructive" : "bg-brand"
-                    }`}
-                    style={{ width: `${quotaPct}%` }}
-                  />
-                </div>
-              ) : null}
-            </div>
-          ))}
-        </div>
+      <CardContent className="grid grid-cols-3 gap-4 p-4">
+        {cards.map((c) => (
+          <div
+            key={c.id}
+            className="min-w-0 border-l border-border/60 pl-4 first:border-l-0 first:pl-0"
+          >
+            <div className="text-xs text-muted-foreground">{uiText(c.label)}</div>
+            <div className="mt-1 text-lg font-semibold tabular-nums tracking-tight">{c.value}</div>
+          </div>
+        ))}
       </CardContent>
     </Card>
   )

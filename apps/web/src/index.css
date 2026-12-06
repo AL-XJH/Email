@@ -56,10 +56,10 @@
     --brand-foreground: 0 0% 100%;
     --brand-soft: 221 90% 96%;
     --brand-strong: 221 72% 42%;
-    /* 数据统计专用强调色：NIPPON COLORS 浅葱 #33A6B8，文字用深一档的藍 #0D5661。 */
-    --stats: 188 57% 46%;
-    --stats-strong: 188 76% 22%;
-    --stats-soft: 188 55% 95%;
+    /* 数据统计专用强调色：#51A8DD（hsl 202 67% 59%），文字用深一档的 #1F5E80。 */
+    --stats: 202 67% 59%;
+    --stats-strong: 202 68% 35%;
+    --stats-soft: 202 70% 95%;
     /* 全站统一的「成功/已复制」绿：NIPPON COLORS 常磐緑 #1B813E。 */
     --success: 140 65% 31%;
     --success-strong: 140 70% 24%;
@@ -151,9 +151,9 @@
     --brand-foreground: 224 30% 10%;
     --brand-soft: 221 40% 18%;
     --brand-strong: 217 91% 72%;
-    --stats: 187 45% 62%;
-    --stats-strong: 187 50% 78%;
-    --stats-soft: 189 35% 18%;
+    --stats: 202 55% 66%;
+    --stats-strong: 202 60% 82%;
+    --stats-soft: 202 40% 17%;
     --success: 140 45% 55%;
     --success-strong: 140 50% 72%;
     --success-soft: 145 28% 15%;
@@ -561,6 +561,22 @@ vue-devtools-anchor,
     transform: scale(1);
     opacity: 1;
   }
+}
+
+/* 统计条每次切换指标都从左侧重新生长：仅靠 width 过渡时，占比 100% 的条
+   （通常是收件箱/归档）宽度不变，看起来像没动效。 */
+@keyframes stats-bar-grow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.stats-bar-grow {
+  transform-origin: left center;
+  animation: stats-bar-grow 480ms cubic-bezier(0.25, 1, 0.5, 1) both;
 }
 
 .verification-code-chip[data-copied="true"] svg {

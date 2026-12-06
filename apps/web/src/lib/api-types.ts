@@ -677,6 +677,7 @@ export type SystemSettings = {
   smtpPort: string
   smtpUsername: string
   smtpPasswordSet: boolean
+  smtpPasswordHint: string
   smtpRequireTls: boolean
   maildirRoot: string
   maildirScanSeconds: number
@@ -688,10 +689,12 @@ export type SystemSettings = {
   turnstileEnabled: boolean
   turnstileSiteKey: string
   turnstileSecretSet: boolean
+  turnstileSecretHint: string
   linuxDoSSOEnabled: boolean
   linuxDoRegistrationEnabled: boolean
   linuxDoClientId: string
   linuxDoClientSecretSet: boolean
+  linuxDoClientSecretHint: string
   linuxDoCallbackUrl: string
   linuxDoRegistrationGroupIds: string[]
   catchAllEnabled: boolean
@@ -702,12 +705,15 @@ export type SystemSettings = {
   reservedMailboxPrefixes: string
   externalImapEnabled: boolean
   externalImapSecretSet: boolean
+  externalImapSecretHint: string
   externalImapSyncSeconds: number
   externalImapAllowPrivateHosts: boolean
   externalImapGmailClientId: string
   externalImapGmailClientSecretSet: boolean
+  externalImapGmailClientSecretHint: string
   externalImapOutlookClientId: string
   externalImapOutlookClientSecretSet: boolean
+  externalImapOutlookClientSecretHint: string
   mailTranslateEnabled: boolean
   telegramTranslateEnabled: boolean
   translateProvider: string
@@ -730,12 +736,18 @@ export type SmtpTestOverrides = {
 export type SystemSettingsPayload = Omit<
   SystemSettings,
   | "smtpPasswordSet"
+  | "smtpPasswordHint"
   | "turnstileSecretSet"
+  | "turnstileSecretHint"
   | "linuxDoClientSecretSet"
+  | "linuxDoClientSecretHint"
   | "linuxDoCallbackUrl"
   | "externalImapSecretSet"
+  | "externalImapSecretHint"
   | "externalImapGmailClientSecretSet"
+  | "externalImapGmailClientSecretHint"
   | "externalImapOutlookClientSecretSet"
+  | "externalImapOutlookClientSecretHint"
   | "translateAiKeySet"
   | "translateAiKeyHint"
 > & {

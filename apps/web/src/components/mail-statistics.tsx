@@ -123,7 +123,8 @@ export function MailStatistics({
                       aria-hidden
                     >
                       <div
-                        className="h-full rounded-full bg-stats transition-[width] duration-500 ease-out-quart motion-reduce:transition-none"
+                        key={`${folder.folder}:${metric}`}
+                        className="stats-bar-grow h-full rounded-full bg-stats"
                         style={{ width: `${(folder[metric] / max) * 100}%` }}
                       />
                     </div>

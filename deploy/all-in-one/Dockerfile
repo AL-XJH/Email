@@ -36,6 +36,10 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 COPY apps/web apps/web
 ARG VITE_APP_VERSION=""
 ARG VITE_RELEASE_URL=""
+# ARG 只在构建阶段可见，Vite 只认进程环境变量；不转 ENV 的话
+# import.meta.env.VITE_APP_VERSION 永远是空，「关于」页会显示「未发布版本」。
+ENV VITE_APP_VERSION=$VITE_APP_VERSION
+ENV VITE_RELEASE_URL=$VITE_RELEASE_URL
 RUN pnpm --dir apps/web run build
 
 FROM debian:trixie-slim
