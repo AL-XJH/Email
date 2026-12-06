@@ -2920,160 +2920,184 @@ function SystemSettingsSection({
           容器外面，否则保存设置触发的重挂载会把未保存的模板正文静默丢掉。 */}
       <div key={formKey} className="space-y-6">
         {settingsTab === "base" && (
-          <Card>
-            <CardHeader>
-              <CardTitle>{uiText("基础设置")}</CardTitle>
-            </CardHeader>
-            <CardContent className="grid gap-4 md:grid-cols-2">
-              <Field
-                name="siteTitle"
-                label={uiText("网站标题")}
-                defaultValue={settings?.siteTitle || DEFAULT_SITE_TITLE}
-                maxLength={80}
-              />
-              <Field
-                name="publicHostname"
-                label={uiText("公网主机名")}
-                defaultValue={settings?.publicHostname || ""}
-                placeholder="mail.example.com"
-              />
-              <Field
-                name="publicBaseUrl"
-                label={uiText("访问地址")}
-                defaultValue={settings?.publicBaseUrl || ""}
-                placeholder="https://mail.example.com"
-                required={false}
-              />
-              <Field
-                name="sessionTtlHours"
-                label={uiText("登录有效期小时")}
-                type="number"
-                defaultValue={String(settings?.sessionTtlHours || 168)}
-              />
-              <Field
-                name="maildirScanSeconds"
-                label={uiText("Maildir 扫描秒数")}
-                type="number"
-                min={1}
-                defaultValue={String(settings?.maildirScanSeconds || 5)}
-              />
-              <SwitchRow
-                label={uiText("允许 HTTP 调试")}
-                description={uiText("允许通过 HTTP 访问站点，仅用于本地调试。")}
-                checked={allowInsecureHttp}
-                onCheckedChange={setAllowInsecureHttp}
-                className="md:col-span-2"
-              />
-              {canUpdateSettings && (
-                <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/30 p-3 md:col-span-2">
-                  <Label>{uiText("网站图标")}</Label>
-                  <Input
-                    ref={faviconInput}
-                    type="file"
-                    accept=".ico,image/x-icon,image/vnd.microsoft.icon"
-                    className="hidden"
-                    aria-label={uiText("选择 ICO 文件")}
-                    onChange={(event) => {
-                      const file = event.currentTarget.files?.[0]
-                      if (file) faviconUpload.mutate(file)
-                      event.currentTarget.value = ""
-                    }}
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={faviconUpload.isPending || faviconDelete.isPending}
-                    onClick={() => faviconInput.current?.click()}
-                  >
-                    <Upload className="h-4 w-4" />
-                    {uiText(faviconUpload.isPending ? "正在上传..." : "上传 ICO")}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    aria-label={uiText("移除网站图标")}
-                    title={uiText("移除网站图标")}
-                    disabled={faviconUpload.isPending || faviconDelete.isPending}
-                    onClick={() => faviconDelete.mutate()}
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+          <div className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>{uiText("站点信息")}</CardTitle>
+              </CardHeader>
+              <CardContent className="grid gap-4 md:grid-cols-2">
+                <Field
+                  name="siteTitle"
+                  label={uiText("网站标题")}
+                  defaultValue={settings?.siteTitle || DEFAULT_SITE_TITLE}
+                  maxLength={80}
+                />
+                <Field
+                  name="publicHostname"
+                  label={uiText("公网主机名")}
+                  defaultValue={settings?.publicHostname || ""}
+                  placeholder="mail.example.com"
+                />
+                <Field
+                  name="publicBaseUrl"
+                  label={uiText("访问地址")}
+                  defaultValue={settings?.publicBaseUrl || ""}
+                  placeholder="https://mail.example.com"
+                  required={false}
+                />
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle>{uiText("运行参数")}</CardTitle>
+              </CardHeader>
+              <CardContent className="grid gap-4 md:grid-cols-2">
+                <Field
+                  name="sessionTtlHours"
+                  label={uiText("登录有效期小时")}
+                  type="number"
+                  defaultValue={String(settings?.sessionTtlHours || 168)}
+                />
+                <Field
+                  name="maildirScanSeconds"
+                  label={uiText("Maildir 扫描秒数")}
+                  type="number"
+                  min={1}
+                  defaultValue={String(settings?.maildirScanSeconds || 5)}
+                />
+                <SwitchRow
+                  label={uiText("允许 HTTP 调试")}
+                  description={uiText("允许通过 HTTP 访问站点，仅用于本地调试。")}
+                  checked={allowInsecureHttp}
+                  onCheckedChange={setAllowInsecureHttp}
+                  className="md:col-span-2"
+                />
+              </CardContent>
+            </Card>
+            {canUpdateSettings && (
+              <Card>
+                <CardHeader>
+                  <CardTitle>{uiText("网站图标")}</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      ref={faviconInput}
+                      type="file"
+                      accept=".ico,image/x-icon,image/vnd.microsoft.icon"
+                      className="hidden"
+                      aria-label={uiText("选择 ICO 文件")}
+                      onChange={(event) => {
+                        const file = event.currentTarget.files?.[0]
+                        if (file) faviconUpload.mutate(file)
+                        event.currentTarget.value = ""
+                      }}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={faviconUpload.isPending || faviconDelete.isPending}
+                      onClick={() => faviconInput.current?.click()}
+                    >
+                      <Upload className="h-4 w-4" />
+                      {uiText(faviconUpload.isPending ? "正在上传..." : "上传 ICO")}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={uiText("移除网站图标")}
+                      title={uiText("移除网站图标")}
+                      disabled={faviconUpload.isPending || faviconDelete.isPending}
+                      onClick={() => faviconDelete.mutate()}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+          </div>
         )}
 
         {settingsTab === "smtp" && (
-          <Card>
-            <CardHeader>
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <CardTitle>{uiText("发信通道")}</CardTitle>
-                </div>
-                {canTestSMTP && (
-                  <TestSMTPDialog
-                    disabled={!settings}
-                    overrides={() =>
-                      smtpTestOverrides(settingsFormRef.current, settings, smtpRequireTls)
-                    }
-                  />
-                )}
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="rounded-lg border border-border/70 bg-muted/30 p-4 text-sm text-muted-foreground">
-                <div className="font-medium text-foreground">
-                  {uiText("当前默认：内置 Postfix")}
-                </div>
-                <div>
-                  {uiText(
-                    "Host 填 127.0.0.1、端口 25、用户名/密码留空、强制 TLS 关闭。这里的“强制 TLS”仅用于外部 SMTP 中继（587 STARTTLS 或 465 TLS）。"
+          <div className="space-y-6">
+            <Card>
+              <CardHeader>
+                <div className="flex items-center justify-between gap-3">
+                  <CardTitle>{uiText("发信服务器")}</CardTitle>
+                  {canTestSMTP && (
+                    <TestSMTPDialog
+                      disabled={!settings}
+                      overrides={() =>
+                        smtpTestOverrides(settingsFormRef.current, settings, smtpRequireTls)
+                      }
+                    />
                   )}
                 </div>
-              </div>
-              <div className="grid gap-4 md:grid-cols-2">
-                <Field
-                  name="smtpHost"
-                  label={uiText("发信主机")}
-                  defaultValue={settings?.smtpHost || ""}
-                  placeholder="127.0.0.1"
-                  required={false}
-                />
-                <Field
-                  name="smtpPort"
-                  label={uiText("发信端口")}
-                  defaultValue={settings?.smtpPort || "25"}
-                />
-                <Field
-                  name="smtpUsername"
-                  label={uiText("中继用户名（内置 Postfix 留空）")}
-                  defaultValue={settings?.smtpUsername || ""}
-                  required={false}
-                />
-                <SecretField
-                  name="smtpPassword"
-                  isSet={settings?.smtpPasswordSet}
-                  hint={settings?.smtpPasswordHint}
-                  label={
-                    settings?.smtpPasswordSet
-                      ? uiText("中继密码")
-                      : uiText("中继密码（内置 Postfix 留空）")
-                  }
-                  type="password"
-                  required={false}
-                />
-                <SwitchRow
-                  label={uiText("外部中继强制 TLS")}
-                  description={uiText("外部中继使用 STARTTLS（587）或 TLS（465）。")}
-                  checked={smtpRequireTls}
-                  onCheckedChange={setSmtpRequireTls}
-                  className="md:col-span-2"
-                />
-              </div>
-            </CardContent>
-          </Card>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="rounded-lg border border-border/70 bg-muted/30 p-4 text-sm text-muted-foreground">
+                  <div className="font-medium text-foreground">
+                    {uiText("当前默认：内置 Postfix")}
+                  </div>
+                  <div>
+                    {uiText(
+                      "Host 填 127.0.0.1、端口 25、用户名/密码留空、强制 TLS 关闭。这里的“强制 TLS”仅用于外部 SMTP 中继（587 STARTTLS 或 465 TLS）。"
+                    )}
+                  </div>
+                </div>
+                <div className="grid gap-4 md:grid-cols-2">
+                  <Field
+                    name="smtpHost"
+                    label={uiText("发信主机")}
+                    defaultValue={settings?.smtpHost || ""}
+                    placeholder="127.0.0.1"
+                    required={false}
+                  />
+                  <Field
+                    name="smtpPort"
+                    label={uiText("发信端口")}
+                    defaultValue={settings?.smtpPort || "25"}
+                  />
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle>{uiText("中继认证")}</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid gap-4 md:grid-cols-2">
+                  <Field
+                    name="smtpUsername"
+                    label={uiText("中继用户名（内置 Postfix 留空）")}
+                    defaultValue={settings?.smtpUsername || ""}
+                    required={false}
+                  />
+                  <SecretField
+                    name="smtpPassword"
+                    isSet={settings?.smtpPasswordSet}
+                    hint={settings?.smtpPasswordHint}
+                    label={
+                      settings?.smtpPasswordSet
+                        ? uiText("中继密码")
+                        : uiText("中继密码（内置 Postfix 留空）")
+                    }
+                    type="password"
+                    required={false}
+                  />
+                  <SwitchRow
+                    label={uiText("外部中继强制 TLS")}
+                    description={uiText("外部中继使用 STARTTLS（587）或 TLS（465）。")}
+                    checked={smtpRequireTls}
+                    onCheckedChange={setSmtpRequireTls}
+                    className="md:col-span-2"
+                  />
+                </div>
+              </CardContent>
+            </Card>
+          </div>
         )}
 
         {settingsTab === "storage" && (
@@ -3105,185 +3129,206 @@ function SystemSettingsSection({
         )}
 
         {settingsTab === "mail" && (
-          <Card>
-            <CardHeader>
-              <CardTitle>{uiText("邮件设置")}</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <SwitchRow
-                label={uiText("无人收件")}
-                description={uiText("发往本域不存在地址的邮件仍会收下，不直接退信。")}
-                checked={catchAllEnabled}
-                onCheckedChange={setCatchAllEnabled}
-              />
-              <Separator className="my-2" />
-              <SwitchRow
-                label={uiText("用户自助申请邮箱")}
-                description={uiText("允许用户在自己可用的域名下创建邮箱。")}
-                checked={userMailboxApplyEnabled}
-                onCheckedChange={setUserMailboxApplyEnabled}
-              />
-              {userMailboxApplyEnabled && (
-                <div className="space-y-5 rounded-lg bg-muted/30 p-4">
-                  <div className="space-y-3">
-                    <Label>{uiText("开放域名")}</Label>
-                    <div className="grid gap-2 md:grid-cols-2">
-                      {domains.map((domain) => {
-                        const checked = userMailboxDomainIds.includes(domain.id)
-                        const disabled = domain.status !== "active"
-                        return (
-                          <label
-                            key={domain.id}
-                            className={cn(
-                              "flex min-h-11 items-center gap-3 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 transition-colors",
-                              disabled ? "cursor-not-allowed opacity-50" : "hover:bg-muted/40"
-                            )}
-                          >
-                            <Checkbox
-                              checked={checked}
-                              disabled={disabled}
-                              onCheckedChange={(value) =>
-                                setUserMailboxDomainIds((items) =>
-                                  value === true
-                                    ? Array.from(new Set([...items, domain.id]))
-                                    : items.filter((id) => id !== domain.id)
-                                )
-                              }
-                            />
-                            <span className="text-sm font-medium">{domain.name}</span>
-                          </label>
-                        )
-                      })}
+          <div className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>{uiText("收件设置")}</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <SwitchRow
+                  label={uiText("无人收件")}
+                  description={uiText("发往本域不存在地址的邮件仍会收下，不直接退信。")}
+                  checked={catchAllEnabled}
+                  onCheckedChange={setCatchAllEnabled}
+                />
+                <Separator className="my-2" />
+                <SwitchRow
+                  label={uiText("用户自助申请邮箱")}
+                  description={uiText("允许用户在自己可用的域名下创建邮箱。")}
+                  checked={userMailboxApplyEnabled}
+                  onCheckedChange={setUserMailboxApplyEnabled}
+                />
+                {userMailboxApplyEnabled && (
+                  <div className="space-y-5 rounded-lg bg-muted/30 p-4">
+                    <div className="space-y-3">
+                      <Label>{uiText("开放域名")}</Label>
+                      <div className="grid gap-2 md:grid-cols-2">
+                        {domains.map((domain) => {
+                          const checked = userMailboxDomainIds.includes(domain.id)
+                          const disabled = domain.status !== "active"
+                          return (
+                            <label
+                              key={domain.id}
+                              className={cn(
+                                "flex min-h-11 items-center gap-3 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 transition-colors",
+                                disabled ? "cursor-not-allowed opacity-50" : "hover:bg-muted/40"
+                              )}
+                            >
+                              <Checkbox
+                                checked={checked}
+                                disabled={disabled}
+                                onCheckedChange={(value) =>
+                                  setUserMailboxDomainIds((items) =>
+                                    value === true
+                                      ? Array.from(new Set([...items, domain.id]))
+                                      : items.filter((id) => id !== domain.id)
+                                  )
+                                }
+                              />
+                              <span className="text-sm font-medium">{domain.name}</span>
+                            </label>
+                          )
+                        })}
+                      </div>
+                      {domains.length === 0 && <Empty text={uiText("暂无域名")} />}
                     </div>
-                    {domains.length === 0 && <Empty text={uiText("暂无域名")} />}
+                    <div className="space-y-2">
+                      <Label>{uiText("禁止前缀")}</Label>
+                      <Textarea
+                        name="reservedMailboxPrefixes"
+                        defaultValue={settings?.reservedMailboxPrefixes || ""}
+                        className="min-h-28 font-mono text-sm"
+                      />
+                    </div>
                   </div>
-                  <div className="space-y-2">
-                    <Label>{uiText("禁止前缀")}</Label>
-                    <Textarea
-                      name="reservedMailboxPrefixes"
-                      defaultValue={settings?.reservedMailboxPrefixes || ""}
-                      className="min-h-28 font-mono text-sm"
+                )}
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle>{uiText("列表刷新")}</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <SwitchRow
+                  label={uiText("自动刷新")}
+                  description={uiText("邮件列表按设定间隔自动刷新。")}
+                  checked={mailAutoRefresh}
+                  onCheckedChange={setMailAutoRefresh}
+                />
+                {mailAutoRefresh && (
+                  <div className="rounded-lg bg-muted/30 p-4">
+                    <Field
+                      name="mailRefreshSeconds"
+                      label={uiText("刷新间隔秒数")}
+                      type="number"
+                      min={5}
+                      defaultValue={String(settings?.mailRefreshSeconds || 30)}
                     />
                   </div>
-                </div>
-              )}
-              <Separator className="my-2" />
-              <SwitchRow
-                label={uiText("自动刷新")}
-                description={uiText("邮件列表按设定间隔自动刷新。")}
-                checked={mailAutoRefresh}
-                onCheckedChange={setMailAutoRefresh}
-              />
-              {mailAutoRefresh && (
-                <div className="rounded-lg bg-muted/30 p-4">
-                  <Field
-                    name="mailRefreshSeconds"
-                    label={uiText("刷新间隔秒数")}
-                    type="number"
-                    min={5}
-                    defaultValue={String(settings?.mailRefreshSeconds || 30)}
-                  />
-                </div>
-              )}
-              <Separator className="my-2" />
-              <SwitchRow
-                label={uiText("启用邮件翻译")}
-                description={uiText("在邮件详情中提供翻译入口。")}
-                checked={mailTranslateEnabled}
-                onCheckedChange={setMailTranslateEnabled}
-              />
-              {mailTranslateEnabled && (
-                <div className="space-y-5 rounded-lg bg-muted/30 p-4">
-                  <SwitchRow
-                    bare
-                    label={uiText("Telegram 推送自动翻译")}
-                    description={uiText("推送到 Telegram 的通知自动翻译。")}
-                    checked={telegramTranslateEnabled}
-                    onCheckedChange={setTelegramTranslateEnabled}
-                  />
-                  <SelectField
-                    label="翻译引擎"
-                    value={translateProvider}
-                    onValueChange={setTranslateProvider}
-                    items={[
-                      ["builtin", "内置免费接口（无需配置）"],
-                      ["ai", "AI 翻译（OpenAI 兼容接口）"],
-                    ]}
-                  />
-                  {translateProvider === "ai" && (
-                    <div className="space-y-5">
-                      <Field
-                        name="translateAiBaseUrl"
-                        label="AI 接口地址"
-                        placeholder="https://api.openai.com/v1"
-                        defaultValue={settings?.translateAiBaseUrl || ""}
-                        required={false}
-                      />
-                      <SecretField
-                        name="translateAiKey"
-                        label="AI API Key"
-                        isSet={settings?.translateAiKeySet}
-                        hint={settings?.translateAiKeyHint}
-                        type="password"
-                      />
-                      <Field
-                        name="translateAiModel"
-                        label="模型名"
-                        placeholder="gpt-4o-mini"
-                        defaultValue={settings?.translateAiModel || ""}
-                        required={false}
-                      />
-                      <SelectField
-                        label="思考模式"
-                        value={translateAiThinking}
-                        onValueChange={(value) =>
-                          setTranslateAiThinking(value as SystemSettings["translateAiThinking"])
-                        }
-                        items={[
-                          ["default", "接口默认"],
-                          ["on", "开启思考"],
-                          ["off", "关闭思考"],
-                        ]}
-                      />
-                      <div className="space-y-2">
-                        <Label>{uiText("翻译提示词")}</Label>
-                        <Textarea
-                          name="translateAiPrompt"
-                          defaultValue={settings?.translateAiPrompt || ""}
-                          placeholder={uiText("留空使用默认提示词")}
-                          className="min-h-28 font-mono text-sm"
+                )}
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle>{uiText("邮件翻译")}</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <SwitchRow
+                  label={uiText("启用邮件翻译")}
+                  description={uiText("在邮件详情中提供翻译入口。")}
+                  checked={mailTranslateEnabled}
+                  onCheckedChange={setMailTranslateEnabled}
+                />
+                {mailTranslateEnabled && (
+                  <div className="space-y-5 rounded-lg bg-muted/30 p-4">
+                    <SwitchRow
+                      bare
+                      label={uiText("Telegram 推送自动翻译")}
+                      description={uiText("推送到 Telegram 的通知自动翻译。")}
+                      checked={telegramTranslateEnabled}
+                      onCheckedChange={setTelegramTranslateEnabled}
+                    />
+                    <SelectField
+                      label="翻译引擎"
+                      value={translateProvider}
+                      onValueChange={setTranslateProvider}
+                      items={[
+                        ["builtin", "内置免费接口（无需配置）"],
+                        ["ai", "AI 翻译（OpenAI 兼容接口）"],
+                      ]}
+                    />
+                    {translateProvider === "ai" && (
+                      <div className="space-y-5">
+                        <Field
+                          name="translateAiBaseUrl"
+                          label="AI 接口地址"
+                          placeholder="https://api.openai.com/v1"
+                          defaultValue={settings?.translateAiBaseUrl || ""}
+                          required={false}
                         />
+                        <SecretField
+                          name="translateAiKey"
+                          label="AI API Key"
+                          isSet={settings?.translateAiKeySet}
+                          hint={settings?.translateAiKeyHint}
+                          type="password"
+                        />
+                        <Field
+                          name="translateAiModel"
+                          label="模型名"
+                          placeholder="gpt-4o-mini"
+                          defaultValue={settings?.translateAiModel || ""}
+                          required={false}
+                        />
+                        <SelectField
+                          label="思考模式"
+                          value={translateAiThinking}
+                          onValueChange={(value) =>
+                            setTranslateAiThinking(value as SystemSettings["translateAiThinking"])
+                          }
+                          items={[
+                            ["default", "接口默认"],
+                            ["on", "开启思考"],
+                            ["off", "关闭思考"],
+                          ]}
+                        />
+                        <div className="space-y-2">
+                          <Label>{uiText("翻译提示词")}</Label>
+                          <Textarea
+                            name="translateAiPrompt"
+                            defaultValue={settings?.translateAiPrompt || ""}
+                            placeholder={uiText("留空使用默认提示词")}
+                            className="min-h-28 font-mono text-sm"
+                          />
+                        </div>
                       </div>
-                    </div>
-                  )}
-                  <p className="text-sm text-muted-foreground">
-                    {uiText(
-                      "内置引擎走公共免费接口，可能限流；AI 引擎用自己的模型，质量与速度更稳。AI 未配置好时会自动退回内置引擎。"
                     )}
-                  </p>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+                    <p className="text-sm text-muted-foreground">
+                      {uiText(
+                        "内置引擎走公共免费接口，可能限流；AI 引擎用自己的模型，质量与速度更稳。AI 未配置好时会自动退回内置引擎。"
+                      )}
+                    </p>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
         )}
 
         {settingsTab === "externalImap" && (
-          <Card>
-            <CardHeader>
-              <CardTitle>{uiText("外部 IMAP 接入")}</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <SwitchRow
-                label={uiText("启用外部 IMAP")}
-                description={uiText(
-                  "允许用户接入外部邮箱；关闭后用户端隐藏入口，相关后端接口也会返回禁用。"
-                )}
-                checked={externalImapEnabled}
-                onCheckedChange={setExternalImapEnabled}
-              />
-              {externalImapEnabled && (
-                <div className="space-y-3">
-                  <div className="space-y-4 rounded-lg bg-muted/30 p-4">
+          <div className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>{uiText("接入开关")}</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <SwitchRow
+                  label={uiText("启用外部 IMAP")}
+                  description={uiText(
+                    "允许用户接入外部邮箱；关闭后用户端隐藏入口，相关后端接口也会返回禁用。"
+                  )}
+                  checked={externalImapEnabled}
+                  onCheckedChange={setExternalImapEnabled}
+                />
+              </CardContent>
+            </Card>
+            {externalImapEnabled && (
+              <>
+                <Card>
+                  <CardHeader>
+                    <CardTitle>{uiText("同步与加密")}</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
                     <div className="grid gap-4 md:grid-cols-2">
                       <SecretField
                         name="externalImapSecretKey"
@@ -3308,19 +3353,18 @@ function SystemSettingsSection({
                       checked={externalImapAllowPrivateHosts}
                       onCheckedChange={setExternalImapAllowPrivateHosts}
                     />
-                  </div>
-                  <div className="space-y-3 rounded-lg bg-muted/30 p-4">
-                    <div>
-                      <div className="text-sm font-semibold">Gmail OAuth2</div>
-                      <div className="text-xs text-muted-foreground">
-                        {uiText("回调地址：{0}/api/external-imap-oauth/gmail/callback", [
-                          (settings?.publicBaseUrl || "${LANQIN_PUBLIC_BASE_URL}").replace(
-                            /\/$/,
-                            ""
-                          ),
-                        ])}
-                      </div>
-                    </div>
+                  </CardContent>
+                </Card>
+                <Card>
+                  <CardHeader>
+                    <CardTitle>Gmail OAuth2</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <p className="text-xs text-muted-foreground">
+                      {uiText("回调地址：{0}/api/external-imap-oauth/gmail/callback", [
+                        (settings?.publicBaseUrl || "${LANQIN_PUBLIC_BASE_URL}").replace(/\/$/, ""),
+                      ])}
+                    </p>
                     <div className="grid gap-4 md:grid-cols-2">
                       <Field
                         name="externalImapGmailClientId"
@@ -3337,19 +3381,18 @@ function SystemSettingsSection({
                         required={false}
                       />
                     </div>
-                  </div>
-                  <div className="space-y-3 rounded-lg bg-muted/30 p-4">
-                    <div>
-                      <div className="text-sm font-semibold">Microsoft 365 / Outlook OAuth2</div>
-                      <div className="text-xs text-muted-foreground">
-                        {uiText("回调地址：{0}/api/external-imap-oauth/outlook/callback", [
-                          (settings?.publicBaseUrl || "${LANQIN_PUBLIC_BASE_URL}").replace(
-                            /\/$/,
-                            ""
-                          ),
-                        ])}
-                      </div>
-                    </div>
+                  </CardContent>
+                </Card>
+                <Card>
+                  <CardHeader>
+                    <CardTitle>Microsoft 365 / Outlook OAuth2</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <p className="text-xs text-muted-foreground">
+                      {uiText("回调地址：{0}/api/external-imap-oauth/outlook/callback", [
+                        (settings?.publicBaseUrl || "${LANQIN_PUBLIC_BASE_URL}").replace(/\/$/, ""),
+                      ])}
+                    </p>
                     <div className="grid gap-4 md:grid-cols-2">
                       <Field
                         name="externalImapOutlookClientId"
@@ -3366,145 +3409,157 @@ function SystemSettingsSection({
                         required={false}
                       />
                     </div>
-                  </div>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+                  </CardContent>
+                </Card>
+              </>
+            )}
+          </div>
         )}
 
         {settingsTab === "security" && (
-          <Card>
-            <CardHeader>
-              <CardTitle>{uiText("安全设置")}</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <SwitchRow
-                label={uiText("开放注册")}
-                description={uiText("允许访客自行注册普通账号。")}
-                checked={openRegistration}
-                onCheckedChange={setOpenRegistration}
-              />
-              <SwitchRow
-                label={uiText("邀请码注册")}
-                description={uiText(
-                  "普通注册关闭时，用户可凭有效邀请码注册；两者都关闭时不允许普通账号注册。"
-                )}
-                checked={inviteRegistrationEnabled}
-                onCheckedChange={setInviteRegistrationEnabled}
-              />
-              {isSuperAdmin && <RegistrationInvitesPanel />}
-              <Separator className="my-2" />
-              <SwitchRow
-                label={uiText("双因素认证 (2FA)")}
-                description={uiText("登录时要求输入动态验证码，作为密码之外的第二重验证。")}
-                checked={twoFactorEnabled}
-                onCheckedChange={setTwoFactorEnabled}
-              />
-              <SwitchRow
-                label="Cloudflare Turnstile"
-                description={uiText("注册与登录前进行 Cloudflare 人机验证。")}
-                checked={turnstileEnabled}
-                onCheckedChange={setTurnstileEnabled}
-              />
-              {turnstileEnabled && (
-                <div className="grid gap-4 rounded-lg bg-muted/30 p-4 md:grid-cols-2">
-                  <Field
-                    name="turnstileSiteKey"
-                    label={uiText("站点密钥")}
-                    defaultValue={settings?.turnstileSiteKey || ""}
-                    required
-                  />
-                  <SecretField
-                    name="turnstileSecretKey"
-                    isSet={settings?.turnstileSecretSet}
-                    hint={settings?.turnstileSecretHint}
-                    label="Secret Key"
-                    type="password"
-                    required={!settings?.turnstileSecretSet}
-                  />
-                </div>
-              )}
-              <Separator className="my-2" />
-              <div className="space-y-3">
-                <div className="px-1">
-                  <div className="text-sm font-semibold">Linux.do SSO</div>
-                  <div className="text-xs text-muted-foreground">
-                    {uiText("关闭 SSO 不会删除用户已有的 Linux.do 绑定。")}
-                  </div>
-                </div>
+          <div className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>{uiText("注册设置")}</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
                 <SwitchRow
-                  label={uiText("启用 Linux.do 登录")}
-                  description={uiText("允许使用 Linux.do 账号登录本站。")}
-                  checked={linuxDoSSOEnabled}
-                  onCheckedChange={setLinuxDoSSOEnabled}
+                  label={uiText("开放注册")}
+                  description={uiText("允许访客自行注册普通账号。")}
+                  checked={openRegistration}
+                  onCheckedChange={setOpenRegistration}
                 />
                 <SwitchRow
-                  label={uiText("允许 Linux.do 用户注册本站账号")}
-                  description={uiText("首次 Linux.do 登录时自动创建本站账号。")}
-                  checked={linuxDoRegistrationEnabled}
-                  onCheckedChange={setLinuxDoRegistrationEnabled}
+                  label={uiText("邀请码注册")}
+                  description={uiText(
+                    "普通注册关闭时，用户可凭有效邀请码注册；两者都关闭时不允许普通账号注册。"
+                  )}
+                  checked={inviteRegistrationEnabled}
+                  onCheckedChange={setInviteRegistrationEnabled}
                 />
-                {linuxDoRegistrationEnabled && isSuperAdmin && (
-                  <div className="space-y-2 rounded-lg bg-muted/30 p-4">
-                    <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-                      <Label>{uiText("Linux.do 注册后加入的用户组")}</Label>
-                      <span className="text-xs text-muted-foreground">
-                        {uiText("留空则仅普通用户")}
-                      </span>
-                    </div>
-                    <Select
-                      value={linuxDoRegistrationGroupIds[0] || "none"}
-                      onValueChange={(value) =>
-                        setLinuxDoRegistrationGroupIds(value === "none" ? [] : [value])
-                      }
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none">{uiText("默认用户组")}</SelectItem>
-                        {(settingsPermissionGroups.data?.items || [])
-                          .filter(
-                            (item) => item.id !== "pg_super_admin" && item.id !== "pg_regular_user"
-                          )
-                          .map((item) => (
-                            <SelectItem key={item.id} value={item.id}>
-                              {item.name}
-                            </SelectItem>
-                          ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-                <div className="space-y-4 rounded-lg bg-muted/30 p-4">
-                  <div className="grid gap-4 md:grid-cols-2">
+                {isSuperAdmin && <RegistrationInvitesPanel />}
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle>{uiText("登录保护")}</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <SwitchRow
+                  label={uiText("双因素认证 (2FA)")}
+                  description={uiText("登录时要求输入动态验证码，作为密码之外的第二重验证。")}
+                  checked={twoFactorEnabled}
+                  onCheckedChange={setTwoFactorEnabled}
+                />
+                <SwitchRow
+                  label="Cloudflare Turnstile"
+                  description={uiText("注册与登录前进行 Cloudflare 人机验证。")}
+                  checked={turnstileEnabled}
+                  onCheckedChange={setTurnstileEnabled}
+                />
+                {turnstileEnabled && (
+                  <div className="grid gap-4 rounded-lg bg-muted/30 p-4 md:grid-cols-2">
                     <Field
-                      name="linuxDoClientId"
-                      label={uiText("客户端 ID")}
-                      defaultValue={settings?.linuxDoClientId || ""}
-                      required={linuxDoSSOEnabled}
+                      name="turnstileSiteKey"
+                      label={uiText("站点密钥")}
+                      defaultValue={settings?.turnstileSiteKey || ""}
+                      required
                     />
                     <SecretField
-                      name="linuxDoClientSecret"
-                      isSet={settings?.linuxDoClientSecretSet}
-                      label="Client Secret"
-                      hint={settings?.linuxDoClientSecretHint}
+                      name="turnstileSecretKey"
+                      isSet={settings?.turnstileSecretSet}
+                      hint={settings?.turnstileSecretHint}
+                      label="Secret Key"
                       type="password"
-                      required={linuxDoSSOEnabled && !settings?.linuxDoClientSecretSet}
+                      required={!settings?.turnstileSecretSet}
                     />
                   </div>
-                  <Field
-                    name="linuxDoCallbackUrl"
-                    label={uiText("回调地址")}
-                    value={settings?.linuxDoCallbackUrl || ""}
-                    readOnly
-                    required={false}
+                )}
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle>{uiText("第三方登录")}</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <p className="px-1 text-xs text-muted-foreground">
+                  {uiText("关闭 SSO 不会删除用户已有的 Linux.do 绑定。")}
+                </p>
+                <div className="space-y-3">
+                  <SwitchRow
+                    label={uiText("启用 Linux.do 登录")}
+                    description={uiText("允许使用 Linux.do 账号登录本站。")}
+                    checked={linuxDoSSOEnabled}
+                    onCheckedChange={setLinuxDoSSOEnabled}
                   />
+                  <SwitchRow
+                    label={uiText("允许 Linux.do 用户注册本站账号")}
+                    description={uiText("首次 Linux.do 登录时自动创建本站账号。")}
+                    checked={linuxDoRegistrationEnabled}
+                    onCheckedChange={setLinuxDoRegistrationEnabled}
+                  />
+                  {linuxDoRegistrationEnabled && isSuperAdmin && (
+                    <div className="space-y-2 rounded-lg bg-muted/30 p-4">
+                      <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+                        <Label>{uiText("Linux.do 注册后加入的用户组")}</Label>
+                        <span className="text-xs text-muted-foreground">
+                          {uiText("留空则仅普通用户")}
+                        </span>
+                      </div>
+                      <Select
+                        value={linuxDoRegistrationGroupIds[0] || "none"}
+                        onValueChange={(value) =>
+                          setLinuxDoRegistrationGroupIds(value === "none" ? [] : [value])
+                        }
+                      >
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="none">{uiText("默认用户组")}</SelectItem>
+                          {(settingsPermissionGroups.data?.items || [])
+                            .filter(
+                              (item) =>
+                                item.id !== "pg_super_admin" && item.id !== "pg_regular_user"
+                            )
+                            .map((item) => (
+                              <SelectItem key={item.id} value={item.id}>
+                                {item.name}
+                              </SelectItem>
+                            ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+                  <div className="space-y-4 rounded-lg bg-muted/30 p-4">
+                    <div className="grid gap-4 md:grid-cols-2">
+                      <Field
+                        name="linuxDoClientId"
+                        label={uiText("客户端 ID")}
+                        defaultValue={settings?.linuxDoClientId || ""}
+                        required={linuxDoSSOEnabled}
+                      />
+                      <SecretField
+                        name="linuxDoClientSecret"
+                        isSet={settings?.linuxDoClientSecretSet}
+                        label="Client Secret"
+                        hint={settings?.linuxDoClientSecretHint}
+                        type="password"
+                        required={linuxDoSSOEnabled && !settings?.linuxDoClientSecretSet}
+                      />
+                    </div>
+                    <Field
+                      name="linuxDoCallbackUrl"
+                      label={uiText("回调地址")}
+                      value={settings?.linuxDoCallbackUrl || ""}
+                      readOnly
+                      required={false}
+                    />
+                  </div>
                 </div>
-              </div>
-            </CardContent>
-          </Card>
+              </CardContent>
+            </Card>
+          </div>
         )}
       </div>
 
