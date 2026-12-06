@@ -62,10 +62,10 @@ type SystemSettings struct {
 	TranslateAIBaseURL                 string   `json:"translateAiBaseUrl"`
 	TranslateAIKeySet                  bool     `json:"translateAiKeySet"`
 	// TranslateAIKeyHint 是已存密钥的辨认指纹（dd37******e7a1），明文不出后端。
-	TranslateAIKeyHint                 string   `json:"translateAiKeyHint"`
-	TranslateAIModel                   string   `json:"translateAiModel"`
-	TranslateAIPrompt                  string   `json:"translateAiPrompt"`
-	TranslateAIThinking                string   `json:"translateAiThinking"`
+	TranslateAIKeyHint  string `json:"translateAiKeyHint"`
+	TranslateAIModel    string `json:"translateAiModel"`
+	TranslateAIPrompt   string `json:"translateAiPrompt"`
+	TranslateAIThinking string `json:"translateAiThinking"`
 }
 
 type systemSettingsUpdate struct {

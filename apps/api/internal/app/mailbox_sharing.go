@@ -888,7 +888,7 @@ func shareExpiration(now time.Time, days *int, raw *string, keepAllowed bool) (*
 		}
 		var value any
 		if *days > 0 {
-		value = queueTimestamp(now.Add(time.Duration(*days) * 24 * time.Hour))
+			value = queueTimestamp(now.Add(time.Duration(*days) * 24 * time.Hour))
 		}
 		return &value, nil
 	}

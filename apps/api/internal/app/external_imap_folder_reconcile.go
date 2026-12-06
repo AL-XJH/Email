@@ -455,4 +455,3 @@ func (a *App) detachExternalIMAPFolder(ctx context.Context, account externalIMAP
 	}
 	a.log.Info("external imap folder disappeared on server, kept local copies", "account", account.ID, "folder", state.RemoteFolder, "messages_folder", state.LocalFolderID)
 }
-

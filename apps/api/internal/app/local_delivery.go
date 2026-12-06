@@ -307,7 +307,7 @@ func (a *App) processLocalDelivery(ctx context.Context, id string) {
 	token := newID("lease")
 	now := a.now().UTC()
 	stamp := localDeliveryTimestamp(now)
-	res, err := a.db.ExecContext(ctx, "UPDATE local_delivery_jobs SET status='sending',lease_token=?,lease_until=?,attempts=attempts+1,updated_at=? WHERE id=? AND ((status='queued' AND next_attempt_at<=?) OR (status='sending' AND lease_until<=?))", token, localDeliveryTimestamp(now.Add(5 * time.Minute)), stamp, id, stamp, stamp)
+	res, err := a.db.ExecContext(ctx, "UPDATE local_delivery_jobs SET status='sending',lease_token=?,lease_until=?,attempts=attempts+1,updated_at=? WHERE id=? AND ((status='queued' AND next_attempt_at<=?) OR (status='sending' AND lease_until<=?))", token, localDeliveryTimestamp(now.Add(5*time.Minute)), stamp, id, stamp, stamp)
 	if err != nil {
 		return
 	}
@@ -393,7 +393,7 @@ func (a *App) completeLocalDelivery(ctx context.Context, id, token string) error
 		}
 	}()
 	// Row lock protects insertion and its durable id from concurrent lease recovery.
-	res, err := tx.ExecContext(ctx, "UPDATE local_delivery_jobs SET lease_until=? WHERE id=? AND lease_token=?", localDeliveryTimestamp(a.now().UTC().Add(5 * time.Minute)), id, token)
+	res, err := tx.ExecContext(ctx, "UPDATE local_delivery_jobs SET lease_until=? WHERE id=? AND lease_token=?", localDeliveryTimestamp(a.now().UTC().Add(5*time.Minute)), id, token)
 	if err != nil {
 		return err
 	}
@@ -480,7 +480,7 @@ func (a *App) completeCatchAllDelivery(ctx context.Context, id, token string, pa
 	}()
 	// 与普通投递一样先按租约加锁：同一 job 被并发领取时第二个会在这里等待，
 	// 之后看到的查重结果已包含第一个插入的副本。
-	if _, err = tx.ExecContext(ctx, "UPDATE local_delivery_jobs SET lease_until=? WHERE id=? AND lease_token=?", localDeliveryTimestamp(a.now().UTC().Add(5 * time.Minute)), id, token); err != nil {
+	if _, err = tx.ExecContext(ctx, "UPDATE local_delivery_jobs SET lease_until=? WHERE id=? AND lease_token=?", localDeliveryTimestamp(a.now().UTC().Add(5*time.Minute)), id, token); err != nil {
 		return err
 	}
 	for _, address := range payload.CatchAll {

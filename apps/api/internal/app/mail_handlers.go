@@ -3045,7 +3045,7 @@ func (a *App) cleanupStaleEvents(ctx context.Context) {
 	// 两种写法（发送循环写前一种、手动取消与管理端换主人写后一种），清理必须两种都
 	// 认，否则另一种永远留库。failed 行以前不在清理范围内，会永久累积。
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM scheduled_sends WHERE status IN ('sent','canceled','cancelled','failed') AND updated_at<?`,
-		queueTimestamp(a.now().UTC().Add(-30 * 24 * time.Hour))); err != nil {
+		queueTimestamp(a.now().UTC().Add(-30*24*time.Hour))); err != nil {
 		a.log.Warn("scheduled send cleanup failed", "error", err)
 	}
 }

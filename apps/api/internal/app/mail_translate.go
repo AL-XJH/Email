@@ -35,13 +35,13 @@ var (
 )
 
 const (
-	translateBatchTexts       = 16   // 一次批量请求最多带多少段文本
-	translateBatchRunes       = 4000 // 一次批量请求最多多少字符（URL/表单都别撑爆）
-	translateMyMemoryMax      = 450  // MyMemory 单次上限经验值
-	translateMyMemoryMaxItems = 40   // 兜底逐条翻译的条数上限，别让一封 HTML 邮件打成几千次外呼
+	translateBatchTexts       = 16               // 一次批量请求最多带多少段文本
+	translateBatchRunes       = 4000             // 一次批量请求最多多少字符（URL/表单都别撑爆）
+	translateMyMemoryMax      = 450              // MyMemory 单次上限经验值
+	translateMyMemoryMaxItems = 40               // 兜底逐条翻译的条数上限，别让一封 HTML 邮件打成几千次外呼
 	translateGTXMaxItems      = 40               // gtx 逐条翻译同样要设上限，避免大量短节点串行外呼
 	translateTotalBudget      = 60 * time.Second // 一次翻译调用的总时限，避免逐条回退长期占用请求
-	translateCacheSize        = 2000 // 译文缓存条数
+	translateCacheSize        = 2000             // 译文缓存条数
 )
 
 type translateMailMessageRequest struct {
