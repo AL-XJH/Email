@@ -214,34 +214,22 @@ export function MailStatistics({
                 </Badge>
               </div>
               {stats.quotaBytes > 0 && (
-                <>
+                <div
+                  className="h-1.5 overflow-hidden rounded-full bg-foreground/20 dark:bg-foreground/30"
+                  aria-hidden
+                >
                   <div
-                    className="h-1.5 overflow-hidden rounded-full bg-foreground/20 dark:bg-foreground/30"
-                    aria-hidden
-                  >
-                    <div
-                      className={cn(
-                        "h-full rounded-full transition-[width] duration-500 ease-out-quart motion-reduce:transition-none",
-                        quotaRatio >= 0.9 ? "bg-destructive" : "bg-stats"
-                      )}
-                      style={{ width: `${Math.min(100, Math.max(0, quotaRatio * 100))}%` }}
-                    />
-                  </div>
-                  <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
-                    <span>
-                      {uiText("剩余容量：{0}", [
-                        formatBytes(Math.max(0, stats.quotaBytes - stats.storageBytes)),
-                      ])}
-                    </span>
-                    <span>{uiText("平均邮件大小 {0}", [averageSize])}</span>
-                  </div>
-                </>
-              )}
-              {stats.quotaBytes <= 0 && (
-                <div className="text-xs tabular-nums text-muted-foreground">
-                  {uiText("平均邮件大小 {0}", [averageSize])}
+                    className={cn(
+                      "h-full rounded-full transition-[width] duration-500 ease-out-quart motion-reduce:transition-none",
+                      quotaRatio >= 0.9 ? "bg-destructive" : "bg-stats"
+                    )}
+                    style={{ width: `${Math.min(100, Math.max(0, quotaRatio * 100))}%` }}
+                  />
                 </div>
               )}
+              <div className="text-xs tabular-nums text-muted-foreground">
+                {uiText("平均邮件大小 {0}", [averageSize])}
+              </div>
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3 text-sm">
                 <span className="text-muted-foreground">{uiText("附件")}</span>
                 <span className="tabular-nums">
