@@ -45,6 +45,8 @@ func (a *App) Router() http.Handler {
 		r.Get("/public/settings", a.handlePublicSettings)
 		// Bot API 回调：鉴权靠 URL 里的随机串与 secret_token 头，不走会话。
 		r.Post("/telegram/webhook/{secret}", a.handleTelegramWebhook)
+		// Mini App 用 initData 签名换会话 Cookie，同样不走已有会话。
+		r.Post("/telegram/miniapp/session", a.handleTelegramMiniAppSession)
 		r.Post("/auth/register", a.handleRegister)
 		r.Post("/auth/login", a.handleLogin)
 		r.Post("/auth/logout", a.handleLogout)

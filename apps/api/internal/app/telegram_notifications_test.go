@@ -52,7 +52,7 @@ func TestTelegramSettingsEncryptsTokenAndSupportsTestDelivery(t *testing.T) {
 	requests := []map[string]any{}
 	telegram := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if strings.HasSuffix(r.URL.Path, "/setWebhook") {
+		if strings.HasSuffix(r.URL.Path, "/setWebhook") || strings.HasSuffix(r.URL.Path, "/setChatMenuButton") {
 			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 			return
 		}
@@ -129,7 +129,7 @@ func TestTelegramRuleOutboxIsIdempotentAndRetriesRateLimit(t *testing.T) {
 			_, _ = io.WriteString(w, `{"ok":true,"result":{"username":"lanqin_test_bot"}}`)
 			return
 		}
-		if strings.HasSuffix(r.URL.Path, "/setWebhook") {
+		if strings.HasSuffix(r.URL.Path, "/setWebhook") || strings.HasSuffix(r.URL.Path, "/setChatMenuButton") {
 			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 			return
 		}
@@ -507,6 +507,10 @@ func TestTelegramNotificationCarriesVerificationCodeButton(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/getMe") {
 			_, _ = io.WriteString(w, `{"ok":true,"result":{"username":"lanqin_test_bot"}}`)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/setChatMenuButton") {
+			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 			return
 		}
 		var body map[string]any

@@ -93,7 +93,7 @@ type telegramAPIResponse struct {
 	Result      struct {
 		MessageID int64  `json:"message_id"`
 		Username  string `json:"username"`
-		From     struct {
+		From      struct {
 			Username string `json:"username"`
 		} `json:"from"`
 	} `json:"result"`
@@ -218,6 +218,9 @@ func (a *App) handleSaveTelegramSettings(w http.ResponseWriter, r *http.Request)
 	if req.Enabled {
 		if err := a.setTelegramWebhook(r.Context(), token, webhookSecret); err != nil {
 			a.log.Warn("failed to register Telegram webhook", "error", err)
+		}
+		if err := a.setTelegramMenuButton(r.Context(), token); err != nil {
+			a.log.Warn("failed to set Telegram menu button", "error", err)
 		}
 	}
 	item, err := a.telegramSettingsSnapshot(r.Context(), user.ID)
@@ -455,12 +458,12 @@ func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID
 		Budget:      telegramNotificationTextBudget,
 	})
 	payload := telegramNotificationPayload{
-		Text:    parts[0],
-		Parts:   parts,
-		URL:     actionURL,
-		Code:    code,
-		Subject: subject,
-		Body:    body,
+		Text:        parts[0],
+		Parts:       parts,
+		URL:         actionURL,
+		Code:        code,
+		Subject:     subject,
+		Body:        body,
 		Mailbox:     mailboxAddress,
 		From:        fromLabel,
 		FromAddress: fromAddress,

@@ -31,6 +31,9 @@ const ProfilePage = React.lazy(() =>
 const NotFoundPage = React.lazy(() =>
   import("@/pages/not-found").then((module) => ({ default: module.NotFoundPage }))
 )
+const MiniAppPage = React.lazy(() =>
+  import("@/pages/miniapp").then((module) => ({ default: module.MiniAppPage }))
+)
 
 function lazyPage(element: React.ReactNode) {
   return (
@@ -59,6 +62,8 @@ const router = createBrowserRouter([
     errorElement: <RouteErrorPage />,
     children: [
       { path: "/login", element: lazyPage(<LoginPage />) },
+      // Telegram Mini App：由 initData 换会话，不经过 ProtectedLayout 的登录跳转。
+      { path: "/tg", element: lazyPage(<MiniAppPage />) },
       { path: "/register", element: lazyPage(<RegisterPage />) },
       {
         path: "/",

@@ -177,6 +177,11 @@ async function request<T>(
 
 export const api = {
   publicSettings: () => request<PublicSettings>("/api/public/settings"),
+  miniAppSession: (initData: string) =>
+    request<{ ok: boolean; user: User }>("/api/telegram/miniapp/session", {
+      method: "POST",
+      body: JSON.stringify({ initData }),
+    }),
   register: (payload: RegisterPayload) =>
     request<{ user: User }>("/api/auth/register", {
       method: "POST",

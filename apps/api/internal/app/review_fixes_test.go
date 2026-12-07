@@ -161,7 +161,7 @@ func TestTelegramQueuedNotificationNotSentAfterUserDisabled(t *testing.T) {
 			_, _ = io.WriteString(w, `{"ok":true,"result":{"username":"lanqin_test_bot"}}`)
 			return
 		}
-		if strings.HasSuffix(r.URL.Path, "/setWebhook") {
+		if strings.HasSuffix(r.URL.Path, "/setWebhook") || strings.HasSuffix(r.URL.Path, "/setChatMenuButton") {
 			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 			return
 		}

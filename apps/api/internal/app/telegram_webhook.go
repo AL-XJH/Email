@@ -54,11 +54,28 @@ func (a *App) setTelegramWebhook(ctx context.Context, token, secret string) erro
 		return errors.New("public base URL is not configured")
 	}
 	_, err := a.callTelegramAPI(ctx, token, "setWebhook", map[string]any{
-		"url":                   base + "/api/telegram/webhook/" + secret,
-		"secret_token":          secret,
-		"allowed_updates":       []string{"message", "callback_query"},
-		"drop_pending_updates":  false,
-		"max_connections":       4,
+		"url":                  base + "/api/telegram/webhook/" + secret,
+		"secret_token":         secret,
+		"allowed_updates":      []string{"message", "callback_query"},
+		"drop_pending_updates": false,
+		"max_connections":      4,
+	})
+	return err
+}
+
+// setTelegramMenuButton 把 Mini App 挂到机器人私聊的菜单按钮上。
+// 失败不致命：用户仍可从推送按钮进入，这里只记日志。
+func (a *App) setTelegramMenuButton(ctx context.Context, token string) error {
+	base := strings.TrimRight(strings.TrimSpace(a.config().PublicBaseURL), "/")
+	if base == "" {
+		return errors.New("public base URL is not configured")
+	}
+	_, err := a.callTelegramAPI(ctx, token, "setChatMenuButton", map[string]any{
+		"menu_button": map[string]any{
+			"type":    "web_app",
+			"text":    "邮箱",
+			"web_app": map[string]any{"url": base + "/tg"},
+		},
 	})
 	return err
 }
@@ -101,6 +118,9 @@ func (a *App) ensureTelegramWebhooks(ctx context.Context) {
 		}
 		if err := a.setTelegramWebhook(ctx, token, item.secret); err != nil {
 			a.log.Warn("failed to register Telegram webhook", "error", err)
+		}
+		if err := a.setTelegramMenuButton(ctx, token); err != nil {
+			a.log.Warn("failed to set Telegram menu button", "error", err)
 		}
 	}
 }
@@ -387,4 +407,3 @@ func (a *App) sendTelegramPlain(ctx context.Context, token, chatID, text string)
 		"disable_web_page_preview": true,
 	})
 }
-
