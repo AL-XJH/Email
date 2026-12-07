@@ -601,3 +601,18 @@ func TestTelegramMessageURLIncludesExternalAccount(t *testing.T) {
 		t.Fatalf("深链缺少邮箱或邮件参数: %q", external)
 	}
 }
+
+
+func TestTelegramCallAcceptsBooleanResult(t *testing.T) {
+	a := newTelegramTestApp(t)
+	stopTestWorkers(a)
+	telegram := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+	}))
+	defer telegram.Close()
+	a.telegramAPIBaseURL = telegram.URL
+	if _, err := a.callTelegramAPI(context.Background(), testTelegramBotToken, "setWebhook", map[string]any{}); err != nil {
+		t.Fatalf("setWebhook boolean result rejected: %v", err)
+	}
+}

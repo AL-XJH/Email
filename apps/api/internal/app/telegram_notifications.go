@@ -90,16 +90,28 @@ type telegramNotificationPayload struct {
 type telegramAPIResponse struct {
 	OK          bool   `json:"ok"`
 	Description string `json:"description"`
-	Result      struct {
-		MessageID int64  `json:"message_id"`
-		Username  string `json:"username"`
-		From      struct {
-			Username string `json:"username"`
-		} `json:"from"`
-	} `json:"result"`
+	// result 既可能是对象（sendMessage/getMe），也可能是 true（setWebhook/
+	// setChatMenuButton）；用 RawMessage 接住，按方法各取所需。
+	Result json.RawMessage `json:"result"`
 	Parameters struct {
 		RetryAfter int `json:"retry_after"`
 	} `json:"parameters"`
+}
+
+func (r telegramAPIResponse) resultMessageID() int64 {
+	var value struct {
+		MessageID int64 `json:"message_id"`
+	}
+	_ = json.Unmarshal(r.Result, &value)
+	return value.MessageID
+}
+
+func (r telegramAPIResponse) resultUsername() string {
+	var value struct {
+		Username string `json:"username"`
+	}
+	_ = json.Unmarshal(r.Result, &value)
+	return value.Username
 }
 
 type telegramDeliveryError struct {
@@ -458,12 +470,12 @@ func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID
 		Budget:      telegramNotificationTextBudget,
 	})
 	payload := telegramNotificationPayload{
-		Text:        parts[0],
-		Parts:       parts,
-		URL:         actionURL,
-		Code:        code,
-		Subject:     subject,
-		Body:        body,
+		Text:    parts[0],
+		Parts:   parts,
+		URL:     actionURL,
+		Code:    code,
+		Subject: subject,
+		Body:    body,
 		Mailbox:     mailboxAddress,
 		From:        fromLabel,
 		FromAddress: fromAddress,
@@ -833,7 +845,7 @@ func (a *App) lookupTelegramBot(ctx context.Context, token string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(response.Result.Username), nil
+	return strings.TrimSpace(response.resultUsername()), nil
 }
 
 // deliverTelegramMessage 发送拆段后的推送。alreadySent 是上次尝试已经发出去的
@@ -883,9 +895,9 @@ func (a *App) deliverTelegramMessage(ctx context.Context, settings telegramSetti
 			return sendErr
 		}
 		// 记下这条推送在 Telegram 里的 message_id，回复推送时靠它找回原邮件。
-		if i == 0 && outboxID != "" && response.Result.MessageID != 0 {
+		if messageID := response.resultMessageID(); i == 0 && outboxID != "" && messageID != 0 {
 			if _, err := a.db.ExecContext(ctx, `UPDATE telegram_notification_outbox SET telegram_message_id=?,chat_id=?,updated_at=? WHERE id=?`,
-				response.Result.MessageID, settings.ChatID, queueTimestamp(a.now().UTC()), outboxID); err != nil {
+				messageID, settings.ChatID, queueTimestamp(a.now().UTC()), outboxID); err != nil {
 				a.log.Warn("failed to persist Telegram message id", "error", err, "outbox", outboxID)
 			}
 		}
