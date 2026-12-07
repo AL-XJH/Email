@@ -157,7 +157,7 @@ export function MiniAppPage() {
     if (quiet) setRefreshing(true)
     else setLoading(true)
     try {
-      const result = await api.messages("Inbox", "", "", id, 40, mode)
+      const result = await api.messages("Inbox", "", "", id, 50, mode)
       setMessages(result.items)
       setError("")
     } catch (err) {
