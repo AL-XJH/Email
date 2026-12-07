@@ -2926,3 +2926,15 @@ XJH，你好：
 - Switch 几何：h-5/w-9、16px 滑块、4px/2px 同心圆角。
 
 门禁：go vet + go test 12 包绿（internal/app 314.5s），前端 check 绿。未部署。
+
+
+## 2026-12-07 Telegram 卡片推送 + Mini App（commit b210064）
+
+- 推送改纯文本信头卡片（主题 / ----------- / From / To / Date），正文不再进首条；
+  预览/摘要/返回走 callback_query，回复推送消息即回信；outbox 记 `telegram_message_id`/`chat_id`，
+  webhook 以 URL secret + `X-Telegram-Bot-Api-Secret-Token` 鉴权。
+- Mini App `/tg`：全部/未读、详情、星标、回复、写信；`initData` 验签换 Cookie，只接受私聊绑定；
+  保存设置/启动时 `setChatMenuButton`（`web_app` → `/tg`）。
+- CSP 三处放行 `https://telegram.org`。
+- 门禁：`go vet` + 全量 `go test` 12 包绿（internal/app 323.6s）；前端 `check:shadcn`/`lint`/`format`/`build` 绿。未部署。
+- 上线前需在 BotFather 给机器人配置 Mini App 域名 `mail.alxjh.cn`，否则菜单按钮报 `WEBAPP_URL_INVALID`。
