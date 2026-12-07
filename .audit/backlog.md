@@ -2938,3 +2938,16 @@ XJH，你好：
 - CSP 三处放行 `https://telegram.org`。
 - 门禁：`go vet` + 全量 `go test` 12 包绿（internal/app 323.6s）；前端 `check:shadcn`/`lint`/`format`/`build` 绿。未部署。
 - 上线前需在 BotFather 给机器人配置 Mini App 域名 `mail.alxjh.cn`，否则菜单按钮报 `WEBAPP_URL_INVALID`。
+
+## 2026-12-07 Mini App 修复与推送正文卡片（commit 3bc05db）
+
+- 推送恢复 HTML 卡片：`<b>主题</b>` / `<code>发件人</code>` / `<blockquote>正文</blockquote>` / `<code>时间</code>`；
+  正文最多 12 行，超出时第 13 行只留 `…`；按钮「预览」改「展开」，展开上限 3000 rune；发送与编辑按 `parse_mode=HTML`。
+- Mini App：`initData` 增加 URL hash/search 的 `tgWebAppData` 兜底；官方 SDK 自托管到 `apps/web/public/telegram-web-app.js`，
+  `index.html` 改引 `/telegram-web-app.js`，CSP 三处删除 `https://telegram.org`。
+- Mini App 界面改用本仓 token（后台淡蓝、4px 圆角、紧凑列表）；写信可从 `access !== "read"` 的邮箱里选发件人，
+  `SendPayload` 增加 `from`，沿用 `authorizedSender` 的 `send_as_grants`/别名校验；回复带 `inReplyTo`/`references`。
+- 修 eslint `preserve-caught-error`（`miniapp.tsx` 抛错加 `cause`）；更新 Telegram 卡片、翻译、通知与 initData 用例。
+- 门禁：`go vet ./...` + 全量 `go test -parallel 2 ./...` 12 包绿（internal/app 375.2s）；
+  前端 `check:shadcn`/`lint`/`format:check`/`build` 全绿（`✓ built in 926ms`）。
+- 未部署；生产仍 `.269`。
