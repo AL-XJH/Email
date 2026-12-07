@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -159,12 +161,17 @@ func (a *App) handleTelegramWebhook(w http.ResponseWriter, r *http.Request) {
 	if flusher, ok := w.(http.Flusher); ok {
 		flusher.Flush()
 	}
+	// 已经回过 200 了。Telegram 收到响应后会尽快断开，r.Context() 随之取消；
+	// 后面的查库、发信和回执都是副作用，不能挂在请求上下文上，否则会被
+	// 静默掐断（之前「回复推送没反应」就是这条路径）。
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Minute)
+	defer cancel()
 	if update.CallbackQuery != nil {
-		a.handleTelegramCallback(r.Context(), settings, update.CallbackQuery)
+		a.handleTelegramCallback(ctx, settings, update.CallbackQuery)
 		return
 	}
 	if update.Message != nil && update.Message.ReplyToMessage != nil {
-		a.handleTelegramReply(r.Context(), settings, update.Message)
+		a.handleTelegramReply(ctx, settings, update.Message)
 	}
 }
 
@@ -229,6 +236,31 @@ func (a *App) handleTelegramCallback(ctx context.Context, settings telegramSetti
 	}
 }
 
+// telegramReplyOutboxTarget 用用户回复的那条推送找回原邮件。先按 Telegram
+// message_id 精确匹配；旧版本的推送没有回写 message_id（列为 0），此时退回
+// 到该聊天最近 7 天内最后一条已投递的旧推送。两条都查不到才报错。
+func (a *App) telegramReplyOutboxTarget(ctx context.Context, userID, chatID string, replyMessageID int64) (string, string, error) {
+	var mailboxID, messageID string
+	err := a.db.QueryRowContext(ctx, `SELECT mailbox_id,message_id FROM telegram_notification_outbox
+		WHERE user_id=? AND chat_id=? AND telegram_message_id=? ORDER BY created_at DESC LIMIT 1`,
+		userID, chatID, replyMessageID).Scan(&mailboxID, &messageID)
+	if err == nil {
+		return mailboxID, messageID, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", "", err
+	}
+	cutoff := queueTimestamp(a.now().UTC().Add(-7 * 24 * time.Hour))
+	err = a.db.QueryRowContext(ctx, `SELECT mailbox_id,message_id FROM telegram_notification_outbox
+		WHERE user_id=? AND chat_id=? AND delivered_at IS NOT NULL AND created_at>=? AND telegram_message_id=0
+		ORDER BY COALESCE(delivered_at,created_at) DESC LIMIT 1`,
+		userID, chatID, cutoff).Scan(&mailboxID, &messageID)
+	if err != nil {
+		return "", "", err
+	}
+	return mailboxID, messageID, nil
+}
+
 // handleTelegramReply 把「回复推送消息」变成回信：用 outbox 里记下的
 // chat_id + telegram_message_id 找回原邮件，走与网页端相同的发信路径。
 func (a *App) handleTelegramReply(ctx context.Context, settings telegramSettingsRecord, msg *telegramIncomingMessage) {
@@ -241,11 +273,10 @@ func (a *App) handleTelegramReply(ctx context.Context, settings telegramSettings
 		return
 	}
 	chatID := strconv.FormatInt(msg.Chat.ID, 10)
-	var mailboxID, messageID string
-	err = a.db.QueryRowContext(ctx, `SELECT mailbox_id,message_id FROM telegram_notification_outbox
-		WHERE user_id=? AND chat_id=? AND telegram_message_id=? ORDER BY created_at DESC LIMIT 1`,
-		settings.UserID, chatID, msg.ReplyToMessage.MessageID).Scan(&mailboxID, &messageID)
+	mailboxID, messageID, err := a.telegramReplyOutboxTarget(ctx, settings.UserID, chatID, msg.ReplyToMessage.MessageID)
 	if err != nil {
+		a.log.Warn("Telegram reply target not found", "error", err, "chat_id", chatID, "reply_message_id", msg.ReplyToMessage.MessageID)
+		a.sendTelegramPlain(ctx, token, chatID, "没找到这条推送对应的邮件，请直接回复最新一条推送。")
 		return
 	}
 	user, err := a.userByID(ctx, settings.UserID)

@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Telegram 回调必须同时带对 URL 里的随机串和 secret_token 头，否则一律 404；
@@ -116,4 +118,43 @@ func TestTelegramWebhookPreviewEditsMessage(t *testing.T) {
 		return
 	}
 	t.Fatalf("没有调用 editMessageText: %#v", calls)
+}
+
+// 回复定位优先按 Telegram message_id；旧推送没有 message_id，退回到最近
+// 7 天内最后一条已投递的推送，不能静默丢掉用户的回复。
+func TestTelegramReplyOutboxTarget(t *testing.T) {
+	a := newTelegramTestApp(t)
+	user, mailbox := defaultAdminUserAndMailbox(t, a)
+	now := a.now().UTC()
+	insert := func(id, chatID string, telegramMessageID int64, delivered bool, created time.Time) {
+		t.Helper()
+		deliveredAt := any(nil)
+		if delivered {
+			deliveredAt = queueTimestamp(created)
+		}
+		if _, err := a.db.Exec(`INSERT INTO telegram_notification_outbox
+			(id,event_key,user_id,mailbox_id,message_id,rule_id,payload_json,next_attempt_at,created_at,updated_at,delivered_at,telegram_message_id,chat_id)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, "evt_"+id, user.ID, mailbox.ID, "msg_"+id, "", "{}", queueTimestamp(created), queueTimestamp(created), queueTimestamp(created), deliveredAt, telegramMessageID, chatID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("tgn_exact", "123456789", 1057, true, now.Add(-time.Minute))
+	insert("tgn_legacy", "123456789", 0, true, now.Add(-time.Hour))
+	insert("tgn_stale", "123456789", 0, true, now.Add(-8*24*time.Hour))
+	insert("tgn_other_chat", "999", 1057, true, now)
+
+	if mailboxID, messageID, err := a.telegramReplyOutboxTarget(context.Background(), user.ID, "123456789", 1057); err != nil || mailboxID != mailbox.ID || messageID != "msg_tgn_exact" {
+		t.Fatalf("exact target mailbox=%q message=%q err=%v", mailboxID, messageID, err)
+	}
+	if mailboxID, messageID, err := a.telegramReplyOutboxTarget(context.Background(), user.ID, "123456789", 999); err != nil || mailboxID != mailbox.ID || messageID != "msg_tgn_legacy" {
+		t.Fatalf("fallback target mailbox=%q message=%q err=%v", mailboxID, messageID, err)
+	}
+	if mailboxID, messageID, err := a.telegramReplyOutboxTarget(context.Background(), user.ID, "123456789", 12345); err != nil || messageID != "msg_tgn_legacy" {
+		// 精确命中失败后只回退到没有 message_id 的旧推送。
+		t.Fatalf("fallback should find legacy delivered row: mailbox=%q message=%q err=%v", mailboxID, messageID, err)
+	}
+	if _, _, err := a.telegramReplyOutboxTarget(context.Background(), user.ID, "no-such-chat", 1057); err == nil {
+		t.Fatal("expected error for unknown chat")
+	}
 }
