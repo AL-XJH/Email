@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
-"""Fetch square site icons for sender domains that no SVG library covers.
+"""Fetch a square site icon for sender domains that no SVG library covers.
 
-Every domain in the input list gets its own favicon, so the mapping is accurate
-by construction: the icon belongs to the domain that sent the mail.
+Every domain in the input list gets its own icon, so the mapping is accurate by
+construction: the icon belongs to the domain that sent the mail.
 
-Sources are tried in order and the largest image wins:
-  Google s2 (sz=128) -> DuckDuckGo ip3 -> the site's own /favicon.ico
+Sources, first hit wins:
+  1. favicons.page /color/<domain>  -> vector SVG, edge-to-edge square mark.
+     Generated placeholders are rejected through the x-icon-fallback header.
+  2. Google s2 (sz=128) -> DuckDuckGo ip3 -> the site's own /favicon.ico
+     Raster fallback; the largest image wins.
 
-Images smaller than 32px are rejected (they turn to mud in a 28px avatar) and
-icons shared by many unrelated domains are treated as hosting default icons and
-dropped.
+Raster images smaller than --min-px are rejected (they turn to mud in a 28px
+avatar) and icons shared by many unrelated domains are treated as hosting
+default icons and dropped.
 
 Output:
-  <assets>/fav-<dashed-domain>.png
+  <assets>/fav-<dashed-domain>.svg|png
   <out-json>  {"<domain>": "fav-<dashed-domain>", ...}
 
 Usage:
-  fetch-sender-favicons.py --domains <candidates.json> --assets logos \
-      --out-json /tmp/favicon-map.json [--workers 24] [--min-px 32]
+  fetch-sender-favicons.py --domains <candidates.json|list> --assets logos \
+      --out-json /tmp/favicon-map.json [--existing sender_logo_map.json] \
+      [--workers 12] [--min-px 32] [--no-vector]
 """
 from __future__ import annotations
 
@@ -27,7 +31,6 @@ import hashlib
 import io
 import json
 import re
-import sys
 import urllib3
 from collections import Counter
 from pathlib import Path
@@ -38,17 +41,34 @@ from PIL import Image
 urllib3.disable_warnings()
 UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"}
 DEFAULT_SHARE_THRESHOLD = 25
+FAVICONS_PAGE = "https://favicons.page/color/{domain}"
 
 
-def sources(domain: str):
+def raster_sources(domain: str):
     yield f"https://www.google.com/s2/favicons?domain={domain}&sz=128"
     yield f"https://icons.duckduckgo.com/ip3/{domain}.ico"
     yield f"https://{domain}/favicon.ico"
 
 
-def fetch_one(domain: str, min_px: int):
+def fetch_vector(domain: str, min_bytes: int = 200):
+    """Return SVG bytes from favicons.page, or None when it only has a placeholder."""
+    try:
+        r = requests.get(FAVICONS_PAGE.format(domain=domain), headers=UA, timeout=(6, 20))
+        if r.status_code != 200:
+            return None
+        if (r.headers.get("x-icon-fallback") or "").lower() == "true":
+            return None
+        raw = r.content[:2_000_000]
+        if len(raw) < min_bytes or b"<svg" not in raw[:600]:
+            return None
+        return raw
+    except Exception:  # noqa: BLE001 - dead domains are expected
+        return None
+
+
+def fetch_raster(domain: str, min_px: int):
     best = None  # (side, png_bytes)
-    for url in sources(domain):
+    for url in raster_sources(domain):
         try:
             r = requests.get(url, headers=UA, timeout=(6, 12), verify=False, stream=True)
             if r.status_code != 200:
@@ -63,9 +83,7 @@ def fetch_one(domain: str, min_px: int):
             side = max(im.size)
             if side < min_px:
                 continue
-            if im.mode not in ("RGBA", "LA", "RGB", "P"):
-                im = im.convert("RGBA")
-            elif im.mode != "RGBA":
+            if im.mode != "RGBA":
                 im = im.convert("RGBA")
             if best is None or side > best[0]:
                 buf = io.BytesIO()
@@ -73,9 +91,20 @@ def fetch_one(domain: str, min_px: int):
                 best = (side, buf.getvalue())
             if side >= 96:
                 break
-        except Exception:  # noqa: BLE001 - dead domains are expected
+        except Exception:  # noqa: BLE001
             continue
-    return domain, best
+    return best
+
+
+def fetch_one(domain: str, min_px: int, vector: bool):
+    if vector:
+        svg = fetch_vector(domain)
+        if svg:
+            return domain, ("svg", svg)
+    best = fetch_raster(domain, min_px)
+    if best:
+        return domain, ("png", best[1])
+    return domain, None
 
 
 def main() -> None:
@@ -83,9 +112,11 @@ def main() -> None:
     ap.add_argument("--domains", required=True)
     ap.add_argument("--assets", required=True)
     ap.add_argument("--out-json", required=True)
-    ap.add_argument("--workers", type=int, default=24)
+    ap.add_argument("--existing", help="sender_logo_map.json; fav-* slugs are reused so assets do not duplicate")
+    ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--min-px", type=int, default=32)
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--no-vector", action="store_true", help="skip favicons.page, raster only")
     args = ap.parse_args()
 
     cand = json.loads(Path(args.domains).read_text(encoding="utf-8"))
@@ -95,43 +126,58 @@ def main() -> None:
     if args.limit:
         domains = domains[: args.limit]
 
+    existing_slugs: dict[str, str] = {}
+    if args.existing:
+        payload = json.loads(Path(args.existing).read_text(encoding="utf-8"))
+        existing_slugs = {d: s for d, s in (payload.get("domains") or {}).items() if s.startswith("fav-")}
+
     results = {}
     done = 0
     with futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-        for domain, best in pool.map(lambda d: fetch_one(d, args.min_px), domains):
+        for domain, best in pool.map(lambda d: fetch_one(d, args.min_px, not args.no_vector), domains):
             done += 1
             if best:
-                results[domain] = best[1]
+                results[domain] = best
             if done % 250 == 0:
                 print(f"  {done}/{len(domains)} fetched, {len(results)} usable", flush=True)
 
     # drop hosting placeholders: one icon shared by many unrelated domains
-    digests = {d: hashlib.sha256(b).hexdigest() for d, b in results.items()}
+    digests = {d: hashlib.sha256(payload).hexdigest() for d, (_, payload) in results.items()}
     counts = Counter(digests.values())
     dropped = [d for d, h in digests.items() if counts[h] > DEFAULT_SHARE_THRESHOLD]
     for d in dropped:
         results.pop(d, None)
 
     assets = Path(args.assets)
+    assets.mkdir(parents=True, exist_ok=True)
     mapping = {}
     used = set()
+    written = Counter()
     for domain in sorted(results):
-        slug = "fav-" + re.sub(r"[^a-z0-9]+", "-", domain.lower()).strip("-")
-        base = slug
-        n = 2
-        while slug in used:
-            slug = f"{base}-{n}"
-            n += 1
+        kind, payload = results[domain]
+        slug = existing_slugs.get(domain)
+        if not slug:
+            base = "fav-" + re.sub(r"[^a-z0-9]+", "-", domain.lower()).strip("-")
+            slug = base
+            n = 2
+            while slug in used or (assets / f"{slug}.svg").exists() or (assets / f"{slug}.png").exists():
+                slug = f"{base}-{n}"
+                n += 1
         used.add(slug)
-        (assets / f"{slug}.png").write_bytes(results[domain])
+        (assets / f"{slug}.{kind}").write_bytes(payload)
+        for other in ("svg", "png", "ico"):
+            if other != kind:
+                (assets / f"{slug}.{other}").unlink(missing_ok=True)
         mapping[domain] = slug
+        written[kind] += 1
 
     Path(args.out_json).write_text(json.dumps(mapping, ensure_ascii=False, indent=0), encoding="utf-8")
     print(json.dumps({
         "candidates": len(domains),
         "usable": len(results),
+        "written_svg": written["svg"],
+        "written_png": written["png"],
         "dropped_shared_icon": len(dropped),
-        "written_png": len(mapping),
     }, indent=1))
     if dropped:
         Path(args.out_json + ".shared-dropped.json").write_text(json.dumps(sorted(dropped), indent=0))

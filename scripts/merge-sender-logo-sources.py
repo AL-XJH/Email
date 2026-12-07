@@ -363,6 +363,12 @@ def main() -> None:
     ap.add_argument("--favicons-json", help="domain -> slug map from fetch-sender-favicons.py")
     ap.add_argument("--logotyp-json", help="crawl output from fetch-logotyp-logos.py (domain -> brand/svg)")
     ap.add_argument("--svglogo", help="local clone of github.com/HeyHuazi/SVGLOGO (src/data/svgs.ts + static/library)")
+    ap.add_argument("--thesvg-json", help="src/data/icons.json from github.com/glincker/thesvg")
+    ap.add_argument("--thesvg-remote",
+                    default="https://raw.githubusercontent.com/glincker/thesvg/main/public")
+    ap.add_argument("--svgl-ts", help="src/data/svgs.ts from github.com/pheralb/svgl")
+    ap.add_argument("--svgl-remote",
+                    default="https://raw.githubusercontent.com/pheralb/svgl/main/static")
     ap.add_argument("--upgrade-favicons", action="store_true",
                     help="replace a base-map fav-* entry when a vector source covers the same domain")
     ap.add_argument("--out", required=True)
@@ -602,6 +608,158 @@ def main() -> None:
                 brand_domains[title].add(dom)
             names_claims[norm(title)].add(slug)
 
+    # ---- thesvg (github.com/glincker/thesvg, MIT) ----
+    # Brand index ships the official site per entry (src/data/icons.json), so the
+    # domain link is metadata instead of a name guess. Marks live under
+    # public/icons/<slug>/default.svg in the repo; we pull them over raw HTTPS.
+    ts_stats = {"entries": 0, "no_website": 0, "usable": 0, "covered_by_base": 0,
+                "skipped_wide": 0, "failed": 0}
+    if args.thesvg_json:
+        import urllib.request
+        from concurrent.futures import ThreadPoolExecutor
+
+        entries = json.loads(Path(args.thesvg_json).read_text(encoding="utf-8"))
+        incoming = Path(args.assets) / ".incoming"
+        incoming.mkdir(parents=True, exist_ok=True)
+        ts_plan = {}
+        for e in entries:
+            ts_stats["entries"] += 1
+            brand = e.get("title") or e.get("slug") or ""
+            slug = e.get("slug") or ""
+            rel = f"icons/{slug}/default.svg" if slug else ""
+            if not e.get("url") or not rel:
+                ts_stats["no_website"] += 1
+                continue
+            targets = []
+            for dom in host_suffixes(e["url"]):
+                if dom in skip:
+                    continue
+                hit = base_domains.get(dom)
+                if hit and not hit.startswith("fav-"):
+                    ts_stats["covered_by_base"] += 1
+                    continue
+                targets.append(dom)
+            if not targets:
+                continue
+            ts_plan[f"ts-{slug}"] = (rel.lstrip("/"), brand, targets)
+
+        def download_ts(item):
+            stem, (rel, brand, targets) = item
+            dest = incoming / f"{stem}.svg"
+            if dest.is_file() and dest.stat().st_size > 0:
+                return stem, brand, targets, dest
+            # variants in icons.json are site paths (color.svg) while the repo
+            # stores the same marks as default.svg; try both before giving up.
+            for rel_try in (rel, rel.replace("/default.svg", "/color.svg")):
+                try:
+                    req = urllib.request.Request(f"{args.thesvg_remote}/{rel_try}",
+                                                 headers={"User-Agent": "lanqin-email logo sync"})
+                    with urllib.request.urlopen(req, timeout=25) as resp:
+                        data = resp.read()
+                    if b"<svg" not in data[:600]:
+                        continue
+                    dest.write_bytes(data)
+                    return stem, brand, targets, dest
+                except Exception:  # noqa: BLE001
+                    continue
+            return stem, brand, targets, None
+
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            for stem, brand, targets, dest in pool.map(download_ts, ts_plan.items()):
+                if dest is None:
+                    ts_stats["failed"] += 1
+                    continue
+                ratio = svg_ratio(dest)
+                if ratio is not None and ratio > SVG_ASPECT_OK:
+                    ts_stats["skipped_wide"] += 1
+                    dest.unlink(missing_ok=True)
+                    continue
+                asset_plan[stem] = dest
+                ts_stats["usable"] += 1
+                for dom in targets:
+                    claims[dom].append({"source": "ts", "slug": stem, "brand": brand, "asset": dest})
+                    brand_domains[brand].add(dom)
+                names_claims[norm(brand)].add(stem)
+
+    # ---- svgl (github.com/pheralb/svgl, MIT) ----
+    # Same shape as thesvg: src/data/svgs.ts carries title + official url per entry,
+    # marks under static/library/. Dev/AI heavy, so most domains are already covered.
+    svgl_stats = {"entries": 0, "no_website": 0, "usable": 0, "covered_by_base": 0,
+                  "skipped_wide": 0, "failed": 0}
+    if args.svgl_ts:
+        import urllib.request
+        from concurrent.futures import ThreadPoolExecutor
+
+        body = Path(args.svgl_ts).read_text(encoding="utf-8")
+        incoming = Path(args.assets) / ".incoming"
+        incoming.mkdir(parents=True, exist_ok=True)
+        svgl_plan = {}
+        for chunk in body.split("\n  {\n")[1:]:
+            blk = chunk.split("\n  },", 1)[0]
+            title = ts_field(blk, "title") or ""
+            url = ts_field(blk, "url")
+            if not title or not url:
+                continue
+            m = re.search(r'(?m)^\s*route:\s*(\{[^}]*\}|"(?:[^"\\]|\\.)*")', blk)
+            if not m:
+                continue
+            route = None
+            if m.group(1).startswith("{"):
+                lm = re.search(r'light:\s*("(?:[^"\\]|\\.)*")', m.group(1))
+                route = json.loads(lm.group(1)) if lm else None
+            else:
+                route = json.loads(m.group(1))
+            if not route:
+                continue
+            svgl_stats["entries"] += 1
+            targets = []
+            for dom in host_suffixes(url):
+                if dom in skip:
+                    continue
+                hit = base_domains.get(dom)
+                if hit and not hit.startswith("fav-"):
+                    svgl_stats["covered_by_base"] += 1
+                    continue
+                targets.append(dom)
+            if not targets:
+                continue
+            stem = f"svgl-{Path(route).stem}"
+            svgl_plan[stem] = (route.lstrip("/"), title, targets)
+
+        def download_svgl(item):
+            stem, (rel, title, targets) = item
+            dest = incoming / f"{stem}.svg"
+            if dest.is_file() and dest.stat().st_size > 0:
+                return stem, title, targets, dest
+            try:
+                req = urllib.request.Request(f"{args.svgl_remote}/{rel}",
+                                             headers={"User-Agent": "lanqin-email logo sync"})
+                with urllib.request.urlopen(req, timeout=25) as resp:
+                    data = resp.read()
+                if b"<svg" not in data[:600]:
+                    return stem, title, targets, None
+                dest.write_bytes(data)
+                return stem, title, targets, dest
+            except Exception:  # noqa: BLE001
+                return stem, title, targets, None
+
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            for stem, title, targets, dest in pool.map(download_svgl, svgl_plan.items()):
+                if dest is None:
+                    svgl_stats["failed"] += 1
+                    continue
+                ratio = svg_ratio(dest)
+                if ratio is not None and ratio > SVG_ASPECT_OK:
+                    svgl_stats["skipped_wide"] += 1
+                    dest.unlink(missing_ok=True)
+                    continue
+                asset_plan[stem] = dest
+                svgl_stats["usable"] += 1
+                for dom in targets:
+                    claims[dom].append({"source": "svgl", "slug": stem, "brand": title, "asset": dest})
+                    brand_domains[title].add(dom)
+                names_claims[norm(title)].add(stem)
+
     # ---- Simple Icons (assets + tint only; domains come from MANUAL_DOMAINS) ----
     si_stats = {"icons": 0}
     if args.si_json:
@@ -695,7 +853,7 @@ def main() -> None:
             # svglogo is domain-keyed straight from the brand's own metadata, while
             # vlz/gb/logotyp are brand-keyed guesses; when they disagree the
             # metadata wins (tsinghua.edu.cn: sv-THU vs lg-tsinghua-university).
-            sv_only = [c for c in cl if c["source"] == "sv"]
+            sv_only = [c for c in cl if c["source"] in ("sv", "ts", "svgl")]
             if len(sv_only) == 1:
                 added[dom] = sv_only[0]["slug"]
                 continue
@@ -705,7 +863,7 @@ def main() -> None:
             else:
                 ambiguous.append((dom, sorted({c["slug"] for c in cl})))
             continue
-        order = {"vlz": 0, "sv": 1, "gb": 2, "si": 3}
+        order = {"vlz": 0, "sv": 1, "ts": 2, "svgl": 3, "gb": 4, "si": 5}
         best = sorted(cl, key=lambda c: order.get(c["source"], 9))[0]
         added[dom] = best["slug"]
         if len({c["slug"] for c in cl}) > 1:
@@ -750,7 +908,7 @@ def main() -> None:
         "added": {"domains": len(added), "names": len(added_names), "assets": len(to_copy),
                   "upgraded_from_favicon": len(upgraded)},
         "sources": {"vlz": vlz_stats, "gb": gb_stats, "si": si_stats, "logotyp": lg_stats,
-                    "svglogo": sv_stats},
+                    "svglogo": sv_stats, "thesvg": ts_stats, "svgl": svgl_stats},
         "total": {"domains": len(domains), "names": len(names)},
         "conflicts_same_brand": len(conflicts),
         "ambiguous_skipped": len(ambiguous),
@@ -794,7 +952,7 @@ def main() -> None:
             continue
         if p.suffix.lower() not in {".svg", ".png", ".ico"}:
             continue
-        if not p.stem.startswith(("vlz-", "sv-", "gb-", "si-", "fav-", "lg-")):
+        if not p.stem.startswith(("vlz-", "sv-", "ts-", "svgl-", "gb-", "si-", "fav-", "lg-")):
             continue
         p.unlink()
         pruned += 1
