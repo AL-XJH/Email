@@ -1965,15 +1965,15 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
           })}
         </div>
         <div className="hidden md:block">
-          <Table>
+          <Table className="table-fixed">
             <TableHeader>
               <TableRow>
-                <TableHead>{uiText("邮件")}</TableHead>
-                <TableHead>{uiText("邮箱")}</TableHead>
-                <TableHead>{uiText("发件人")}</TableHead>
-                <TableHead>{uiText("文件夹")}</TableHead>
-                <TableHead>{uiText("时间")}</TableHead>
-                <TableHead className="w-20 text-right">{uiText("操作")}</TableHead>
+                <TableHead className="w-[23%]">{uiText("邮件")}</TableHead>
+                <TableHead className="w-[19%]">{uiText("邮箱")}</TableHead>
+                <TableHead className="hidden w-[12%] lg:table-cell">{uiText("发件人")}</TableHead>
+                <TableHead className="w-[18%]">{uiText("文件夹")}</TableHead>
+                <TableHead className="w-[15%]">{uiText("时间")}</TableHead>
+                <TableHead className="w-[13%] text-right">{uiText("操作")}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -1981,13 +1981,13 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
                 const recipientSummary = adminMessageRecipientSummary(message)
                 return (
                   <TableRow key={message.id}>
-                    <TableCell className="max-w-[360px]">
+                    <TableCell>
                       <div className="truncate font-medium">{message.subject}</div>
                       <div className="truncate text-xs text-muted-foreground">
                         {message.snippet}
                       </div>
                     </TableCell>
-                    <TableCell className="max-w-[260px]">
+                    <TableCell>
                       <div className="truncate font-medium">
                         {message.mailboxAddress || message.recipientAddress || "-"}
                       </div>
@@ -2007,13 +2007,18 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
                           </div>
                         )}
                     </TableCell>
-                    <TableCell className="max-w-[220px] truncate" title={adminSenderTitle(message)}>
+                    <TableCell
+                      className="hidden truncate lg:table-cell"
+                      title={adminSenderTitle(message)}
+                    >
                       {adminSenderDisplayName(message)}
                     </TableCell>
                     <TableCell>
-                      <Badge variant="secondary">{folderName(message.folder)}</Badge>
+                      <Badge variant="secondary" className="max-w-full">
+                        <span className="min-w-0 truncate">{folderName(message.folder)}</span>
+                      </Badge>
                     </TableCell>
-                    <TableCell className="whitespace-nowrap tabular-nums text-muted-foreground">
+                    <TableCell className="tabular-nums text-muted-foreground">
                       {formatDate(message.receivedAt)}
                     </TableCell>
                     <TableCell className="text-right">
@@ -2231,47 +2236,46 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
           ))}
         </div>
         <div className="hidden md:block">
-          <Table>
+          <Table className="table-fixed">
             <TableHeader>
               <TableRow>
-                <TableHead>{uiText("事件")}</TableHead>
-                <TableHead>{uiText("发件邮箱")}</TableHead>
-                <TableHead>{uiText("收件人")}</TableHead>
-                <TableHead>Message-ID</TableHead>
-                <TableHead>{uiText("错误")}</TableHead>
-                <TableHead>{uiText("时间")}</TableHead>
+                <TableHead className="w-[9%]">{uiText("事件")}</TableHead>
+                <TableHead className="w-[17%]">{uiText("发件邮箱")}</TableHead>
+                <TableHead className="w-[21%]">{uiText("收件人")}</TableHead>
+                <TableHead className="hidden w-[22%] lg:table-cell">Message-ID</TableHead>
+                <TableHead className="w-[18%]">{uiText("错误")}</TableHead>
+                <TableHead className="w-[13%]">{uiText("时间")}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {items.map((item) => (
                 <TableRow key={item.id}>
                   <TableCell>
-                    <StatusBadge tone={sendAuditTone(item.event)}>
-                      {uiText(sendAuditEventLabel(item.event || ""))}
+                    <StatusBadge tone={sendAuditTone(item.event)} className="max-w-full">
+                      <span className="min-w-0 truncate">
+                        {uiText(sendAuditEventLabel(item.event || ""))}
+                      </span>
                     </StatusBadge>
                   </TableCell>
-                  <TableCell className="max-w-[220px] truncate">
+                  <TableCell className="truncate">
                     {item.mailboxAddress || item.mailboxId || "-"}
                   </TableCell>
-                  <TableCell
-                    className="max-w-[260px] truncate"
-                    title={(item.recipients || []).join(", ")}
-                  >
+                  <TableCell className="truncate" title={(item.recipients || []).join(", ")}>
                     {(item.recipients || []).join(", ") || "-"}
                   </TableCell>
                   <TableCell
-                    className="max-w-[240px] truncate"
+                    className="hidden truncate lg:table-cell"
                     title={item.messageId || item.sentMessageId || ""}
                   >
                     {item.messageId || item.sentMessageId || "-"}
                   </TableCell>
                   <TableCell
-                    className="max-w-[260px] truncate text-destructive"
+                    className="truncate text-destructive"
                     title={item.error ? uiText(errorMessage(item.error)) : ""}
                   >
                     {item.error ? uiText(errorMessage(item.error)) : "-"}
                   </TableCell>
-                  <TableCell className="whitespace-nowrap tabular-nums text-muted-foreground">
+                  <TableCell className="tabular-nums text-muted-foreground">
                     {formatDate(item.createdAt)}
                   </TableCell>
                 </TableRow>
@@ -2451,35 +2455,35 @@ function AdminDeliveryQueueSection({
           ))}
         </div>
         <div className="hidden md:block">
-          <Table>
+          <Table className="table-fixed">
             <TableHeader>
               <TableRow>
-                <TableHead>{uiText("类型")}</TableHead>
-                <TableHead>{uiText("任务 ID")}</TableHead>
-                <TableHead>{uiText("状态")}</TableHead>
-                <TableHead>{uiText("尝试")}</TableHead>
-                <TableHead>{uiText("下次重试")}</TableHead>
-                <TableHead>{uiText("错误")}</TableHead>
-                <TableHead>{uiText("更新时间")}</TableHead>
-                <TableHead className="text-right">{uiText("操作")}</TableHead>
+                <TableHead className="w-[8%]">{uiText("类型")}</TableHead>
+                <TableHead className="w-[15%]">{uiText("任务 ID")}</TableHead>
+                <TableHead className="w-[8%]">{uiText("状态")}</TableHead>
+                <TableHead className="hidden w-[6%] lg:table-cell">{uiText("尝试")}</TableHead>
+                <TableHead className="hidden w-[13%] lg:table-cell">{uiText("下次重试")}</TableHead>
+                <TableHead className="w-[20%]">{uiText("错误")}</TableHead>
+                <TableHead className="w-[14%]">{uiText("更新时间")}</TableHead>
+                <TableHead className="w-[16%] text-right">{uiText("操作")}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {items.map((item) => (
                 <TableRow key={`${item.queueType}:${item.id}`}>
-                  <TableCell>{uiText(label(item.queueType))}</TableCell>
-                  <TableCell className="max-w-[220px] truncate" title={item.id}>
+                  <TableCell className="truncate">{uiText(label(item.queueType))}</TableCell>
+                  <TableCell className="truncate" title={item.id}>
                     {item.id}
                   </TableCell>
                   <TableCell>
-                    <StatusBadge tone={queueTone(item.status)}>
-                      {uiText(label(item.status))}
+                    <StatusBadge tone={queueTone(item.status)} className="max-w-full">
+                      <span className="min-w-0 truncate">{uiText(label(item.status))}</span>
                     </StatusBadge>
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="hidden lg:table-cell">
                     {uiText("{0}", [item.attemptCount])}/{uiText("{0}", [item.maxAttempts])}
                   </TableCell>
-                  <TableCell className="whitespace-nowrap">
+                  <TableCell className="hidden lg:table-cell">
                     {item.status === "failed" && item.retryState === "terminal"
                       ? uiText("已终止")
                       : item.nextAttemptAt
@@ -2487,7 +2491,7 @@ function AdminDeliveryQueueSection({
                         : "-"}
                   </TableCell>
                   <TableCell
-                    className="max-w-[240px] truncate text-destructive"
+                    className="truncate text-destructive"
                     title={
                       item.lastError
                         ? uiText(
@@ -2506,7 +2510,7 @@ function AdminDeliveryQueueSection({
                         )
                       : "-"}
                   </TableCell>
-                  <TableCell className="whitespace-nowrap text-muted-foreground">
+                  <TableCell className="text-muted-foreground">
                     {formatDate(item.updatedAt)}
                   </TableCell>
                   <TableCell>
