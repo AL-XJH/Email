@@ -192,7 +192,7 @@ func (a *App) handleTelegramCallback(ctx context.Context, settings telegramSetti
 	switch action {
 	case "p":
 		a.answerTelegramCallback(ctx, token, cb.ID, "")
-		text := telegramPreviewText(card, body)
+		text := telegramPreviewText(payload, body)
 		markup := map[string]any{"inline_keyboard": [][]map[string]any{
 			{{"text": "返回", "callback_data": "l:" + outboxID}},
 		}}
@@ -363,12 +363,22 @@ func (a *App) telegramSummarize(ctx context.Context, body string) (string, error
 	return out, nil
 }
 
-func telegramPreviewText(card, body string) string {
-	text := strings.TrimSpace(card)
-	if body = strings.TrimSpace(body); body != "" {
-		text += "\n\n" + body
+func telegramPreviewText(payload telegramNotificationPayload, body string) string {
+	if strings.TrimSpace(payload.Subject) == "" && strings.TrimSpace(payload.From) == "" {
+		text := strings.TrimSpace(payload.Text)
+		if body = strings.TrimSpace(body); body != "" {
+			text += "\n\n" + body
+		}
+		return telegramTruncateRunes(text, 4000)
 	}
-	return telegramTruncateRunes(text, 4000)
+	return telegramCardHTML(telegramMessageContent{
+		From:        payload.From,
+		FromAddress: payload.FromAddress,
+		Subject:     payload.Subject,
+		Body:        body,
+		Mailbox:     payload.Mailbox,
+		ReceivedAt:  payload.SentAt,
+	}, true)
 }
 
 func (a *App) editTelegramMessage(ctx context.Context, token, chatID string, messageID int64, text string, markup map[string]any) error {
@@ -377,6 +387,9 @@ func (a *App) editTelegramMessage(ctx context.Context, token, chatID string, mes
 		"message_id":               messageID,
 		"text":                     telegramTruncateRunes(text, 4000),
 		"disable_web_page_preview": true,
+	}
+	if telegramLooksLikeHTML(text) {
+		body["parse_mode"] = "HTML"
 	}
 	if markup != nil {
 		body["reply_markup"] = markup

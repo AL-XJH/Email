@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -70,19 +71,40 @@ func TestTelegramCardTextLayout(t *testing.T) {
 	}
 }
 
-// 正文不进推送：长邮件会被截成半截，改成点「预览」再看全文。
-func TestTelegramCardDoesNotCarryBody(t *testing.T) {
+// 新卡片把正文放进引用块，最多 12 行；第 13 行只留省略号。
+func TestTelegramCardCarriesBodyInQuote(t *testing.T) {
 	parts := telegramMessagePartsFor(telegramMessageContent{
-		From: "Sender", Subject: "主题", Body: "这段正文不该出现在推送卡片里", ReceivedAt: "2026-12-04T10:53:21Z",
+		From: "Sender", Subject: "主题", Body: "这段正文应该出现在推送卡片里", ReceivedAt: "2026-12-04T10:53:21Z",
 	})
 	if len(parts) != 1 {
 		t.Fatalf("卡片应只有一条，实际 %d", len(parts))
 	}
-	if strings.Contains(parts[0], "不该出现在推送卡片里") {
-		t.Fatalf("正文漏进了卡片：%q", parts[0])
+	card := parts[0]
+	if !strings.HasPrefix(card, "<b>主题</b>\n<code>Sender</code>\n") {
+		t.Fatalf("卡片标题/发件人不对：%q", card)
 	}
-	if !strings.HasPrefix(parts[0], "主题\n"+telegramCardDivider+"\n") {
-		t.Fatalf("卡片标题/分隔线不对：%q", parts[0])
+	if !strings.Contains(card, "<blockquote>这段正文应该出现在推送卡片里") {
+		t.Fatalf("正文没有进引用块：%q", card)
+	}
+	if !strings.HasSuffix(card, "</blockquote>\n<code>12/04 10:53</code>") {
+		t.Fatalf("卡片尾部时间不对：%q", card)
+	}
+}
+
+func TestTelegramBodyHTMLKeepsTwelveLinesThenEllipsis(t *testing.T) {
+	lines := make([]string, 0, 14)
+	for i := 1; i <= 14; i++ {
+		lines = append(lines, fmt.Sprintf("第 %02d 行", i))
+	}
+	got := telegramBodyHTML(strings.Join(lines, "\n"), false)
+	if !strings.Contains(got, "第 12 行") {
+		t.Fatalf("第 12 行应保留：%q", got)
+	}
+	if strings.Contains(got, "第 13 行") {
+		t.Fatalf("第 13 行应被截掉：%q", got)
+	}
+	if strings.Count(got, "…") != 1 || !strings.HasSuffix(got, "\n…") {
+		t.Fatalf("第 13 行应只有一个省略号：%q", got)
 	}
 }
 

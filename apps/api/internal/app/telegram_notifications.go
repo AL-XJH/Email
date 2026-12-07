@@ -32,9 +32,15 @@ const (
 	telegramNotificationManualCooldown = 10 * time.Second
 	// 推送总长度（消息头 + 正文 + 时间）最多 200 字；超出部分截断。
 	telegramNotificationTextBudget = 200
+	// 推送里正文引用块最多显示 12 行；第 13 行固定是省略号。
+	telegramBodyMaxLines = 12
+	// 单行超过这个长度就截断，避免一封全是长段落的邮件撑破 Telegram 4096 上限。
+	telegramBodyLineMaxRunes = 500
+	// 点「展开」时最多渲染这么多正文字符；再多 Telegram 也发不出去。
+	telegramPreviewBodyMaxRunes = 3000
 	// 只留一个省略号：后面没有可点的地方，写「完整内容请点打开邮件」是废话。
 	telegramTruncatedHint = "…"
-	// 卡片里分隔标题与邮件头的那一行，版式取自 mail2telegram。
+	// 摘要卡片里分隔标题与正文的那一行。
 	telegramCardDivider = "-----------"
 )
 
@@ -92,7 +98,7 @@ type telegramAPIResponse struct {
 	Description string `json:"description"`
 	// result 既可能是对象（sendMessage/getMe），也可能是 true（setWebhook/
 	// setChatMenuButton）；用 RawMessage 接住，按方法各取所需。
-	Result json.RawMessage `json:"result"`
+	Result     json.RawMessage `json:"result"`
 	Parameters struct {
 		RetryAfter int `json:"retry_after"`
 	} `json:"parameters"`
@@ -470,12 +476,12 @@ func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID
 		Budget:      telegramNotificationTextBudget,
 	})
 	payload := telegramNotificationPayload{
-		Text:    parts[0],
-		Parts:   parts,
-		URL:     actionURL,
-		Code:    code,
-		Subject: subject,
-		Body:    body,
+		Text:        parts[0],
+		Parts:       parts,
+		URL:         actionURL,
+		Code:        code,
+		Subject:     subject,
+		Body:        body,
 		Mailbox:     mailboxAddress,
 		From:        fromLabel,
 		FromAddress: fromAddress,
@@ -553,9 +559,9 @@ func telegramTruncateRunes(value string, max int) string {
 	return strings.TrimSpace(string(runes[:max])) + "…"
 }
 
-// telegramCardText 推送卡片：纯文本，不做 HTML 转义（parse_mode 已关闭）。
+// telegramCardText 是历史 outbox 的纯文本回退卡片：旧 payload 只有 Text 时
+// 仍能拼出可读内容。新推送不再用它，改走 telegramCardHTML。
 // 版式取自 mail2telegram：标题、分隔线、From/To/Date 三行。
-// 正文不进卡片，点「预览」再看——长邮件塞进推送只会被截成半截。
 func telegramCardText(subject, from, fromAddress, mailbox, receivedAt string) string {
 	// 主题再长也不能撑破 Telegram 4096 上限，卡片本身就要能独立发出去。
 	lines := []string{telegramTruncateRunes(telegramCleanLine(subject, "(无主题)"), 180), telegramCardDivider}
@@ -595,7 +601,66 @@ type telegramMessageContent struct {
 // telegramMessagePartsFor 目前固定只发一条卡片；保留 Parts 结构是为了重试时
 // 仍能按段记账，不排除以后把超长邮件再拆段。
 func telegramMessagePartsFor(content telegramMessageContent) []string {
-	return []string{telegramCardText(content.Subject, content.From, content.FromAddress, content.Mailbox, content.ReceivedAt)}
+	return []string{telegramCardHTML(content, false)}
+}
+
+// telegramCardHTML 拼推送卡片：主题、发件人、最多 12 行正文引用、时间。
+// 正文只截行数不截整封，用户点「展开」时再看全文。
+func telegramCardHTML(content telegramMessageContent, full bool) string {
+	subject := telegramTruncateRunes(telegramCleanLine(content.Subject, "(无主题)"), 180)
+	sender := telegramTruncateRunes(telegramCleanLine(content.From, "未知发件人"), 80)
+	if address := strings.TrimSpace(content.FromAddress); address != "" && !strings.Contains(sender, address) {
+		sender += " <" + address + ">"
+	}
+	text := "<b>" + telegramEscapeText(subject) + "</b>\n<code>" + telegramEscapeText(sender) + "</code>"
+	if body := telegramBodyHTML(content.Body, full); body != "" {
+		text += "\n<blockquote>" + body + "</blockquote>"
+	}
+	if stamp := telegramReceivedStamp(content.ReceivedAt); stamp != "" {
+		text += "\n<code>" + telegramEscapeText(stamp) + "</code>"
+	}
+	return text
+}
+
+// telegramLooksLikeHTML 只把新版卡片按 HTML 发；旧 outbox 里的纯文本卡片
+// 不能被当成 HTML 解析，否则主题里的 & < 会整条发送失败。
+func telegramLooksLikeHTML(text string) bool {
+	text = strings.TrimSpace(text)
+	return strings.HasPrefix(text, "<b>") && strings.Contains(text, "</b>")
+}
+
+// telegramBodyHTML 把纯文本正文转成引用块里的 HTML。compact 模式只保留
+// 前 12 行，第 13 行固定是省略号；full 模式用于「展开」，只按总字数截断。
+func telegramBodyHTML(body string, full bool) string {
+	body = normalizePlainBody(body)
+	if body == "" {
+		return ""
+	}
+	protected, links := protectLongLinks(body)
+	limit := telegramBodyLineMaxRunes * telegramBodyMaxLines
+	if full {
+		limit = telegramPreviewBodyMaxRunes
+	}
+	chunk, rest := takeTelegramChunk([]rune(protected), limit)
+	truncated := len(rest) > 0
+	lines := strings.Split(chunk, "\n")
+	if !full && len(lines) > telegramBodyMaxLines {
+		lines = lines[:telegramBodyMaxLines]
+		truncated = true
+	}
+	for i, line := range lines {
+		if !full && len([]rune(line)) > telegramBodyLineMaxRunes {
+			line, rest = takeTelegramChunk([]rune(line), telegramBodyLineMaxRunes)
+			lines[i] = line
+			if len(rest) > 0 {
+				truncated = true
+			}
+		}
+	}
+	if truncated {
+		lines = append(lines, telegramTruncatedHint)
+	}
+	return telegramChunkHTML(strings.Join(lines, "\n"), links)
 }
 
 // takeTelegramChunk 按 rune 数切一段，返回本段和剩余部分。
@@ -874,6 +939,9 @@ func (a *App) deliverTelegramMessage(ctx context.Context, settings telegramSetti
 			"text":                     part,
 			"disable_web_page_preview": true,
 		}
+		if telegramLooksLikeHTML(part) {
+			body["parse_mode"] = "HTML"
+		}
 		// 按钮只挂在第一条：预览 / 摘要 / 打开邮件。
 		if i == 0 {
 			if markup := telegramReplyMarkup(payload, outboxID, true, a.aiTranslateConfigured()); markup != nil {
@@ -926,7 +994,7 @@ func (a *App) deliverTelegramMessage(ctx context.Context, settings telegramSetti
 func telegramReplyMarkup(payload telegramNotificationPayload, outboxID string, withCopy, withSummary bool) map[string]any {
 	rows := [][]map[string]any{}
 	if outboxID != "" {
-		row := []map[string]any{{"text": "预览", "callback_data": "p:" + outboxID}}
+		row := []map[string]any{{"text": "展开", "callback_data": "p:" + outboxID}}
 		if withSummary {
 			row = append(row, map[string]any{"text": "摘要", "callback_data": "s:" + outboxID})
 		}

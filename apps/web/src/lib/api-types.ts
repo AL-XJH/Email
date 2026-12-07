@@ -320,6 +320,8 @@ export type MailTranslation = {
 }
 export type SendPayload = {
   mailboxId?: string
+  // 发件地址：留空用邮箱自身地址；别名/授权地址必须命中 send_as_grants。
+  from?: string
   // 客户端生成的幂等键：超时重试/双击不会在草稿箱里出现两份。
   clientToken?: string
   to: string[]

@@ -206,17 +206,17 @@ func TestTelegramRuleOutboxIsIdempotentAndRetriesRateLimit(t *testing.T) {
 		t.Fatalf("deliveredAt=%q err=%v", deliveredAt, err)
 	}
 	text, _ := deliveredBody["text"].(string)
-	if !strings.Contains(text, "Build <passed>") || !strings.Contains(text, "Sender & Team") {
-		t.Fatalf("卡片应保留纯文本标题与发件人: %q", text)
+	if !strings.Contains(text, "Build &lt;passed&gt;") || !strings.Contains(text, "Sender &amp; Team") {
+		t.Fatalf("卡片应转义主题与发件人: %q", text)
 	}
-	if !strings.Contains(text, "To\t\t:\t"+mailbox.Address) {
-		t.Fatalf("卡片应显示收件邮箱: %q", text)
+	if strings.Contains(text, "To		:	") {
+		t.Fatalf("卡片不应再显示收件人地址: %q", text)
 	}
-	if strings.Contains(text, "Sensitive preview text") {
-		t.Fatalf("正文不该进卡片，应由「预览」按钮展开: %q", text)
+	if !strings.Contains(text, "<blockquote>Sensitive preview text") {
+		t.Fatalf("正文应放进引用块: %q", text)
 	}
-	if mode, _ := deliveredBody["parse_mode"].(string); mode != "" {
-		t.Fatalf("卡片应为纯文本，parse_mode=%q", mode)
+	if mode, _ := deliveredBody["parse_mode"].(string); mode != "HTML" {
+		t.Fatalf("卡片应使用 HTML parse_mode，实际 %q", mode)
 	}
 	markup, ok := deliveredBody["reply_markup"].(map[string]any)
 	if !ok || markup["inline_keyboard"] == nil {
@@ -468,8 +468,8 @@ func TestTelegramReplyMarkup(t *testing.T) {
 	if len(rows) != 3 {
 		t.Fatalf("expected 3 button rows, got %d: %#v", len(rows), markup)
 	}
-	if rows[0][0]["text"] != "预览" || rows[0][0]["callback_data"] != "p:tgn_test" {
-		t.Fatalf("preview button wrong: %#v", rows[0])
+	if rows[0][0]["text"] != "展开" || rows[0][0]["callback_data"] != "p:tgn_test" {
+		t.Fatalf("展开 button wrong: %#v", rows[0])
 	}
 	if rows[0][1]["text"] != "摘要" || rows[0][1]["callback_data"] != "s:tgn_test" {
 		t.Fatalf("summary button wrong: %#v", rows[0])
@@ -555,11 +555,14 @@ func TestTelegramNotificationCarriesVerificationCodeButton(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	text, _ := delivered["text"].(string)
-	if !strings.HasPrefix(text, "您的临时 ChatGPT 验证码\n"+telegramCardDivider+"\nFrom\t:\tChatGPT") {
-		t.Fatalf("卡片应为标题、分隔线、From 行: %q", text)
+	if !strings.HasPrefix(text, "<b>您的临时 ChatGPT 验证码</b>\n<code>ChatGPT &lt;noreply@example.test&gt;</code>\n<blockquote>") {
+		t.Fatalf("卡片应为标题、发件人、正文引用块: %q", text)
 	}
-	if strings.Contains(text, "输入此临时验证码以继续") {
-		t.Fatalf("正文不该进卡片: %q", text)
+	if !strings.Contains(text, "输入此临时验证码以继续：857149") {
+		t.Fatalf("正文应进引用块: %q", text)
+	}
+	if mode, _ := delivered["parse_mode"].(string); mode != "HTML" {
+		t.Fatalf("卡片应使用 HTML parse_mode，实际 %q", mode)
 	}
 	markup, ok := delivered["reply_markup"].(map[string]any)
 	if !ok {
@@ -601,7 +604,6 @@ func TestTelegramMessageURLIncludesExternalAccount(t *testing.T) {
 		t.Fatalf("深链缺少邮箱或邮件参数: %q", external)
 	}
 }
-
 
 func TestTelegramCallAcceptsBooleanResult(t *testing.T) {
 	a := newTelegramTestApp(t)

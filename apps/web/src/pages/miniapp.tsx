@@ -27,10 +27,15 @@ declare global {
 }
 
 type Filter = "all" | "unread"
-type View =
-  | { kind: "list" }
-  | { kind: "read"; id: string }
-  | { kind: "compose"; to?: string; subject?: string }
+type View = { kind: "list" } | { kind: "read"; id: string } | { kind: "compose" }
+type Draft = {
+  mailboxId: string
+  to: string
+  subject: string
+  text: string
+  inReplyTo?: string
+  references?: string
+}
 
 function formatStamp(value?: string) {
   if (!value) return ""
@@ -44,6 +49,33 @@ function senderLabel(message: MailMessage) {
   return message.fromName?.trim() || message.from
 }
 
+function senderInitial(label: string) {
+  return label.trim().charAt(0).toUpperCase() || "?"
+}
+
+function splitRecipients(value: string) {
+  return value
+    .split(/[,;]/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+// Telegram 客户端有时拿不到 WebApp.initData（例如 SDK 没加载成功），
+// 但启动参数里的 tgWebAppData 仍在 URL hash 中，按同一份 initData 验签即可。
+function readTelegramInitData() {
+  const fromSdk = window.Telegram?.WebApp?.initData?.trim() || ""
+  if (fromSdk) return fromSdk
+  for (const source of [window.location.hash, window.location.search]) {
+    const value = new URLSearchParams(source.replace(/^[#?]/, "")).get("tgWebAppData")
+    if (value?.trim()) return value.trim()
+  }
+  return ""
+}
+
+function errorMessage(error: unknown, fallback: string) {
+  return error instanceof Error && error.message ? error.message : fallback
+}
+
 export function MiniAppPage() {
   const [view, setView] = useState<View>({ kind: "list" })
   const [mailboxes, setMailboxes] = useState<Mailbox[]>([])
@@ -54,31 +86,62 @@ export function MiniAppPage() {
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState("")
   const [booting, setBooting] = useState(true)
+  const [bootAttempt, setBootAttempt] = useState(0)
   const [open, setOpen] = useState<MailMessage | null>(null)
-  const [draft, setDraft] = useState({ to: "", subject: "", text: "" })
+  const [draft, setDraft] = useState<Draft>({
+    mailboxId: "",
+    to: "",
+    subject: "",
+    text: "",
+  })
   const [sending, setSending] = useState(false)
 
   useEffect(() => {
     const webApp = window.Telegram?.WebApp
     webApp?.ready()
     webApp?.expand()
-    webApp?.setHeaderColor?.("#efeff4")
-    webApp?.setBackgroundColor?.("#efeff4")
+    webApp?.setHeaderColor?.("#f8fafc")
+    webApp?.setBackgroundColor?.("#f8fafc")
     let cancelled = false
     const boot = async () => {
       try {
-        const initData = webApp?.initData?.trim() || ""
+        const initData = readTelegramInitData()
+        let sessionError = ""
         if (initData) {
-          await api.miniAppSession(initData)
+          try {
+            await api.miniAppSession(initData)
+          } catch (err) {
+            sessionError = errorMessage(err, "Telegram 登录失败，请从机器人菜单重新打开。")
+          }
         }
-        const list = await api.myMailboxes()
+        let list
+        try {
+          list = await api.myMailboxes()
+        } catch (err) {
+          throw new Error(
+            sessionError ||
+              errorMessage(
+                err,
+                initData
+                  ? "无法读取邮箱列表"
+                  : "没有拿到 Telegram 登录信息，请从机器人菜单重新打开。"
+              ),
+            { cause: err }
+          )
+        }
         if (cancelled) return
         setMailboxes(list.items)
         const stored = window.localStorage.getItem("lanqin.mini.mailbox")
         const preferred = list.items.find((item) => item.id === stored) || list.items[0]
+        const writable =
+          list.items.find((item) => item.id === preferred?.id && item.access !== "read") ||
+          list.items.find((item) => item.access !== "read") ||
+          preferred
         setMailboxId(preferred?.id || "")
+        setDraft((current) => ({ ...current, mailboxId: writable?.id || "" }))
+        setError("")
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : "无法打开 Mini App")
+        if (!cancelled) setError(errorMessage(err, "无法打开 Mini App"))
       } finally {
         if (!cancelled) setBooting(false)
       }
@@ -87,7 +150,7 @@ export function MiniAppPage() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [bootAttempt])
 
   const loadMessages = useCallback(async (id: string, mode: Filter, quiet = false) => {
     if (!id) return
@@ -98,7 +161,7 @@ export function MiniAppPage() {
       setMessages(result.items)
       setError("")
     } catch (err) {
-      setError(err instanceof Error ? err.message : "加载失败")
+      setError(errorMessage(err, "加载失败"))
     } finally {
       if (quiet) setRefreshing(false)
       else setLoading(false)
@@ -112,9 +175,15 @@ export function MiniAppPage() {
   }, [mailboxId, filter, loadMessages])
 
   const unreadCount = useMemo(() => messages.filter((item) => !item.isRead).length, [messages])
+  const sendableMailboxes = useMemo(
+    () => mailboxes.filter((item) => item.access !== "read"),
+    [mailboxes]
+  )
   const activeMailbox = mailboxes.find((item) => item.id === mailboxId)
+  const draftMailbox = sendableMailboxes.find((item) => item.id === draft.mailboxId)
 
   const openMessage = async (id: string) => {
+    setOpen(null)
     setView({ kind: "read", id })
     try {
       const message = await api.message(id)
@@ -123,7 +192,7 @@ export function MiniAppPage() {
         current.map((item) => (item.id === id ? { ...item, isRead: true } : item))
       )
     } catch (err) {
-      setError(err instanceof Error ? err.message : "打开邮件失败")
+      setError(errorMessage(err, "打开邮件失败"))
       setView({ kind: "list" })
     }
   }
@@ -133,48 +202,70 @@ export function MiniAppPage() {
     setOpen((current) =>
       current && current.id === message.id ? { ...current, isStarred: next } : current
     )
+    setMessages((current) =>
+      current.map((item) => (item.id === message.id ? { ...item, isStarred: next } : item))
+    )
     try {
       await api.star(message.id, next)
       window.Telegram?.WebApp?.HapticFeedback?.impactOccurred("light")
-    } catch {
+    } catch (err) {
       setOpen((current) =>
         current && current.id === message.id ? { ...current, isStarred: !next } : current
       )
+      setMessages((current) =>
+        current.map((item) => (item.id === message.id ? { ...item, isStarred: !next } : item))
+      )
+      setError(errorMessage(err, "星标操作失败"))
     }
   }
 
   const startCompose = (message?: MailMessage) => {
     setDraft({
-      to: message?.from || "",
+      mailboxId:
+        sendableMailboxes.find((item) => item.id === mailboxId)?.id ||
+        sendableMailboxes[0]?.id ||
+        "",
+      to: message ? message.replyTo?.trim() || message.from : "",
       subject: message
         ? message.subject.toLowerCase().startsWith("re:")
           ? message.subject
           : `Re: ${message.subject}`
         : "",
       text: "",
+      inReplyTo: message?.messageId,
+      references:
+        message && message.messageId
+          ? [message.references, message.messageId].filter(Boolean).join(" ")
+          : undefined,
     })
     setView({ kind: "compose" })
   }
 
   const sendDraft = async () => {
-    if (!mailboxId || !draft.to.trim() || sending) return
+    const recipients = splitRecipients(draft.to)
+    const sender = sendableMailboxes.find((item) => item.id === draft.mailboxId)
+    if (!sender || recipients.length === 0 || sending) return
     setSending(true)
     try {
       await api.send({
-        mailboxId,
-        to: [draft.to.trim()],
+        mailboxId: sender.id,
+        from: sender.address,
+        to: recipients,
         cc: [],
         bcc: [],
         subject: draft.subject,
         text: draft.text,
         html: "",
+        inReplyTo: draft.inReplyTo,
+        references: draft.references,
         attachments: [],
       })
       window.Telegram?.WebApp?.HapticFeedback?.impactOccurred("medium")
+      setMailboxId(sender.id)
       setView({ kind: "list" })
-      await loadMessages(mailboxId, filter, true)
+      await loadMessages(sender.id, filter, true)
     } catch (err) {
-      setError(err instanceof Error ? err.message : "发送失败")
+      setError(errorMessage(err, "发送失败"))
     } finally {
       setSending(false)
     }
@@ -182,49 +273,73 @@ export function MiniAppPage() {
 
   if (booting) {
     return (
-      <div className="flex min-h-dvh items-center justify-center bg-[#efeff4] text-sm text-muted-foreground">
+      <div className="flex min-h-dvh items-center justify-center bg-background text-sm text-muted-foreground">
         正在打开邮箱…
       </div>
     )
   }
 
+  if (mailboxes.length === 0) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-background px-4">
+        <div className="w-full max-w-sm rounded-md border border-border/70 bg-card p-5 text-center">
+          <Inbox className="mx-auto size-6 text-brand" />
+          <p className="mt-3 text-sm font-medium">打不开邮箱</p>
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            {error || "没有找到可用的邮箱。"}
+          </p>
+          <button
+            type="button"
+            className="mt-4 h-10 w-full rounded-md bg-primary text-sm font-medium text-primary-foreground"
+            onClick={() => {
+              setError("")
+              setBooting(true)
+              setBootAttempt((value) => value + 1)
+            }}
+          >
+            重试
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   return (
-    <div className="min-h-dvh bg-[#efeff4] pb-24 text-foreground">
-      <header className="sticky top-0 z-10 bg-[#efeff4]/95 px-4 pb-2 pt-3 backdrop-blur">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-2">
-            {view.kind !== "list" ? (
-              <button
-                type="button"
-                className="flex size-9 items-center justify-center rounded-full bg-white shadow-sm"
-                onClick={() => {
-                  setView({ kind: "list" })
-                  setOpen(null)
-                }}
-                aria-label="返回"
-              >
-                <ArrowLeft className="size-5" />
-              </button>
-            ) : (
-              <span className="flex size-9 items-center justify-center rounded-xl bg-[#0d5661] text-white">
-                <Inbox className="size-5" />
-              </span>
-            )}
-            <div className="min-w-0">
-              <h1 className="truncate text-[17px] font-semibold leading-tight">
-                {view.kind === "compose" ? "写邮件" : view.kind === "read" ? "邮件详情" : "收件箱"}
-              </h1>
-              {view.kind === "list" && activeMailbox ? (
-                <p className="truncate text-xs text-muted-foreground">{activeMailbox.address}</p>
-              ) : null}
-            </div>
+    <div className="min-h-dvh bg-background pb-24 text-foreground">
+      <header className="sticky top-0 z-10 border-b border-border/70 bg-background/95 backdrop-blur">
+        <div className="flex items-center gap-2 px-3 py-2">
+          {view.kind !== "list" ? (
+            <button
+              type="button"
+              className="flex size-9 shrink-0 items-center justify-center rounded-md border border-border/70 bg-card text-foreground"
+              onClick={() => {
+                setView({ kind: "list" })
+                setOpen(null)
+                setError("")
+              }}
+              aria-label="返回"
+            >
+              <ArrowLeft className="size-4" />
+            </button>
+          ) : (
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-brand-soft text-brand">
+              <Inbox className="size-4" />
+            </span>
+          )}
+          <div className="min-w-0 flex-1">
+            <h1 className="truncate text-[15px] font-semibold leading-tight">
+              {view.kind === "compose" ? "写邮件" : view.kind === "read" ? "邮件详情" : "收件箱"}
+            </h1>
+            {view.kind === "list" && activeMailbox ? (
+              <p className="truncate text-[11px] text-muted-foreground">{activeMailbox.address}</p>
+            ) : null}
           </div>
           {view.kind === "list" ? (
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5">
               {mailboxes.length > 1 ? (
                 <label className="relative flex items-center">
                   <select
-                    className="h-9 max-w-[9rem] appearance-none truncate rounded-full bg-white pl-3 pr-8 text-xs font-medium shadow-sm outline-none"
+                    className="h-8 max-w-[8.5rem] appearance-none truncate rounded-md border border-border/70 bg-card pl-2 pr-7 text-[11px] font-medium outline-none"
                     value={mailboxId}
                     onChange={(event) => setMailboxId(event.target.value)}
                     aria-label="选择邮箱"
@@ -235,176 +350,251 @@ export function MiniAppPage() {
                       </option>
                     ))}
                   </select>
-                  <ChevronDown className="pointer-events-none absolute right-2 size-4 text-muted-foreground" />
+                  <ChevronDown className="pointer-events-none absolute right-1.5 size-3.5 text-muted-foreground" />
                 </label>
               ) : null}
               <button
                 type="button"
-                className="flex size-9 items-center justify-center rounded-full bg-white shadow-sm"
+                className="flex size-8 items-center justify-center rounded-md border border-border/70 bg-card"
                 onClick={() => void loadMessages(mailboxId, filter, true)}
                 aria-label="刷新"
               >
-                <RefreshCw className={refreshing ? "size-4 animate-spin" : "size-4"} />
+                <RefreshCw className={refreshing ? "size-3.5 animate-spin" : "size-3.5"} />
               </button>
             </div>
           ) : null}
         </div>
         {view.kind === "list" ? (
-          <div className="mt-3 flex rounded-full bg-white/70 p-1 text-xs font-medium shadow-sm">
-            {(["all", "unread"] as Filter[]).map((item) => (
-              <button
-                key={item}
-                type="button"
-                className={
-                  filter === item
-                    ? "flex-1 rounded-full bg-white px-3 py-1.5 text-[#0d5661] shadow-sm"
-                    : "flex-1 rounded-full px-3 py-1.5 text-muted-foreground"
-                }
-                onClick={() => setFilter(item)}
-              >
-                {item === "all" ? "全部" : `未读${unreadCount ? ` ${unreadCount}` : ""}`}
-              </button>
-            ))}
+          <div className="px-3 pb-2">
+            <div className="flex rounded-md border border-border/70 bg-muted p-0.5">
+              {(["all", "unread"] as Filter[]).map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  className={
+                    filter === item
+                      ? "flex-1 rounded-sm bg-card px-3 py-1.5 text-[12px] font-medium text-brand"
+                      : "flex-1 rounded-sm px-3 py-1.5 text-[12px] font-medium text-muted-foreground"
+                  }
+                  onClick={() => setFilter(item)}
+                >
+                  {item === "all" ? "全部" : `未读${unreadCount ? ` ${unreadCount}` : ""}`}
+                </button>
+              ))}
+            </div>
           </div>
         ) : null}
       </header>
 
       {error ? (
-        <p className="mx-4 mt-3 rounded-xl bg-red-50 px-3 py-2 text-xs text-red-600">{error}</p>
+        <p
+          role="alert"
+          className="mx-3 mt-2 rounded-md border border-destructive/25 bg-destructive/5 px-2.5 py-2 text-[11px] leading-relaxed text-destructive"
+        >
+          {error}
+        </p>
       ) : null}
 
       {view.kind === "list" ? (
-        <main className="mt-2 space-y-2 px-3">
+        <main className="px-3 py-2">
           {loading ? (
             <p className="py-16 text-center text-sm text-muted-foreground">加载中…</p>
           ) : messages.length === 0 ? (
-            <p className="py-16 text-center text-sm text-muted-foreground">
-              {filter === "unread" ? "没有未读邮件" : "收件箱是空的"}
-            </p>
+            <div className="rounded-md border border-border/70 bg-card py-16 text-center">
+              <p className="text-sm text-muted-foreground">
+                {filter === "unread" ? "没有未读邮件" : "收件箱是空的"}
+              </p>
+            </div>
           ) : (
-            messages.map((message) => (
-              <button
-                key={message.id}
-                type="button"
-                className="flex w-full flex-col gap-1 rounded-2xl bg-white px-4 py-3 text-left shadow-[0_1px_3px_rgba(0,0,0,0.04),0_4px_12px_rgba(0,0,0,0.02)] active:scale-[0.99]"
-                onClick={() => void openMessage(message.id)}
-              >
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold">
-                    {!message.isRead ? (
-                      <span className="size-1.5 shrink-0 rounded-full bg-[#33a6b8]" />
+            <div className="overflow-hidden rounded-md border border-border/70 bg-card">
+              {messages.map((message, index) => (
+                <button
+                  key={message.id}
+                  type="button"
+                  className={`flex w-full flex-col gap-1 px-3 py-2.5 text-left transition-colors active:bg-accent/60 ${
+                    index > 0 ? "border-t border-border/60" : ""
+                  } ${!message.isRead ? "bg-brand-soft/25" : ""}`}
+                  onClick={() => void openMessage(message.id)}
+                >
+                  <div className="flex items-baseline gap-2">
+                    <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px]">
+                      {!message.isRead ? (
+                        <span className="size-1.5 shrink-0 rounded-full bg-brand" />
+                      ) : null}
+                      <span
+                        className={
+                          message.isRead ? "truncate font-medium" : "truncate font-semibold"
+                        }
+                      >
+                        {senderLabel(message)}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">
+                      {formatStamp(message.receivedAt || message.sentAt)}
+                    </span>
+                  </div>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <p
+                      className={
+                        message.isRead
+                          ? "truncate text-[12.5px] text-foreground/90"
+                          : "truncate text-[12.5px] font-medium"
+                      }
+                    >
+                      {message.subject || "(无主题)"}
+                    </p>
+                    {message.hasAttachments ? (
+                      <Paperclip className="size-3 shrink-0 text-muted-foreground" />
                     ) : null}
-                    <span className="truncate">{senderLabel(message)}</span>
-                  </span>
-                  <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                    {formatStamp(message.receivedAt || message.sentAt)}
-                  </span>
-                </div>
-                <p className="truncate text-[13px] font-medium">{message.subject || "(无主题)"}</p>
-                <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-                  {message.snippet}
-                </p>
-                {message.hasAttachments ? (
-                  <span className="mt-0.5 flex items-center gap-1 text-[11px] text-muted-foreground">
-                    <Paperclip className="size-3" /> 附件
-                  </span>
-                ) : null}
-              </button>
-            ))
+                  </div>
+                  <p className="line-clamp-1 text-[11px] leading-relaxed text-muted-foreground">
+                    {message.snippet || "（无摘要）"}
+                  </p>
+                </button>
+              ))}
+            </div>
           )}
         </main>
       ) : null}
 
       {view.kind === "read" ? (
-        <main className="mt-2 px-3">
+        <main className="px-3 py-2">
           {!open ? (
             <p className="py-16 text-center text-sm text-muted-foreground">加载中…</p>
           ) : (
-            <article className="rounded-2xl bg-white px-4 py-4 shadow-sm">
-              <div className="flex items-start justify-between gap-3">
-                <h2 className="text-[17px] font-semibold leading-snug">
-                  {open.subject || "(无主题)"}
-                </h2>
-                <button
-                  type="button"
-                  className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-[#efeff4]"
-                  onClick={() => void toggleStar(open)}
-                  aria-label="星标"
-                >
-                  <Star
-                    className={open.isStarred ? "size-4 fill-amber-400 text-amber-400" : "size-4"}
-                  />
-                </button>
+            <article className="overflow-hidden rounded-md border border-border/70 bg-card">
+              <div className="border-b border-border/60 px-3 py-3">
+                <div className="flex items-start gap-2">
+                  <h2 className="min-w-0 flex-1 break-words text-[15px] font-semibold leading-snug">
+                    {open.subject || "(无主题)"}
+                  </h2>
+                  <button
+                    type="button"
+                    className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border/70 bg-muted/50"
+                    onClick={() => void toggleStar(open)}
+                    aria-label="星标"
+                  >
+                    <Star
+                      className={
+                        open.isStarred
+                          ? "size-4 fill-[hsl(var(--star))] text-[hsl(var(--star))]"
+                          : "size-4 text-muted-foreground"
+                      }
+                    />
+                  </button>
+                </div>
+                <div className="mt-3 flex items-center gap-2">
+                  <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-brand-soft text-[11px] font-semibold text-brand">
+                    {senderInitial(senderLabel(open))}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[12px] font-medium">{senderLabel(open)}</p>
+                    <p className="truncate text-[10px] text-muted-foreground">{open.from}</p>
+                  </div>
+                  <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">
+                    {formatStamp(open.receivedAt || open.sentAt)}
+                  </span>
+                </div>
               </div>
-              <div className="mt-3 space-y-0.5 text-xs text-muted-foreground">
-                <p className="truncate text-[13px] text-foreground">{senderLabel(open)}</p>
-                <p className="truncate">{open.from}</p>
-                <p>{formatStamp(open.receivedAt || open.sentAt)}</p>
-              </div>
-              <div className="mt-4 whitespace-pre-wrap break-words text-sm leading-6">
+              <div className="whitespace-pre-wrap break-words px-3 py-3 text-[13px] leading-6">
                 {open.bodyText?.trim() || "（此邮件没有可显示的纯文本正文）"}
               </div>
               {open.attachments?.length ? (
-                <div className="mt-4 space-y-1 border-t pt-3">
+                <div className="space-y-1 border-t border-border/60 px-3 py-2.5">
                   {open.attachments.map((item) => (
                     <p
                       key={item.id}
-                      className="flex items-center gap-2 text-xs text-muted-foreground"
+                      className="flex items-center gap-1.5 text-[11px] text-muted-foreground"
                     >
-                      <Paperclip className="size-3" /> {item.filename}
+                      <Paperclip className="size-3 shrink-0" />
+                      <span className="truncate">{item.filename}</span>
                     </p>
                   ))}
                 </div>
               ) : null}
-              <button
-                type="button"
-                className="mt-5 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#0d5661] text-sm font-medium text-white active:scale-[0.99]"
-                onClick={() => startCompose(open)}
-              >
-                <PenLine className="size-4" /> 回复
-              </button>
+              <div className="border-t border-border/60 p-2.5">
+                <button
+                  type="button"
+                  className="flex h-11 w-full items-center justify-center gap-2 rounded-md bg-primary text-sm font-medium text-primary-foreground"
+                  onClick={() => startCompose(open)}
+                >
+                  <PenLine className="size-4" /> 回复
+                </button>
+              </div>
             </article>
           )}
         </main>
       ) : null}
 
       {view.kind === "compose" ? (
-        <main className="mt-2 px-3">
-          <div className="space-y-3 rounded-2xl bg-white px-4 py-4 shadow-sm">
-            <label className="block text-xs text-muted-foreground">
+        <main className="px-3 py-2">
+          <div className="space-y-3 rounded-md border border-border/70 bg-card p-3">
+            <label className="block text-[11px] text-muted-foreground">
+              发件人
+              <span className="relative mt-1 flex items-center">
+                <select
+                  className="h-11 w-full appearance-none rounded-md border border-input bg-background pl-2.5 pr-8 text-[13px] text-foreground outline-none focus:border-brand/50"
+                  value={draft.mailboxId}
+                  onChange={(event) =>
+                    setDraft((current) => ({ ...current, mailboxId: event.target.value }))
+                  }
+                  aria-label="选择发件人"
+                >
+                  {sendableMailboxes.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.address}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2 size-4 text-muted-foreground" />
+              </span>
+            </label>
+            <label className="block text-[11px] text-muted-foreground">
               收件人
               <input
-                className="mt-1 h-11 w-full rounded-xl bg-[#efeff4] px-3 text-sm text-foreground outline-none"
+                className="mt-1 h-11 w-full rounded-md border border-input bg-background px-2.5 text-[13px] text-foreground outline-none focus:border-brand/50"
                 value={draft.to}
-                onChange={(event) => setDraft({ ...draft, to: event.target.value })}
+                onChange={(event) =>
+                  setDraft((current) => ({ ...current, to: event.target.value }))
+                }
                 inputMode="email"
                 autoComplete="email"
+                placeholder="name@example.com"
               />
             </label>
-            <label className="block text-xs text-muted-foreground">
+            <label className="block text-[11px] text-muted-foreground">
               主题
               <input
-                className="mt-1 h-11 w-full rounded-xl bg-[#efeff4] px-3 text-sm text-foreground outline-none"
+                className="mt-1 h-11 w-full rounded-md border border-input bg-background px-2.5 text-[13px] text-foreground outline-none focus:border-brand/50"
                 value={draft.subject}
-                onChange={(event) => setDraft({ ...draft, subject: event.target.value })}
+                onChange={(event) =>
+                  setDraft((current) => ({ ...current, subject: event.target.value }))
+                }
               />
             </label>
-            <label className="block text-xs text-muted-foreground">
+            <label className="block text-[11px] text-muted-foreground">
               正文
               <textarea
-                className="mt-1 min-h-40 w-full resize-y rounded-xl bg-[#efeff4] px-3 py-2 text-sm leading-6 text-foreground outline-none"
+                className="mt-1 min-h-44 w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-[13px] leading-6 text-foreground outline-none focus:border-brand/50"
                 value={draft.text}
-                onChange={(event) => setDraft({ ...draft, text: event.target.value })}
+                onChange={(event) =>
+                  setDraft((current) => ({ ...current, text: event.target.value }))
+                }
               />
             </label>
             <button
               type="button"
-              className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#0d5661] text-sm font-medium text-white disabled:opacity-50"
-              disabled={sending || !draft.to.trim()}
+              className="flex h-11 w-full items-center justify-center gap-2 rounded-md bg-primary text-sm font-medium text-primary-foreground disabled:opacity-50"
+              disabled={sending || !draft.to.trim() || !draftMailbox}
               onClick={() => void sendDraft()}
             >
               <Send className="size-4" /> {sending ? "发送中…" : "发送"}
             </button>
+            {draftMailbox ? (
+              <p className="text-center text-[10px] text-muted-foreground">
+                从 {draftMailbox.address} 发出
+              </p>
+            ) : null}
           </div>
         </main>
       ) : null}
@@ -412,11 +602,10 @@ export function MiniAppPage() {
       {view.kind === "list" ? (
         <button
           type="button"
-          className="fixed bottom-6 right-5 flex size-14 items-center justify-center rounded-full bg-[#0d5661] text-white shadow-sm active:scale-95"
+          className="fixed bottom-5 right-4 flex h-11 items-center gap-1.5 rounded-md bg-primary px-4 text-[13px] font-medium text-primary-foreground shadow-sm active:opacity-90"
           onClick={() => startCompose()}
-          aria-label="写邮件"
         >
-          <PenLine className="size-6" />
+          <PenLine className="size-4" /> 写信
         </button>
       ) : null}
     </div>

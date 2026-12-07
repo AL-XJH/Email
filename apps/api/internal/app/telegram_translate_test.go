@@ -84,14 +84,11 @@ func TestTranslateTelegramPayloadTranslatesEnglish(t *testing.T) {
 	if len(got.Parts) == 0 || !strings.Contains(got.Parts[0], "机器翻译") {
 		t.Fatalf("正文没翻译: %#v", got.Parts)
 	}
-	if !strings.HasPrefix(got.Parts[0], "这是机器翻译的中文内容。\n"+telegramCardDivider+"\nFrom\t:\tStripe") {
-		t.Fatalf("卡片应为译文主题、发件人: %q", got.Parts[0])
+	if !strings.HasPrefix(got.Parts[0], "<b>这是机器翻译的中文内容。</b>\n<code>Stripe &lt;no-reply@stripe.test&gt;</code>\n<blockquote>") {
+		t.Fatalf("卡片应为译文主题、发件人、正文引用块: %q", got.Parts[0])
 	}
 	if strings.Contains(got.Parts[0], "Your invoice for November") {
 		t.Fatalf("卡片里残留原文标题: %q", got.Parts[0])
-	}
-	if !strings.Contains(got.Parts[0], "To\t\t:\tuser@example.test") {
-		t.Fatalf("卡片应显示收件邮箱: %q", got.Parts[0])
 	}
 }
 
@@ -197,11 +194,8 @@ func TestTelegramWorkerSendsTranslatedText(t *testing.T) {
 	if strings.Contains(first, "Your monthly invoice is now available") {
 		t.Fatalf("原文没被替换掉: %q", first)
 	}
-	if !strings.HasPrefix(first, "这是译文正文。\n"+telegramCardDivider+"\nFrom\t:\tStripe Billing") {
-		t.Fatalf("卡片应为译文主题、发件人: %q", first)
-	}
-	if strings.Contains(first, "<blockquote>") {
-		t.Fatalf("卡片里不该有引用块: %q", first)
+	if !strings.HasPrefix(first, "<b>这是译文正文。</b>\n<code>Stripe Billing no-reply@stripe.test</code>\n<blockquote>这是译文正文。") {
+		t.Fatalf("卡片应为译文主题、发件人、正文引用块: %q", first)
 	}
 	var delivered string
 	if err := a.db.QueryRow(`SELECT COALESCE(delivered_at,'') FROM telegram_notification_outbox WHERE id=?`, "tgn_translate").Scan(&delivered); err != nil {
