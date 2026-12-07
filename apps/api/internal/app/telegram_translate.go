@@ -123,11 +123,13 @@ func (a *App) translateTelegramPayload(ctx context.Context, payload telegramNoti
 		a.log.Info("Telegram notification translated before sending", "target", "zh-CN")
 	}
 	parts := telegramMessagePartsFor(telegramMessageContent{
-		From:       payload.From,
-		Subject:    payload.Subject,
-		Body:       payload.Body,
-		ReceivedAt: payload.SentAt,
-		Budget:     telegramNotificationTextBudget,
+		From:        payload.From,
+		FromAddress: payload.FromAddress,
+		Subject:     payload.Subject,
+		Body:        payload.Body,
+		Mailbox:     payload.Mailbox,
+		ReceivedAt:  payload.SentAt,
+		Budget:      telegramNotificationTextBudget,
 	})
 	if len(parts) > 0 {
 		payload.Text = parts[0]

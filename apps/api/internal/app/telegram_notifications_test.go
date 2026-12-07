@@ -51,12 +51,16 @@ func TestTelegramSettingsEncryptsTokenAndSupportsTestDelivery(t *testing.T) {
 	var mu sync.Mutex
 	requests := []map[string]any{}
 	telegram := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/setWebhook") {
+			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+			return
+		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		mu.Lock()
 		requests = append(requests, body)
 		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/getMe") {
 			_, _ = io.WriteString(w, `{"ok":true,"result":{"username":"lanqin_test_bot"}}`)
 			return
@@ -123,6 +127,10 @@ func TestTelegramRuleOutboxIsIdempotentAndRetriesRateLimit(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/getMe") {
 			_, _ = io.WriteString(w, `{"ok":true,"result":{"username":"lanqin_test_bot"}}`)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/setWebhook") {
+			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 			return
 		}
 		requestCount++
@@ -198,15 +206,17 @@ func TestTelegramRuleOutboxIsIdempotentAndRetriesRateLimit(t *testing.T) {
 		t.Fatalf("deliveredAt=%q err=%v", deliveredAt, err)
 	}
 	text, _ := deliveredBody["text"].(string)
-	// parse_mode=HTML：正文和消息头都必须转义；收件人不再进入推送。
-	if strings.Contains(text, mailbox.Address) {
-		t.Fatalf("收件人不应出现在推送里: %q", text)
+	if !strings.Contains(text, "Build <passed>") || !strings.Contains(text, "Sender & Team") {
+		t.Fatalf("卡片应保留纯文本标题与发件人: %q", text)
 	}
-	if !strings.Contains(text, "Sender &amp; Team") || !strings.Contains(text, "Build &lt;passed&gt;") || !strings.Contains(text, "Sensitive preview text") {
-		t.Fatalf("Telegram text=%q", text)
+	if !strings.Contains(text, "To\t\t:\t"+mailbox.Address) {
+		t.Fatalf("卡片应显示收件邮箱: %q", text)
 	}
-	if mode, _ := deliveredBody["parse_mode"].(string); mode != "HTML" {
-		t.Fatalf("parse_mode=%q, 需要 HTML 才能让「链接」可点", mode)
+	if strings.Contains(text, "Sensitive preview text") {
+		t.Fatalf("正文不该进卡片，应由「预览」按钮展开: %q", text)
+	}
+	if mode, _ := deliveredBody["parse_mode"].(string); mode != "" {
+		t.Fatalf("卡片应为纯文本，parse_mode=%q", mode)
 	}
 	markup, ok := deliveredBody["reply_markup"].(map[string]any)
 	if !ok || markup["inline_keyboard"] == nil {
@@ -419,39 +429,55 @@ func TestTelegramRequestTimeoutAndNotificationTextLimit(t *testing.T) {
 		t.Fatalf("timeout error=%v", err)
 	}
 
-	parts := telegramMessageParts("Sender", "Subject <&>", strings.Repeat("摘要 <&> ", 1000), 0)
-	text := parts[0]
-	if telegramVisibleRuneLen(text) > telegramNotificationTextBudget+20 || !strings.HasSuffix(text, "\n"+telegramTruncatedHint+"</blockquote>") {
-		t.Fatalf("notification text length=%d suffix=%q", telegramVisibleRuneLen(text), text[len(text)-20:])
+	text := telegramCardText("Subject <&>", "Sender", "", "", "")
+	if telegramVisibleRuneLen(text) > 4096 {
+		t.Fatalf("notification text length=%d", telegramVisibleRuneLen(text))
 	}
-	if !strings.Contains(text, "Subject &lt;&amp;&gt;") || !strings.Contains(text, "摘要 &lt;&amp;&gt;") {
-		t.Fatalf("notification text escaped or lost plain text content: %q", text[:200])
+	if !strings.Contains(text, "Subject <&>") {
+		t.Fatalf("card lost literal text: %q", text)
 	}
 }
 
 func TestTelegramHeaderSenderSubjectAndNoAddresses(t *testing.T) {
-	parts := telegramMessageParts("ChatGPT", "您的临时 ChatGPT 验证码",
-		"输入此临时验证码以继续：857149", 0)
-	text := parts[0]
+	text := telegramCardText("您的临时 ChatGPT 验证码", "ChatGPT", "noreply@example.test", "me@example.test", "2026-12-04T10:53:21Z")
 	lines := strings.Split(text, "\n")
-	if len(lines) < 3 || lines[0] != "<b>您的临时 ChatGPT 验证码</b>" || lines[1] != "<code>ChatGPT</code>" || !strings.Contains(text, "<blockquote>") {
-		t.Fatalf("消息顺序应为加粗主题、发信人、正文，实际: %q", text)
+	if len(lines) != 5 {
+		t.Fatalf("卡片应为 5 行，实际 %d: %q", len(lines), text)
 	}
-	for _, unwanted := range []string{"验证码:", "收件人:", "noreply@example.test"} {
-		if strings.Contains(text, unwanted) {
-			t.Fatalf("推送不应包含 %q: %q", unwanted, text)
-		}
+	if lines[0] != "您的临时 ChatGPT 验证码" || lines[1] != telegramCardDivider {
+		t.Fatalf("标题/分隔线不对: %q", text)
+	}
+	if !strings.HasPrefix(lines[2], "From\t:\tChatGPT") || !strings.Contains(lines[2], "noreply@example.test") {
+		t.Fatalf("From 行不对: %q", lines[2])
+	}
+	if lines[3] != "To\t\t:\tme@example.test" {
+		t.Fatalf("To 行不对: %q", lines[3])
+	}
+	if lines[4] != "Date\t:\t12/04 10:53" {
+		t.Fatalf("Date 行不对: %q", lines[4])
+	}
+	if strings.Contains(text, "<blockquote>") || strings.Contains(text, "<b>") {
+		t.Fatalf("卡片应是纯文本: %q", text)
 	}
 }
 
 func TestTelegramReplyMarkup(t *testing.T) {
 	payload := telegramNotificationPayload{Text: "新邮件", URL: "https://mail.example.test/?messageId=1", Code: "857149"}
-	markup := telegramReplyMarkup(payload, true)
+	markup := telegramReplyMarkup(payload, "tgn_test", true, true)
 	rows, _ := markup["inline_keyboard"].([][]map[string]any)
-	if len(rows) != 2 {
-		t.Fatalf("expected 2 button rows, got %d: %#v", len(rows), markup)
+	if len(rows) != 3 {
+		t.Fatalf("expected 3 button rows, got %d: %#v", len(rows), markup)
 	}
-	copyButton := rows[0][0]
+	if rows[0][0]["text"] != "预览" || rows[0][0]["callback_data"] != "p:tgn_test" {
+		t.Fatalf("preview button wrong: %#v", rows[0])
+	}
+	if rows[0][1]["text"] != "摘要" || rows[0][1]["callback_data"] != "s:tgn_test" {
+		t.Fatalf("summary button wrong: %#v", rows[0])
+	}
+	if rows[1][0]["url"] != payload.URL {
+		t.Fatalf("open button missing url: %#v", rows[1][0])
+	}
+	copyButton := rows[2][0]
 	if copyButton["text"] != "复制验证码 857149" {
 		t.Fatalf("unexpected copy button text: %#v", copyButton)
 	}
@@ -459,19 +485,14 @@ func TestTelegramReplyMarkup(t *testing.T) {
 	if copyText["text"] != "857149" {
 		t.Fatalf("copy_text payload wrong: %#v", copyButton)
 	}
-	if rows[1][0]["url"] != payload.URL {
-		t.Fatalf("open button missing url: %#v", rows[1][0])
-	}
 
-	// 退化成不带 copy_text 的版本时，只保留「打开邮件」。
-	fallback := telegramReplyMarkup(payload, false)
+	fallback := telegramReplyMarkup(payload, "tgn_test", false, false)
 	fbRows, _ := fallback["inline_keyboard"].([][]map[string]any)
-	if len(fbRows) != 1 || fbRows[0][0]["url"] != payload.URL {
+	if len(fbRows) != 2 || fbRows[0][0]["callback_data"] != "p:tgn_test" || fbRows[1][0]["url"] != payload.URL {
 		t.Fatalf("fallback markup wrong: %#v", fallback)
 	}
 
-	// 没有验证码、也没有链接时不该返回空壳 markup。
-	if markup := telegramReplyMarkup(telegramNotificationPayload{Text: "x"}, true); markup != nil {
+	if markup := telegramReplyMarkup(telegramNotificationPayload{Text: "x"}, "", true, false); markup != nil {
 		t.Fatalf("expected nil markup, got %#v", markup)
 	}
 }
@@ -530,16 +551,11 @@ func TestTelegramNotificationCarriesVerificationCodeButton(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	text, _ := delivered["text"].(string)
-	if !strings.HasPrefix(text, "<b>您的临时 ChatGPT 验证码</b>\n<code>ChatGPT</code>\n") ||
-		!strings.HasSuffix(text, "</code>") ||
-		!strings.Contains(text, "<blockquote>输入此临时验证码以继续：857149\n") {
-		t.Fatalf("推送顺序应为主题、发信人、正文，时间收尾: %q", text)
+	if !strings.HasPrefix(text, "您的临时 ChatGPT 验证码\n"+telegramCardDivider+"\nFrom\t:\tChatGPT") {
+		t.Fatalf("卡片应为标题、分隔线、From 行: %q", text)
 	}
-	if !strings.Contains(text, "</blockquote>") {
-		t.Fatalf("正文应放进引用块: %q", text)
-	}
-	if strings.Contains(text, "验证码:") || strings.Contains(text, "收件人:") || strings.Contains(text, "noreply@example.test") {
-		t.Fatalf("推送不应再带验证码行/收件人/发件人邮箱: %q", text)
+	if strings.Contains(text, "输入此临时验证码以继续") {
+		t.Fatalf("正文不该进卡片: %q", text)
 	}
 	markup, ok := delivered["reply_markup"].(map[string]any)
 	if !ok {
@@ -549,14 +565,18 @@ func TestTelegramNotificationCarriesVerificationCodeButton(t *testing.T) {
 	if !ok || len(rows) == 0 {
 		t.Fatalf("inline_keyboard=%#v", markup["inline_keyboard"])
 	}
-	firstRow, _ := rows[0].([]any)
-	if len(firstRow) == 0 {
-		t.Fatalf("first button row empty: %#v", rows)
+	foundCopy := false
+	for _, row := range rows {
+		items, _ := row.([]any)
+		for _, item := range items {
+			button, _ := item.(map[string]any)
+			if copyText, _ := button["copy_text"].(map[string]any); copyText["text"] == "857149" {
+				foundCopy = true
+			}
+		}
 	}
-	button, _ := firstRow[0].(map[string]any)
-	copyText, _ := button["copy_text"].(map[string]any)
-	if copyText["text"] != "857149" {
-		t.Fatalf("copy_text button wrong: %#v", button)
+	if !foundCopy {
+		t.Fatalf("copy_text button missing: %#v", rows)
 	}
 }
 

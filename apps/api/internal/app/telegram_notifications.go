@@ -34,6 +34,8 @@ const (
 	telegramNotificationTextBudget = 200
 	// 只留一个省略号：后面没有可点的地方，写「完整内容请点打开邮件」是废话。
 	telegramTruncatedHint = "…"
+	// 卡片里分隔标题与邮件头的那一行，版式取自 mail2telegram。
+	telegramCardDivider = "-----------"
 )
 
 var (
@@ -62,6 +64,8 @@ type telegramSettingsRecord struct {
 	LastTestAt         time.Time
 	LastDeliveredAt    time.Time
 	LastError          string
+	// WebhookSecret 是 Telegram 回调地址里的随机串，同时作为 secret_token 校验头。
+	WebhookSecret string
 }
 
 type telegramNotificationPayload struct {
@@ -77,6 +81,8 @@ type telegramNotificationPayload struct {
 	Body    string `json:"body,omitempty"`
 	Mailbox string `json:"mailbox,omitempty"`
 	From    string `json:"from,omitempty"`
+	// FromAddress 是发件人原始地址，卡片里显示成「名字 <地址>」。
+	FromAddress string `json:"fromAddress,omitempty"`
 	// SentAt 是收信时间（RFC3339Nano），用来在消息末尾显示「01/02 15:04」。
 	SentAt string `json:"sentAt,omitempty"`
 }
@@ -85,7 +91,8 @@ type telegramAPIResponse struct {
 	OK          bool   `json:"ok"`
 	Description string `json:"description"`
 	Result      struct {
-		Username string `json:"username"`
+		MessageID int64  `json:"message_id"`
+		Username  string `json:"username"`
 		From     struct {
 			Username string `json:"username"`
 		} `json:"from"`
@@ -178,6 +185,10 @@ func (a *App) handleSaveTelegramSettings(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	webhookSecret := strings.TrimSpace(existing.WebhookSecret)
+	if webhookSecret == "" {
+		webhookSecret = newID("tgs")
+	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -185,11 +196,11 @@ func (a *App) handleSaveTelegramSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer tx.Rollback()
-	query := upsertSQL(databaseDriverSQLite, `INSERT INTO telegram_notification_settings(user_id,bot_token_ciphertext,bot_username,chat_id,enabled,last_error,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?)`, `(user_id)`,
-		`bot_token_ciphertext=excluded.bot_token_ciphertext,bot_username=excluded.bot_username,chat_id=excluded.chat_id,enabled=excluded.enabled,last_error='',updated_at=excluded.updated_at`,
-		`bot_token_ciphertext=VALUES(bot_token_ciphertext),bot_username=VALUES(bot_username),chat_id=VALUES(chat_id),enabled=VALUES(enabled),last_error='',updated_at=VALUES(updated_at)`)
-	if _, err := tx.ExecContext(r.Context(), query, user.ID, ciphertext, botUsername, chatID, boolInt(req.Enabled), "", now, now); err != nil {
+	query := upsertSQL(databaseDriverSQLite, `INSERT INTO telegram_notification_settings(user_id,bot_token_ciphertext,bot_username,chat_id,enabled,last_error,webhook_secret,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?)`, `(user_id)`,
+		`bot_token_ciphertext=excluded.bot_token_ciphertext,bot_username=excluded.bot_username,chat_id=excluded.chat_id,enabled=excluded.enabled,last_error='',webhook_secret=excluded.webhook_secret,updated_at=excluded.updated_at`,
+		`bot_token_ciphertext=VALUES(bot_token_ciphertext),bot_username=VALUES(bot_username),chat_id=VALUES(chat_id),enabled=VALUES(enabled),last_error='',webhook_secret=VALUES(webhook_secret),updated_at=VALUES(updated_at)`)
+	if _, err := tx.ExecContext(r.Context(), query, user.ID, ciphertext, botUsername, chatID, boolInt(req.Enabled), "", webhookSecret, now, now); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to save Telegram settings")
 		return
 	}
@@ -203,6 +214,12 @@ func (a *App) handleSaveTelegramSettings(w http.ResponseWriter, r *http.Request)
 	}
 	a.log.Info("telegram notification settings updated", "user_id", user.ID,
 		"enabled", req.Enabled, "target_changed", targetChanged, "client_ip", r.RemoteAddr)
+	// 注册回调地址失败不影响推送本身，只影响预览/摘要/回复按钮；记日志便于排查。
+	if req.Enabled {
+		if err := a.setTelegramWebhook(r.Context(), token, webhookSecret); err != nil {
+			a.log.Warn("failed to register Telegram webhook", "error", err)
+		}
+	}
 	item, err := a.telegramSettingsSnapshot(r.Context(), user.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to load Telegram settings")
@@ -357,9 +374,9 @@ func (a *App) telegramSettingsRecord(ctx context.Context, userID string) (telegr
 	var item telegramSettingsRecord
 	var enabled int
 	var lastTest, lastDelivered sql.NullString
-	err := a.db.QueryRowContext(ctx, `SELECT user_id,bot_token_ciphertext,bot_username,chat_id,enabled,last_test_at,last_delivered_at,last_error
+	err := a.db.QueryRowContext(ctx, `SELECT user_id,bot_token_ciphertext,bot_username,chat_id,enabled,last_test_at,last_delivered_at,last_error,webhook_secret
 		FROM telegram_notification_settings WHERE user_id=?`, userID).
-		Scan(&item.UserID, &item.BotTokenCiphertext, &item.BotUsername, &item.ChatID, &enabled, &lastTest, &lastDelivered, &item.LastError)
+		Scan(&item.UserID, &item.BotTokenCiphertext, &item.BotUsername, &item.ChatID, &enabled, &lastTest, &lastDelivered, &item.LastError, &item.WebhookSecret)
 	item.Enabled = intBool(enabled)
 	if lastTest.Valid {
 		item.LastTestAt = parseTime(lastTest.String)
@@ -429,11 +446,13 @@ func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID
 	}
 	actionURL := a.telegramMessageURLFor(mailboxID, messageID, externalAccountID)
 	parts := telegramMessagePartsFor(telegramMessageContent{
-		From:       fromLabel,
-		Subject:    subject,
-		Body:       body,
-		ReceivedAt: receivedAt,
-		Budget:     telegramNotificationTextBudget,
+		From:        fromLabel,
+		FromAddress: fromAddress,
+		Subject:     subject,
+		Body:        body,
+		Mailbox:     mailboxAddress,
+		ReceivedAt:  receivedAt,
+		Budget:      telegramNotificationTextBudget,
 	})
 	payload := telegramNotificationPayload{
 		Text:    parts[0],
@@ -442,15 +461,17 @@ func (a *App) enqueueTelegramNotification(ctx context.Context, userID, mailboxID
 		Code:    code,
 		Subject: subject,
 		Body:    body,
-		Mailbox: mailboxAddress,
-		From:    fromLabel,
-		SentAt:  receivedAt,
+		Mailbox:     mailboxAddress,
+		From:        fromLabel,
+		FromAddress: fromAddress,
+		SentAt:      receivedAt,
 	}
 	now := queueTimestamp(a.now().UTC())
 	eventKey := "telegram:" + ruleID + ":" + messageID
 	query := insertIgnoreSQL(databaseDriverSQLite, `INSERT INTO telegram_notification_outbox(id,event_key,user_id,mailbox_id,message_id,rule_id,payload_json,next_attempt_at,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?)`, `(event_key)`)
-	result, err := a.db.ExecContext(ctx, query, newID("tgn"), eventKey, userID, mailboxID, messageID, ruleID, jsonEncode(payload), now, now, now)
+	outboxID := newID("tgn")
+	result, err := a.db.ExecContext(ctx, query, outboxID, eventKey, userID, mailboxID, messageID, ruleID, jsonEncode(payload), now, now, now)
 	if err != nil {
 		return false, err
 	}
@@ -517,21 +538,24 @@ func telegramTruncateRunes(value string, max int) string {
 	return strings.TrimSpace(string(runes[:max])) + "…"
 }
 
-// telegramHeaderHTML 消息头：主题一行加粗，发信人一行等宽。
-// 不写「新邮件」「发件人」这类标签——每条推送都是邮件，标签只占字数。
-func telegramHeaderHTML(from, subject string) string {
-	title := telegramTruncateRunes(telegramCleanLine(subject, "(无主题)"), 80)
-	sender := telegramTruncateRunes(telegramCleanLine(telegramDisplayName(from), "未知发件人"), 60)
-	return "<b>" + telegramEscapeText(title) + "</b>\n<code>" + telegramEscapeText(sender) + "</code>"
-}
-
-// telegramFooterHTML 收信时间，等宽，放整条消息的最后一行。
-func telegramFooterHTML(receivedAt string) string {
-	stamp := telegramReceivedStamp(receivedAt)
-	if stamp == "" {
-		return ""
+// telegramCardText 推送卡片：纯文本，不做 HTML 转义（parse_mode 已关闭）。
+// 版式取自 mail2telegram：标题、分隔线、From/To/Date 三行。
+// 正文不进卡片，点「预览」再看——长邮件塞进推送只会被截成半截。
+func telegramCardText(subject, from, fromAddress, mailbox, receivedAt string) string {
+	// 主题再长也不能撑破 Telegram 4096 上限，卡片本身就要能独立发出去。
+	lines := []string{telegramTruncateRunes(telegramCleanLine(subject, "(无主题)"), 180), telegramCardDivider}
+	sender := telegramTruncateRunes(telegramCleanLine(from, "未知发件人"), 80)
+	if address := strings.TrimSpace(fromAddress); address != "" && !strings.Contains(sender, address) {
+		sender += " <" + address + ">"
 	}
-	return "<code>" + telegramEscapeText(stamp) + "</code>"
+	lines = append(lines, "From\t:\t"+sender)
+	if to := strings.TrimSpace(mailbox); to != "" {
+		lines = append(lines, "To\t\t:\t"+to)
+	}
+	if stamp := telegramReceivedStamp(receivedAt); stamp != "" {
+		lines = append(lines, "Date\t:\t"+stamp)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // telegramVisibleRuneLen 数 Telegram 解析后真正显示出来的字符：
@@ -544,82 +568,19 @@ func telegramVisibleRuneLen(value string) int {
 
 // telegramMessageContent 一条推送要显示的全部内容。
 type telegramMessageContent struct {
-	From       string
-	Subject    string
-	Body       string
-	ReceivedAt string
-	Budget     int
+	From        string
+	FromAddress string
+	Subject     string
+	Body        string
+	Mailbox     string
+	ReceivedAt  string
+	Budget      int
 }
 
-// telegramMessageParts 把邮件拼成一条推送，总长度不超过
-// telegramNotificationTextBudget（默认 200 字）。超出时截断并留一个「…」。
-func telegramMessageParts(from, subject, body string, budget int) []string {
-	return telegramMessagePartsAt(from, subject, body, "", budget)
-}
-
-// telegramMessagePartsAt 带收信时间的版本（普通新邮件）。
-func telegramMessagePartsAt(from, subject, body, receivedAt string, budget int) []string {
-	return telegramMessagePartsFor(telegramMessageContent{
-		From:       from,
-		Subject:    subject,
-		Body:       body,
-		ReceivedAt: receivedAt,
-		Budget:     budget,
-	})
-}
-
-// telegramMessagePartsFor 版式：
-//
-//	<b>主题</b>
-//	`发信人`              （等宽）
-//	> 正文                （引用块）
-//	> …                   （只有截断时出现，仍在引用块内）
-//	`12/04 · 17:41`       （等宽，引用块外、整条最后一行）
-//
-// 只有主题加粗；不写「新邮件」「发件人」标签。
+// telegramMessagePartsFor 目前固定只发一条卡片；保留 Parts 结构是为了重试时
+// 仍能按段记账，不排除以后把超长邮件再拆段。
 func telegramMessagePartsFor(content telegramMessageContent) []string {
-	budget := content.Budget
-	if budget <= 0 {
-		budget = telegramNotificationTextBudget
-	}
-	head := telegramHeaderHTML(content.From, content.Subject)
-	foot := telegramFooterHTML(content.ReceivedAt)
-	body, links := protectLongLinks(normalizePlainBody(content.Body))
-	body = strings.TrimSpace(body)
-	if body == "" {
-		if foot != "" {
-			return []string{head + "\n" + foot}
-		}
-		return []string{head}
-	}
-	headLen := telegramVisibleRuneLen(head)
-	footLen := telegramVisibleRuneLen(foot)
-	hintLen := telegramVisibleRuneLen(telegramTruncatedHint)
-	// 换行：头↔正文 + 正文↔尾 + 「…」那行 + 尾部换行。
-	gaps := 1
-	if foot != "" {
-		gaps++
-	}
-	available := budget - headLen - footLen - gaps - 1 - hintLen
-	if available < 1 {
-		available = 1
-	}
-	truncated := false
-	bodyRunes := []rune(body)
-	if len(bodyRunes) > available {
-		chunk, _ := takeTelegramChunk(bodyRunes, available)
-		body = chunk
-		truncated = true
-	}
-	message := head + "\n<blockquote>" + telegramChunkHTML(body, links)
-	if truncated {
-		message += "\n" + telegramEscapeText(telegramTruncatedHint)
-	}
-	message += "</blockquote>"
-	if foot != "" {
-		message += "\n" + foot
-	}
-	return []string{message}
+	return []string{telegramCardText(content.Subject, content.From, content.FromAddress, content.Mailbox, content.ReceivedAt)}
 }
 
 // takeTelegramChunk 按 rune 数切一段，返回本段和剩余部分。
@@ -703,6 +664,9 @@ func (a *App) telegramNotificationWorker(ctx context.Context) {
 		return
 	}
 	a.log.Info("Telegram notification worker started")
+	// 升级到「按钮版」后，老设置里还没有 webhook_secret，也没有注册过回调地址；
+	// 启动时补一次，用户不必重新保存设置才能点「预览」。
+	a.ensureTelegramWebhooks(ctx)
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -893,28 +857,34 @@ func (a *App) deliverTelegramMessage(ctx context.Context, settings telegramSetti
 		body := map[string]any{
 			"chat_id":                  settings.ChatID,
 			"text":                     part,
-			"parse_mode":               "HTML",
 			"disable_web_page_preview": true,
 		}
-		// 按钮只挂在第一条：那条是消息头（发件人/主题）。
+		// 按钮只挂在第一条：预览 / 摘要 / 打开邮件。
 		if i == 0 {
-			if markup := telegramReplyMarkup(payload, true); markup != nil {
+			if markup := telegramReplyMarkup(payload, outboxID, true, a.aiTranslateConfigured()); markup != nil {
 				body["reply_markup"] = markup
 			}
 		}
-		_, err = a.callTelegramAPI(ctx, token, "sendMessage", body)
-		if err != nil && i == 0 && payload.Code != "" && telegramCopyButtonUnsupported(err) {
+		response, sendErr := a.callTelegramAPI(ctx, token, "sendMessage", body)
+		if sendErr != nil && i == 0 && payload.Code != "" && telegramCopyButtonUnsupported(sendErr) {
 			// Bot API 7.11 之前 / 某些第三方镜像不认 copy_text 按钮，
 			// 退化成纯文字按钮，别让整条推送因为按钮格式被丢掉。
-			if markup := telegramReplyMarkup(payload, false); markup != nil {
+			if markup := telegramReplyMarkup(payload, outboxID, false, a.aiTranslateConfigured()); markup != nil {
 				body["reply_markup"] = markup
 			} else {
 				delete(body, "reply_markup")
 			}
-			_, err = a.callTelegramAPI(ctx, token, "sendMessage", body)
+			response, sendErr = a.callTelegramAPI(ctx, token, "sendMessage", body)
 		}
-		if err != nil {
-			return err
+		if sendErr != nil {
+			return sendErr
+		}
+		// 记下这条推送在 Telegram 里的 message_id，回复推送时靠它找回原邮件。
+		if i == 0 && outboxID != "" && response.Result.MessageID != 0 {
+			if _, err := a.db.ExecContext(ctx, `UPDATE telegram_notification_outbox SET telegram_message_id=?,chat_id=?,updated_at=? WHERE id=?`,
+				response.Result.MessageID, settings.ChatID, queueTimestamp(a.now().UTC()), outboxID); err != nil {
+				a.log.Warn("failed to persist Telegram message id", "error", err, "outbox", outboxID)
+			}
 		}
 		// 每发完一段就落库，续租约的同时把进度记下来。
 		if outboxID != "" {
@@ -936,17 +906,25 @@ func (a *App) deliverTelegramMessage(ctx context.Context, settings telegramSetti
 }
 
 // telegramReplyMarkup 组装消息底部的按钮：
-// 第一行是「复制验证码」（copy_text，点一下直接进剪贴板），第二行是打开入口。
-func telegramReplyMarkup(payload telegramNotificationPayload, withCopy bool) map[string]any {
+// 第一行「预览 / 摘要」（callback，编辑同一条消息），第二行「打开邮件」，
+// 验证码邮件再挂一行「复制验证码」。
+func telegramReplyMarkup(payload telegramNotificationPayload, outboxID string, withCopy, withSummary bool) map[string]any {
 	rows := [][]map[string]any{}
+	if outboxID != "" {
+		row := []map[string]any{{"text": "预览", "callback_data": "p:" + outboxID}}
+		if withSummary {
+			row = append(row, map[string]any{"text": "摘要", "callback_data": "s:" + outboxID})
+		}
+		rows = append(rows, row)
+	}
+	if payload.URL != "" {
+		rows = append(rows, []map[string]any{{"text": "打开邮件", "url": payload.URL}})
+	}
 	if withCopy && payload.Code != "" {
 		rows = append(rows, []map[string]any{{
 			"text":      "复制验证码 " + payload.Code,
 			"copy_text": map[string]string{"text": payload.Code},
 		}})
-	}
-	if payload.URL != "" {
-		rows = append(rows, []map[string]any{{"text": "打开邮件", "url": payload.URL}})
 	}
 	if len(rows) == 0 {
 		return nil

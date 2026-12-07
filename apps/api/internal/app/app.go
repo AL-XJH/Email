@@ -582,6 +582,7 @@ func (a *App) migrate(ctx context.Context) error {
 			last_test_at TEXT,
 			last_delivered_at TEXT,
 			last_error TEXT NOT NULL DEFAULT '',
+			webhook_secret TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL
 		)`,
@@ -600,6 +601,8 @@ func (a *App) migrate(ctx context.Context) error {
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL,
 			delivered_at TEXT,
+			telegram_message_id INTEGER NOT NULL DEFAULT 0,
+			chat_id TEXT NOT NULL DEFAULT '',
 			lease_owner TEXT NOT NULL DEFAULT '',
 			lease_token TEXT NOT NULL DEFAULT '',
 			lease_until TEXT
@@ -1050,6 +1053,15 @@ func (a *App) migrate(ctx context.Context) error {
 		return err
 	}
 	// 超预算拆成多条推送时记下已发到第几段：中途失败重试不能从头再发一遍。
+	if err := a.ensureTableColumn(ctx, "telegram_notification_settings", "webhook_secret", `ALTER TABLE telegram_notification_settings ADD COLUMN webhook_secret TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := a.ensureTableColumn(ctx, "telegram_notification_outbox", "telegram_message_id", `ALTER TABLE telegram_notification_outbox ADD COLUMN telegram_message_id INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	if err := a.ensureTableColumn(ctx, "telegram_notification_outbox", "chat_id", `ALTER TABLE telegram_notification_outbox ADD COLUMN chat_id TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
 	if err := a.ensureTableColumn(ctx, "telegram_notification_outbox", "delivered_parts", `ALTER TABLE telegram_notification_outbox ADD COLUMN delivered_parts INTEGER NOT NULL DEFAULT 0`); err != nil {
 		return err
 	}

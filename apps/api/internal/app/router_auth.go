@@ -43,6 +43,8 @@ func (a *App) Router() http.Handler {
 	r.Route("/api", func(r chi.Router) {
 		r.Get("/favicon.ico", a.handleGetFavicon)
 		r.Get("/public/settings", a.handlePublicSettings)
+		// Bot API 回调：鉴权靠 URL 里的随机串与 secret_token 头，不走会话。
+		r.Post("/telegram/webhook/{secret}", a.handleTelegramWebhook)
 		r.Post("/auth/register", a.handleRegister)
 		r.Post("/auth/login", a.handleLogin)
 		r.Post("/auth/logout", a.handleLogout)

@@ -161,6 +161,10 @@ func TestTelegramQueuedNotificationNotSentAfterUserDisabled(t *testing.T) {
 			_, _ = io.WriteString(w, `{"ok":true,"result":{"username":"lanqin_test_bot"}}`)
 			return
 		}
+		if strings.HasSuffix(r.URL.Path, "/setWebhook") {
+			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+			return
+		}
 		mu.Lock()
 		sent++
 		mu.Unlock()
@@ -238,16 +242,13 @@ func TestTelegramQueuedNotificationNotSentAfterUserDisabled(t *testing.T) {
 // 可能超过 Telegram 4096 上限被判永久失败，通知直接丢掉。
 func TestTelegramHeaderFitsBudget(t *testing.T) {
 	long := strings.Repeat("S", 5000)
-	parts := telegramMessageParts("PayPal <service@paypal.example>", long, "验证码 123456", 200)
-	if len(parts) != 1 {
-		t.Fatalf("parts=%d, want 1", len(parts))
+	card := telegramCardText(long, "PayPal <service@paypal.example>", "", "", "")
+	if got := telegramVisibleRuneLen(card); got > 4096 {
+		t.Fatalf("visible length=%d, want <= 4096", got)
 	}
-	if got := telegramVisibleRuneLen(parts[0]); got > 200 {
-		t.Fatalf("visible length=%d, want <= 200", got)
-	}
-	normal := telegramMessageParts("PayPal <service@paypal.example>", "账单通知", "本月账单已出", 200)
-	if !strings.Contains(normal[0], "账单通知") || !strings.Contains(normal[0], "PayPal") {
-		t.Fatalf("normal header lost: %q", normal[0])
+	normal := telegramCardText("账单通知", "PayPal <service@paypal.example>", "", "", "")
+	if !strings.Contains(normal, "账单通知") || !strings.Contains(normal, "PayPal") {
+		t.Fatalf("normal header lost: %q", normal)
 	}
 }
 

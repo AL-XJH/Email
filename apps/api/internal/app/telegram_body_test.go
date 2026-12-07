@@ -62,166 +62,61 @@ func TestTelegramReceivedStampUsesAbsoluteDate(t *testing.T) {
 	}
 }
 
-func TestTelegramMessagePartsShortBodySingleMessage(t *testing.T) {
-	parts := telegramMessageParts("ChatGPT", "您的临时验证码",
-		"输入此临时验证码以继续：857149", 0)
-	if len(parts) != 1 {
-		t.Fatalf("短邮件不该分段，实际 %d 段", len(parts))
-	}
-	lines := strings.Split(parts[0], "\n")
-	// 版式：主题加粗 / 发信人 / 正文，无标签无引用块。
-	if lines[0] != "<b>您的临时验证码</b>" {
-		t.Fatalf("第一行应该是加粗主题，实际 %q", lines[0])
-	}
-	if lines[1] != "<code>ChatGPT</code>" {
-		t.Fatalf("第二行应该是发信人，实际 %q（整条：%s）", lines[1], parts[0])
-	}
-	if lines[2] != "<blockquote>输入此临时验证码以继续：857149</blockquote>" {
-		t.Fatalf("第三行应该是引用块正文，实际 %q", lines[2])
-	}
-	if strings.Contains(parts[0], "验证码:") {
-		t.Fatalf("推送正文不该再重复验证码行:\n%s", parts[0])
-	}
-	if !strings.Contains(parts[0], "输入此临时验证码以继续：857149") {
-		t.Fatalf("正文没进推送:\n%s", parts[0])
-	}
-	if strings.HasPrefix(parts[0], "(1/") {
-		t.Fatalf("单条消息不该带分段前缀:\n%s", parts[0])
+func TestTelegramCardTextLayout(t *testing.T) {
+	card := telegramCardText("您的临时验证码", "ChatGPT", "noreply@chatgpt.example", "me@example.test", "2026-12-04T10:53:21Z")
+	want := "您的临时验证码\n" + telegramCardDivider + "\nFrom\t:\tChatGPT <noreply@chatgpt.example>\nTo\t\t:\tme@example.test\nDate\t:\t12/04 10:53"
+	if card != want {
+		t.Fatalf("卡片版式不对：\nwant %q\n got %q", want, card)
 	}
 }
 
-func TestTelegramMessagePartsMatchesWebOrder(t *testing.T) {
-	body := "XJH，你好：\n你可以输入以下验证码来登录你的 Meta 账户。\n登录码\n362185"
-	parts := telegramMessageParts("Meta", "用验证码 362185 登录", body, 0)
+// 正文不进推送：长邮件会被截成半截，改成点「预览」再看全文。
+func TestTelegramCardDoesNotCarryBody(t *testing.T) {
+	parts := telegramMessagePartsFor(telegramMessageContent{
+		From: "Sender", Subject: "主题", Body: "这段正文不该出现在推送卡片里", ReceivedAt: "2026-12-04T10:53:21Z",
+	})
 	if len(parts) != 1 {
-		t.Fatalf("短邮件不该分段，实际 %d 段", len(parts))
+		t.Fatalf("卡片应只有一条，实际 %d", len(parts))
 	}
-	wantPrefix := "<b>用验证码 362185 登录</b>\n<code>Meta</code>\n<blockquote>"
-	if !strings.HasPrefix(parts[0], wantPrefix) {
-		t.Fatalf("推送顺序应为「新邮件 · 主题」「发件人 · 昵称」「正文：」，实际:\n%s", parts[0])
+	if strings.Contains(parts[0], "不该出现在推送卡片里") {
+		t.Fatalf("正文漏进了卡片：%q", parts[0])
 	}
-	if !strings.Contains(parts[0], body) {
-		t.Fatalf("正文不完整:\n%s", parts[0])
-	}
-	for _, unwanted := range []string{"收件人:", "发件人:", "notification@email.meta.com"} {
-		if strings.Contains(parts[0], unwanted) {
-			t.Fatalf("推送不应包含 %q:\n%s", unwanted, parts[0])
-		}
+	if !strings.HasPrefix(parts[0], "主题\n"+telegramCardDivider+"\n") {
+		t.Fatalf("卡片标题/分隔线不对：%q", parts[0])
 	}
 }
 
-func TestTelegramMessagePartsKeepsFullBodyBelowTelegramLimit(t *testing.T) {
-	body := strings.Repeat("这是一段正常的邮件正文。", 8) // 约 96 字，仍在 200 字预算内
-	parts := telegramMessageParts("Sender", "完整正文", body, 0)
-	if len(parts) != 1 {
-		t.Fatalf("正常邮件应该一条发完，实际 %d 条", len(parts))
+// 5000 字主题必须截断，否则整条消息超过 Telegram 4096 上限会被判永久失败。
+func TestTelegramCardTruncatesLongSubject(t *testing.T) {
+	card := telegramCardText(strings.Repeat("S", 5000), "Sender", "", "", "")
+	if got := telegramVisibleRuneLen(card); got > 4096 {
+		t.Fatalf("卡片可见长度 %d，超过 4096", got)
 	}
-	if strings.Contains(parts[0], "…") {
-		t.Fatalf("未超过 200 字预算时不该截断，实际末尾: %q", parts[0][len(parts[0])-80:])
-	}
-	if !strings.Contains(parts[0], body) {
-		t.Fatalf("正文不完整，期望 %d 字", len([]rune(body)))
+	if !strings.Contains(card, "…") {
+		t.Fatalf("超长主题应带省略号：%q", card[:80])
 	}
 }
 
-func TestTelegramMessagePartsRespectsBudget(t *testing.T) {
-	var body strings.Builder
-	for i := 0; i < 400; i++ {
-		body.WriteString("这是一段用于测试的正文内容，长度大约二十个字。\n")
+// 卡片是纯文本（parse_mode 已关闭），HTML 特殊字符原样显示，不再转义。
+func TestTelegramCardKeepsHTMLLiteral(t *testing.T) {
+	card := telegramCardText("A & B <C>", "S & T", "", "", "")
+	if !strings.Contains(card, "A & B <C>") || !strings.Contains(card, "S & T") {
+		t.Fatalf("纯文本卡片不该转义：%q", card)
 	}
-	parts := telegramMessageParts("Sender", "长邮件", body.String(), 0)
-	if len(parts) != 1 {
-		t.Fatalf("200 字截断后应该只有一条，实际 %d 条", len(parts))
-	}
-	if n := telegramVisibleRuneLen(parts[0]); n > telegramNotificationTextBudget+20 {
-		t.Fatalf("推送可见 %d 字，超过预算 %d", n, telegramNotificationTextBudget)
-	}
-	if !strings.HasSuffix(parts[0], "\n…</blockquote>") {
-		t.Fatalf("超长邮件截断后只留一个「…」（在引用块内），别再写「点打开邮件」:\n%.200q", parts[0])
-	}
-	if strings.Contains(parts[0], "已截断") {
-		t.Fatalf("不再提示「已截断」:\n%.200q", parts[0])
-	}
-	if !strings.HasPrefix(parts[0], "<b>长邮件</b>\n<code>Sender</code>\n<blockquote>") {
-		t.Fatalf("消息头应为加粗主题接发信人:\n%.160q", parts[0])
+	if strings.Contains(card, "&amp;") || strings.Contains(card, "&lt;") {
+		t.Fatalf("纯文本卡片出现了 HTML 实体：%q", card)
 	}
 }
 
-func TestTelegramMessagePartsTruncatesAbsurdBody(t *testing.T) {
-	body := strings.Repeat("A", 48000)
-	parts := telegramMessageParts("S", "超长", body, 0)
-	if len(parts) != 1 {
-		t.Fatalf("200 字截断后应该只有一条，实际 %d 条", len(parts))
+// 曾经为 Linux.do（Discourse）通知做过另一套消息头、剥尾巴、按钮跳话题；
+// 用户要求取消这套特殊处理，所有邮件统一卡片。
+func TestTelegramCardIgnoresSenderDomain(t *testing.T) {
+	card := telegramCardText("[福利羊毛] nodaroo免费vps", "noreply", "noreply@linux.do", "me@example.test", "")
+	if !strings.HasPrefix(card, "[福利羊毛] nodaroo免费vps\n"+telegramCardDivider+"\n") {
+		t.Fatalf("Linux.do 邮件也应走普通卡片：%q", card)
 	}
-	if n := telegramVisibleRuneLen(parts[0]); n > telegramNotificationTextBudget+20 {
-		t.Fatalf("推送可见 %d 字，超过预算 %d", n, telegramNotificationTextBudget)
-	}
-	if !strings.HasSuffix(parts[0], "\n…</blockquote>") {
-		t.Fatalf("超长正文应截断并在引用块内留一个「…」")
-	}
-}
-
-func TestTelegramMessagePartsMakesLongLinksClickable(t *testing.T) {
-	long := "https://hs-41051298.t.hubspotemail.net/e2t/c/" + strings.Repeat("a", 200)
-	short := "https://cerebras.ai/blog"
-	parts := telegramMessageParts("S", "链接测试",
-		"看这里 "+long+" 还有 "+short+" 和 <"+long+">", 0)
-	if len(parts) != 1 {
-		t.Fatalf("这么短的正文应该一条发完，实际 %d 条", len(parts))
-	}
-	got := parts[0]
-	if !strings.Contains(got, `<a href="`+long+`">链接</a>`) {
-		t.Fatalf("长链接应变成可点的「链接」:\n%s", got)
-	}
-	if strings.Count(got, ">链接</a>") != 2 {
-		t.Fatalf("两条长链接（含 <...> 写法的）都应变成「链接」，实际:\n%s", got)
-	}
-	if !strings.Contains(got, short) {
-		t.Fatalf("短链接应保持原样:\n%s", got)
-	}
-	// 可见文字里不能残留那串 a（只允许出现在 href 里）
-	visible := regexp.MustCompile(`<a href="[^"]*">链接</a>`).ReplaceAllString(got, "")
-	if strings.Contains(visible, strings.Repeat("a", 50)) {
-		t.Fatalf("可见文本里还留着长链接原文:\n%s", visible)
-	}
-}
-
-func TestTelegramMessagePartsEscapesTextButNotHref(t *testing.T) {
-	long := "https://example.com/track/" + strings.Repeat("b", 80) + "?a=1&b=2"
-	parts := telegramMessageParts("S & T", "A & B <C>",
-		"A & B < C "+long, 0)
-	got := parts[0]
-	if !strings.Contains(got, "A &amp; B &lt; C") {
-		t.Fatalf("正文里的 & 和 < 应被转义:\n%s", got)
-	}
-	if !strings.Contains(got, "S &amp; T") {
-		t.Fatalf("消息头里的 & 应被转义:\n%s", got)
-	}
-	if strings.Contains(got, "ops@example.test") {
-		t.Fatalf("消息头不该出现发件人邮箱:\n%s", got)
-	}
-	if !strings.Contains(got, "?a=1&amp;b=2") {
-		t.Fatalf("href 里的 & 要转成 &amp;，否则 Telegram 解析失败:\n%s", got)
-	}
-}
-
-func TestTelegramMessagePartsCollapsesLinkOnlyNewsletter(t *testing.T) {
-	// 模拟那封 Cerebras 邮件：正文 9758 字，其中 82% 是 17 条超长追踪链接
-	var body strings.Builder
-	body.WriteString("Cerebras speed is coming to Oracle Cloud.\n\n")
-	for i := 0; i < 17; i++ {
-		body.WriteString("Read more: https://hs-41051298.t.hubspotemail.net/e2t/c/" + strings.Repeat("x", 460) + "\n\n")
-		body.WriteString("Cerebras and Oracle: the world's fastest AI is coming to Oracle Cloud Infrastructure.\n\n")
-	}
-	parts := telegramMessageParts("Cerebras", "The Latest from Cerebras", body.String(), 20000)
-	if len(parts) != 1 {
-		t.Fatalf("压掉追踪链接后应该只剩一条，实际 %d 条（共 %d 字符）", len(parts), len([]rune(strings.Join(parts, ""))))
-	}
-	if !strings.Contains(parts[0], ">链接</a>") {
-		t.Fatalf("没有把长链接压成可点的「链接」")
-	}
-	if strings.Count(parts[0], ">链接</a>") != 17 {
-		t.Fatalf("17 条链接应该都在，实际 %d 条", strings.Count(parts[0], ">链接</a>"))
+	if strings.Contains(card, "<blockquote>") || strings.Contains(card, "<i>") {
+		t.Fatalf("卡片里不该出现引用块/斜体：%q", card)
 	}
 }
 
@@ -239,22 +134,5 @@ Outstanding invoice OD-7K2M9R4Q — $84.00 not yet paid.`
 	}
 	if snippet := snippetFrom(got, html); strings.Contains(snippet, "@media") {
 		t.Fatalf("CSS leaked into snippet: %q", snippet)
-	}
-}
-
-// 曾经为 Linux.do（Discourse）通知做过另一套消息头、剥尾巴、按钮跳话题；
-// 用户要求取消这套特殊处理，所有邮件统一「主题 / 发信人 / 正文」，正文原样推送。
-func TestTelegramHeaderIgnoresSenderDomain(t *testing.T) {
-	body := "vipdon 回复了你的话题\n\n看看这个 vps\n\n---\n\n[访问话题](https://linux.do/t/topic/3298994/26)或者回复此电子邮件以进行回复。"
-	parts := telegramMessageParts("noreply@linux.do", "[福利羊毛] nodaroo免费vps", body, 0)
-	text := parts[0]
-	if !strings.HasPrefix(text, "<b>[福利羊毛] nodaroo免费vps</b>\n<code>noreply</code>\n<blockquote>") {
-		t.Fatalf("Linux.do 邮件也应当走普通消息头：%q", text)
-	}
-	if !strings.Contains(text, "看看这个 vps") {
-		t.Fatalf("正文被误删：%q", text)
-	}
-	if strings.Contains(text, "<i>") {
-		t.Fatalf("收信时间为空时不该有斜体时间行：%q", text)
 	}
 }
