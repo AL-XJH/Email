@@ -125,6 +125,11 @@ SECOND_LEVEL_SUFFIXES = {
     "com.tw", "com.jp", "co.jp", "com.au", "net.au", "co.nz", "com.br",
     "com.mx", "com.sg", "com.my", "co.in", "co.kr", "com.tr", "com.sa",
     "com.ae", "co.za", "com.ar", "com.co", "com.pe", "com.vn", "co.th",
+    # edu/gov second-level suffixes: without these ahu.edu.cn collapses to
+    # "edu.cn" and every university would claim the same domain
+    "edu.cn", "gov.cn", "ac.cn", "edu.hk", "edu.tw", "edu.mo", "edu.au",
+    "edu.sg", "edu.my", "edu.pk", "edu.vn", "ac.th", "ac.jp", "ac.kr",
+    "or.jp", "ne.jp", "go.jp", "ac.nz", "edu.nz", "ac.za",
 }
 
 

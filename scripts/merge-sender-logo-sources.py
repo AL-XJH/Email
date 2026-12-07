@@ -348,6 +348,11 @@ def si_slug(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", title.casefold()).strip("-")
 
 
+def ts_field(block: str, key: str) -> str | None:
+    m = re.search(rf'(?m)^\s*{key}:\s*("(?:[^"\\]|\\.)*")', block)
+    return json.loads(m.group(1)) if m else None
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-map", required=True)
@@ -357,6 +362,7 @@ def main() -> None:
     ap.add_argument("--si-json")
     ap.add_argument("--favicons-json", help="domain -> slug map from fetch-sender-favicons.py")
     ap.add_argument("--logotyp-json", help="crawl output from fetch-logotyp-logos.py (domain -> brand/svg)")
+    ap.add_argument("--svglogo", help="local clone of github.com/HeyHuazi/SVGLOGO (src/data/svgs.ts + static/library)")
     ap.add_argument("--upgrade-favicons", action="store_true",
                     help="replace a base-map fav-* entry when a vector source covers the same domain")
     ap.add_argument("--out", required=True)
@@ -543,6 +549,59 @@ def main() -> None:
                 names_claims[norm(row.get("brand") or row["slug"])].add(slug)
 
 
+    # ---- svglogo.top (github.com/HeyHuazi/SVGLOGO, MIT) ----
+    # The site is client-rendered, but its source of truth is a generated metadata
+    # file (src/data/svgs.ts) that carries title + official website per mark, so a
+    # local clone is a proper domain-keyed source: no scraping, no guessing the
+    # brand->domain link. 227 of 912 entries have no website (schools, mostly) and
+    # are skipped; the assets next to them are the real 校徽 marks.
+    sv_stats = {"entries": 0, "no_website": 0, "usable": 0, "covered_by_base": 0,
+                "skipped_wide": 0, "missing_file": 0}
+    if args.svglogo:
+        repo = Path(args.svglogo)
+        body = (repo / "src/data/svgs.ts").read_text(encoding="utf-8").split("export const svgs", 1)[1]
+        for chunk in body.split("\n  {\n")[1:]:
+            blk = chunk.split("\n  },", 1)[0]
+            title = ts_field(blk, "title") or ""
+            url = ts_field(blk, "url")
+            route = ts_field(blk, "route")
+            if not route:
+                continue
+            sv_stats["entries"] += 1
+            if not url:
+                sv_stats["no_website"] += 1
+                continue
+            src = repo / "static" / route.lstrip("/")
+            if not src.is_file():
+                sv_stats["missing_file"] += 1
+                continue
+            targets = []
+            for dom in host_suffixes(url):
+                if dom in skip:
+                    continue
+                hit = base_domains.get(dom)
+                if hit and not hit.startswith("fav-"):
+                    # logohub already ships a real vector for this domain
+                    sv_stats["covered_by_base"] += 1
+                    continue
+                targets.append(dom)
+            if not targets:
+                continue
+            ratio = svg_ratio(src)
+            if ratio is not None and ratio > SVG_ASPECT_OK:
+                sv_stats["skipped_wide"] += 1
+                continue
+            stem = Path(route).stem
+            slug = f"sv-{stem}"
+            if slug in asset_plan and asset_plan[slug] != src:
+                slug = f"sv-{Path(route).parent.name.lower()}-{stem}"
+            asset_plan[slug] = src
+            sv_stats["usable"] += 1
+            for dom in targets:
+                claims[dom].append({"source": "sv", "slug": slug, "brand": title, "asset": src})
+                brand_domains[title].add(dom)
+            names_claims[norm(title)].add(slug)
+
     # ---- Simple Icons (assets + tint only; domains come from MANUAL_DOMAINS) ----
     si_stats = {"icons": 0}
     if args.si_json:
@@ -633,13 +692,20 @@ def main() -> None:
         # collapse them by brand name and prefer the most specific asset.
         brands = {norm(c["brand"] or c["slug"]) for c in cl}
         if len(brands) > 1:
+            # svglogo is domain-keyed straight from the brand's own metadata, while
+            # vlz/gb/logotyp are brand-keyed guesses; when they disagree the
+            # metadata wins (tsinghua.edu.cn: sv-THU vs lg-tsinghua-university).
+            sv_only = [c for c in cl if c["source"] == "sv"]
+            if len(sv_only) == 1:
+                added[dom] = sv_only[0]["slug"]
+                continue
             best = [c for c in cl if c["slug"].split("-", 1)[-1].replace("-", "") == root]
             if len({b["slug"] for b in best}) == 1 and best:
                 added[dom] = best[0]["slug"]
             else:
                 ambiguous.append((dom, sorted({c["slug"] for c in cl})))
             continue
-        order = {"vlz": 0, "gb": 1, "si": 2}
+        order = {"vlz": 0, "sv": 1, "gb": 2, "si": 3}
         best = sorted(cl, key=lambda c: order.get(c["source"], 9))[0]
         added[dom] = best["slug"]
         if len({c["slug"] for c in cl}) > 1:
@@ -683,7 +749,8 @@ def main() -> None:
         "base": {"domains": len(base_domains), "names": len(base_names)},
         "added": {"domains": len(added), "names": len(added_names), "assets": len(to_copy),
                   "upgraded_from_favicon": len(upgraded)},
-        "sources": {"vlz": vlz_stats, "gb": gb_stats, "si": si_stats, "logotyp": lg_stats},
+        "sources": {"vlz": vlz_stats, "gb": gb_stats, "si": si_stats, "logotyp": lg_stats,
+                    "svglogo": sv_stats},
         "total": {"domains": len(domains), "names": len(names)},
         "conflicts_same_brand": len(conflicts),
         "ambiguous_skipped": len(ambiguous),
@@ -727,7 +794,7 @@ def main() -> None:
             continue
         if p.suffix.lower() not in {".svg", ".png", ".ico"}:
             continue
-        if not p.stem.startswith(("vlz-", "gb-", "si-", "fav-", "lg-")):
+        if not p.stem.startswith(("vlz-", "sv-", "gb-", "si-", "fav-", "lg-")):
             continue
         p.unlink()
         pruned += 1
