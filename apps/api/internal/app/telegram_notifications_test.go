@@ -555,7 +555,7 @@ func TestTelegramNotificationCarriesVerificationCodeButton(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	text, _ := delivered["text"].(string)
-	if !strings.HasPrefix(text, "<b>您的临时 ChatGPT 验证码</b>\n<code>ChatGPT &lt;noreply@example.test&gt;</code>\n<blockquote>") {
+	if !strings.HasPrefix(text, "<b>您的临时 ChatGPT 验证码</b>\n<code>ChatGPT</code>\n<blockquote>") {
 		t.Fatalf("卡片应为标题、发件人、正文引用块: %q", text)
 	}
 	if !strings.Contains(text, "输入此临时验证码以继续：857149") {

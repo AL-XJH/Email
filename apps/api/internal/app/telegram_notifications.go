@@ -608,10 +608,13 @@ func telegramMessagePartsFor(content telegramMessageContent) []string {
 // 正文只截行数不截整封，用户点「展开」时再看全文。
 func telegramCardHTML(content telegramMessageContent, full bool) string {
 	subject := telegramTruncateRunes(telegramCleanLine(content.Subject, "(无主题)"), 180)
-	sender := telegramTruncateRunes(telegramCleanLine(content.From, "未知发件人"), 80)
-	if address := strings.TrimSpace(content.FromAddress); address != "" && !strings.Contains(sender, address) {
-		sender += " <" + address + ">"
+	// 卡片只显示发件人展示名：完整地址在手机窄屏上会折成好几行，把主题和正文
+	// 挤下去，用户看到的就只剩一长串地址。地址仍保留在 payload 里供回复/排查。
+	rawSender := strings.TrimSpace(content.From)
+	if rawSender == "" {
+		rawSender = content.FromAddress
 	}
+	sender := telegramTruncateRunes(telegramDisplayName(rawSender), 80)
 	text := "<b>" + telegramEscapeText(subject) + "</b>\n<code>" + telegramEscapeText(sender) + "</code>"
 	if body := telegramBodyHTML(content.Body, full); body != "" {
 		text += "\n<blockquote>" + body + "</blockquote>"

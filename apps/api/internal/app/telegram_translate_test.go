@@ -84,7 +84,7 @@ func TestTranslateTelegramPayloadTranslatesEnglish(t *testing.T) {
 	if len(got.Parts) == 0 || !strings.Contains(got.Parts[0], "机器翻译") {
 		t.Fatalf("正文没翻译: %#v", got.Parts)
 	}
-	if !strings.HasPrefix(got.Parts[0], "<b>这是机器翻译的中文内容。</b>\n<code>Stripe &lt;no-reply@stripe.test&gt;</code>\n<blockquote>") {
+	if !strings.HasPrefix(got.Parts[0], "<b>这是机器翻译的中文内容。</b>\n<code>Stripe</code>\n<blockquote>") {
 		t.Fatalf("卡片应为译文主题、发件人、正文引用块: %q", got.Parts[0])
 	}
 	if strings.Contains(got.Parts[0], "Your invoice for November") {
@@ -194,7 +194,7 @@ func TestTelegramWorkerSendsTranslatedText(t *testing.T) {
 	if strings.Contains(first, "Your monthly invoice is now available") {
 		t.Fatalf("原文没被替换掉: %q", first)
 	}
-	if !strings.HasPrefix(first, "<b>这是译文正文。</b>\n<code>Stripe Billing no-reply@stripe.test</code>\n<blockquote>这是译文正文。") {
+	if !strings.HasPrefix(first, "<b>这是译文正文。</b>\n<code>Stripe Billing</code>\n<blockquote>这是译文正文。") {
 		t.Fatalf("卡片应为译文主题、发件人、正文引用块: %q", first)
 	}
 	var delivered string
