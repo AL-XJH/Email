@@ -74,3 +74,7 @@ CLAUDE.md
 
 # Sender logo library (104MB of third-party SVGs, synced to the host separately)
 /logos/
+
+# Python caches
+__pycache__/
+*.pyc

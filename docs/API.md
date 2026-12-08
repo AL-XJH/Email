@@ -55,7 +55,7 @@ Validation failures — including a duplicate domain name — return `400 Bad Re
 
 These session-authenticated routes require an actual super administrator (`user.role=admin`), not a permission group with `admin.settings.*`. They are not part of the bearer-token `/api/open/v1` API described by `openapi.json`.
 
-以下接口仅允许真正的超级管理员，普通系统设置管理员不能调用；所有响应均不回显凭据。完整字段及密钥运维说明见 [备份地点管理](backup-admin.md)。已接通 SQLite 在线快照、PostgreSQL/MySQL 原生导出备份、每日计划、Drive OAuth、既有密文上传及历史，以及远端发现和隔离恢复。可选主机维护交接只接受预批准计划 ID 和已认证恢复任务，不给 API Docker socket 或任意命令权限；操作、停服及覆盖由独立 root helper 控制。
+以下接口仅允许真正的超级管理员，普通系统设置管理员不能调用；所有响应均不回显凭据。完整字段及密钥运维说明见 备份地点管理。已接通 SQLite 在线快照、PostgreSQL/MySQL 原生导出备份、每日计划、Drive OAuth、既有密文上传及历史，以及远端发现和隔离恢复。可选主机维护交接只接受预批准计划 ID 和已认证恢复任务，不给 API Docker socket 或任意命令权限；操作、停服及覆盖由独立 root helper 控制。
 
 | Endpoint | Semantics / 语义 |
 |------|---------|
@@ -109,11 +109,11 @@ These session-authenticated routes require an actual super administrator (`user.
 
 续传仅接受 `failed/partial/interrupted`、未请求取消、存在传输检查点且仍有失败密文目标的非恢复任务，每个任务最多续传 10 次。服务端重新验证本地认证密文、当前地点版本、失败目标配置及检查点；目标须仍启用，Drive 须仍授权。已进入排队或运行的续传请求重试返回同一任务。不符合续传条件返回 `409 backup_resume_unavailable`；仅恢复索引发布失败而密文全部成功时不能通过此接口重发索引。
 
-逐地点结果可包含 `index_state`（`succeeded` 或 `failed`）和安全分类 `index_error_code`，表示密文完整回读后认证云端恢复索引的发布结果；它们与密文的 `state/object_key/completed_at` 分开。索引失败仍保留成功密文收据，任务报告 `partial` 和 `recovery_index_publish_failed`，该地点不执行本轮旧备份清理。旧任务没有这些字段，不追认为已发布独立恢复索引。索引主密钥和 HMAC 派生材料不进入响应，见 [恢复索引](backup-discovery.md)。
+逐地点结果可包含 `index_state`（`succeeded` 或 `failed`）和安全分类 `index_error_code`，表示密文完整回读后认证云端恢复索引的发布结果；它们与密文的 `state/object_key/completed_at` 分开。索引失败仍保留成功密文收据，任务报告 `partial` 和 `recovery_index_publish_failed`，该地点不执行本轮旧备份清理。旧任务没有这些字段，不追认为已发布独立恢复索引。索引主密钥和 HMAC 派生材料不进入响应，见 恢复索引。
 
 发现任务复用队列、跨进程租约、取消和中断处理，`phase=queued/discovering/completed`，返回 `discovery:{count,ready,sourceFolderId?}`。结果按 32 条独立加密分页，只在成功完成后开放，失败不返回部分库存。发现不改变最近上传成功时间或触发清理；从其条目恢复仍验证当前地点配置、签名来源、摘要/字节数和重新认证。Drive 保留索引原地点 ID 与原 folder，用当前已授权凭据下载，不把新配置 ID 当作旧媒体归属。索引认证仅证明观察到历史收据，不证明列表完整、最新或文件当前仍存在。
 
-维护请求的 host ID 是 `SHA256(UTF8(user.id + ":" + requestId))` 的前 16 字节小写 hex，不带前缀；客户端应在 POST 前持有它，响应丢失后查询同一 ID，不自动重新 POST。`409 backup_maintenance_conflict` 表示原批准摘要/请求不匹配，`404 backup_maintenance_not_found` 不表示已回滚或安全失败，未知 helper 错误统一 `503 backup_maintenance_unavailable`。状态 `state` 仅为 `queued/preparing/maintaining/succeeded/failed/needsRecovery`，`phase` 仅为 `queued/preparing/importing/maintenance/completed/interrupted`；不能把已排队或 Web 验证完成当成生产切换成功。可选 `progress` 只返回固定阶段 `step` 与该阶段起始时间 `startedAt`，不返回执行器日志、主机路径或文件名；旧 helper/历史记录省略时以 `phase` 降级显示。阶段为 `queued/checking-source/copying/checking-copy/importing/preflight/stopping/installing/validating/committing/starting/health-check/rolling-back/recovering-original/completed`；数据库类型和失败恢复路径可跳过不适用阶段，阶段序号不代表百分比或剩余时间。主机停服会导致 API 短时不可达，安装会撤销旧会话；断连时客户端应明确显示最后已知状态与时间，不能把本地计时器当作实时进度。仅重试 GET，重新登录后才可继续认证查询；401、404 或网络恢复均不能视为切换成功。配置和部署边界见 [主机维护交接](backup-maintenance-host.md)。
+维护请求的 host ID 是 `SHA256(UTF8(user.id + ":" + requestId))` 的前 16 字节小写 hex，不带前缀；客户端应在 POST 前持有它，响应丢失后查询同一 ID，不自动重新 POST。`409 backup_maintenance_conflict` 表示原批准摘要/请求不匹配，`404 backup_maintenance_not_found` 不表示已回滚或安全失败，未知 helper 错误统一 `503 backup_maintenance_unavailable`。状态 `state` 仅为 `queued/preparing/maintaining/succeeded/failed/needsRecovery`，`phase` 仅为 `queued/preparing/importing/maintenance/completed/interrupted`；不能把已排队或 Web 验证完成当成生产切换成功。可选 `progress` 只返回固定阶段 `step` 与该阶段起始时间 `startedAt`，不返回执行器日志、主机路径或文件名；旧 helper/历史记录省略时以 `phase` 降级显示。阶段为 `queued/checking-source/copying/checking-copy/importing/preflight/stopping/installing/validating/committing/starting/health-check/rolling-back/recovering-original/completed`；数据库类型和失败恢复路径可跳过不适用阶段，阶段序号不代表百分比或剩余时间。主机停服会导致 API 短时不可达，安装会撤销旧会话；断连时客户端应明确显示最后已知状态与时间，不能把本地计时器当作实时进度。仅重试 GET，重新登录后才可继续认证查询；401、404 或网络恢复均不能视为切换成功。配置和部署边界见 主机维护交接。
 
 新建备份复用同一队列与资源限额，不另开无限并发 worker。任务 `kind` 为 `upload`、`snapshot`、`restore` 或 `discover`，`status` 沿用排队/运行/终态。`phase` 是阶段而非百分比：备份/上传使用 `queued/collecting/encrypting/uploading/retaining/completed` 中适用的阶段，隔离恢复使用 `downloading/decrypting/completed`，发现使用 `queued/discovering/completed`。snapshot 未生成归档时 `artifact.id` 为空，不应展示虚假的 SHA 或时间；生成后才附入经过认证发布的 artifact。`summary` 只包含日期、计数、字节及备份运行态清理标志，不含原始清单、来源路径、邮件 ID 或凭据。所有运行阶段可请求取消；配置变化后排队任务不会悄悄更改加密目标，而会失败要求重新确认。
 
