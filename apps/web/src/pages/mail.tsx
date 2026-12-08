@@ -553,7 +553,6 @@ export function MailPage() {
     nativeMove?: (event: TouchEvent) => void
   } | null>(null)
   const suppressTouchClickUntilRef = React.useRef(0)
-  const sidebarMenuTimerRef = React.useRef<number | null>(null)
   // 详情自动补标的「已读」只应发生一次；用户手动标未读后要把 id 记下来，
   // 否则详情重拉看到未读会立刻自动标回已读（右键标未读要点两次的根因）。
   const autoReadMessageRef = React.useRef("")
@@ -570,21 +569,6 @@ export function MailPage() {
     })
     return () => window.cancelAnimationFrame(frame)
   }, [isMobile])
-  // 侧栏关闭动画期间切换邮箱/视图时，别让延迟菜单再按旧项目弹出来。
-  React.useEffect(() => {
-    return () => {
-      if (sidebarMenuTimerRef.current === null) return
-      window.clearTimeout(sidebarMenuTimerRef.current)
-      sidebarMenuTimerRef.current = null
-    }
-  }, [
-    selectedMailboxId,
-    selectedExternalAccountId,
-    externalFolder,
-    selectedLabelId,
-    mailView,
-    folder,
-  ])
   const themeMountedRef = React.useRef(false)
   const mailNotifyStateRef = React.useRef<Record<string, MailNotificationState>>({})
   const mailAudioContextRef = React.useRef<AudioContext | null>(null)
@@ -2721,32 +2705,24 @@ export function MailPage() {
     setDraggingExternalAccountId("")
     setExternalAccountDropTarget(null)
   }
-  // 移动端侧栏是 Radix 模态 Sheet：打开时它把 body 的 pointer-events 关掉、
-  // 还把兄弟节点标成 aria-hidden。菜单渲染在 Sheet 之外，直接弹出来既点不动、
-  // 读屏也看不到。先关 Sheet，等退场动画（pointer-events 恢复）后再挂菜单。
-  function openAfterSidebarClosed(openMenu: () => void) {
-    if (!mobileSidebarOpen) {
-      openMenu()
-      return
-    }
-    if (sidebarMenuTimerRef.current !== null) {
-      window.clearTimeout(sidebarMenuTimerRef.current)
-    }
-    setMobileSidebarOpen(false)
-    sidebarMenuTimerRef.current = window.setTimeout(() => {
-      sidebarMenuTimerRef.current = null
-      openMenu()
-    }, 260)
+  // 移动端侧栏是 Radix 模态 Sheet：菜单如果渲染在 Sheet 外，会被 body 的
+  // pointer-events:none 挡住；所以手机上的侧栏菜单直接渲染在 Sheet 内部，
+  // 长按后不再关闭侧栏，避免松手时抽屉先缩回去。
+  function openSidebarMenu(openMenu: () => void) {
+    setSidebarContextMenu(null)
+    setLabelContextMenu(null)
+    setExternalAccountContextMenu(null)
+    openMenu()
   }
   function openSidebarContextMenuAt(item: MailMenuItem, x: number, y: number) {
-    openAfterSidebarClosed(() => setSidebarContextMenu({ item, x, y }))
+    openSidebarMenu(() => setSidebarContextMenu({ item, x, y }))
   }
   function openLabelContextMenuAt(label: MailLabel | null, x: number, y: number) {
     if (!canManageSelectedLabels) return
-    openAfterSidebarClosed(() => setLabelContextMenu({ label, x, y }))
+    openSidebarMenu(() => setLabelContextMenu({ label, x, y }))
   }
   function openExternalAccountContextMenuAt(account: ExternalImapAccount, x: number, y: number) {
-    openAfterSidebarClosed(() => setExternalAccountContextMenu({ account, x, y }))
+    openSidebarMenu(() => setExternalAccountContextMenu({ account, x, y }))
   }
   function detachTouchMove(gesture: NonNullable<typeof touchGestureRef.current>) {
     if (gesture.nativeElement && gesture.nativeMove) {
@@ -2769,6 +2745,13 @@ export function MailPage() {
     setDraggingExternalAccountId("")
     setExternalAccountDropTarget(null)
   }
+  // 侧栏 Sheet 关闭后，留在状态里的菜单不能再等下一次打开时冒出来。
+  React.useEffect(() => {
+    if (!isMobile || mobileSidebarOpen) return
+    setSidebarContextMenu(null)
+    setLabelContextMenu(null)
+    setExternalAccountContextMenu(null)
+  }, [isMobile, mobileSidebarOpen])
   // 侧栏在长按等待/拖拽中被卸载（切换邮箱、关闭 Sheet）时不会走到
   // endTouchGesture，定时器和挂在已分离节点上的原生监听都要在这里清掉。
   React.useEffect(() => {
@@ -2920,9 +2903,12 @@ export function MailPage() {
     } else if (!gesture.moved || gesture.distance <= 14) {
       // 长按后手指轻微抖动仍应打开菜单；只有真正拖到别的行才走排序。
       if (gesture.kind === "folder") {
-        const item = mailMenuItems.find(
-          (entry) =>
-            entry.type === "folder" && (entry.folderId === gesture.id || entry.key === gesture.id)
+        // 特殊项（稍后提醒/发送队列/星标）的 id 是 item.key，不是 folderId；
+        // 这里按 key 兜底，否则长按这些行会静默无反应。
+        const item = mailMenuItems.find((entry) =>
+          entry.type === "folder"
+            ? entry.folderId === gesture.id || entry.key === gesture.id
+            : entry.key === gesture.id
         )
         if (item) openSidebarContextMenuAt(item, gesture.startX, gesture.startY)
       } else if (gesture.kind === "label") {
@@ -3241,6 +3227,71 @@ export function MailPage() {
         )}
       </SidebarMenuButton>
     </SidebarMenuItem>
+  )
+
+  // 手机端菜单必须留在 Sheet 内部，否则 Radix 模态层会把 Sheet 外的点击吃掉。
+  // 同一个节点在桌面渲染在根节点、手机渲染在侧栏里，保证两种布局各只有一份。
+  const sidebarContextMenuNode = (
+    <SidebarContextMenu
+      state={sidebarContextMenu}
+      canOrganize={canOrganizeSelectedMailbox}
+      pending={reorderFolders.isPending || renameFolder.isPending}
+      onClose={closeSidebarContextMenu}
+      onOpen={(item) => {
+        closeSidebarContextMenu()
+        activateSidebarItem(item)
+      }}
+      onRefresh={() => {
+        closeSidebarContextMenu()
+        void refreshMail()
+      }}
+      onRename={(item) => {
+        closeSidebarContextMenu()
+        if (item.type === "folder") setFolderRename({ item, name: item.folderName })
+      }}
+      onCreateFolder={() => {
+        closeSidebarContextMenu()
+        setFolderDialogOpen(true)
+      }}
+      onDelete={(item) => {
+        closeSidebarContextMenu()
+        confirmDeleteFolder(item)
+      }}
+    />
+  )
+
+  const externalAccountContextMenuNode = (
+    <ExternalAccountContextMenu
+      state={externalAccountContextMenu}
+      onClose={closeExternalAccountContextMenu}
+      onOpen={() => {
+        if (!externalAccountContextMenu) return
+        const account = externalAccountContextMenu.account
+        closeExternalAccountContextMenu()
+        openExternalFolder(account, "INBOX")
+      }}
+      onRefresh={() => {
+        if (!externalAccountContextMenu) return
+        const account = externalAccountContextMenu.account
+        closeExternalAccountContextMenu()
+        // 右键的不一定是当前选中的账号，externalFolders.refetch() 只会刷当前 key。
+        void qc.prefetchQuery({
+          queryKey: ["mail-external-folders", account.id],
+          queryFn: () => api.externalFolders(account.id),
+          staleTime: 0,
+        })
+      }}
+      onSettings={() => {
+        closeExternalAccountContextMenu()
+        navigate("/profile?tab=mailboxes")
+      }}
+      onDelete={() => {
+        if (!externalAccountContextMenu) return
+        const account = externalAccountContextMenu.account
+        closeExternalAccountContextMenu()
+        confirmDeleteExternalAccount(account)
+      }}
+    />
   )
 
   const sidebarContent = (
@@ -3627,8 +3678,8 @@ export function MailPage() {
           closeLabelContextMenu()
           if (!canManageSelectedLabels) return
           if (isMobile) {
-            // 移动端的标签菜单在侧栏 Sheet 关闭后才弹出，编辑器本身在 Sheet 里；
-            // 不重新打开 Sheet 的话，用户点「新建」看不到任何反应。
+            // 菜单与标签编辑器都在侧栏 Sheet 里，长按后 Sheet 不会关闭；
+            // 这里保留 setMobileSidebarOpen(true) 作为兜底，防止外部状态把它关掉。
             setMobileSidebarOpen(true)
           } else if (sidebarCollapsed) {
             sidebarPanelRef.current?.expand()
@@ -3654,6 +3705,8 @@ export function MailPage() {
           confirmDeleteLabel(label)
         }}
       />
+      {isMobile && sidebarContextMenuNode}
+      {isMobile && externalAccountContextMenuNode}
     </Sidebar>
   )
   function toggleSidebar() {
@@ -4433,63 +4486,8 @@ export function MailPage() {
         }}
         onAllowSender={allowSender}
       />
-      <SidebarContextMenu
-        state={sidebarContextMenu}
-        canOrganize={canOrganizeSelectedMailbox}
-        pending={reorderFolders.isPending || renameFolder.isPending}
-        onClose={closeSidebarContextMenu}
-        onOpen={(item) => {
-          closeSidebarContextMenu()
-          activateSidebarItem(item)
-        }}
-        onRefresh={() => {
-          closeSidebarContextMenu()
-          void refreshMail()
-        }}
-        onRename={(item) => {
-          closeSidebarContextMenu()
-          if (item.type === "folder") setFolderRename({ item, name: item.folderName })
-        }}
-        onCreateFolder={() => {
-          closeSidebarContextMenu()
-          setFolderDialogOpen(true)
-        }}
-        onDelete={(item) => {
-          closeSidebarContextMenu()
-          confirmDeleteFolder(item)
-        }}
-      />
-      <ExternalAccountContextMenu
-        state={externalAccountContextMenu}
-        onClose={closeExternalAccountContextMenu}
-        onOpen={() => {
-          if (!externalAccountContextMenu) return
-          const account = externalAccountContextMenu.account
-          closeExternalAccountContextMenu()
-          openExternalFolder(account, "INBOX")
-        }}
-        onRefresh={() => {
-          if (!externalAccountContextMenu) return
-          const account = externalAccountContextMenu.account
-          closeExternalAccountContextMenu()
-          // 右键的不一定是当前选中的账号，externalFolders.refetch() 只会刷当前 key。
-          void qc.prefetchQuery({
-            queryKey: ["mail-external-folders", account.id],
-            queryFn: () => api.externalFolders(account.id),
-            staleTime: 0,
-          })
-        }}
-        onSettings={() => {
-          closeExternalAccountContextMenu()
-          navigate("/profile?tab=mailboxes")
-        }}
-        onDelete={() => {
-          if (!externalAccountContextMenu) return
-          const account = externalAccountContextMenu.account
-          closeExternalAccountContextMenu()
-          confirmDeleteExternalAccount(account)
-        }}
-      />
+      {!isMobile && sidebarContextMenuNode}
+      {!isMobile && externalAccountContextMenuNode}
       <RenameLabelDialog
         state={labelRename}
         pending={updateLabel.isPending}
