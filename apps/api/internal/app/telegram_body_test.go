@@ -91,6 +91,18 @@ func TestTelegramCardCarriesBodyInQuote(t *testing.T) {
 	}
 }
 
+// 长链接按 mail2telegram 的做法原样保留，不再压成「链接」两个字。
+func TestTelegramBodyHTMLKeepsLongLinksVerbatim(t *testing.T) {
+	url := "https://example.test/track?token=" + strings.Repeat("a", 200)
+	got := telegramBodyHTML("请查收 "+url+" 谢谢", false)
+	if !strings.Contains(got, url) {
+		t.Fatalf("长链接应原样保留，实际：%q", got)
+	}
+	if strings.Contains(got, "链接") || strings.Contains(got, "<a href") {
+		t.Fatalf("不应替换或包装长链接，实际：%q", got)
+	}
+}
+
 func TestTelegramBodyHTMLKeepsTwelveLinesThenEllipsis(t *testing.T) {
 	lines := make([]string, 0, 14)
 	for i := 1; i <= 14; i++ {

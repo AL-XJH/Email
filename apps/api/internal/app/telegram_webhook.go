@@ -60,7 +60,7 @@ func (a *App) setTelegramWebhook(ctx context.Context, token, secret string) erro
 		"secret_token":         secret,
 		"allowed_updates":      []string{"message", "callback_query"},
 		"drop_pending_updates": false,
-		"max_connections":      4,
+		"max_connections":      20,
 	})
 	return err
 }
@@ -221,24 +221,26 @@ func (a *App) handleTelegramCallback(ctx context.Context, settings telegramSetti
 	if err != nil || cb.Message == nil {
 		return
 	}
+	chatID := strconv.FormatInt(cb.Message.Chat.ID, 10)
 	action, outboxID, ok := strings.Cut(strings.TrimSpace(cb.Data), ":")
 	if !ok || outboxID == "" {
 		a.answerTelegramCallback(ctx, token, cb.ID, "")
 		return
 	}
+	// 先 ack 再查库：Telegram 的按钮转圈要等 answerCallbackQuery，查库和编辑
+	// 必须发生在转圈消失之后，否则一次出网抖动就卡到 10s。
+	a.answerTelegramCallback(ctx, token, cb.ID, "")
 	card, body, payload, err := a.telegramOutboxContent(ctx, settings.UserID, outboxID)
 	if err != nil {
-		a.answerTelegramCallback(ctx, token, cb.ID, "这条推送已经找不到了")
+		a.sendTelegramPlain(ctx, token, chatID, "这条推送已经找不到了")
 		return
 	}
-	chatID := strconv.FormatInt(cb.Message.Chat.ID, 10)
 	back := map[string]any{"inline_keyboard": [][]map[string]any{
 		{{"text": "返回", "callback_data": "l:" + outboxID}},
 		{{"text": "打开邮件", "url": payload.URL}},
 	}}
 	switch action {
 	case "p":
-		a.answerTelegramCallback(ctx, token, cb.ID, "")
 		text := telegramPreviewText(payload, body)
 		markup := map[string]any{"inline_keyboard": [][]map[string]any{
 			{{"text": "返回", "callback_data": "l:" + outboxID}},
@@ -246,16 +248,18 @@ func (a *App) handleTelegramCallback(ctx context.Context, settings telegramSetti
 		if payload.URL != "" {
 			markup = back
 		}
-		_ = a.editTelegramMessage(ctx, token, chatID, cb.Message.MessageID, text, markup)
+		if err := a.editTelegramMessage(ctx, token, chatID, cb.Message.MessageID, text, markup); err != nil {
+			a.log.Warn("Telegram callback edit failed", "action", action, "outbox", outboxID, "error", err)
+		}
 	case "l":
-		a.answerTelegramCallback(ctx, token, cb.ID, "")
-		_ = a.editTelegramMessage(ctx, token, chatID, cb.Message.MessageID, card, telegramReplyMarkup(payload, outboxID, payload.Code != "", a.telegramSummaryConfigured()))
+		if err := a.editTelegramMessage(ctx, token, chatID, cb.Message.MessageID, card, telegramReplyMarkup(payload, outboxID, payload.Code != "", a.telegramSummaryConfigured())); err != nil {
+			a.log.Warn("Telegram callback edit failed", "action", action, "outbox", outboxID, "error", err)
+		}
 	case "s":
 		if !a.telegramSummaryConfigured() {
-			a.answerTelegramCallback(ctx, token, cb.ID, "没有配置 AI 摘要")
+			a.sendTelegramPlain(ctx, token, chatID, "没有配置 AI 摘要")
 			return
 		}
-		a.answerTelegramCallback(ctx, token, cb.ID, "")
 		summary, err := a.telegramSummarize(ctx, body)
 		if err != nil {
 			// 回调已经 ack，不能再 answer 第二次（Telegram 会拒绝过期查询），
@@ -270,9 +274,10 @@ func (a *App) handleTelegramCallback(ctx context.Context, settings telegramSetti
 		if payload.URL != "" {
 			markup = back
 		}
-		_ = a.editTelegramMessage(ctx, token, chatID, cb.Message.MessageID, text, markup)
+		if err := a.editTelegramMessage(ctx, token, chatID, cb.Message.MessageID, text, markup); err != nil {
+			a.log.Warn("Telegram callback edit failed", "action", action, "outbox", outboxID, "error", err)
+		}
 	default:
-		a.answerTelegramCallback(ctx, token, cb.ID, "")
 	}
 }
 
@@ -486,7 +491,10 @@ func (a *App) answerTelegramCallback(ctx context.Context, token, callbackID, ale
 		body["text"] = alert
 		body["show_alert"] = true
 	}
-	_, _ = a.callTelegramAPI(ctx, token, "answerCallbackQuery", body)
+	if _, err := a.callTelegramAPI(ctx, token, "answerCallbackQuery", body); err != nil &&
+		!strings.Contains(err.Error(), "query is too old") {
+		a.log.Warn("Telegram callback answer failed", "error", err)
+	}
 }
 
 func (a *App) sendTelegramPlain(ctx context.Context, token, chatID, text string) {

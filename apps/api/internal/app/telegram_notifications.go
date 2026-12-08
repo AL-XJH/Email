@@ -639,12 +639,11 @@ func telegramBodyHTML(body string, full bool) string {
 	if body == "" {
 		return ""
 	}
-	protected, links := protectLongLinks(body)
 	limit := telegramBodyLineMaxRunes * telegramBodyMaxLines
 	if full {
 		limit = telegramPreviewBodyMaxRunes
 	}
-	chunk, rest := takeTelegramChunk([]rune(protected), limit)
+	chunk, rest := takeTelegramChunk([]rune(body), limit)
 	truncated := len(rest) > 0
 	lines := strings.Split(chunk, "\n")
 	if !full && len(lines) > telegramBodyMaxLines {
@@ -663,7 +662,7 @@ func telegramBodyHTML(body string, full bool) string {
 	if truncated {
 		lines = append(lines, telegramTruncatedHint)
 	}
-	return telegramChunkHTML(strings.Join(lines, "\n"), links)
+	return telegramChunkHTML(strings.Join(lines, "\n"), nil)
 }
 
 // takeTelegramChunk 按 rune 数切一段，返回本段和剩余部分。
@@ -1028,6 +1027,19 @@ func telegramCopyButtonUnsupported(err error) bool {
 	return false
 }
 
+// telegramAPIClient 复用同一条到 api.telegram.org 的连接。每次请求都 new 一个
+// http.Client 会重新做 DNS/TCP/TLS；这台机器对「新建出网连接」偶发黑洞，容器内
+// 实测 10 次新连接有 2 次卡到 10s 超时（Telegram 按钮就卡在转圈上），复用连接
+// 后 10/10 都在 0.15s 内完成。
+var telegramAPIClient = func() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = 32
+	transport.MaxIdleConnsPerHost = 16
+	transport.IdleConnTimeout = 90 * time.Second
+	transport.TLSHandshakeTimeout = 5 * time.Second
+	return &http.Client{Timeout: 10 * time.Second, Transport: transport}
+}()
+
 func (a *App) callTelegramAPI(ctx context.Context, token, method string, payload any) (telegramAPIResponse, error) {
 	if !telegramBotTokenPattern.MatchString(token) {
 		return telegramAPIResponse{}, &telegramDeliveryError{message: "invalid Telegram credentials", permanent: true}
@@ -1046,8 +1058,7 @@ func (a *App) callTelegramAPI(ctx context.Context, token, method string, payload
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "LanQin-Email-Telegram/1.0")
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := telegramAPIClient.Do(req)
 	if err != nil {
 		return telegramAPIResponse{}, &telegramDeliveryError{message: "Telegram request failed"}
 	}
