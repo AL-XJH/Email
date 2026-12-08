@@ -1932,6 +1932,13 @@ function MailboxManagement({
 
   const canApply = !!applyOptions?.enabled && (applyOptions.domains || []).length > 0
   const selectedMailbox = mailboxes.find((item) => item.id === selectedMailboxId)
+  // 当前发件身份排最前：列表顺序跟着「设为当前」走，长列表里不用翻找。
+  const orderedMailboxes = React.useMemo(() => {
+    if (!selectedMailboxId) return mailboxes
+    return [...mailboxes].sort(
+      (a, b) => Number(b.id === selectedMailboxId) - Number(a.id === selectedMailboxId)
+    )
+  }, [mailboxes, selectedMailboxId])
   return (
     <div className="space-y-8">
       <section className="space-y-4">
@@ -1959,7 +1966,7 @@ function MailboxManagement({
           </div>
         </div>
         <div className="grid gap-2">
-          {mailboxes.map((m) => {
+          {orderedMailboxes.map((m) => {
             const current = selectedMailboxId === m.id
             return (
               <Card
