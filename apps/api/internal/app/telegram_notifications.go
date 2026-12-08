@@ -33,8 +33,10 @@ const (
 	telegramNotificationTextBudget = 200
 	// 推送里正文引用块最多显示 12 行；第 13 行固定是省略号。
 	telegramBodyMaxLines = 12
-	// 单行超过这个长度就截断，避免一封全是长段落的邮件撑破 Telegram 4096 上限。
-	telegramBodyLineMaxRunes = 500
+	// 引用块按显示列宽折行：中文/全角算 2 列，英文算 1 列。32 列约等于
+	// 手机 Telegram 气泡里的 16 个汉字或 32 个英文字符；先折行再数行，
+	// 才能真的限制用户看到的行数，而不是只数正文里的换行符。
+	telegramBodyLineMaxColumns = 32
 	// 点「展开」时最多渲染这么多正文字符；再多 Telegram 也发不出去。
 	telegramPreviewBodyMaxRunes = 3000
 	// 只留一个省略号：后面没有可点的地方，写「完整内容请点打开邮件」是废话。
@@ -623,37 +625,173 @@ func telegramLooksLikeHTML(text string) bool {
 	return strings.HasPrefix(text, "<b>") && strings.Contains(text, "</b>")
 }
 
-// telegramBodyHTML 把纯文本正文转成引用块里的 HTML。compact 模式只保留
-// 前 12 行，第 13 行固定是省略号；full 模式用于「展开」，只按总字数截断。
+// telegramBodyHTML 把纯文本正文转成引用块里的 HTML。compact 模式按显示
+// 列宽折行后只保留前 12 行，第 13 行固定是省略号；full 模式用于「展开」，
+// 只按总字数截断，不再折行。
 func telegramBodyHTML(body string, full bool) string {
 	body = normalizePlainBody(body)
 	if body == "" {
 		return ""
 	}
-	limit := telegramBodyLineMaxRunes * telegramBodyMaxLines
 	if full {
-		limit = telegramPreviewBodyMaxRunes
-	}
-	chunk, rest := takeTelegramChunk([]rune(body), limit)
-	truncated := len(rest) > 0
-	lines := strings.Split(chunk, "\n")
-	if !full && len(lines) > telegramBodyMaxLines {
-		lines = lines[:telegramBodyMaxLines]
-		truncated = true
-	}
-	for i, line := range lines {
-		if !full && len([]rune(line)) > telegramBodyLineMaxRunes {
-			line, rest = takeTelegramChunk([]rune(line), telegramBodyLineMaxRunes)
-			lines[i] = line
-			if len(rest) > 0 {
-				truncated = true
-			}
+		chunk, rest := takeTelegramChunk([]rune(body), telegramPreviewBodyMaxRunes)
+		lines := strings.Split(chunk, "\n")
+		if len(rest) > 0 {
+			lines = append(lines, telegramTruncatedHint)
 		}
+		return telegramChunkHTML(strings.Join(lines, "\n"))
 	}
+	lines, truncated := telegramWrapBody(body, telegramBodyLineMaxColumns, telegramBodyMaxLines)
 	if truncated {
 		lines = append(lines, telegramTruncatedHint)
 	}
 	return telegramChunkHTML(strings.Join(lines, "\n"))
+}
+
+type telegramWrappedLine struct {
+	text string
+	// cost 是这一行在 Telegram 气泡里实际占用的显示行数。普通行是 1；
+	// 超长 URL 不拆开，按列宽折算成多行，避免把链接截断成不能点的两半。
+	cost int
+}
+
+// telegramWrapBody 按显示列宽把正文折成多行，最多占 maxLines 个显示行。
+// truncated 表示还有内容没放进前 maxLines 行。
+func telegramWrapBody(body string, maxColumns, maxLines int) ([]string, bool) {
+	if maxColumns <= 0 {
+		maxColumns = 1
+	}
+	if maxLines <= 0 {
+		maxLines = 1
+	}
+	lines := make([]string, 0, maxLines)
+	used := 0
+	for _, raw := range strings.Split(body, "\n") {
+		raw = strings.TrimRight(raw, " 	")
+		if raw == "" {
+			if used < maxLines && len(lines) > 0 && lines[len(lines)-1] != "" {
+				lines = append(lines, "")
+				used++
+			}
+			continue
+		}
+		for _, wrapped := range telegramWrapLine(raw, maxColumns) {
+			cost := wrapped.cost
+			// 极端情况下单个 URL 就超过 12 行：仍然保留完整链接，
+			// 只把它记成占满预算，后面的正文全部截掉。
+			if cost > maxLines {
+				cost = maxLines
+			}
+			if used+cost > maxLines {
+				return lines, true
+			}
+			lines = append(lines, wrapped.text)
+			used += cost
+		}
+	}
+	return lines, false
+}
+
+// telegramWrapLine 按空格切词，普通词超宽就硬折，URL 保持完整并按显示
+// 行数计入预算。中文段落没有空格，会走普通词的硬折分支。
+func telegramWrapLine(line string, maxColumns int) []telegramWrappedLine {
+	words := strings.Fields(line)
+	if len(words) == 0 {
+		return nil
+	}
+	out := make([]telegramWrappedLine, 0, len(words))
+	current := ""
+	flush := func() {
+		if current != "" {
+			out = append(out, telegramWrappedLine{text: current, cost: 1})
+			current = ""
+		}
+	}
+	for _, word := range words {
+		if telegramIsLongURL(word) {
+			flush()
+			cost := (telegramDisplayWidth(word) + maxColumns - 1) / maxColumns
+			if cost < 1 {
+				cost = 1
+			}
+			out = append(out, telegramWrappedLine{text: word, cost: cost})
+			continue
+		}
+		for _, chunk := range telegramSplitWord(word, maxColumns) {
+			if current == "" {
+				current = chunk
+				continue
+			}
+			if telegramDisplayWidth(current)+1+telegramDisplayWidth(chunk) <= maxColumns {
+				current += " " + chunk
+				continue
+			}
+			flush()
+			current = chunk
+		}
+	}
+	flush()
+	return out
+}
+
+func telegramIsLongURL(word string) bool {
+	lower := strings.ToLower(word)
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
+func telegramSplitWord(word string, maxColumns int) []string {
+	runes := []rune(word)
+	out := make([]string, 0, len(runes)/maxColumns+1)
+	for len(runes) > 0 {
+		width := 0
+		cut := 0
+		for cut < len(runes) {
+			w := telegramRuneColumns(runes[cut])
+			if cut > 0 && width+w > maxColumns {
+				break
+			}
+			width += w
+			cut++
+		}
+		if cut == 0 {
+			cut = 1
+		}
+		out = append(out, string(runes[:cut]))
+		runes = runes[cut:]
+	}
+	return out
+}
+
+func telegramDisplayWidth(value string) int {
+	width := 0
+	for _, r := range value {
+		width += telegramRuneColumns(r)
+	}
+	return width
+}
+
+// telegramRuneColumns 估算一个字符在手机 Telegram 气泡里占的列数。
+// 东亚宽字符、假名、谚文和 emoji 算 2 列，其余算 1 列。
+func telegramRuneColumns(r rune) int {
+	if r == '	' {
+		return 4
+	}
+	if r < 0x20 || r == 0x7f {
+		return 0
+	}
+	if r >= 0x1100 && (r <= 0x115f || r == 0x2329 || r == 0x232a ||
+		(r >= 0x2e80 && r <= 0xa4cf && r != 0x303f) ||
+		(r >= 0xac00 && r <= 0xd7a3) ||
+		(r >= 0xf900 && r <= 0xfaff) ||
+		(r >= 0xfe10 && r <= 0xfe19) ||
+		(r >= 0xfe30 && r <= 0xfe6f) ||
+		(r >= 0xff00 && r <= 0xff60) ||
+		(r >= 0xffe0 && r <= 0xffe6) ||
+		(r >= 0x1f300 && r <= 0x1faff) ||
+		(r >= 0x20000 && r <= 0x3fffd)) {
+		return 2
+	}
+	return 1
 }
 
 // takeTelegramChunk 按 rune 数切一段，返回本段和剩余部分。

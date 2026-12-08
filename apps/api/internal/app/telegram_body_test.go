@@ -120,6 +120,28 @@ func TestTelegramBodyHTMLKeepsTwelveLinesThenEllipsis(t *testing.T) {
 	}
 }
 
+// 一整段没有换行的长正文也必须按手机气泡宽度折行后再数 12 行，
+// 否则 500 字的一段只算一行，用户实际会看到几十行。
+func TestTelegramBodyHTMLWrapsLongParagraphToTwelveLines(t *testing.T) {
+	body := strings.Repeat("这是一段很长的正文，", 80)
+	got := telegramBodyHTML(body, false)
+	lines := strings.Split(got, "\n")
+	if len(lines) != telegramBodyMaxLines+1 {
+		t.Fatalf("应输出 %d 行正文加省略号，实际 %d 行：%q", telegramBodyMaxLines, len(lines), got)
+	}
+	if lines[len(lines)-1] != telegramTruncatedHint {
+		t.Fatalf("最后一行应是省略号，实际 %q", lines[len(lines)-1])
+	}
+	for i, line := range lines[:telegramBodyMaxLines] {
+		if line == "" {
+			t.Fatalf("第 %d 行为空", i+1)
+		}
+		if width := telegramDisplayWidth(line); width > telegramBodyLineMaxColumns {
+			t.Fatalf("第 %d 行宽 %d 列，超过 %d 列：%q", i+1, width, telegramBodyLineMaxColumns, line)
+		}
+	}
+}
+
 // 5000 字主题必须截断，否则整条消息超过 Telegram 4096 上限会被判永久失败。
 func TestTelegramCardTruncatesLongSubject(t *testing.T) {
 	card := telegramCardText(strings.Repeat("S", 5000), "Sender", "", "", "")
