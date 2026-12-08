@@ -7084,6 +7084,12 @@ function MailboxSwitcher({
   useUiLanguage()
 
   const owned = mailboxes.filter((mailbox) => mailbox.access !== "read")
+  // 「我的邮箱」把当前邮箱置顶：在个人中心点过「设为当前」后，
+  // 回到邮箱页打开切换器应当第一眼看到它，而不是还要在列表里找勾。
+  const currentOwned = owned.find((mailbox) => mailbox.id === selectedMailbox?.id)
+  const orderedOwned = currentOwned
+    ? [currentOwned, ...owned.filter((mailbox) => mailbox.id !== currentOwned.id)]
+    : owned
   const shared = mailboxes.filter((mailbox) => mailbox.access === "read")
   return (
     <DropdownMenu>
@@ -7120,7 +7126,7 @@ function MailboxSwitcher({
             {uiText("我的邮箱")}
           </DropdownMenuLabel>
         )}
-        {owned.map((mailbox) => (
+        {orderedOwned.map((mailbox) => (
           <DropdownMenuItem
             key={mailbox.id}
             onSelect={() => onSelect(mailbox.id)}
