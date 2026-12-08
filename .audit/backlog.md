@@ -2951,3 +2951,14 @@ XJH，你好：
 - 门禁：`go vet ./...` + 全量 `go test -parallel 2 ./...` 12 包绿（internal/app 375.2s）；
   前端 `check:shadcn`/`lint`/`format:check`/`build` 全绿（`✓ built in 926ms`）。
 - 未部署；生产仍 `.269`。
+
+## 2026-12-08 无用代码清理（commit dd51e90）
+
+- A 组：删除 23 个完全无引用函数，并清掉长链接占位符机制残留（`protectLongLinks` / 三个正则 / `takeTelegramChunk` 哨兵）。
+- B 组：21 个生产死函数（仅测试引用）移到各包 `zz_dead_test_helpers_test.go`；删除已禁用的 `migrateLegacyBootstrapMailbox` 及其测试。
+- C 组：删除前端零引用符号（`MailboxPushRequest`、`hasMailAccess`、`languageOptions`、`setStoredLanguage`、`api.threads`）与 4 个未用 tiptap 依赖。
+- D 组：去掉 85 个仅本文件使用的 `export`，并清掉随之产生的未使用本地别名/函数。
+- E 组：83 个 `apps/web/scripts` 回归脚本归档到 DE-Bero `/root/archive/lanqin-web-scripts-archive-20261208.tar.gz`，仓库只留 `check-shadcn.mjs`。
+- F 组：i18n 恒等层按审计报告标记为高风险，保持不动。
+- 门禁：`go vet ./...` 通过；12 个 Go 包全量测试通过（`internal/app 350.494s`）；前端 `check:shadcn` / `eslint` / `prettier` / `build` 全绿。
+- 变更量：154 files changed，+254 / −16,572。未部署。
