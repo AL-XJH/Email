@@ -260,6 +260,7 @@ func (a *App) Router() http.Handler {
 			r.With(a.requireSuperAdmin).Get("/admin/backups/jobs/{id}/discovery", a.handleBackupDiscoveryResults)
 			r.With(a.requireSuperAdmin).Post("/admin/backups/jobs/{id}/cancel", a.handleCancelBackupUpload)
 			r.With(a.requireSuperAdmin).Post("/admin/backups/jobs/{id}/resume", a.handleResumeBackupUpload)
+		r.With(a.requireSuperAdmin).Delete("/admin/backups/jobs/{id}", a.handleDeleteBackupUpload)
 			r.With(a.requirePermission(PermissionSettingsView)).Get("/admin/maildir-sync/health", a.handleMaildirSyncHealth)
 			r.With(a.requirePermission(PermissionSettingsView)).Get("/admin/delivery-queue", a.handleAdminDeliveryQueue)
 			r.With(a.requirePermission(PermissionSettingsUpdate)).Post("/admin/delivery-queue/{queueType}/{id}/retry", a.handleAdminDeliveryQueueRetry)

@@ -38,6 +38,13 @@ func (a *App) backupError(w http.ResponseWriter, err error) {
 		respondError(w, http.StatusRequestEntityTooLarge, errBackupLimit.Error())
 	case errors.Is(err, errBackupMissing):
 		respondError(w, http.StatusNotFound, errBackupMissing.Error())
+	case errors.Is(err, errBackupJobMissing):
+		respondError(w, http.StatusNotFound, errBackupJobMissing.Error())
+	case errors.Is(err, errBackupJobActive), errors.Is(err, errBackupRestoreKept), errors.Is(err, errBackupDeleteTarget):
+		respondError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, errBackupDeleteRemote):
+		a.log.Error("backup delete failed", "error", err)
+		respondError(w, http.StatusBadGateway, errBackupDeleteRemote.Error())
 	case errors.Is(err, errBackupInvalid), errors.Is(err, errBackupAuth):
 		respondError(w, http.StatusBadRequest, err.Error())
 	default:

@@ -135,7 +135,7 @@ func (a *App) handleListBackupUploads(w http.ResponseWriter, r *http.Request) {
 		query += ` AND (updated_at<? OR (updated_at=? AND ` + column + `<?))`
 		args = append(args, cursor.Time, cursor.Time, cursor.Key)
 	}
-	query += ` ORDER BY updated_at DESC,` + column + ` DESC LIMIT 21`
+	query += ` ORDER BY updated_at DESC,` + column + ` DESC LIMIT 11`
 	rows, err := a.db.QueryContext(r.Context(), query, args...)
 	if err != nil {
 		a.backupError(w, err)
@@ -161,8 +161,8 @@ func (a *App) handleListBackupUploads(w http.ResponseWriter, r *http.Request) {
 	items := []backupJobView{}
 	next := ""
 	for i, v := range saved {
-		if i == 20 {
-			last := saved[19]
+		if i == 10 {
+			last := saved[9]
 			data, _ := json.Marshal(backupJobCursor{Time: last.stamp, Key: last.key})
 			next = base64.RawURLEncoding.EncodeToString(data)
 			break

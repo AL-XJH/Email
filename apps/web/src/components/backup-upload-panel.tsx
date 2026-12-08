@@ -1,6 +1,6 @@
 import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Clock3, Download, Plus, RefreshCcw, Upload } from "lucide-react"
+import { Clock3, Download, Plus, RefreshCcw, Trash2, Upload } from "lucide-react"
 import { api, type BackupDestination, type BackupUploadJob } from "@/lib/api"
 import {
   backupCapabilityText,
@@ -15,6 +15,7 @@ import { BackupMaintenancePanel } from "@/components/backup-maintenance-panel"
 import { BackupDiscoveryResults } from "@/components/backup-discovery-results"
 import { formatBytes, formatDateTime } from "@/lib/utils"
 import { StatusBadge, type StatusTone } from "@/components/status-badge"
+import { ConfirmDialog } from "@/components/confirm-dialog"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
@@ -35,6 +36,21 @@ import {
 
 function active(job?: BackupUploadJob) {
   return job?.status === "queued" || job?.status === "running"
+}
+
+// Copies the server will still verify and delete: succeeded uploads whose
+// retention receipt has not reached a terminal state yet.
+function deletableCopies(job?: BackupUploadJob | null) {
+  if (!job) return 0
+  return job.results.filter((result) => {
+    const state = job.pruned?.[result.destination_id]?.state
+    return (
+      result.state === "succeeded" &&
+      !!result.object_key &&
+      state !== "deleted" &&
+      state !== "missing"
+    )
+  }).length
 }
 
 function jobStatusText(job: BackupUploadJob) {
@@ -200,7 +216,9 @@ export function BackupUploadPanel({
     enabled: !!userId,
     retry: false,
   })
-  const [cursor, setCursor] = React.useState("")
+  const [pageCursors, setPageCursors] = React.useState<string[]>([""])
+  const cursor = pageCursors[pageCursors.length - 1]
+  const pageIndex = pageCursors.length - 1
   const artifacts = useQuery({
     queryKey: ["admin", "backup-artifacts", userId],
     queryFn: api.backupArtifacts,
@@ -219,7 +237,7 @@ export function BackupUploadPanel({
     (job: BackupUploadJob) => {
       client.setQueryData(["admin", "backup-job", userId, job.id], job)
       setDetailId(job.id)
-      setCursor("")
+      setPageCursors([""])
       void client.invalidateQueries({ queryKey: ["admin", "backup-jobs", userId] })
       void client.invalidateQueries({ queryKey: ["admin", "backup-destinations", userId] })
     },
@@ -265,6 +283,8 @@ export function BackupUploadPanel({
   const [targetIds, setTargetIds] = React.useState<string[]>([])
   const [pending, setPending] = React.useState(false)
   const [error, setError] = React.useState("")
+  const [deleteTarget, setDeleteTarget] = React.useState<BackupUploadJob | null>(null)
+  const [deletePending, setDeletePending] = React.useState(false)
   const busy = React.useRef(false)
   const completion = `${detail.data?.id}:${detail.data?.status}|${jobs.data?.items
     .filter((j) => !active(j))
@@ -288,6 +308,27 @@ export function BackupUploadPanel({
       destinations.find(backupDestinationReady)
     setTargetIds(preferred ? [preferred.id] : [])
     setError("")
+  }
+
+  async function confirmDelete() {
+    if (!deleteTarget || deletePending) return
+    const target = deleteTarget
+    setDeletePending(true)
+    setError("")
+    try {
+      await api.deleteBackupUpload(target.id)
+      if (detailId === target.id) setDetailId("")
+      const remaining = (jobs.data?.items.length || 0) - 1
+      if (remaining <= 0 && pageCursors.length > 1) setPageCursors((prev) => prev.slice(0, -1))
+      setDeleteTarget(null)
+      await client.invalidateQueries({ queryKey: ["admin", "backup-jobs", userId] })
+      await client.invalidateQueries({ queryKey: ["admin", "backup-destinations", userId] })
+    } catch (err) {
+      setDeleteTarget(null)
+      setError(errorMessage(err))
+    } finally {
+      setDeletePending(false)
+    }
   }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
@@ -317,7 +358,7 @@ export function BackupUploadPanel({
           ? await api.createBackupSnapshot({ ...payload, expectedRecipient: upload.recipient })
           : await api.createBackupUpload({ ...payload, artifactId })
       setUpload(null)
-      setCursor("")
+      setPageCursors([""])
       setDetailId(job.id)
       client.setQueryData(["admin", "backup-job", userId, job.id], job)
       await client.invalidateQueries({ queryKey: ["admin", "backup-jobs", userId] })
@@ -482,67 +523,108 @@ export function BackupUploadPanel({
         {jobs.data && !jobs.data.items.length && (
           <div className="text-sm text-muted-foreground">{uiText("暂无上传任务")}</div>
         )}
-        {jobs.data?.items.map((job) => (
-          <Button
-            key={job.id}
-            variant="ghost"
-            className="h-auto w-full justify-between gap-4 whitespace-normal bg-muted/60 p-3 text-left shadow-none"
-            aria-label={uiText(
-              job.kind === "discover"
-                ? "查看发现任务 {0}"
-                : job.kind === "restore"
-                  ? "查看恢复任务 {0}"
-                  : "查看上传任务 {0}",
-              [job.id]
-            )}
-            onClick={() => {
-              setDetailId(job.id)
-              setError("")
-            }}
-          >
-            <span className="min-w-0 space-y-1">
-              <span className="block truncate text-sm">{job.destinationNames.join(" / ")}</span>
-              <span className="block text-xs font-normal text-muted-foreground">
-                {uiText(
-                  job.kind === "discover"
-                    ? "云端发现"
-                    : job.kind === "restore"
-                      ? "恢复验证"
-                      : job.kind === "snapshot"
-                        ? "在线备份"
-                        : "归档上传"
-                )}
-              </span>
-              <span className="block text-xs font-normal tabular-nums text-muted-foreground">
-                {formatDateTime(job.createdAt)}
-              </span>
-            </span>
-            <StatusBadge
-              tone={jobTone(job.status)}
-              className="h-auto max-w-48 whitespace-normal py-0 leading-[18px]"
+        {jobs.data?.items.map((job) => {
+          const canDelete = job.kind !== "restore" && !active(job)
+          return (
+            <div
+              key={job.id}
+              className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-lg bg-muted/60 py-1.5 pl-3 pr-1.5 transition-colors hover:bg-muted/80"
             >
-              {jobStatusText(job)}
-            </StatusBadge>
-          </Button>
-        ))}
-        {(cursor || jobs.data?.nextCursor) && (
-          <div className="flex flex-wrap gap-2">
+              <Button
+                variant="ghost"
+                className="h-auto min-w-0 justify-between gap-4 whitespace-normal p-0 text-left shadow-none hover:bg-transparent"
+                aria-label={uiText(
+                  job.kind === "discover"
+                    ? "查看发现任务 {0}"
+                    : job.kind === "restore"
+                      ? "查看恢复任务 {0}"
+                      : "查看上传任务 {0}",
+                  [job.id]
+                )}
+                onClick={() => {
+                  setDetailId(job.id)
+                  setError("")
+                }}
+              >
+                <span className="min-w-0 space-y-1">
+                  <span className="block truncate text-sm">{job.destinationNames.join(" / ")}</span>
+                  <span className="block text-xs font-normal text-muted-foreground">
+                    {uiText(
+                      job.kind === "discover"
+                        ? "云端发现"
+                        : job.kind === "restore"
+                          ? "恢复验证"
+                          : job.kind === "snapshot"
+                            ? "在线备份"
+                            : "归档上传"
+                    )}
+                  </span>
+                  <span className="block text-xs font-normal tabular-nums text-muted-foreground">
+                    {formatDateTime(job.createdAt)}
+                  </span>
+                </span>
+                <StatusBadge
+                  tone={jobTone(job.status)}
+                  className="h-auto max-w-48 whitespace-normal py-0 leading-[18px]"
+                >
+                  {jobStatusText(job)}
+                </StatusBadge>
+              </Button>
+              {canDelete && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-8 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                  aria-label={uiText("删除备份任务 {0}", [job.id])}
+                  title={uiText("删除备份")}
+                  disabled={deletePending}
+                  onClick={() => setDeleteTarget(job)}
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              )}
+            </div>
+          )
+        })}
+        {(pageIndex > 0 || jobs.data?.nextCursor) && (
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="outline"
-              disabled={!cursor || jobs.isFetching}
-              onClick={() => setCursor("")}
+              disabled={pageIndex === 0 || jobs.isFetching}
+              onClick={() => setPageCursors((prev) => prev.slice(0, -1))}
             >
-              {uiText("最新任务")}
+              {uiText("上一页")}
             </Button>
+            <span className="px-1 text-sm tabular-nums text-muted-foreground">
+              {uiText("第 {0} 页", [pageIndex + 1])}
+            </span>
             <Button
               variant="outline"
               disabled={!jobs.data?.nextCursor || jobs.isFetching}
-              onClick={() => setCursor(jobs.data?.nextCursor || "")}
+              onClick={() => setPageCursors((prev) => [...prev, jobs.data?.nextCursor || ""])}
             >
-              {uiText("更早任务")}
+              {uiText("下一页")}
             </Button>
           </div>
         )}
+        <ConfirmDialog
+          open={!!deleteTarget}
+          title={uiText("删除这条备份记录？")}
+          description={
+            deletableCopies(deleteTarget) > 0
+              ? uiText("将同时删除该备份在 {0} 个地点的远端副本，且无法恢复。", [
+                  deletableCopies(deleteTarget),
+                ])
+              : uiText("该备份的远端副本已清理，这里只删除任务记录。")
+          }
+          confirmText={uiText("删除备份")}
+          destructive
+          pending={deletePending}
+          onOpenChange={(open) => {
+            if (!open && !deletePending) setDeleteTarget(null)
+          }}
+          onConfirm={confirmDelete}
+        />
         <BackupMaintenancePanel key={userId} userId={userId} source={maintenanceSource} />
       </div>
       <Dialog

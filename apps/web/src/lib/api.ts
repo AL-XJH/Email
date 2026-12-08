@@ -779,6 +779,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ destinationsRevision }),
     }),
+  deleteBackupUpload: (id: string) =>
+    request<{ ok: boolean }>(`/api/admin/backups/jobs/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
   createBackupDestination: (payload: BackupDestinationPayload) =>
     request<{ ok: boolean }>("/api/admin/backups/destinations", {
       method: "POST",
@@ -973,6 +977,10 @@ export const api = {
     if (filter && filter !== "all") params.set("filter", filter)
     return request<ListResponse<MailMessage>>(`/api/mail/messages?${params.toString()}`)
   },
+  threads: (mailboxId?: string) =>
+    request<ListResponse<MailMessage>>(
+      `/api/mail/threads${mailboxId ? `?mailboxId=${encodeURIComponent(mailboxId)}` : ""}`
+    ),
   messageThread: (id: string) =>
     request<ListResponse<MailMessage>>(`/api/mail/messages/${id}/thread`),
   labelMessages: (

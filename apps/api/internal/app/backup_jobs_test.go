@@ -373,6 +373,106 @@ func TestBackupUploadChangedDestinationAndExpiredLease(t *testing.T) {
 	}
 }
 
+func TestBackupUploadHTTPDeleteTerminalJob(t *testing.T) {
+	a := newTestApp(t)
+	entry, records, _ := backupJobFixture(t, a)
+	client := backupLoggedInAdmin(t, a)
+	var response backupJobView
+	_, vaultRaw, err := a.loadBackupDestinationState(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]any{"artifactId": entry.ID, "destinationIds": []string{records[0].Config.ID}, "requestId": "synthetic-delete-0001", "destinationsRevision": backupRevision(vaultRaw)}
+	if code := client.do("POST", "/api/admin/backups/jobs", payload, &response); code != http.StatusAccepted {
+		t.Fatalf("enqueue code=%d", code)
+	}
+	if code := client.do("DELETE", "/api/admin/backups/jobs/"+response.ID, nil, nil); code != http.StatusConflict {
+		t.Fatalf("queued delete code=%d", code)
+	}
+	lease, err := a.claimBackupUpload(t.Context())
+	if err != nil || lease == nil || lease.ID != response.ID {
+		t.Fatalf("claim lease=%v err=%v", lease, err)
+	}
+	now := a.now().UTC()
+	object := "synthetic/delete.age"
+	if err := a.finishBackupUpload(t.Context(), *lease, []storage.Result{{DestinationID: records[0].Config.ID, State: "succeeded", CompletedAt: &now, ObjectKey: object, Attempts: 1}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	verified, removed := 0, 0
+	a.backupVerifyRemote = func(_ context.Context, _ storage.Destination, got, _ string, _ int64, _ storage.Credentials) error {
+		verified++
+		if got != object {
+			t.Errorf("verified object=%q", got)
+		}
+		return nil
+	}
+	a.backupDeleteRemote = func(ctx context.Context, _ storage.Destination, got, _ string, _ int64, _ storage.Credentials, guard func(context.Context) error) error {
+		if got != object {
+			t.Errorf("deleted object=%q", got)
+		}
+		if err := guard(ctx); err != nil {
+			return err
+		}
+		removed++
+		return nil
+	}
+	if code := client.do("DELETE", "/api/admin/backups/jobs/"+response.ID, nil, nil); code != http.StatusOK {
+		t.Fatalf("delete code=%d", code)
+	}
+	if verified != 1 || removed != 1 {
+		t.Fatalf("remote work verified=%d removed=%d", verified, removed)
+	}
+	if code := client.do("GET", "/api/admin/backups/jobs/"+response.ID, nil, nil); code != http.StatusNotFound {
+		t.Fatalf("deleted job still visible code=%d", code)
+	}
+	registry, _, err := a.backupRegistry(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if success, ok := registry.Success[records[0].Config.ID]; ok && success.JobID == response.ID {
+		t.Fatal("deleted job still reported as last success")
+	}
+}
+
+func TestBackupUploadHTTPDeleteKeepsRecordWhenRemoteDeleteFails(t *testing.T) {
+	a := newTestApp(t)
+	entry, records, _ := backupJobFixture(t, a)
+	client := backupLoggedInAdmin(t, a)
+	var response backupJobView
+	_, vaultRaw, err := a.loadBackupDestinationState(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]any{"artifactId": entry.ID, "destinationIds": []string{records[0].Config.ID}, "requestId": "synthetic-delete-0002", "destinationsRevision": backupRevision(vaultRaw)}
+	if code := client.do("POST", "/api/admin/backups/jobs", payload, &response); code != http.StatusAccepted {
+		t.Fatalf("enqueue code=%d", code)
+	}
+	lease, err := a.claimBackupUpload(t.Context())
+	if err != nil || lease == nil {
+		t.Fatalf("claim lease=%v err=%v", lease, err)
+	}
+	now := a.now().UTC()
+	if err := a.finishBackupUpload(t.Context(), *lease, []storage.Result{{DestinationID: records[0].Config.ID, State: "succeeded", CompletedAt: &now, ObjectKey: "synthetic/delete-kept.age", Attempts: 1}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	a.backupVerifyRemote = func(context.Context, storage.Destination, string, string, int64, storage.Credentials) error {
+		return nil
+	}
+	a.backupDeleteRemote = func(context.Context, storage.Destination, string, string, int64, storage.Credentials, func(context.Context) error) error {
+		return errors.New("synthetic remote delete failure")
+	}
+	if code := client.do("DELETE", "/api/admin/backups/jobs/"+response.ID, nil, nil); code != http.StatusBadGateway {
+		t.Fatalf("failed remote delete code=%d", code)
+	}
+	job, _, err := a.backupReadJob(t.Context(), response.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.Pruned[records[0].Config.ID].State != "pending" {
+		t.Fatalf("failed delete lost its pending receipt: %+v", job.Pruned)
+	}
+}
+
 func TestBackupUploadHTTPQueueHistoryAndLimits(t *testing.T) {
 	a := newTestApp(t)
 	entry, records, _ := backupJobFixture(t, a)
@@ -395,15 +495,24 @@ func TestBackupUploadHTTPQueueHistoryAndLimits(t *testing.T) {
 		Items      []backupJobView `json:"items"`
 		NextCursor string          `json:"nextCursor"`
 	}
-	if code := client.do("GET", "/api/admin/backups/jobs", nil, &page); code != http.StatusOK || len(page.Items) != 20 || page.NextCursor == "" {
+	if code := client.do("GET", "/api/admin/backups/jobs", nil, &page); code != http.StatusOK || len(page.Items) != 10 || page.NextCursor == "" {
 		t.Fatal("history first page invalid")
 	}
 	seen := map[string]bool{}
 	for _, job := range page.Items {
 		seen[job.ID] = true
 	}
+	if code := client.do("GET", "/api/admin/backups/jobs?cursor="+page.NextCursor, nil, &page); code != http.StatusOK || len(page.Items) != 10 || page.NextCursor == "" {
+		t.Fatal("history second page invalid")
+	}
+	for _, job := range page.Items {
+		if seen[job.ID] {
+			t.Fatal("pagination repeated a job")
+		}
+		seen[job.ID] = true
+	}
 	if code := client.do("GET", "/api/admin/backups/jobs?cursor="+page.NextCursor, nil, &page); code != http.StatusOK || len(page.Items) != 3 || page.NextCursor != "" {
-		t.Fatal("history next page invalid")
+		t.Fatal("history last page invalid")
 	}
 	for _, job := range page.Items {
 		if seen[job.ID] {
