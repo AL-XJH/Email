@@ -27,7 +27,7 @@ function paddingLengthToPx(token: string): number {
   return amount * UNIT_TO_PX[unit]
 }
 
-export function horizontalPaddingValues(values: number[]): number[] {
+function horizontalPaddingValues(values: number[]): number[] {
   if (values.length === 1) return [values[0]]
   if (values.length === 2 || values.length === 3) return [values[1]]
   if (values.length >= 4) return [values[1], values[3]]

@@ -69,7 +69,7 @@ const addToRemoveQueue = (toastId: string, removeDelay = DEFAULT_TOAST_REMOVE_DE
   toastTimeouts.set(toastId, timeout)
 }
 
-export const reducer = (state: State, action: Action): State => {
+const reducer = (state: State, action: Action): State => {
   switch (action.type) {
     case "ADD_TOAST":
       return {

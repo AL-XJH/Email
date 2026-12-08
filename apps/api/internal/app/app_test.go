@@ -1870,57 +1870,6 @@ func TestOpenRegistrationCreatesLoginUserOnly(t *testing.T) {
 	}
 }
 
-func TestLegacyBootstrapMailboxMigrationRemovesImplicitAdminMailbox(t *testing.T) {
-	dir := newTestDir(t)
-	cfg := Config{
-		Addr:              ":0",
-		DBPath:            filepath.Join(dir, "lanqin.db"),
-		DataDir:           filepath.Join(dir, "data"),
-		CookieName:        "lanqin_test",
-		SessionTTLHours:   24,
-		AdminEmail:        "lanqinnet@gmail.com",
-		AdminPassword:     "ChangeMe123!",
-		PublicHostname:    "mail.example.test",
-		PublicBaseURL:     "http://localhost:5173",
-		AllowInsecureHTTP: true,
-	}
-	a, err := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = a.Close() })
-
-	ctx := context.Background()
-
-	// seed() now creates user + domain gmail.com + mailbox lanqinnet@gmail.com
-	// with display_name = admin email (not "LanQin Admin").
-	// Modify the mailbox to look like the old legacy pattern so the migration can find it.
-	if _, err := a.db.ExecContext(ctx, `UPDATE mailboxes SET display_name='LanQin Admin' WHERE address=?`, cfg.AdminEmail); err != nil {
-		t.Fatal(err)
-	}
-
-	// Get the domain ID for the verification step
-	var domainID string
-	if err := a.db.QueryRowContext(ctx, `SELECT id FROM domains WHERE name=?`, "gmail.com").Scan(&domainID); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := a.migrateLegacyBootstrapMailbox(ctx); err != nil {
-		t.Fatal(err)
-	}
-
-	var count int
-	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE email=? AND role='admin'`, cfg.AdminEmail).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("admin user count=%d err=%v", count, err)
-	}
-	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mailboxes WHERE address=?`, cfg.AdminEmail).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("legacy mailbox count=%d err=%v", count, err)
-	}
-	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM domains WHERE id=?`, domainID).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("legacy domain count=%d err=%v", count, err)
-	}
-}
-
 func TestUserMailboxApplicationUsesAllowedDomainsAndReservedPrefixes(t *testing.T) {
 	a := newTestApp(t)
 	ts := httptest.NewServer(a.Router())

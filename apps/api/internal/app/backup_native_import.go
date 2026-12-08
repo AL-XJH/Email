@@ -144,13 +144,6 @@ func importNativeBackup(ctx context.Context, cfg Config, input, secret, expected
 	return importNativeSnapshot(ctx, cfg, filepath.Join(container, "snapshot"), reportSHA, strings.ToLower(expectedSHA256), limits)
 }
 
-// ImportWebNativeBackup uses the original authenticated Web task as authority,
-// verifies a private independent copy before touching the new empty target,
-// and leaves the database guarded. No private recovery key is needed again.
-func ImportWebNativeBackup(ctx context.Context, cfg Config, stateDSN, recoveryRoot, masterKey, id, workspace string, limits backup.Limits) (result NativeImportResult, resultErr error) {
-	return ImportWebNativeBackupAt(ctx, cfg, stateDSN, recoveryRoot, "", masterKey, id, workspace, limits)
-}
-
 func ImportWebNativeBackupAt(ctx context.Context, cfg Config, stateDSN, recoveryRoot, recordedRoot, masterKey, id, workspace string, limits backup.Limits) (result NativeImportResult, resultErr error) {
 	cfg = normalizeDatabaseConfig(cfg)
 	if stateDSN == "" || cfg.DBDSN == "" || stateDSN == cfg.DBDSN || limits.MaxBytes < 4096 || limits.MaxBytes > 1<<40 || limits.MaxEntries < 4 || limits.MaxEntries > 100000 {

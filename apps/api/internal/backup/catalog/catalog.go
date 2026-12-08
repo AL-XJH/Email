@@ -231,14 +231,6 @@ func removeStalePartials(root *os.Root) {
 	}
 }
 
-// Prune removes the oldest published artifacts, keeping the newest keep entries.
-// It only considers authenticated catalog descriptors; unrelated files are
-// never touched. Failures are returned to the caller, which treats retention as
-// best-effort so a full disk never blocks a new verified backup.
-func Prune(ctx context.Context, directory string, keep int, key []byte, maxBytes int64) (int, error) {
-	return PruneExcept(ctx, directory, keep, nil, key, maxBytes)
-}
-
 // PruneExcept is Prune but always retains the given artifact IDs. Callers use
 // this to protect artifacts still referenced by queued jobs, which may be older
 // than the newest keep entries.
@@ -429,13 +421,6 @@ func openArtifact(root *os.Root, id string, key []byte, maxBytes int64) (*os.Fil
 		return nil, empty, ErrInvalid
 	}
 	return file, e, nil
-}
-
-// List bounds directory scans and validates metadata, not gigabytes of content
-// on an HTTP request. Invalid entries fail closed instead of appearing trusted.
-func List(ctx context.Context, directory string, key []byte, maxBytes int64) ([]Entry, error) {
-	entries, _, err := ListWithSkipped(ctx, directory, key, maxBytes)
-	return entries, err
 }
 
 // ListWithSkipped is List plus the number of descriptors skipped because they

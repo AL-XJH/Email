@@ -1,4 +1,4 @@
-export type FormControlState = {
+type FormControlState = {
   name: string
   type: string
   value: string
@@ -27,7 +27,7 @@ const textLikeTypes = new Set([
   "textarea",
 ])
 
-export function hasUnsavedChanges(controls: Iterable<FormControlState>): boolean {
+function hasUnsavedChanges(controls: Iterable<FormControlState>): boolean {
   for (const control of controls) {
     if (!control.name || control.disabled || control.readOnly || control.hidden) continue
     if (control.type === "file") {

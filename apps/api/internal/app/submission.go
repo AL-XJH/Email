@@ -867,10 +867,6 @@ func (a *App) refreshSentCopyForResubmission(ctx context.Context, sentID string,
 	return a.rewriteMessageMaildir(ctx, sentID)
 }
 
-func (a *App) insertSentDedupeKey(ctx context.Context, mailboxID, folderID, messageID string) error {
-	return a.insertSentDedupeKeyWithDB(ctx, a.db, mailboxID, folderID, messageID)
-}
-
 func (a *App) insertSentDedupeKeyWithDB(ctx context.Context, db dbExecutor, mailboxID, folderID, messageID string) error {
 	if strings.TrimSpace(messageID) == "" {
 		return nil

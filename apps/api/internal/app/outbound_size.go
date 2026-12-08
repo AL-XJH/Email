@@ -49,23 +49,6 @@ func base64WrappedLength(raw int64) int64 {
 	return encoded + ((encoded-1)/76+1)*2
 }
 
-// draftMIMESizeEstimate approximates the wire size of a saved draft.
-//
-// Draft save used to accept payloads that /mail/send rejects with 413 (two
-// 22 MiB attachments are 201 as a draft and 413 as a send), leaving a draft
-// that can never be sent. Every expensive part of BuildMIME is deterministic
-// from raw lengths (base64 bodies and attachments) plus a bounded amount of
-// header and multipart framing, so this is an upper bound that costs nothing
-// on autosave. The subject is measured after RFC 2047 encoding because
-// BuildMIME does not write it as-is.
-func draftMIMESizeEstimate(subject string, to, cc, bcc []string, bodyText, bodyHTML string, attachmentBytes int64, attachmentCount int) int64 {
-	return draftMIMESizeEstimateWithReferences("", "", subject, to, cc, bcc, bodyText, bodyHTML, attachmentBytes, attachmentCount)
-}
-
-func draftMIMESizeEstimateWithReferences(inReplyTo, references, subject string, to, cc, bcc []string, bodyText, bodyHTML string, attachmentBytes int64, attachmentCount int) int64 {
-	return draftMIMESizeEstimateWithAttachmentHeaders(inReplyTo, references, subject, to, cc, bcc, bodyText, bodyHTML, attachmentBytes, attachmentCount, 0)
-}
-
 // draftAttachmentHeaderBytes counts the client-controlled fields BuildMIME
 // writes into each attachment part. Content-Type has no storage-side length
 // cap, so the fixed framing allowance alone cannot bound the wire size.
@@ -103,14 +86,6 @@ func draftMIMESizeEstimateWithAttachmentHeaders(inReplyTo, references, subject s
 	total += int64(attachmentCount) * 4096
 	total += attachmentHeaderBytes
 	return total
-}
-
-func validateDraftMIMESize(cfg Config, subject string, to, cc, bcc []string, bodyText, bodyHTML string, attachmentBytes int64, attachmentCount int) error {
-	return validateDraftMIMESizeWithReferences(cfg, "", "", subject, to, cc, bcc, bodyText, bodyHTML, attachmentBytes, attachmentCount)
-}
-
-func validateDraftMIMESizeWithReferences(cfg Config, inReplyTo, references, subject string, to, cc, bcc []string, bodyText, bodyHTML string, attachmentBytes int64, attachmentCount int) error {
-	return validateDraftMIMESizeWithAttachmentHeaders(cfg, inReplyTo, references, subject, to, cc, bcc, bodyText, bodyHTML, attachmentBytes, attachmentCount, 0)
 }
 
 func validateDraftMIMESizeWithAttachmentHeaders(cfg Config, inReplyTo, references, subject string, to, cc, bcc []string, bodyText, bodyHTML string, attachmentBytes int64, attachmentCount int, attachmentHeaderBytes int64) error {

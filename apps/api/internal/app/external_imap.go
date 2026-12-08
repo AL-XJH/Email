@@ -3398,36 +3398,6 @@ func (a *App) externalIMAPLocalFolderName(ctx context.Context, account externalI
 	return fmt.Sprintf("外部 · %s（%s） · %s", label, key, display)
 }
 
-func (a *App) moveExternalIMAPMessagesToFolder(ctx context.Context, accountID, mailboxID, remoteFolder, targetFolderID string) error {
-	rows, err := a.db.QueryContext(ctx, `SELECT m.id FROM messages m JOIN external_imap_messages em ON em.local_message_id=m.id
-		WHERE em.account_id=? AND em.remote_folder=? AND m.mailbox_id=? AND m.folder_id<>?`, accountID, remoteFolder, mailboxID, targetFolderID)
-	if err != nil {
-		return err
-	}
-	ids := []string{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if err := a.moveMessageMaildir(ctx, id, targetFolderID); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (a *App) externalIMAPRemoteMessageExists(ctx context.Context, accountID, folder string, uidValidity, uid uint32) bool {
 	var exists int
 	_ = a.db.QueryRowContext(ctx, `SELECT 1 FROM external_imap_messages WHERE account_id=? AND remote_folder=? AND uid_validity=? AND uid=?`, accountID, folder, uidValidity, uid).Scan(&exists)
@@ -3775,15 +3745,6 @@ func safeExternalEMLFilename(subject string) string {
 		name = string([]rune(name)[:80])
 	}
 	return name + ".eml"
-}
-
-func externalIMAPAttachmentsFromBodyStructure(body imap.BodyStructure) []Attachment {
-	parts := externalIMAPAttachmentPartsFromBodyStructure(body)
-	items := make([]Attachment, 0, len(parts))
-	for _, part := range parts {
-		items = append(items, part.Attachment)
-	}
-	return items
 }
 
 func externalIMAPAttachmentPartsFromBodyStructure(body imap.BodyStructure) []externalIMAPAttachmentPart {

@@ -2,24 +2,13 @@ import * as React from "react"
 
 export type Language = "zh-CN" | "zh-TW" | "en"
 
-export const LANGUAGE_STORAGE_KEY = "lanqin:language"
-
-export const languageOptions: {
-  value: Language
-  label: string
-  shortLabel: string
-  htmlLang: string
-}[] = [
-  { value: "zh-CN", label: "简体中文", shortLabel: "简", htmlLang: "zh-CN" },
-  { value: "zh-TW", label: "繁體中文", shortLabel: "繁", htmlLang: "zh-TW" },
-  { value: "en", label: "English", shortLabel: "EN", htmlLang: "en" },
-]
+const LANGUAGE_STORAGE_KEY = "lanqin:language"
 
 /**
  * 界面锁定为简体中文：不再根据浏览器语言或本地存储切换。
  * 多语言文案表仍然保留（历史遗留的 zh-TW / en 词条不会再被选中）。
  */
-export const LOCKED_LANGUAGE: Language = "zh-CN"
+const LOCKED_LANGUAGE: Language = "zh-CN"
 
 if (typeof window !== "undefined") {
   // 清掉历史版本可能写入的语言偏好，避免旧浏览器残留 en / zh-TW。
@@ -49,22 +38,7 @@ function initialActiveLanguage(): Language {
   return LOCKED_LANGUAGE
 }
 
-let activeLanguage: Language = initialActiveLanguage()
-
-export function setStoredLanguage(language: Language) {
-  activeLanguage = language
-  if (typeof window === "undefined") return
-  try {
-    window.localStorage.setItem(LANGUAGE_STORAGE_KEY, language)
-  } catch {
-    /* Storage may be unavailable. */
-  }
-  try {
-    window.dispatchEvent(new CustomEvent("lanqin:language", { detail: language }))
-  } catch {
-    /* Event dispatch is best-effort. */
-  }
-}
+const activeLanguage: Language = initialActiveLanguage()
 
 export function useLanguage() {
   // 语言已锁定，不再订阅 storage / lanqin:language 事件。
@@ -89,7 +63,7 @@ export type UiMessage = {
   lines?: readonly UiText[]
 }
 export type UiText = string | UiMessage
-export type UiValue = string | number | undefined | null | { date: string } | UiMessage
+type UiValue = string | number | undefined | null | { date: string } | UiMessage
 
 export function uiMessage(key: string, values?: readonly UiValue[]): UiMessage {
   return { key, values }

@@ -1,7 +1,7 @@
 import type { UiText } from "@/lib/language"
 
 // 缺件按「条目」保存，同名附件会在数组里重复出现；不能把它当成名字集合去重。
-export type ComposeMissingAttachments = string[]
+type ComposeMissingAttachments = string[]
 
 // 新增文件只能逐个抵消同名缺件：同名附件里坏了一个、或只补回其中一个时，
 // 另一个已成功下载的同名文件不能把整组缺件告警一起清掉。

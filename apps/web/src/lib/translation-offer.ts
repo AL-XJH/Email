@@ -19,9 +19,9 @@ const NON_PROSE_PATTERNS: RegExp[] = [
   /\bcid:[^\s"'<>]+/gi, // 内嵌图片引用
 ]
 
-export const TRANSLATION_SAMPLE_CHARS = 6000
+const TRANSLATION_SAMPLE_CHARS = 6000
 
-export function stripNonProse(value: string): string {
+function stripNonProse(value: string): string {
   let out = value
   for (const pattern of NON_PROSE_PATTERNS) {
     out = out.replace(pattern, " ")
@@ -29,7 +29,7 @@ export function stripNonProse(value: string): string {
   return out
 }
 
-export function countProseLetters(value: string): { cjk: number; latin: number } {
+function countProseLetters(value: string): { cjk: number; latin: number } {
   const prose = stripNonProse(value)
   const cjk = (prose.match(/[\u4e00-\u9fff]/g) || []).length
   const latin = (prose.match(/[A-Za-z]/g) || []).length

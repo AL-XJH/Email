@@ -7,7 +7,7 @@
 // - 只有单个合法的 `2x` / `.5x` / `100w` descriptor 才算数；否则空白后的
 //   尾串是无效内容，跳过而不是当作新候选。这样 `a.png auto` 不会产出
 //   `auto` 候选，`url, url2`（逗号后带空格）也不会被整体读成 descriptor。
-export type SrcsetCandidate = { url: string; descriptor: string }
+type SrcsetCandidate = { url: string; descriptor: string }
 
 const DESCRIPTOR = /^(?:\d+w|(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?x)$/
 

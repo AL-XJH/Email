@@ -351,13 +351,3 @@ func (index *MaildirIndex) ResolveReference(relative string) (MaildirEntry, erro
 	}
 	return candidates[0], nil
 }
-
-// ResolveMaildirReference is a convenience wrapper. Batch callers should build
-// one NewMaildirIndex and use its O(1) ResolveReference method instead.
-func ResolveMaildirReference(relative string, inventory []MaildirEntry) (MaildirEntry, error) {
-	index, err := NewMaildirIndex(inventory)
-	if err != nil {
-		return MaildirEntry{}, err
-	}
-	return index.ResolveReference(relative)
-}

@@ -23,7 +23,7 @@ export function newBackupRequestId(): string {
   return Array.from(nonce, (b) => b.toString(16).padStart(2, "0")).join("")
 }
 
-export type BackupCapabilityState = {
+type BackupCapabilityState = {
   onlineBackupAvailable: boolean
   recipient?: string
   reason?: string

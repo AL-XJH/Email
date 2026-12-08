@@ -1,6 +1,6 @@
 export const SIDEBAR_MIN_WIDTH = 231
 export const SIDEBAR_MAX_WIDTH = 367
-export const SIDEBAR_DEFAULT_WIDTH = 255
+const SIDEBAR_DEFAULT_WIDTH = 255
 
 const STORAGE_KEY = "lanqin:sidebar-width"
 

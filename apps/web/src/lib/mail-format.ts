@@ -49,7 +49,7 @@ const inlineImageTypes = new Set([
   "image/avif",
 ])
 
-export function inlineImageHref(message: MailMessage, attachmentId: string) {
+function inlineImageHref(message: MailMessage, attachmentId: string) {
   return `${attachmentHref(message, attachmentId)}?inline=1`
 }
 

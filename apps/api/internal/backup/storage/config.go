@@ -71,12 +71,6 @@ var (
 	prefixPattern     = regexp.MustCompile(`^[A-Za-z0-9_./-]{1,512}$`)
 )
 
-// DecodeConfig rejects unknown fields, trailing JSON and oversized input. Errors
-// deliberately omit input fragments, which could contain misplaced secrets.
-func DecodeConfig(r io.Reader) (Config, error) {
-	return DecodeConfigWithNetworkPolicy(r, nil)
-}
-
 func DecodeConfigWithNetworkPolicy(r io.Reader, policy *NetworkPolicy) (Config, error) {
 	var cfg Config
 	data, err := io.ReadAll(io.LimitReader(r, (1<<20)+1))
@@ -149,10 +143,6 @@ func validBucket(s string) bool {
 
 func validPrefix(s string) bool {
 	return s == "" || (prefixPattern.MatchString(s) && path.Clean(s) == s && !strings.HasPrefix(s, "/") && s != "." && s != ".." && !strings.HasPrefix(s, "../"))
-}
-
-func endpointURL(value string) (*url.URL, error) {
-	return endpointURLWithPolicy(value, nil)
 }
 
 func endpointPort(u *url.URL) string {

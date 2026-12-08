@@ -1,7 +1,7 @@
 import type { PermissionInfo, PermissionKey } from "./api-types"
 import { uiText } from "./language"
 
-export const permissionCategories = {
+const permissionCategories = {
   mailbox: "邮箱前台",
   personal: "个人中心",
   users: "用户",
@@ -17,7 +17,7 @@ export const permissionCategories = {
   other: "其他权限",
 } as const
 
-export type PermissionCategory = (typeof permissionCategories)[keyof typeof permissionCategories]
+type PermissionCategory = (typeof permissionCategories)[keyof typeof permissionCategories]
 
 export const permissionMessages: Record<
   PermissionKey,

@@ -15,18 +15,6 @@ import (
 	"unicode"
 )
 
-// CollectDKIM materializes active DKIM keys from the CLOSED database produced by
-// SnapshotSQLite, not the independently refreshed live rspamd directory. output
-// must be a caller-owned private staging root. On failure, only files created by
-// this call are removed; callers must never publish an incomplete staging tree.
-// The private keys are never returned or included in errors.
-func CollectDKIM(ctx context.Context, snapshot string, output *os.Root, maxKeys int) (int, error) {
-	if maxKeys < 1 || maxKeys > 100000 {
-		return 0, errors.New("invalid DKIM collection limits")
-	}
-	return CollectDKIMLimited(ctx, snapshot, output, maxKeys, int64(maxKeys)*32768)
-}
-
 // CollectDKIMLimited also bounds plaintext key bytes as part of a whole-snapshot
 // budget. Callers may pass zero keys/bytes only when there are no active keys.
 func CollectDKIMLimited(ctx context.Context, snapshot string, output *os.Root, maxKeys int, maxBytes int64) (int, error) {

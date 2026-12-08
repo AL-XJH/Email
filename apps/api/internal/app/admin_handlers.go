@@ -707,15 +707,6 @@ func (a *App) deleteMailboxRecord(ctx context.Context, mailboxID, expectedUserID
 	}, nil
 }
 
-func (a *App) deleteMailboxWithFiles(ctx context.Context, mailboxID, expectedUserID string) error {
-	removeFiles, err := a.deleteMailboxRecord(ctx, mailboxID, expectedUserID)
-	if err != nil {
-		return err
-	}
-	removeFiles()
-	return nil
-}
-
 // purgeUserMailDataRecord 删除用户及其邮件库记录，返回释放集合锁后再执行的文件清理回调。
 func (a *App) purgeUserMailDataRecord(ctx context.Context, userID string) (func(), error) {
 	type mailboxPath struct {
@@ -823,14 +814,6 @@ func (a *App) purgeUserMailDataRecord(ctx context.Context, userID string) (func(
 	}, nil
 }
 
-func (a *App) purgeUserMailData(ctx context.Context, userID string) error {
-	removeFiles, err := a.purgeUserMailDataRecord(ctx, userID)
-	if err != nil {
-		return err
-	}
-	removeFiles()
-	return nil
-}
 func (a *App) handleListDomains(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.db.QueryContext(r.Context(), `SELECT id,name,status,dkim_selector,dkim_public_key,dns_status,dns_checked_at,created_at FROM domains ORDER BY name`)
 	if err != nil {

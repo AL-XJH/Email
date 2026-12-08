@@ -61,7 +61,7 @@ export function splitEmails(s: string): string[] {
 
 // 同一收件人可能在不同字段里写法不同（显示名、大小写、To/Cc 重复）。分别发送
 // 必须按真实地址去重；否则同一个人会收到两封，而后端对单封内的重复地址是合并的。
-export function recipientKey(address: string): string {
+function recipientKey(address: string): string {
   const trimmed = address.trim()
   const open = trimmed.lastIndexOf("<")
   const close = trimmed.lastIndexOf(">")

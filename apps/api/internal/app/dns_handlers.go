@@ -40,10 +40,6 @@ func (a *App) handleDNSCheck(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, result)
 }
 
-func (a *App) dnsRecordsFor(d *Domain) []DNSRecord {
-	return a.dnsRecordsForContext(context.Background(), d)
-}
-
 func (a *App) dnsRecordsForContext(ctx context.Context, d *Domain) []DNSRecord {
 	name := strings.TrimSuffix(d.Name, ".")
 	host := strings.TrimSuffix(a.config().PublicHostname, ".")
@@ -58,13 +54,6 @@ func (a *App) dnsRecordsForContext(ctx context.Context, d *Domain) []DNSRecord {
 		DNSRecord{Type: "TXT", Name: d.DKIMSelector + "._domainkey." + name, Value: "v=DKIM1; k=rsa; p=" + d.DKIMPublicKey, TTL: 300},
 		DNSRecord{Type: "TXT", Name: "_dmarc." + name, Value: "v=DMARC1; p=quarantine; rua=mailto:" + a.dmarcReportAddressContext(ctx, d), TTL: 300},
 	)
-}
-
-// dmarcReportAddress 写一个该域名下真实存在的收件人到 DMARC rua。以前固定写
-// postmaster@：这个前缀在保留名单里，用户不能自助申请，也不一定开 catch-all，
-// 聚合报告会被全部退掉，管理员永远看不到 DMARC 数据。
-func (a *App) dmarcReportAddress(d *Domain) string {
-	return a.dmarcReportAddressContext(context.Background(), d)
 }
 
 // dmarcReportAddressContext 用请求的 ctx：这个函数在 DNS 记录生成路径上，

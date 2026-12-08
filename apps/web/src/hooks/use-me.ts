@@ -2,7 +2,7 @@ import { useQuery, type UseQueryOptions } from "@tanstack/react-query"
 import { api } from "@/lib/api"
 import type { User, UserPreferences } from "@/lib/api"
 import { useAuthSession } from "@/lib/auth-session"
-import { ApiError, TimeoutError } from "@/lib/ui-errors"
+import { ApiError } from "@/lib/ui-errors"
 
 type MeResponse = { user: User; preferences?: UserPreferences }
 
@@ -39,8 +39,4 @@ export function useMe(
     data: query.isError || session.expired || staleRestore ? undefined : query.data,
     isUnauthorized: session.expired,
   }
-}
-
-export function isTimeoutError(error: unknown): boolean {
-  return error instanceof TimeoutError
 }

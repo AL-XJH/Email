@@ -3338,11 +3338,6 @@ func (a *App) cancelScheduledSendIDs(ctx context.Context, ids []string, message 
 	}
 }
 
-func (a *App) isLocalDomainAddress(ctx context.Context, address string) bool {
-	local, err := a.localDomainIsActive(ctx, address)
-	return err == nil && local
-}
-
 // localDomainIsActive is isLocalDomainAddress with the query error propagated.
 // SMTP submission must not turn a database blip into "relay not configured",
 // which is a permanent 550 for the client.
@@ -4063,11 +4058,6 @@ func (a *App) ensureMailboxQuotaAvailable(ctx context.Context, db dbExecutor, ma
 		return fmt.Errorf("%w: used %d bytes, adding %d bytes exceeds %d bytes", errMailboxQuotaExceeded, used, addBytes, quotaBytes)
 	}
 	return nil
-}
-
-func (a *App) storeAttachment(ctx context.Context, messageID string, input AttachmentInput) error {
-	_, err := a.storeAttachmentWithDB(ctx, a.db, messageID, input)
-	return err
 }
 
 func (a *App) storeAttachmentWithDB(ctx context.Context, db dbExecutor, messageID string, input AttachmentInput) (string, error) {

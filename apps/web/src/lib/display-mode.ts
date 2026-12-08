@@ -5,7 +5,7 @@ export type DisplayMode = "detailed" | "compact"
 const DISPLAY_MODE_KEY = "lanqin:display-mode"
 const DISPLAY_MODE_EVENT = "lanqin:display-mode"
 
-export function getInitialDisplayMode(): DisplayMode {
+function getInitialDisplayMode(): DisplayMode {
   if (typeof window === "undefined") return "detailed"
   try {
     return window.localStorage.getItem(DISPLAY_MODE_KEY) === "compact" ? "compact" : "detailed"
@@ -15,7 +15,7 @@ export function getInitialDisplayMode(): DisplayMode {
   }
 }
 
-export function setStoredDisplayMode(mode: DisplayMode) {
+function setStoredDisplayMode(mode: DisplayMode) {
   if (typeof window === "undefined") return
   try {
     window.localStorage.setItem(DISPLAY_MODE_KEY, mode)

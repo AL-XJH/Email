@@ -133,11 +133,6 @@ func (a *App) syncMaildirOnceTracked(ctx context.Context, interval time.Duration
 	return counts, err
 }
 
-func (a *App) syncMaildirOnce(ctx context.Context) (int, error) {
-	counts, err := a.syncMaildirOnceDetailed(ctx)
-	return counts.total(), err
-}
-
 func (a *App) syncMaildirOnceDetailed(ctx context.Context) (maildirSyncCounts, error) {
 	root := strings.TrimSpace(a.config().MaildirRoot)
 	if root == "" {
@@ -850,59 +845,6 @@ func (a *App) maildirMailboxes(ctx context.Context) ([]maildirMailbox, error) {
 		}
 	}
 	return out, nil
-}
-
-func (a *App) syncUnregisteredMaildir(ctx context.Context, mb maildirMailbox) (int, error) {
-	knownFiles, err := a.knownMaildirFiles(ctx)
-	if err != nil {
-		return 0, err
-	}
-	counts, err := a.syncUnregisteredMaildirDetailed(ctx, mb, knownFiles, make(map[string]struct{}))
-	return counts.Imported, err
-}
-
-func (a *App) syncUnregisteredMaildirDetailed(ctx context.Context, mb maildirMailbox, knownFiles map[string]knownMaildirFile, seenFiles map[string]struct{}) (maildirSyncCounts, error) {
-	base := filepath.Join(strings.TrimSpace(a.config().MaildirRoot), mb.Domain, mb.LocalPart, "Maildir")
-	counts := maildirSyncCounts{}
-	for _, sub := range []string{"new", "cur"} {
-		select {
-		case <-ctx.Done():
-			return counts, ctx.Err()
-		default:
-		}
-		dir := filepath.Join(base, sub)
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return counts, err
-		}
-		for _, entry := range entries {
-			if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
-				continue
-			}
-			path := filepath.Join(dir, entry.Name())
-			seenFiles[path] = struct{}{}
-			counts.FilesScanned++
-			if state, ok := knownFiles[path]; ok && state.MailboxID == "" {
-				continue
-			}
-			ok, err := a.syncUnregisteredMaildirFile(ctx, mb, path)
-			if err != nil {
-				counts.FileErrors++
-				counts.fileErrorDetails = append(counts.fileErrorDetails, fmt.Sprintf("%s: %v", path, err))
-				a.log.Warn("unregistered maildir file import failed", "path", path, "error", err)
-				continue
-			}
-			if ok {
-				counts.Imported++
-				// See the other unregistered branch: catch-all mail has no owner.
-				counts.broadcast = true
-			}
-		}
-	}
-	return counts, nil
 }
 
 func (a *App) syncUnregisteredMaildirFile(ctx context.Context, mb maildirMailbox, path string) (bool, error) {

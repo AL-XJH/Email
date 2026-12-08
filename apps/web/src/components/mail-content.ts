@@ -39,7 +39,7 @@ function quotePlainText(body: string) {
  * 编辑器自己的 schema 装不下 table/style，所以引用块不进编辑器、发信时原样附带；
  * 这里的白名单要和后端 HTMLPolicy 对得上，否则「收到的」和「转出去的」不是一个东西。
  */
-export function sanitizeQuotedMailHtml(value: string) {
+function sanitizeQuotedMailHtml(value: string) {
   const clean = DOMPurify.sanitize(value || "", {
     ADD_TAGS: ["style", "center", "font", "colgroup", "col", "thead", "tbody", "tfoot"],
     ADD_ATTR: [
@@ -165,7 +165,7 @@ function linkifyBareURLsInDocument(doc: Document) {
   }
 }
 
-export function linkifyBareURLsInHtml(value: string): string {
+function linkifyBareURLsInHtml(value: string): string {
   if (!value.trim()) return value
   const wholeDocument = /<html[\s>]/i.test(value)
   const doc = new DOMParser().parseFromString(value, "text/html")

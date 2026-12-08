@@ -165,7 +165,7 @@ export function decodeMimeHeader(value: string): string {
   )
 }
 
-export interface LabelColorStyle {
+interface LabelColorStyle {
   /** CSS background-color value (HSL string) */
   backgroundColor: string
   /** CSS color value for text — always high contrast against the background */
@@ -176,7 +176,7 @@ export interface LabelColorStyle {
  * 按标签创建顺序分配颜色。取 NIPPON COLORS 里低饱和、区分度足够的一组；
  * 与后端 labelPalette 保持同一顺序，服务端返回后不会跳色。
  */
-export const LABEL_PALETTE = [
+const LABEL_PALETTE = [
   "#8E354A", // 蘇芳
   "#CA7A2C", // 琥珀
   "#42602D", // 松葉

@@ -1,6 +1,4 @@
-import DOMPurify from "dompurify"
 import { formatDateTime } from "@/lib/utils"
-import { escapeHtml } from "@/components/mail-content"
 import { type Language } from "@/lib/language"
 
 export type ScheduleDraft = {
@@ -78,24 +76,6 @@ export function normalizeSchedule(schedule: ScheduleDraft): ScheduleDraft {
   }
 }
 
-export function scheduleToHtml(schedule: ScheduleDraft) {
-  const start = parseScheduleStart(schedule)
-  const rows = [
-    ["时间", scheduleTimeLabel(schedule, "zh-CN", start)],
-    ["持续", schedule.allDay ? "全天" : durationLabel(schedule.durationMinutes)],
-    ["提醒", reminderLabel(schedule.reminderMinutes)],
-    ["重复", repeatLabel(schedule.repeat)],
-    schedule.location ? ["位置", schedule.location] : undefined,
-    schedule.description ? ["描述", schedule.description] : undefined,
-  ].filter(Boolean) as string[][]
-  return DOMPurify.sanitize(`
-    <div style="border:1px solid #d4d4d8;border-radius:8px;padding:14px 16px;margin:16px 0;background:#fafafa;">
-      <div style="font-weight:600;font-size:16px;margin-bottom:10px;">${escapeHtml(schedule.title)}</div>
-      ${rows.map(([label, value]) => `<div style="margin:6px 0;"><span style="color:#71717a;">${label}：</span>${escapeHtml(value)}</div>`).join("")}
-    </div>
-  `)
-}
-
 export function scheduleToFile(schedule: ScheduleDraft) {
   const ics = scheduleToIcs(schedule)
   const filename = `${safeFilename(schedule.title || "schedule")}.ics`
@@ -135,7 +115,7 @@ function scheduleToIcs(schedule: ScheduleDraft) {
   return `${lines.map(foldIcsLine).join("\r\n")}\r\n`
 }
 
-export function scheduleEndDate(schedule: ScheduleDraft, start = parseScheduleStart(schedule)) {
+function scheduleEndDate(schedule: ScheduleDraft, start = parseScheduleStart(schedule)) {
   if (schedule.allDay) {
     // 全天事件按本地日历日期推进一天，避免 DST 切换日的 23/25 小时日长影响 DTEND。
     return new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1)
@@ -158,7 +138,7 @@ export function scheduleTimeLabel(
   return `${formatDateTime(start.toISOString(), language)} - ${formatTimeOnly(scheduleEndDate(schedule, start), language)}`
 }
 
-export function parseScheduleStart(schedule: ScheduleDraft) {
+function parseScheduleStart(schedule: ScheduleDraft) {
   const value = schedule.allDay ? `${schedule.start.slice(0, 10)}T00:00` : schedule.start
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? new Date() : date
@@ -172,7 +152,7 @@ function toIcsDate(date: Date) {
   return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}`
 }
 
-export function formatTimeOnly(date: Date, language: Language = "zh-CN") {
+function formatTimeOnly(date: Date, language: Language = "zh-CN") {
   return date.toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit" })
 }
 

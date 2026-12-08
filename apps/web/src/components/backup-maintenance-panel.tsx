@@ -113,7 +113,7 @@ function savedAttempt(userId: string): MaintenanceAttempt | null {
   return null
 }
 
-export function BackupMaintenanceProgress({
+function BackupMaintenanceProgress({
   requestId,
   sourceJobId,
   status,

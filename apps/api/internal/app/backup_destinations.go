@@ -264,10 +264,6 @@ func validBackupSecret(s string) bool {
 	return s != "" && len(s) <= 8192 && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
-func buildBackupDestination(id string, req backupDestinationRequest, old *backupDestinationRecord) (backupDestinationRecord, error) {
-	return buildBackupDestinationWithNetworkPolicy(id, req, old, nil)
-}
-
 func buildBackupDestinationWithNetworkPolicy(id string, req backupDestinationRequest, old *backupDestinationRecord, policy *storage.NetworkPolicy) (backupDestinationRecord, error) {
 	result := backupDestinationRecord{Config: storage.Destination{ID: id, Name: strings.TrimSpace(req.Name), Type: req.Type, Disabled: req.Disabled}}
 	if req.Type == "s3" || req.Type == "webdav" {

@@ -1618,11 +1618,6 @@ func normalizeRuleConditionsCount(items []MailRuleCondition, legacyFrom, legacyS
 	return out, dropped
 }
 
-func normalizeRuleCondition(item MailRuleCondition) (MailRuleCondition, bool) {
-	normalized, ok, _ := normalizeRuleConditionCount(item)
-	return normalized, ok
-}
-
 func normalizeRuleConditionCount(item MailRuleCondition) (MailRuleCondition, bool, int) {
 	matchMode := normalizeRuleMatchMode(item.MatchMode)
 	if len(item.Conditions) > 0 {

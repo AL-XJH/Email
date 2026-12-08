@@ -14,12 +14,6 @@ import (
 	"runtime"
 )
 
-// Only stable capability reasons cross the API boundary. Invalid recipient
-// configuration must never be echoed: it might accidentally contain a private key.
-func (a *App) backupCaptureCapability() (string, string) {
-	return a.backupCaptureCapabilityFor(context.Background())
-}
-
 func (a *App) backupCaptureCapabilityFor(ctx context.Context) (string, string) {
 	driver := normalizeDatabaseConfig(*a.config()).DBDriver
 	if driver != databaseDriverSQLite && driver != databaseDriverMySQL && driver != databaseDriverPostgres {

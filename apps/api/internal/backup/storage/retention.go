@@ -53,13 +53,6 @@ func VerifyRemote(ctx context.Context, d Destination, object, expected string, s
 	return retainRemote(ctx, d, object, expected, size, c, false, nil)
 }
 
-// DeleteVerified removes exactly one receipted object, after full readback. A
-// strong ETag and conditional DELETE prevent deleting a concurrent replacement.
-// No remote listing, recursive deletion, unconditional fallback or retries.
-func DeleteVerified(ctx context.Context, d Destination, object, expected string, size int64, c Credentials) error {
-	return retainRemote(ctx, d, object, expected, size, c, true, nil)
-}
-
 // DeleteVerifiedGuarded also rechecks the caller's live authorization after the
 // potentially long readback, immediately before constructing the DELETE request.
 func DeleteVerifiedGuarded(ctx context.Context, d Destination, object, expected string, size int64, c Credentials, beforeDelete func(context.Context) error) error {

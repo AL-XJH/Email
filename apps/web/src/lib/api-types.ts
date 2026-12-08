@@ -61,7 +61,7 @@ export type PermissionLimits = {
   maxMailboxes: number
   maxMailboxesPerDay: number
 }
-export type PermissionGroupSummary = { id: string; name: string }
+type PermissionGroupSummary = { id: string; name: string }
 export type PermissionGroup = {
   id: string
   name: string
@@ -145,20 +145,7 @@ export type Mailbox = {
   shareAllowsAttachments?: boolean
 }
 export type ShareUser = { id: string; email: string; displayName: string }
-export type MailboxPushRequest = {
-  id: string
-  mailboxId: string
-  mailboxAddress: string
-  fromUserId: string
-  fromEmail: string
-  toUserId: string
-  toEmail: string
-  status: "pending" | "accepted" | "rejected" | "cancelled" | "expired"
-  expiresAt: string
-  createdAt: string
-  version: number
-}
-export type MailboxShareStatus = "active" | "expiring" | "expired" | "revoked" | "left"
+type MailboxShareStatus = "active" | "expiring" | "expired" | "revoked" | "left"
 export type MailboxShare = {
   id: string
   mailboxId: string
@@ -388,7 +375,7 @@ export type SendQueueItem = {
   deliveredAt?: string
   rejectedRecipients?: SendQueueRejection[]
 }
-export type SendQueueRejection = {
+type SendQueueRejection = {
   recipient: string
   reason: string
   occurredAt: string
@@ -442,9 +429,9 @@ export type MailSignature = {
   createdAt: string
   updatedAt: string
 }
-export type MailRuleConditionField =
+type MailRuleConditionField =
   "all" | "from" | "to" | "cc" | "subject" | "body" | "attachment" | "size" | "date"
-export type MailRuleConditionOperator =
+type MailRuleConditionOperator =
   | "contains"
   | "not-contains"
   | "equals"
@@ -550,7 +537,7 @@ export type MailStats = {
 }
 export type ExternalImapStorageMode = "local" | "remote"
 export type ExternalImapTlsMode = "tls" | "starttls" | "plain"
-export type ExternalImapAuthMode = "password" | "oauth2"
+type ExternalImapAuthMode = "password" | "oauth2"
 export type ExternalImapAccount = {
   id: string
   mailboxId: string
@@ -640,7 +627,7 @@ export type MailboxApplyOptions = {
   domains: Domain[]
   reservedPrefixes?: string[]
 }
-export type MaildirSyncCounts = {
+type MaildirSyncCounts = {
   directoriesChecked: number
   directoriesScanned: number
   filesScanned: number
@@ -649,7 +636,7 @@ export type MaildirSyncCounts = {
   cleaned: number
   fileErrors: number
 }
-export type MaildirSyncRun = {
+type MaildirSyncRun = {
   startedAt: string
   finishedAt?: string
   durationMs: number
@@ -820,7 +807,7 @@ export type RegistrationInvite = {
   createdAt: string
 }
 export type LinuxDoIdentity = { linked: boolean; username?: string }
-export type BackupS3Settings = {
+type BackupS3Settings = {
   endpoint: string
   region: string
   bucket: string
@@ -971,7 +958,7 @@ export type BackupDiscoveryEntry = {
   bytes: number
   completedAt: string
 }
-export type BackupMaintenancePlan = {
+type BackupMaintenancePlan = {
   id: string
   templateSHA256: string
   driver: string

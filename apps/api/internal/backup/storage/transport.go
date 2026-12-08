@@ -56,12 +56,6 @@ func publicIP(ip netip.Addr) bool {
 
 type lookupIP func(context.Context, string, string) ([]net.IP, error)
 
-// Resolve once per connection, validate ALL answers, then dial the validated IP
-// directly. Never re-resolve the hostname between validation and dialing.
-func publicDial(ctx context.Context, network, address string, lookup lookupIP, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
-	return policyDial(ctx, network, address, nil, lookup, dial)
-}
-
 func policyDial(ctx context.Context, network, address string, policy *NetworkPolicy, lookup lookupIP, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {

@@ -2,8 +2,6 @@ package maintenancehost
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -546,11 +544,4 @@ func (s *service) progress(id, state, phase, step string) error {
 	// the outcome of a service-control or data-switch operation.
 	s.records[id] = rec
 	return nil
-}
-
-// RequestFingerprint is useful for audit receipts without recording credentials.
-func RequestFingerprint(r Request) string {
-	data, _ := json.Marshal(r)
-	v := sha256.Sum256(data)
-	return hex.EncodeToString(v[:])
 }

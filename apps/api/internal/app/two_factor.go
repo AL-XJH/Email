@@ -50,20 +50,6 @@ func totpProvisioningURI(issuer, account, secret string) string {
 	return fmt.Sprintf("otpauth://totp/%s?secret=%s&issuer=%s&digits=6&period=30", label, url.QueryEscape(secret), url.QueryEscape(issuer))
 }
 
-func generateTOTP(secret string, now time.Time) (string, error) {
-	key, err := decodeTOTPSecret(secret)
-	if err != nil {
-		return "", err
-	}
-	counter := now.Unix() / 30
-	return generateTOTPForCounter(key, counter), nil
-}
-
-func verifyTOTP(secret, code string, now time.Time) bool {
-	_, ok := matchTOTPCounter(secret, code, now)
-	return ok
-}
-
 // matchTOTPCounter returns the 30-second step a code belongs to.
 //
 // The step is what makes replay detectable: a code stays valid for the whole

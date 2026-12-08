@@ -1,9 +1,7 @@
 package app
 
 import (
-	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -182,15 +180,6 @@ func emailPlainBody(bodyText, bodyHTML, snippet string) string {
 	}
 }
 
-// 超长 URL（追踪链接、带一大堆参数的营销链接）在聊天里就是一大坨蓝色文字，
-// 既占篇幅又没法读。短的保持原样（点了能跳），长的收成可点的两个字「链接」。
-var (
-	plainLongURLPattern       = `https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]{60,}`
-	plainBracketLongLinkRe    = regexp.MustCompile(`<(` + plainLongURLPattern + `)>`)
-	plainLongLinkRe           = regexp.MustCompile(plainLongURLPattern)
-	telegramLinkPlaceholderRe = regexp.MustCompile("\x01L[0-9]+\x01")
-)
-
 // telegramEscapeText 转义 Telegram HTML 模式里有含义的字符。
 func telegramEscapeText(value string) string {
 	value = strings.ReplaceAll(value, "&", "&amp;")
@@ -199,62 +188,7 @@ func telegramEscapeText(value string) string {
 	return value
 }
 
-func telegramEscapeAttr(value string) string {
-	return strings.ReplaceAll(telegramEscapeText(value), `"`, "&quot;")
-}
-
-// trimLinkTrailingPunctuation 去掉句末标点和不成对的右括号，避免把
-// "https://…)," 里的标点也算进链接。
-func trimLinkTrailingPunctuation(url string) string {
-	for len(url) > 0 {
-		switch url[len(url)-1] {
-		case '.', ',', ';', ':', '!', '?', '\'', '"':
-			url = url[:len(url)-1]
-		case ')':
-			if strings.Count(url, ")") <= strings.Count(url, "(") {
-				return url
-			}
-			url = url[:len(url)-1]
-		case ']':
-			if strings.Count(url, "]") <= strings.Count(url, "[") {
-				return url
-			}
-			url = url[:len(url)-1]
-		default:
-			return url
-		}
-	}
-	return url
-}
-
-// protectLongLinks 把超长链接换成占位符，返回替换后的文本和链接清单。
-//
-// 必须先替换再分段：一条 HubSpot 追踪链接就有四五百字符，不先收起来的话，
-// 分段会按「原始长度」把一封其实只有两千字的邮件拆成三条。
-func protectLongLinks(body string) (string, []string) {
-	links := []string{}
-	trimmed := plainBracketLongLinkRe.ReplaceAllString(body, "$1")
-	text := plainLongLinkRe.ReplaceAllStringFunc(trimmed, func(match string) string {
-		url := trimLinkTrailingPunctuation(match)
-		if len(url) < 60 {
-			return match
-		}
-		links = append(links, url)
-		// URL 后面的句号、右括号不是链接的一部分，替换时留给正文。
-		return fmt.Sprintf("\x01L%d\x01", len(links)-1) + match[len(url):]
-	})
-	return text, links
-}
-
-// telegramChunkHTML 把一段（已占位化的）文本转成 Telegram HTML：
-// 占位符换成可点的「链接」锚点，其余文字全部转义。
-func telegramChunkHTML(chunk string, links []string) string {
-	escaped := telegramEscapeText(chunk)
-	return telegramLinkPlaceholderRe.ReplaceAllStringFunc(escaped, func(match string) string {
-		idx, err := strconv.Atoi(strings.Trim(match, "\x01L"))
-		if err != nil || idx < 0 || idx >= len(links) {
-			return "链接"
-		}
-		return `<a href="` + telegramEscapeAttr(links[idx]) + `">链接</a>`
-	})
+// telegramChunkHTML 把一段正文转成 Telegram HTML。
+func telegramChunkHTML(chunk string) string {
+	return telegramEscapeText(chunk)
 }

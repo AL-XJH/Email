@@ -257,39 +257,6 @@ func (a *App) bumpFolderModSeqWithDB(ctx context.Context, db dbExecutor, folderI
 	return next, nil
 }
 
-func (a *App) touchMessageIMAPModSeq(ctx context.Context, messageID string) error {
-	var folderID sql.NullString
-	if err := a.db.QueryRowContext(ctx, `SELECT folder_id FROM messages WHERE id=?`, messageID).Scan(&folderID); err != nil {
-		return err
-	}
-	if !folderID.Valid || folderID.String == "" {
-		return nil
-	}
-	// 发号与回写必须落在同一个事务里，且回写要带文件夹条件：并发移动后
-	// 消息已经不在原文件夹，不能再把原文件夹的 MODSEQ 盖到它身上。
-	tx, err := a.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	modSeq, err := a.bumpFolderModSeqWithDB(ctx, tx, folderID.String)
-	if err != nil {
-		return err
-	}
-	res, err := tx.ExecContext(ctx, `UPDATE messages SET imap_modseq=? WHERE id=? AND folder_id=?`, modSeq, messageID, folderID.String)
-	if err != nil {
-		return err
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if affected == 0 {
-		return fmt.Errorf("imap modseq: message %s is no longer in folder %s", messageID, folderID.String)
-	}
-	return tx.Commit()
-}
-
 func (a *App) updateMessageModSeq(ctx context.Context, messageID string, folderID string) (int64, error) {
 	if folderID == "" {
 		var dbFolderID sql.NullString

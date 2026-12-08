@@ -3,7 +3,7 @@ import * as React from "react"
 const STORAGE_KEY = "lanqin.show-sender-avatars"
 const CHANGE_EVENT = "lanqin:sender-avatars-change"
 
-export function getShowSenderAvatars(): boolean {
+function getShowSenderAvatars(): boolean {
   try {
     return window.localStorage.getItem(STORAGE_KEY) !== "false"
   } catch {

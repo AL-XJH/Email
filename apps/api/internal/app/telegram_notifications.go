@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -579,14 +578,6 @@ func telegramCardText(subject, from, fromAddress, mailbox, receivedAt string) st
 	return strings.Join(lines, "\n")
 }
 
-// telegramVisibleRuneLen 数 Telegram 解析后真正显示出来的字符：
-// 去掉 HTML 标签、还原 &amp; 这类实体。Telegram 的 4096 上限按这个长度算，
-// 不是按我们拼出来的原始 HTML 长度算。
-func telegramVisibleRuneLen(value string) int {
-	plain := telegramHTMLTagPattern.ReplaceAllString(value, "")
-	return len([]rune(html.UnescapeString(plain)))
-}
-
 // telegramMessageContent 一条推送要显示的全部内容。
 type telegramMessageContent struct {
 	From        string
@@ -662,11 +653,10 @@ func telegramBodyHTML(body string, full bool) string {
 	if truncated {
 		lines = append(lines, telegramTruncatedHint)
 	}
-	return telegramChunkHTML(strings.Join(lines, "\n"), nil)
+	return telegramChunkHTML(strings.Join(lines, "\n"))
 }
 
 // takeTelegramChunk 按 rune 数切一段，返回本段和剩余部分。
-// 切点如果落在长链接占位符内部，就退到占位符开头，避免把 \x01L0\x01 劈坏。
 func takeTelegramChunk(value []rune, max int) (string, []rune) {
 	if max <= 0 {
 		max = 1
@@ -675,28 +665,6 @@ func takeTelegramChunk(value []rune, max int) (string, []rune) {
 		return strings.TrimSpace(string(value)), nil
 	}
 	cut := max
-	// 切点别落在一个链接占位符里。
-	lastSentinel := -1
-	for i := cut - 1; i >= 0; i-- {
-		if value[i] == '\x01' {
-			lastSentinel = i
-			break
-		}
-	}
-	if lastSentinel >= 0 && lastSentinel+2 < len(value) && value[lastSentinel+1] == 'L' {
-		for i := lastSentinel + 2; i < len(value) && i < lastSentinel+12; i++ {
-			if value[i] == '\x01' {
-				// 切在闭合哨兵上同样会把占位符劈成没有结尾的 \x01L<n>。
-				if cut <= i {
-					cut = lastSentinel
-				}
-				break
-			}
-			if !unicode.IsDigit(value[i]) {
-				break
-			}
-		}
-	}
 	// 200 字截断时尽量停在空白处，别把 "84.00 n" 这种半个单词留下。
 	if cut > 0 && cut < len(value) && !unicode.IsSpace(value[cut]) {
 		for i := cut - 1; i > cut*4/5 && i > 0; i-- {
@@ -715,10 +683,6 @@ func takeTelegramChunk(value []rune, max int) (string, []rune) {
 		rest = rest[1:]
 	}
 	return chunk, rest
-}
-
-func (a *App) telegramMessageURL(mailboxID, messageID string) string {
-	return a.telegramMessageURLFor(mailboxID, messageID, "")
 }
 
 // telegramMessageURLFor 深链。外部邮箱导入的邮件在网页端只能从「外部账号」视图打开，

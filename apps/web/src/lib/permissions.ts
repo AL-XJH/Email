@@ -19,7 +19,3 @@ export function hasAdminAccess(user: User | undefined | null) {
   // 避免新增 admin 权限时前端清单未同步而误拒绝。
   return (user.permissions || []).some((permission) => permission.startsWith("admin."))
 }
-
-export function hasMailAccess(user: User | undefined | null) {
-  return hasPermission(user, "mail.access")
-}

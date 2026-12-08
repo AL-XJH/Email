@@ -43,11 +43,6 @@ type backupDriveOAuthState struct {
 	Superseded       []string  `json:"superseded,omitempty"`
 }
 
-func (a *App) backupDriveOAuthConfig() (*oauth2.Config, error) {
-	config, _, err := a.backupDriveOAuthConfigFor(context.Background())
-	return config, err
-}
-
 func backupDriveStateKey(actor, destination string) string {
 	h := sha256.Sum256([]byte(actor + "\x00" + destination))
 	return backupDriveOAuthPrefix + hex.EncodeToString(h[:])

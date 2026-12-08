@@ -15,7 +15,7 @@ export const composerFontOptions = [
   "Courier New",
   "Microsoft YaHei",
 ]
-export const composerFontSizes = [
+const composerFontSizes = [
   { key: "2", label: "小号", px: 13 },
   { key: "3", label: "正文", px: 16 },
   { key: "4", label: "中号", px: 20 },
@@ -159,7 +159,7 @@ export function composerValueFromEditor(editor: Editor): ComposerValue {
   return { text, html: html || plainTextToHtml(text) }
 }
 
-export const QUOTED_MAIL_HEADER_RE =
+const QUOTED_MAIL_HEADER_RE =
   /-{2,}\s*(?:原始邮件|原始郵件|转发邮件|轉寄郵件|Original Message|Forwarded Message)\s*-{2,}/i
 
 /**
