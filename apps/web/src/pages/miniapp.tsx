@@ -10,6 +10,8 @@ import {
   Star,
 } from "lucide-react"
 import { api, type MailMessage, type Mailbox } from "@/lib/api"
+import { MailHtmlFrame } from "@/components/mail-html-frame"
+import { inlineImageSources } from "@/lib/mail-format"
 
 declare global {
   interface Window {
@@ -88,6 +90,7 @@ export function MiniAppPage() {
   const [booting, setBooting] = useState(true)
   const [bootAttempt, setBootAttempt] = useState(0)
   const [open, setOpen] = useState<MailMessage | null>(null)
+  const cidImages = useMemo(() => (open ? inlineImageSources(open) : {}), [open])
   const [draft, setDraft] = useState<Draft>({
     mailboxId: "",
     to: "",
@@ -507,8 +510,13 @@ export function MiniAppPage() {
                   </span>
                 </div>
               </div>
-              <div className="whitespace-pre-wrap break-words px-3 py-3 text-[13px] leading-6">
-                {open.bodyText?.trim() || "（此邮件没有可显示的纯文本正文）"}
+              <div className="bg-card px-2 py-2">
+                <MailHtmlFrame
+                  bodyHtml={open.bodyHtml}
+                  bodyText={open.bodyText}
+                  cidImages={cidImages}
+                  minHeight={160}
+                />
               </div>
               {open.attachments?.length ? (
                 <div className="space-y-1 border-t border-border/60 px-3 py-2.5">
