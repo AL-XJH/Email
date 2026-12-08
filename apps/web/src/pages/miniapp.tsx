@@ -26,7 +26,7 @@ declare global {
   }
 }
 
-type Filter = "all" | "unread"
+type ListFolder = "Inbox" | "Sent"
 type View = { kind: "list" } | { kind: "read"; id: string } | { kind: "compose" }
 type Draft = {
   mailboxId: string
@@ -81,7 +81,7 @@ export function MiniAppPage() {
   const [mailboxes, setMailboxes] = useState<Mailbox[]>([])
   const [mailboxId, setMailboxId] = useState("")
   const [messages, setMessages] = useState<MailMessage[]>([])
-  const [filter, setFilter] = useState<Filter>("all")
+  const [folder, setFolder] = useState<ListFolder>("Inbox")
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState("")
@@ -152,12 +152,12 @@ export function MiniAppPage() {
     }
   }, [bootAttempt])
 
-  const loadMessages = useCallback(async (id: string, mode: Filter, quiet = false) => {
+  const loadMessages = useCallback(async (id: string, target: ListFolder, quiet = false) => {
     if (!id) return
     if (quiet) setRefreshing(true)
     else setLoading(true)
     try {
-      const result = await api.messages("Inbox", "", "", id, 50, mode)
+      const result = await api.messages(target, "", "", id, 50, "all")
       setMessages(result.items)
       setError("")
     } catch (err) {
@@ -171,10 +171,9 @@ export function MiniAppPage() {
   useEffect(() => {
     if (!mailboxId) return
     window.localStorage.setItem("lanqin.mini.mailbox", mailboxId)
-    void loadMessages(mailboxId, filter)
-  }, [mailboxId, filter, loadMessages])
+    void loadMessages(mailboxId, folder)
+  }, [mailboxId, folder, loadMessages])
 
-  const unreadCount = useMemo(() => messages.filter((item) => !item.isRead).length, [messages])
   const sendableMailboxes = useMemo(
     () => mailboxes.filter((item) => item.access !== "read"),
     [mailboxes]
@@ -263,7 +262,7 @@ export function MiniAppPage() {
       window.Telegram?.WebApp?.HapticFeedback?.impactOccurred("medium")
       setMailboxId(sender.id)
       setView({ kind: "list" })
-      await loadMessages(sender.id, filter, true)
+      await loadMessages(sender.id, folder, true)
     } catch (err) {
       setError(errorMessage(err, "发送失败"))
     } finally {
@@ -328,7 +327,13 @@ export function MiniAppPage() {
           )}
           <div className="min-w-0 flex-1">
             <h1 className="truncate text-[15px] font-semibold leading-tight">
-              {view.kind === "compose" ? "写邮件" : view.kind === "read" ? "邮件详情" : "收件箱"}
+              {view.kind === "compose"
+                ? "写邮件"
+                : view.kind === "read"
+                  ? "邮件详情"
+                  : folder === "Sent"
+                    ? "已发送"
+                    : "收件箱"}
             </h1>
             {view.kind === "list" && activeMailbox ? (
               <p className="truncate text-[11px] text-muted-foreground">{activeMailbox.address}</p>
@@ -356,7 +361,7 @@ export function MiniAppPage() {
               <button
                 type="button"
                 className="flex size-8 items-center justify-center rounded-md border border-border/70 bg-card"
-                onClick={() => void loadMessages(mailboxId, filter, true)}
+                onClick={() => void loadMessages(mailboxId, folder, true)}
                 aria-label="刷新"
               >
                 <RefreshCw className={refreshing ? "size-3.5 animate-spin" : "size-3.5"} />
@@ -367,18 +372,18 @@ export function MiniAppPage() {
         {view.kind === "list" ? (
           <div className="px-3 pb-2">
             <div className="flex rounded-md border border-border/70 bg-muted p-0.5">
-              {(["all", "unread"] as Filter[]).map((item) => (
+              {(["Inbox", "Sent"] as ListFolder[]).map((item) => (
                 <button
                   key={item}
                   type="button"
                   className={
-                    filter === item
+                    folder === item
                       ? "flex-1 rounded-sm bg-card px-3 py-1.5 text-[12px] font-medium text-brand"
                       : "flex-1 rounded-sm px-3 py-1.5 text-[12px] font-medium text-muted-foreground"
                   }
-                  onClick={() => setFilter(item)}
+                  onClick={() => setFolder(item)}
                 >
-                  {item === "all" ? "全部" : `未读${unreadCount ? ` ${unreadCount}` : ""}`}
+                  {item === "Inbox" ? "收件箱" : "已发送"}
                 </button>
               ))}
             </div>
@@ -402,7 +407,7 @@ export function MiniAppPage() {
           ) : messages.length === 0 ? (
             <div className="rounded-md border border-border/70 bg-card py-16 text-center">
               <p className="text-sm text-muted-foreground">
-                {filter === "unread" ? "没有未读邮件" : "收件箱是空的"}
+                {folder === "Sent" ? "已发送是空的" : "收件箱是空的"}
               </p>
             </div>
           ) : (
@@ -602,10 +607,10 @@ export function MiniAppPage() {
       {view.kind === "list" ? (
         <button
           type="button"
-          className="fixed bottom-5 right-4 flex h-11 items-center gap-1.5 rounded-md bg-primary px-4 text-[13px] font-medium text-primary-foreground shadow-sm active:opacity-90"
+          className="fixed bottom-4 right-4 flex h-9 items-center gap-1 rounded-md bg-primary px-3 text-[12px] font-medium text-primary-foreground shadow-sm active:opacity-90"
           onClick={() => startCompose()}
         >
-          <PenLine className="size-4" /> 写信
+          <PenLine className="size-3.5" /> 写信
         </button>
       ) : null}
     </div>
