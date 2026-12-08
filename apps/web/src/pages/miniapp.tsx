@@ -589,11 +589,11 @@ export function MiniAppPage() {
             </label>
             <button
               type="button"
-              className="flex h-11 w-full items-center justify-center gap-2 rounded-md bg-primary text-sm font-medium text-primary-foreground disabled:opacity-50"
+              className="ml-auto flex h-9 items-center justify-center gap-1.5 rounded-md bg-primary px-4 text-[13px] font-medium text-primary-foreground disabled:opacity-50"
               disabled={sending || !draft.to.trim() || !draftMailbox}
               onClick={() => void sendDraft()}
             >
-              <Send className="size-4" /> {sending ? "发送中…" : "发送"}
+              <Send className="size-3.5" /> {sending ? "发送中…" : "发送"}
             </button>
             {draftMailbox ? (
               <p className="text-center text-[10px] text-muted-foreground">
