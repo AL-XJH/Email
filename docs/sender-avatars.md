@@ -14,9 +14,9 @@
 ```
 
 - `apps/api/internal/app/sender_logo_map.json`：已提交的映射表，当前覆盖
-  17,678 个注册域和 12,132 个名称（2026-12 精简：去掉共用占位图、DNS 已失效
-  与假 logo 的条目，其余保留；一个品牌可挂多个注册域，当前 106 个品牌有 2 个
-  以上域，别名经 DNS 存活 + 跳转/标题双规则校验后才收录）。
+  16,707 个注册域和 11,169 个名称（2026-12 精简：去掉共用占位图、DNS 已失效、
+  假 logo，以及 967 个体育队徽/联赛标与 4 个联盟标；一个品牌可挂多个注册域，
+  别名经 DNS 存活 + 跳转/标题双规则校验后才收录）。
 - `apps/api/internal/app/sender_avatar.go`：`GET /api/mail/sender-avatar?domain=&name=`，
   需要 `mail.access` + `mail.read`。
 - `apps/web/src/components/sender-avatar.tsx`：列表 28px、详情 40px；图片加载失败或
@@ -25,7 +25,8 @@
 
 ## 数据与安全
 
-- 图标文件在 `logos/`，不提交到 git（约 130MB / 17,528 个文件，`du` 约 163MB），按需同步到运行机。
+- 图标文件在 `logos/`，不提交到 git（约 47.8MB / 16,557 个文件，`du` 约 89MB），按需同步到运行机。
+  SVG 已按 viewBox 宽度自适应精度压过一遍（121.8MB -> 57.5MB，省 52.8%）。
 - 只使用 LogoHub 元数据里带官方来源的域名；免费邮箱与 ESP（Gmail、Outlook、QQ、163、
   SendGrid、Amazon SES 等）直接跳过，避免把个人邮箱显示成品牌。
 - 域名映射只保留注册域，解析时再逐级匹配父域；`accounts.google.com -> google.com`、
