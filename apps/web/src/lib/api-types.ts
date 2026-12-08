@@ -725,6 +725,12 @@ export type SystemSettings = {
   translateAiModel: string
   translateAiPrompt: string
   translateAiThinking: "default" | "on" | "off"
+  telegramMiniAppEnabled: boolean
+  telegramSummaryEnabled: boolean
+  summaryAiBaseUrl: string
+  summaryAiKeySet: boolean
+  summaryAiKeyHint: string
+  summaryAiModel: string
 }
 // 测试发送时针对「设置页尚未保存」的 SMTP 参数覆盖项。只有超级管理员能用。
 export type SmtpTestOverrides = {
@@ -752,6 +758,8 @@ export type SystemSettingsPayload = Omit<
   | "externalImapOutlookClientSecretHint"
   | "translateAiKeySet"
   | "translateAiKeyHint"
+  | "summaryAiKeySet"
+  | "summaryAiKeyHint"
 > & {
   smtpPassword: string
   turnstileSecretKey: string
@@ -760,6 +768,7 @@ export type SystemSettingsPayload = Omit<
   externalImapGmailClientSecret: string
   externalImapOutlookClientSecret: string
   translateAiKey: string
+  summaryAiKey: string
   clearSecrets?: string[]
 }
 export type PublicDomain = { id: string; name: string }
@@ -779,6 +788,7 @@ export type PublicSettings = {
   linuxDoSSOEnabled: boolean
   linuxDoRegistrationEnabled: boolean
   twoFactorEnabled?: boolean
+  telegramMiniAppEnabled?: boolean
   mailboxDomains?: PublicDomain[]
 }
 export type LoginPayload = {

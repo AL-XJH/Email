@@ -72,6 +72,14 @@ type SystemSettings struct {
 	TranslateAIModel    string `json:"translateAiModel"`
 	TranslateAIPrompt   string `json:"translateAiPrompt"`
 	TranslateAIThinking string `json:"translateAiThinking"`
+	// Telegram Mini App 与推送摘要各自独立：摘要不复用翻译的 AI 配置，
+	// 管理员可以给摘要单独指一个更便宜的模型或完全关掉。
+	TelegramMiniAppEnabled bool   `json:"telegramMiniAppEnabled"`
+	TelegramSummaryEnabled bool   `json:"telegramSummaryEnabled"`
+	SummaryAIBaseURL       string `json:"summaryAiBaseUrl"`
+	SummaryAIKeySet        bool   `json:"summaryAiKeySet"`
+	SummaryAIKeyHint       string `json:"summaryAiKeyHint"`
+	SummaryAIModel         string `json:"summaryAiModel"`
 }
 
 type systemSettingsUpdate struct {
@@ -120,6 +128,11 @@ type systemSettingsUpdate struct {
 	TranslateAIModel                string   `json:"translateAiModel"`
 	TranslateAIPrompt               string   `json:"translateAiPrompt"`
 	TranslateAIThinking             string   `json:"translateAiThinking"`
+	TelegramMiniAppEnabled          bool     `json:"telegramMiniAppEnabled"`
+	TelegramSummaryEnabled          bool     `json:"telegramSummaryEnabled"`
+	SummaryAIBaseURL                string   `json:"summaryAiBaseUrl"`
+	SummaryAIKey                    string   `json:"summaryAiKey"`
+	SummaryAIModel                  string   `json:"summaryAiModel"`
 
 	// ClearSecrets 显式删除已存密钥。空串仍然表示「不修改」：一个只改了站点
 	// 标题的部分更新不能把 SMTP 口令清掉，但没有清除入口又会让退役凭据
@@ -177,8 +190,10 @@ type PublicSettings struct {
 	LinuxDoRegistrationEnabled bool   `json:"linuxDoRegistrationEnabled"`
 	// TwoFactorEnabled is the site-wide switch. When it is off every
 	// /me/2fa/setup returns 400, so the profile page must not offer the button.
-	TwoFactorEnabled bool           `json:"twoFactorEnabled"`
-	MailboxDomains   []PublicDomain `json:"mailboxDomains,omitempty"`
+	TwoFactorEnabled bool `json:"twoFactorEnabled"`
+	// Mini App 由管理员全局开关；关闭后 /tg 不再换会话，机器人菜单按钮也退回默认。
+	TelegramMiniAppEnabled bool           `json:"telegramMiniAppEnabled"`
+	MailboxDomains         []PublicDomain `json:"mailboxDomains,omitempty"`
 }
 
 type PublicDomain struct {
@@ -221,7 +236,7 @@ func (a *App) handlePublicSettings(w http.ResponseWriter, r *http.Request) {
 	// OAuth 未配置时按钮仍应可见，否则管理员看不出还需要配什么。
 	gmailOAuthConfigured := strings.TrimSpace(snap.ExternalIMAPGmailClientID) != "" && strings.TrimSpace(snap.ExternalIMAPGmailClientSecret) != ""
 	outlookOAuthConfigured := strings.TrimSpace(snap.ExternalIMAPOutlookClientID) != "" && strings.TrimSpace(snap.ExternalIMAPOutlookClientSecret) != ""
-	settings := PublicSettings{OpenRegistration: snap.OpenRegistration, InviteRegistrationEnabled: snap.InviteRegistrationEnabled, TurnstileEnabled: enabled, TurnstileSiteKey: snap.TurnstileSiteKey, PublicHostname: snap.PublicHostname, SiteTitle: snap.SiteTitle, MailAutoRefresh: snap.MailAutoRefresh, MailRefreshMs: refreshSeconds * 1000, MaxOutboundMessageBytes: outboundMessageSizeLimit(snap), ExternalIMAPEnabled: snap.ExternalIMAPEnabled, ExternalIMAPGmailOAuth: gmailOAuthConfigured, ExternalIMAPOutlookOAuth: outlookOAuthConfigured, LinuxDoSSOEnabled: linuxDoEnabled, LinuxDoRegistrationEnabled: linuxDoEnabled && snap.LinuxDoRegistrationEnabled, TwoFactorEnabled: snap.TwoFactorEnabled}
+	settings := PublicSettings{OpenRegistration: snap.OpenRegistration, InviteRegistrationEnabled: snap.InviteRegistrationEnabled, TurnstileEnabled: enabled, TurnstileSiteKey: snap.TurnstileSiteKey, PublicHostname: snap.PublicHostname, SiteTitle: snap.SiteTitle, MailAutoRefresh: snap.MailAutoRefresh, MailRefreshMs: refreshSeconds * 1000, MaxOutboundMessageBytes: outboundMessageSizeLimit(snap), ExternalIMAPEnabled: snap.ExternalIMAPEnabled, ExternalIMAPGmailOAuth: gmailOAuthConfigured, ExternalIMAPOutlookOAuth: outlookOAuthConfigured, LinuxDoSSOEnabled: linuxDoEnabled, LinuxDoRegistrationEnabled: linuxDoEnabled && snap.LinuxDoRegistrationEnabled, TwoFactorEnabled: snap.TwoFactorEnabled, TelegramMiniAppEnabled: snap.TelegramMiniAppEnabled}
 
 	// Include available domains for mailbox creation during registration
 	if snap.OpenRegistration || snap.InviteRegistrationEnabled || (linuxDoEnabled && snap.LinuxDoRegistrationEnabled) {
@@ -371,6 +386,18 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	}
 	if !req.has("translateAiThinking") {
 		req.TranslateAIThinking = next.TranslateAIThinking
+	}
+	if !req.has("telegramMiniAppEnabled") {
+		req.TelegramMiniAppEnabled = next.TelegramMiniAppEnabled
+	}
+	if !req.has("telegramSummaryEnabled") {
+		req.TelegramSummaryEnabled = next.TelegramSummaryEnabled
+	}
+	if !req.has("summaryAiBaseUrl") {
+		req.SummaryAIBaseURL = next.SummaryAIBaseURL
+	}
+	if !req.has("summaryAiModel") {
+		req.SummaryAIModel = next.SummaryAIModel
 	}
 	next.PublicHostname = normalizeHostname(req.PublicHostname)
 	if next.PublicHostname == "" {
@@ -628,20 +655,30 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	next.TranslateAIModel = strings.TrimSpace(req.TranslateAIModel)
 	next.TranslateAIPrompt = strings.TrimSpace(req.TranslateAIPrompt)
 	next.TranslateAIThinking = normalizeTranslateAIThinking(req.TranslateAIThinking)
+	next.TelegramMiniAppEnabled = req.TelegramMiniAppEnabled
+	next.TelegramSummaryEnabled = req.TelegramSummaryEnabled
+	next.SummaryAIBaseURL = strings.TrimSpace(req.SummaryAIBaseURL)
+	if strings.TrimSpace(req.SummaryAIKey) != "" {
+		next.SummaryAIKey = strings.TrimSpace(req.SummaryAIKey)
+	}
+	next.SummaryAIModel = strings.TrimSpace(req.SummaryAIModel)
 	// 三条实例级边界，只持 admin.settings.update 的委派管理员不能碰：
 	//  1) externalImapAllowPrivateHosts 打开后任何用户都能用 IMAP 探内网主机；
-	//  2) translateAiBaseUrl 决定把已存的 AI key 作为 Authorization 发到哪，
-	//     改基址而不换 key 等于把令牌交给对方控制的端点；
+	//  2) translateAiBaseUrl / summaryAiBaseUrl 决定把已存的 AI key 作为
+	//     Authorization 发到哪，改基址而不换 key 等于把令牌交给对方控制的端点；
 	//  3) Linux.do 的 OAuth 应用凭据就是登录身份源，换掉它可以让组 ID 门禁失效。
 	currentTranslateBaseURL := strings.TrimSpace(snapshot.TranslateAIBaseURL)
+	currentSummaryBaseURL := strings.TrimSpace(snapshot.SummaryAIBaseURL)
 	if next.ExternalIMAPAllowPrivateHosts != snapshot.ExternalIMAPAllowPrivateHosts ||
 		next.TranslateAIBaseURL != currentTranslateBaseURL ||
 		(req.has("translateAiKey") && strings.TrimSpace(req.TranslateAIKey) != "") ||
+		next.SummaryAIBaseURL != currentSummaryBaseURL ||
+		(req.has("summaryAiKey") && strings.TrimSpace(req.SummaryAIKey) != "") ||
 		next.LinuxDoClientID != strings.TrimSpace(snapshot.LinuxDoClientID) ||
 		(req.has("linuxDoClientSecret") && strings.TrimSpace(req.LinuxDoClientSecret) != "") {
 		actor := currentUser(r)
 		if actor == nil || actor.Role != "admin" {
-			respondError(w, http.StatusForbidden, "只有超级管理员可以修改外部邮箱私网访问、AI 翻译端点与 Linux.do 应用凭据")
+			respondError(w, http.StatusForbidden, "只有超级管理员可以修改外部邮箱私网访问、AI 翻译/摘要端点与 Linux.do 应用凭据")
 			return
 		}
 	}
@@ -679,6 +716,10 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 		badRequest(w, errors.New("AI 翻译需要 API Key 和模型名；只想用内置引擎请把引擎切回「内置免费接口」"))
 		return
 	}
+	if next.TelegramSummaryEnabled && (strings.TrimSpace(next.SummaryAIKey) == "" || next.SummaryAIModel == "") {
+		badRequest(w, errors.New("AI 摘要需要单独的 API Key 和模型名；不启用请关闭摘要开关"))
+		return
+	}
 	clearedSecrets, err := applySettingSecretClears(&next, req.ClearSecrets)
 	if err != nil {
 		badRequest(w, err)
@@ -703,6 +744,10 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 	// 前面的校验看到的是清除前的 key，运行时会静默退回内置引擎。
 	if next.TranslateProvider == translateProviderAI && (strings.TrimSpace(next.TranslateAIKey) == "" || next.TranslateAIModel == "") {
 		badRequest(w, errors.New("AI 翻译需要 API Key 和模型名；只想用内置引擎请把引擎切回「内置免费接口」"))
+		return
+	}
+	if next.TelegramSummaryEnabled && (strings.TrimSpace(next.SummaryAIKey) == "" || next.SummaryAIModel == "") {
+		badRequest(w, errors.New("AI 摘要已启用，不能清除密钥或模型名；请先关闭摘要开关"))
 		return
 	}
 	if next.ExternalIMAPEnabled && strings.TrimSpace(next.ExternalIMAPSecretKey) == "" {
@@ -731,6 +776,11 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	a.setConfig(next)
+	if next.TelegramMiniAppEnabled != snapshot.TelegramMiniAppEnabled {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		a.syncTelegramMenuButtons(ctx)
+		cancel()
+	}
 	if len(clearedSecrets) > 0 {
 		actorID := ""
 		if actor := currentUser(r); actor != nil {
@@ -943,6 +993,12 @@ func (a *App) systemSettingsSnapshot() SystemSettings {
 		TranslateAIModel:                    snap.TranslateAIModel,
 		TranslateAIPrompt:                   snap.TranslateAIPrompt,
 		TranslateAIThinking:                 normalizeTranslateAIThinking(snap.TranslateAIThinking),
+		TelegramMiniAppEnabled:              snap.TelegramMiniAppEnabled,
+		TelegramSummaryEnabled:              snap.TelegramSummaryEnabled,
+		SummaryAIBaseURL:                    snap.SummaryAIBaseURL,
+		SummaryAIKeySet:                     strings.TrimSpace(snap.SummaryAIKey) != "",
+		SummaryAIKeyHint:                    maskSettingSecret(snap.SummaryAIKey),
+		SummaryAIModel:                      snap.SummaryAIModel,
 	}
 }
 
@@ -1057,6 +1113,16 @@ func (a *App) loadPersistedSystemSettings(ctx context.Context) error {
 			a.updateConfig(func(cfg *Config) { cfg.TranslateAIPrompt = value })
 		case "translateAiThinking":
 			a.updateConfig(func(cfg *Config) { cfg.TranslateAIThinking = normalizeTranslateAIThinking(value) })
+		case "telegramMiniAppEnabled":
+			a.updateConfig(func(cfg *Config) { cfg.TelegramMiniAppEnabled = value == "true" })
+		case "telegramSummaryEnabled":
+			a.updateConfig(func(cfg *Config) { cfg.TelegramSummaryEnabled = value == "true" })
+		case "summaryAiBaseUrl":
+			a.updateConfig(func(cfg *Config) { cfg.SummaryAIBaseURL = value })
+		case "summaryAiKey":
+			a.updateConfig(func(cfg *Config) { cfg.SummaryAIKey = a.openSettingSecret(value) })
+		case "summaryAiModel":
+			a.updateConfig(func(cfg *Config) { cfg.SummaryAIModel = value })
 		}
 	}
 	return rows.Err()
@@ -1107,7 +1173,7 @@ func (a *App) openSettingSecret(value string) string {
 // sealPersistedSettingSecrets 把历史明文密钥原地加密；否则升级后只有再次保存
 // 设置才会加密，备份/数据库泄露仍然能看到 SMTP 口令和 IMAP 根密钥。
 func (a *App) sealPersistedSettingSecrets(ctx context.Context) error {
-	keys := []string{"smtpPassword", "turnstileSecretKey", "linuxDoClientSecret", "externalImapSecretKey", "externalImapGmailClientSecret", "externalImapOutlookClientSecret", "translateAiKey"}
+	keys := []string{"smtpPassword", "turnstileSecretKey", "linuxDoClientSecret", "externalImapSecretKey", "externalImapGmailClientSecret", "externalImapOutlookClientSecret", "translateAiKey", "summaryAiKey"}
 	for _, key := range keys {
 		var value string
 		err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key=?`, key).Scan(&value)
@@ -1138,6 +1204,7 @@ var protectedSettingSecrets = map[string]bool{
 	"externalImapGmailClientSecret":   true,
 	"externalImapOutlookClientSecret": true,
 	"translateAiKey":                  true,
+	"summaryAiKey":                    true,
 }
 
 func touchesProtectedSettingSecrets(names []string) bool {
@@ -1159,6 +1226,7 @@ var settingSecretClearers = map[string]func(*Config){
 	"externalImapGmailClientSecret":   func(cfg *Config) { cfg.ExternalIMAPGmailClientSecret = "" },
 	"externalImapOutlookClientSecret": func(cfg *Config) { cfg.ExternalIMAPOutlookClientSecret = "" },
 	"translateAiKey":                  func(cfg *Config) { cfg.TranslateAIKey = "" },
+	"summaryAiKey":                    func(cfg *Config) { cfg.SummaryAIKey = "" },
 }
 
 func applySettingSecretClears(cfg *Config, names []string) ([]string, error) {
@@ -1227,6 +1295,11 @@ func (a *App) saveSystemSettings(ctx context.Context, cfg Config) error {
 		"translateAiModel":                cfg.TranslateAIModel,
 		"translateAiPrompt":               cfg.TranslateAIPrompt,
 		"translateAiThinking":             normalizeTranslateAIThinking(cfg.TranslateAIThinking),
+		"telegramMiniAppEnabled":          strconv.FormatBool(cfg.TelegramMiniAppEnabled),
+		"telegramSummaryEnabled":          strconv.FormatBool(cfg.TelegramSummaryEnabled),
+		"summaryAiBaseUrl":                cfg.SummaryAIBaseURL,
+		"summaryAiKey":                    a.sealSettingSecret(cfg.SummaryAIKey),
+		"summaryAiModel":                  cfg.SummaryAIModel,
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	keyColumn := keyColumnSQL(databaseDriverSQLite)

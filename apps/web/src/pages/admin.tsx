@@ -2623,7 +2623,15 @@ function SystemSettingsSection({
     enabled: canViewTemplates,
   })
   const [settingsTab, setSettingsTab] = React.useState<
-    "base" | "smtp" | "storage" | "mail" | "externalImap" | "templates" | "security" | "about"
+    | "base"
+    | "smtp"
+    | "storage"
+    | "mail"
+    | "telegram"
+    | "externalImap"
+    | "templates"
+    | "security"
+    | "about"
   >("base")
   const maildirHealth = useQuery({
     queryKey: ["admin", "maildir-sync", "health"],
@@ -2663,6 +2671,8 @@ function SystemSettingsSection({
   const [translateProvider, setTranslateProvider] = React.useState("builtin")
   const [translateAiThinking, setTranslateAiThinking] =
     React.useState<SystemSettings["translateAiThinking"]>("default")
+  const [telegramMiniAppEnabled, setTelegramMiniAppEnabled] = React.useState(true)
+  const [telegramSummaryEnabled, setTelegramSummaryEnabled] = React.useState(false)
   const faviconInput = React.useRef<HTMLInputElement>(null)
   const refreshFavicon = React.useCallback(() => {
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
@@ -2705,6 +2715,8 @@ function SystemSettingsSection({
     setTelegramTranslateEnabled(value.telegramTranslateEnabled)
     setTranslateProvider(value.translateProvider || "builtin")
     setTranslateAiThinking(value.translateAiThinking || "default")
+    setTelegramMiniAppEnabled(value.telegramMiniAppEnabled ?? true)
+    setTelegramSummaryEnabled(value.telegramSummaryEnabled ?? false)
   }, [])
   React.useEffect(() => {
     applySettingsState(settings)
@@ -2788,6 +2800,11 @@ function SystemSettingsSection({
         translateAiModel: fieldValue(form, "translateAiModel", base?.translateAiModel || ""),
         translateAiPrompt: fieldValue(form, "translateAiPrompt", base?.translateAiPrompt || ""),
         translateAiThinking,
+        telegramMiniAppEnabled,
+        telegramSummaryEnabled,
+        summaryAiBaseUrl: fieldValue(form, "summaryAiBaseUrl", base?.summaryAiBaseUrl || ""),
+        summaryAiKey: fieldValue(form, "summaryAiKey", ""),
+        summaryAiModel: fieldValue(form, "summaryAiModel", base?.summaryAiModel || ""),
         clearSecrets: form.getAll("clearSecrets").map(String),
       })
     },
@@ -2853,6 +2870,11 @@ function SystemSettingsSection({
         settings.translateAiModel,
         settings.translateAiPrompt,
         settings.translateAiThinking,
+        settings.telegramMiniAppEnabled,
+        settings.telegramSummaryEnabled,
+        settings.summaryAiBaseUrl,
+        settings.summaryAiKeySet,
+        settings.summaryAiModel,
       ].join("|")
     : "loading"
   const tabs = React.useMemo<{ key: typeof settingsTab; label: string }[]>(
@@ -2863,6 +2885,7 @@ function SystemSettingsSection({
             { key: "smtp" as const, label: "SMTP" },
             { key: "storage" as const, label: "存储" },
             { key: "mail" as const, label: "邮件" },
+            { key: "telegram" as const, label: "Telegram" },
             { key: "externalImap" as const, label: "外部 IMAP" },
           ]
         : []),
@@ -3300,6 +3323,77 @@ function SystemSettingsSection({
                     <p className="text-sm text-muted-foreground">
                       {uiText(
                         "内置引擎走公共免费接口，可能限流；AI 引擎用自己的模型，质量与速度更稳。AI 未配置好时会自动退回内置引擎。"
+                      )}
+                    </p>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        )}
+
+        {settingsTab === "telegram" && (
+          <div className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>{uiText("Telegram Mini App")}</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <SwitchRow
+                  label={uiText("启用 Mini App")}
+                  description={uiText(
+                    "关闭后 /tg 不再接受 initData 换会话，机器人菜单按钮也退回默认；已登录的普通网页会话不受影响。"
+                  )}
+                  checked={telegramMiniAppEnabled}
+                  onCheckedChange={setTelegramMiniAppEnabled}
+                />
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  {uiText(
+                    "启用前需要在 BotFather 里为机器人配置 Mini App 域名（例如 mail.alxjh.cn），否则 Telegram 会拒绝打开 /tg。"
+                  )}
+                </p>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>{uiText("AI 摘要")}</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <SwitchRow
+                  label={uiText("启用推送摘要")}
+                  description={uiText(
+                    "在 Telegram 推送卡片上显示「摘要」按钮。摘要使用下面这套独立的 AI 配置，与邮件翻译互不影响。"
+                  )}
+                  checked={telegramSummaryEnabled}
+                  onCheckedChange={setTelegramSummaryEnabled}
+                />
+                {telegramSummaryEnabled && (
+                  <div className="space-y-5 rounded-lg bg-muted/30 p-4">
+                    <Field
+                      name="summaryAiBaseUrl"
+                      label="摘要 AI 接口地址"
+                      placeholder="https://api.openai.com/v1"
+                      defaultValue={settings?.summaryAiBaseUrl || ""}
+                      required={false}
+                    />
+                    <SecretField
+                      name="summaryAiKey"
+                      label="摘要 API Key"
+                      isSet={settings?.summaryAiKeySet}
+                      hint={settings?.summaryAiKeyHint}
+                      type="password"
+                    />
+                    <Field
+                      name="summaryAiModel"
+                      label="摘要模型名"
+                      placeholder="gpt-4o-mini"
+                      defaultValue={settings?.summaryAiModel || ""}
+                      required={false}
+                    />
+                    <p className="text-sm text-muted-foreground">
+                      {uiText(
+                        "接口地址留空时使用默认 OpenAI 兼容端点；摘要只取正文前 6000 字，输出 2-4 行中文要点。"
                       )}
                     </p>
                   </div>

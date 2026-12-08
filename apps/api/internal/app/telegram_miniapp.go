@@ -73,6 +73,10 @@ func verifyTelegramInitData(initData, botToken string, now time.Time) (telegramM
 // handleTelegramMiniAppSession 用 Mini App 的 initData 换一个本系统的会话 Cookie。
 // 只接受私聊绑定（settings.chat_id == Telegram user id）的账号。
 func (a *App) handleTelegramMiniAppSession(w http.ResponseWriter, r *http.Request) {
+	if !a.config().TelegramMiniAppEnabled {
+		respondError(w, http.StatusForbidden, "Telegram Mini App 已被管理员关闭")
+		return
+	}
 	var req struct {
 		InitData string `json:"initData"`
 	}

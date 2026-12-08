@@ -947,7 +947,7 @@ func (a *App) deliverTelegramMessage(ctx context.Context, settings telegramSetti
 		}
 		// 按钮只挂在第一条：预览 / 摘要 / 打开邮件。
 		if i == 0 {
-			if markup := telegramReplyMarkup(payload, outboxID, true, a.aiTranslateConfigured()); markup != nil {
+			if markup := telegramReplyMarkup(payload, outboxID, true, a.telegramSummaryConfigured()); markup != nil {
 				body["reply_markup"] = markup
 			}
 		}
@@ -955,7 +955,7 @@ func (a *App) deliverTelegramMessage(ctx context.Context, settings telegramSetti
 		if sendErr != nil && i == 0 && payload.Code != "" && telegramCopyButtonUnsupported(sendErr) {
 			// Bot API 7.11 之前 / 某些第三方镜像不认 copy_text 按钮，
 			// 退化成纯文字按钮，别让整条推送因为按钮格式被丢掉。
-			if markup := telegramReplyMarkup(payload, outboxID, false, a.aiTranslateConfigured()); markup != nil {
+			if markup := telegramReplyMarkup(payload, outboxID, false, a.telegramSummaryConfigured()); markup != nil {
 				body["reply_markup"] = markup
 			} else {
 				delete(body, "reply_markup")

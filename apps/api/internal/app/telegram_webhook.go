@@ -69,6 +69,13 @@ func (a *App) setTelegramWebhook(ctx context.Context, token, secret string) erro
 // 失败不致命：用户仍可从推送按钮进入，这里只记日志。
 func (a *App) setTelegramMenuButton(ctx context.Context, token string) error {
 	base := strings.TrimRight(strings.TrimSpace(a.config().PublicBaseURL), "/")
+	// 关闭 Mini App 时把菜单按钮退回默认，否则用户仍会看到一个打不开的入口。
+	if !a.config().TelegramMiniAppEnabled {
+		_, err := a.callTelegramAPI(ctx, token, "setChatMenuButton", map[string]any{
+			"menu_button": map[string]any{"type": "default"},
+		})
+		return err
+	}
 	if base == "" {
 		return errors.New("public base URL is not configured")
 	}
@@ -80,6 +87,39 @@ func (a *App) setTelegramMenuButton(ctx context.Context, token string) error {
 		},
 	})
 	return err
+}
+
+// syncTelegramMenuButtons 在 Mini App 全局开关变化后，把所有已启用机器人的
+// 菜单按钮同步到当前状态。失败只记日志，不阻塞设置保存。
+func (a *App) syncTelegramMenuButtons(ctx context.Context) {
+	rows, err := a.db.QueryContext(ctx, `SELECT bot_token_ciphertext FROM telegram_notification_settings WHERE enabled=1 AND bot_token_ciphertext<>''`)
+	if err != nil {
+		a.log.Warn("failed to list Telegram menu buttons", "error", err)
+		return
+	}
+	tokens := []string{}
+	for rows.Next() {
+		var ciphertext string
+		if err := rows.Scan(&ciphertext); err != nil {
+			continue
+		}
+		tokens = append(tokens, ciphertext)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		a.log.Warn("failed to list Telegram menu buttons", "error", err)
+		return
+	}
+	_ = rows.Close()
+	for _, ciphertext := range tokens {
+		token, err := a.decryptNotificationSecret(ciphertext)
+		if err != nil {
+			continue
+		}
+		if err := a.setTelegramMenuButton(ctx, token); err != nil {
+			a.log.Warn("failed to sync Telegram menu button", "error", err)
+		}
+	}
 }
 
 // ensureTelegramWebhooks 在启动时给所有已启用的机器人补登回调地址。
@@ -209,9 +249,9 @@ func (a *App) handleTelegramCallback(ctx context.Context, settings telegramSetti
 		_ = a.editTelegramMessage(ctx, token, chatID, cb.Message.MessageID, text, markup)
 	case "l":
 		a.answerTelegramCallback(ctx, token, cb.ID, "")
-		_ = a.editTelegramMessage(ctx, token, chatID, cb.Message.MessageID, card, telegramReplyMarkup(payload, outboxID, payload.Code != "", a.aiTranslateConfigured()))
+		_ = a.editTelegramMessage(ctx, token, chatID, cb.Message.MessageID, card, telegramReplyMarkup(payload, outboxID, payload.Code != "", a.telegramSummaryConfigured()))
 	case "s":
-		if !a.aiTranslateConfigured() {
+		if !a.telegramSummaryConfigured() {
 			a.answerTelegramCallback(ctx, token, cb.ID, "没有配置 AI 摘要")
 			return
 		}
@@ -340,13 +380,21 @@ func (a *App) telegramOutboxContent(ctx context.Context, userID, outboxID string
 	return card, payload.Body, payload, nil
 }
 
+func (a *App) telegramSummaryConfigured() bool {
+	cfg := a.config()
+	return cfg.TelegramSummaryEnabled && strings.TrimSpace(cfg.SummaryAIKey) != "" && strings.TrimSpace(cfg.SummaryAIModel) != ""
+}
+
 func (a *App) telegramSummarize(ctx context.Context, body string) (string, error) {
 	body = strings.TrimSpace(body)
 	if body == "" {
 		return "", errors.New("empty body")
 	}
 	cfg := a.config()
-	endpoint := strings.TrimRight(strings.TrimSpace(cfg.TranslateAIBaseURL), "/")
+	if !cfg.TelegramSummaryEnabled {
+		return "", errors.New("summary disabled")
+	}
+	endpoint := strings.TrimRight(strings.TrimSpace(cfg.SummaryAIBaseURL), "/")
 	if endpoint == "" {
 		endpoint = translateAIDefaultBaseURL
 	}
@@ -354,7 +402,7 @@ func (a *App) telegramSummarize(ctx context.Context, body string) (string, error
 		endpoint += "/chat/completions"
 	}
 	requestBody, err := json.Marshal(translateAIChatRequest{
-		Model:       cfg.TranslateAIModel,
+		Model:       cfg.SummaryAIModel,
 		Temperature: 0.2,
 		Messages: []translateAIMessage{
 			{Role: "system", Content: "你是邮件摘要助手。用中文给出 2-4 行要点，只讲这封邮件要做什么、有什么时间点或金额，不复述原文，不用 Markdown 标记。"},
@@ -370,7 +418,7 @@ func (a *App) telegramSummarize(ctx context.Context, body string) (string, error
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cfg.TranslateAIKey))
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cfg.SummaryAIKey))
 	resp, err := translateAIHTTPClient.Do(req)
 	if err != nil {
 		return "", err

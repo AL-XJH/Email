@@ -105,6 +105,12 @@ export function MiniAppPage() {
     let cancelled = false
     const boot = async () => {
       try {
+        // 管理员关掉 Mini App 时不必再尝试换会话；读不到公开设置就按旧行为继续，
+        // 避免一次网络抖动把入口直接判死。
+        const publicSettings = await api.publicSettings().catch(() => null)
+        if (publicSettings?.telegramMiniAppEnabled === false) {
+          throw new Error("Telegram Mini App 已被管理员关闭。")
+        }
         const initData = readTelegramInitData()
         let sessionError = ""
         if (initData) {

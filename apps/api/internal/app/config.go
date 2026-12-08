@@ -88,9 +88,18 @@ type Config struct {
 	TranslateAIPrompt string
 	// TranslateAIThinking 控制请求里的思考开关：default 不传（接口默认）、
 	// on（thinking.type=enabled）、off（thinking.type=disabled）。
-	TranslateAIThinking   string
-	SenderLogoDir         string
-	NotificationSecretKey string
+	TranslateAIThinking string
+	// TelegramMiniAppEnabled 控制 /tg 与机器人菜单按钮；关闭后 initData 换会话
+	// 一律拒绝，菜单按钮恢复默认。
+	TelegramMiniAppEnabled bool
+	// TelegramSummaryEnabled 与翻译 AI 完全独立：摘要按钮只在开关打开且
+	// SummaryAIKey/SummaryAIModel 都配置好时出现。
+	TelegramSummaryEnabled bool
+	SummaryAIBaseURL       string
+	SummaryAIKey           string
+	SummaryAIModel         string
+	SenderLogoDir          string
+	NotificationSecretKey  string
 	// 补同步/历史导入进来的旧邮件不该再推 Telegram；0 表示不限制。
 	TelegramNotifyMaxAgeMinutes int
 	// 新建外部 IMAP 账号前先真连一次，避免存进去才发现连不上。
@@ -184,6 +193,11 @@ func LoadConfig() Config {
 		TranslateAIModel:                getenv("LANQIN_TRANSLATE_AI_MODEL", ""),
 		TranslateAIPrompt:               getenv("LANQIN_TRANSLATE_AI_PROMPT", ""),
 		TranslateAIThinking:             normalizeTranslateAIThinking(getenv("LANQIN_TRANSLATE_AI_THINKING", translateAIThinkingDefault)),
+		TelegramMiniAppEnabled:          getenvBool("LANQIN_TELEGRAM_MINI_APP_ENABLED", true),
+		TelegramSummaryEnabled:          getenvBool("LANQIN_TELEGRAM_SUMMARY_ENABLED", false),
+		SummaryAIBaseURL:                getenv("LANQIN_SUMMARY_AI_BASE_URL", ""),
+		SummaryAIKey:                    getenv("LANQIN_SUMMARY_AI_KEY", ""),
+		SummaryAIModel:                  getenv("LANQIN_SUMMARY_AI_MODEL", ""),
 		SenderLogoDir:                   getenv("LANQIN_SENDER_LOGO_DIR", filepath.Join(dataDir, "logos")),
 		NotificationSecretKey:           getenv("LANQIN_NOTIFICATION_SECRET_KEY", ""),
 		TelegramNotifyMaxAgeMinutes:     getenvIntAllowZero("LANQIN_TELEGRAM_NOTIFY_MAX_AGE_MINUTES", 60),
