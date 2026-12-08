@@ -14,7 +14,9 @@
 ```
 
 - `apps/api/internal/app/sender_logo_map.json`：已提交的映射表，当前覆盖
-  5,620 个注册域和 19,292 个名称。
+  17,678 个注册域和 12,132 个名称（2026-12 精简：去掉共用占位图、DNS 已失效
+  与假 logo 的条目，其余保留；一个品牌可挂多个注册域，当前 106 个品牌有 2 个
+  以上域，别名经 DNS 存活 + 跳转/标题双规则校验后才收录）。
 - `apps/api/internal/app/sender_avatar.go`：`GET /api/mail/sender-avatar?domain=&name=`，
   需要 `mail.access` + `mail.read`。
 - `apps/web/src/components/sender-avatar.tsx`：列表 28px、详情 40px；图片加载失败或
@@ -23,7 +25,7 @@
 
 ## 数据与安全
 
-- 图标文件在 `logos/`，不提交到 git（约 141MB），按需同步到运行机。
+- 图标文件在 `logos/`，不提交到 git（约 130MB / 17,528 个文件，`du` 约 163MB），按需同步到运行机。
 - 只使用 LogoHub 元数据里带官方来源的域名；免费邮箱与 ESP（Gmail、Outlook、QQ、163、
   SendGrid、Amazon SES 等）直接跳过，避免把个人邮箱显示成品牌。
 - 域名映射只保留注册域，解析时再逐级匹配父域；`accounts.google.com -> google.com`、
@@ -51,7 +53,7 @@ Gate、AdsPower、Ciallo 等大牌做手工覆盖。新增品牌时优先改脚�
 
 ## 同步图标
 
-运行机（当前 DE-Bero）本地已有 `logos/`；生产容器通过 compose 只读挂载：
+运行机（当前 US-搬瓦工 /opt/lanqin-email）本地已有 `logos/`；生产容器通过 compose 只读挂载：
 
 ```yaml
 volumes:
