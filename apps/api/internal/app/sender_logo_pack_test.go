@@ -22,6 +22,7 @@ func writeLogoPack(t *testing.T, entries []tar.Header, bodies map[string]string)
 	gz := gzip.NewWriter(file)
 	tw := tar.NewWriter(gz)
 	var bytes int64
+	files := 0
 	for _, header := range entries {
 		body := bodies[header.Name]
 		header.Size = int64(len(body))
@@ -30,6 +31,9 @@ func writeLogoPack(t *testing.T, entries []tar.Header, bodies map[string]string)
 		}
 		if _, err := tw.Write([]byte(body)); err != nil {
 			t.Fatal(err)
+		}
+		if header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeRegA {
+			files++
 		}
 		bytes += int64(len(body))
 	}
@@ -50,7 +54,7 @@ func writeLogoPack(t *testing.T, entries []tar.Header, bodies map[string]string)
 		Version: "test-1",
 		URL:     "https://raw.githubusercontent.com/AL-XJH/Email/ui/dense/assets/logos/test.tar.gz",
 		SHA256:  hex.EncodeToString(hash.Sum(nil)),
-		Files:   len(entries),
+		Files:   files,
 		Bytes:   bytes,
 	}
 	return file.Name(), manifest
