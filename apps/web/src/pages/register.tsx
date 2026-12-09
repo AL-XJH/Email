@@ -86,7 +86,7 @@ export function RegisterPage() {
       if (linuxDoRegistration) {
         const localPart = String(form.get("localPart") || "").trim()
         if (!domainId || !selectedDomain || !localPart)
-          throw new RegisterValidationError("请选择邮箱域名并填写邮箱前缀")
+          throw new RegisterValidationError(uiText("请选择邮箱域名并填写邮箱前缀"))
         return api.linuxDoRegister({
           domainId,
           localPart,
@@ -98,7 +98,7 @@ export function RegisterPage() {
 
       if (domainId && selectedDomain) {
         const localPart = String(form.get("localPart") || "").trim()
-        if (!localPart) throw new RegisterValidationError("请输入邮箱前缀")
+        if (!localPart) throw new RegisterValidationError(uiText("请输入邮箱前缀"))
         return api.register({
           email: `${localPart}@${selectedDomain.name}`,
           displayName: String(form.get("displayName") || ""),
@@ -111,7 +111,7 @@ export function RegisterPage() {
       }
 
       // Fallback: no domains available, use email directly
-      if (domains.length > 0) throw new RegisterValidationError("请选择邮箱域名")
+      if (domains.length > 0) throw new RegisterValidationError(uiText("请选择邮箱域名"))
       return api.register({
         email: String(form.get("email") || ""),
         displayName: String(form.get("displayName") || ""),
@@ -123,7 +123,7 @@ export function RegisterPage() {
     onSuccess: async () => {
       startAuthSession(qc)
       await qc.fetchQuery({ queryKey: ["me"], queryFn: api.me, staleTime: 0 })
-      toast({ title: linuxDoRegistration ? "Linux.do 账号注册成功" : "注册成功" })
+      toast({ title: uiText(linuxDoRegistration ? "Linux.do 账号注册成功" : "注册成功") })
       navigate("/profile", { replace: true })
     },
     onError: (e) => {
@@ -132,7 +132,7 @@ export function RegisterPage() {
         setTurnstileToken("")
         setTurnstileResetKey((key) => key + 1)
       }
-      toast({ title: "注册失败", description: errorMessage(e) })
+      toast({ title: uiText("注册失败"), description: errorMessage(e) })
     },
   })
   if (!me.isError && me.data?.user && me.isFetchedAfterMount) return <Navigate to="/" replace />
@@ -206,7 +206,7 @@ export function RegisterPage() {
           onSubmit={(e) => {
             e.preventDefault()
             if (turnstileRequired && !turnstileToken) {
-              toast({ title: "请先完成人机验证" })
+              toast({ title: uiText("请先完成人机验证") })
               return
             }
             if (submittingRef.current || register.isPending) return
@@ -275,6 +275,7 @@ export function RegisterPage() {
               id="displayName"
               name="displayName"
               autoComplete="name"
+              maxLength={80}
               defaultValue={linuxDoRegistration ? pendingLinuxDo.data?.displayName : ""}
               className="h-11 text-base"
             />

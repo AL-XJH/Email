@@ -2486,6 +2486,10 @@ function ExternalImapDialog({
   const oauthAccount = account?.authMode === "oauth2"
   const [syncReadState, setSyncReadState] = React.useState(account?.syncReadState ?? true)
   const [enabled, setEnabled] = React.useState(account?.enabled ?? true)
+  // 改连接参数需二次确认时暂存待提交的 payload（替代原生 window.confirm）。
+  const [pendingPayload, setPendingPayload] = React.useState<ExternalImapAccountPayload | null>(
+    null
+  )
   React.useEffect(() => {
     if (!open) return
     const nextTlsMode = account?.tlsMode || "tls"
@@ -2530,11 +2534,15 @@ function ExternalImapDialog({
         payload.tlsMode !== account.tlsMode ||
         payload.username !== account.username ||
         payload.storageMode !== account.storageMode ||
-        payload.mailboxId !== account.mailboxId) &&
-      !window.confirm("修改服务器/账号/绑定邮箱会删除已同步的邮件并重新同步，确定继续？")
+        payload.mailboxId !== account.mailboxId)
     ) {
+      setPendingPayload(payload)
       return
     }
+    submitPayload(payload)
+  }
+
+  function submitPayload(payload: ExternalImapAccountPayload) {
     void (async () => {
       const ok = await onSubmit(payload)
       if (ok) setOpen(false)
@@ -2543,6 +2551,20 @@ function ExternalImapDialog({
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
+      <ConfirmDialog
+        open={pendingPayload !== null}
+        title="修改服务器/账号/绑定邮箱会删除已同步的邮件并重新同步，确定继续？"
+        destructive
+        pending={pending}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPendingPayload(null)
+        }}
+        onConfirm={() => {
+          const payload = pendingPayload
+          setPendingPayload(null)
+          if (payload) submitPayload(payload)
+        }}
+      />
       <Button
         type="button"
         variant={account ? "outline" : "default"}

@@ -798,7 +798,7 @@ export function MailPage() {
       messagePageSize,
       mailFilter,
     ],
-    queryFn: ({ pageParam }) => {
+    queryFn: ({ pageParam, signal }) => {
       const cursor = typeof pageParam === "string" ? pageParam : ""
       if (mailView === "starred")
         return api.starredMessages(
@@ -806,7 +806,8 @@ export function MailPage() {
           cursor,
           activeMailboxId,
           messagePageSize,
-          mailFilter
+          mailFilter,
+          signal
         )
       if (mailView === "label")
         return api.labelMessages(
@@ -815,7 +816,8 @@ export function MailPage() {
           cursor,
           activeMailboxId,
           messagePageSize,
-          mailFilter
+          mailFilter,
+          signal
         )
       return api.messages(
         folder,
@@ -823,7 +825,8 @@ export function MailPage() {
         cursor,
         activeMailboxId,
         messagePageSize,
-        mailFilter
+        mailFilter,
+        signal
       )
     },
     initialPageParam: "",
@@ -858,14 +861,15 @@ export function MailPage() {
       messagePageSize,
       mailFilter,
     ],
-    queryFn: ({ pageParam }) =>
+    queryFn: ({ pageParam, signal }) =>
       api.externalMessages(
         selectedExternalAccountId,
         externalFolder,
         typeof pageParam === "string" ? pageParam : "",
         debouncedQuery,
         messagePageSize,
-        mailFilter
+        mailFilter,
+        signal
       ),
     initialPageParam: "",
     placeholderData: (previous, previousQuery) => {

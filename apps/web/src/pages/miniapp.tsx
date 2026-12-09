@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useMinSpin } from "@/lib/use-min-spin"
 import { ArrowLeft, Inbox, Paperclip, PenLine, RefreshCw, Send, Star } from "lucide-react"
 import { api, type MailMessage, type Mailbox } from "@/lib/api"
 import { MailHtmlFrame } from "@/components/mail-html-frame"
 import { inlineImageSources } from "@/lib/mail-format"
 import { ApiError, errorMessage as safeErrorMessage } from "@/lib/ui-errors"
+import { uiText, useLanguage } from "@/lib/language"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
@@ -68,6 +69,25 @@ function splitRecipients(value: string) {
     .filter(Boolean)
 }
 
+const MINI_MAILBOX_STORAGE_KEY = "lanqin.mini.mailbox"
+
+function readStoredMailboxId() {
+  try {
+    return window.localStorage.getItem(MINI_MAILBOX_STORAGE_KEY) || ""
+  } catch {
+    // Safari 无痕模式或站点存储被禁用时访问 localStorage 会抛 SecurityError。
+    return ""
+  }
+}
+
+function writeStoredMailboxId(id: string) {
+  try {
+    window.localStorage.setItem(MINI_MAILBOX_STORAGE_KEY, id)
+  } catch {
+    // 存储不可用时只保留内存中的选择，不能让 Mini App 挂掉。
+  }
+}
+
 // Telegram 客户端有时拿不到 WebApp.initData（例如 SDK 没加载成功），
 // 但启动参数里的 tgWebAppData 仍在 URL hash 中，按同一份 initData 验签即可。
 function readTelegramInitData() {
@@ -87,6 +107,8 @@ function errorMessage(error: unknown, fallback: string) {
 }
 
 export function MiniAppPage() {
+  // 订阅界面语言，切换后整页重渲染以刷新 uiText 文案。
+  useLanguage()
   const [view, setView] = useState<View>({ kind: "list" })
   const [mailboxes, setMailboxes] = useState<Mailbox[]>([])
   const [mailboxId, setMailboxId] = useState("")
@@ -124,7 +146,7 @@ export function MiniAppPage() {
         // 避免一次网络抖动把入口直接判死。
         const publicSettings = await api.publicSettings().catch(() => null)
         if (publicSettings?.telegramMiniAppEnabled === false) {
-          throw new Error("Telegram Mini App 已被管理员关闭。")
+          throw new Error(uiText("Telegram Mini App 已被管理员关闭。"))
         }
         const initData = readTelegramInitData()
         let sessionError = ""
@@ -132,7 +154,7 @@ export function MiniAppPage() {
           try {
             await api.miniAppSession(initData)
           } catch (err) {
-            sessionError = errorMessage(err, "Telegram 登录失败，请从机器人菜单重新打开。")
+            sessionError = errorMessage(err, uiText("Telegram 登录失败，请从机器人菜单重新打开。"))
           }
         }
         let list
@@ -141,7 +163,7 @@ export function MiniAppPage() {
         } catch (err) {
           // 没有 initData 时 401 只说明没从 Telegram 打开，不是「会话失效」。
           if (!initData && err instanceof ApiError && err.status === 401) {
-            throw new Error("没有拿到 Telegram 登录信息，请从机器人菜单重新打开。", {
+            throw new Error(uiText("没有拿到 Telegram 登录信息，请从机器人菜单重新打开。"), {
               cause: err,
             })
           }
@@ -150,15 +172,15 @@ export function MiniAppPage() {
               errorMessage(
                 err,
                 initData
-                  ? "无法读取邮箱列表"
-                  : "没有拿到 Telegram 登录信息，请从机器人菜单重新打开。"
+                  ? uiText("无法读取邮箱列表")
+                  : uiText("没有拿到 Telegram 登录信息，请从机器人菜单重新打开。")
               ),
             { cause: err }
           )
         }
         if (cancelled) return
         setMailboxes(list.items)
-        const stored = window.localStorage.getItem("lanqin.mini.mailbox")
+        const stored = readStoredMailboxId()
         const preferred = list.items.find((item) => item.id === stored) || list.items[0]
         const writable =
           list.items.find((item) => item.id === preferred?.id && item.access !== "read") ||
@@ -168,7 +190,7 @@ export function MiniAppPage() {
         setDraft((current) => ({ ...current, mailboxId: writable?.id || "" }))
         setError("")
       } catch (err) {
-        if (!cancelled) setError(errorMessage(err, "无法打开 Mini App"))
+        if (!cancelled) setError(errorMessage(err, uiText("无法打开 Mini App")))
       } finally {
         if (!cancelled) setBooting(false)
       }
@@ -179,26 +201,38 @@ export function MiniAppPage() {
     }
   }, [bootAttempt])
 
+  // 请求代次：只有最新一次请求的结果允许写回状态，避免慢请求覆盖新邮箱/文件夹的列表。
+  const requestSeq = useRef(0)
   const loadMessages = useCallback(async (id: string, target: ListFolder, quiet = false) => {
     if (!id) return
+    const seq = ++requestSeq.current
     if (quiet) setRefreshing(true)
     else setLoading(true)
     try {
       const result = await api.messages(target, "", "", id, 50, "all")
+      if (seq !== requestSeq.current) return
       setMessages(result.items)
       setError("")
     } catch (err) {
-      setError(errorMessage(err, "加载失败"))
+      if (seq !== requestSeq.current) return
+      setError(errorMessage(err, uiText("加载失败")))
     } finally {
-      if (quiet) setRefreshing(false)
-      else setLoading(false)
+      // 被新请求取代时由新请求负责收尾，不提前清掉它的 loading。
+      if (seq === requestSeq.current) {
+        setRefreshing(false)
+        setLoading(false)
+      }
     }
   }, [])
 
   useEffect(() => {
     if (!mailboxId) return
-    window.localStorage.setItem("lanqin.mini.mailbox", mailboxId)
+    writeStoredMailboxId(mailboxId)
     void loadMessages(mailboxId, folder)
+    return () => {
+      // 切换邮箱/文件夹或卸载时作废在途请求，过期结果不再 setState。
+      requestSeq.current += 1
+    }
   }, [mailboxId, folder, loadMessages])
 
   const sendableMailboxes = useMemo(
@@ -218,7 +252,7 @@ export function MiniAppPage() {
         current.map((item) => (item.id === id ? { ...item, isRead: true } : item))
       )
     } catch (err) {
-      setError(errorMessage(err, "打开邮件失败"))
+      setError(errorMessage(err, uiText("打开邮件失败")))
       setView({ kind: "list" })
     }
   }
@@ -241,7 +275,7 @@ export function MiniAppPage() {
       setMessages((current) =>
         current.map((item) => (item.id === message.id ? { ...item, isStarred: !next } : item))
       )
-      setError(errorMessage(err, "星标操作失败"))
+      setError(errorMessage(err, uiText("星标操作失败")))
     }
   }
 
@@ -291,7 +325,7 @@ export function MiniAppPage() {
       setView({ kind: "list" })
       await loadMessages(sender.id, folder, true)
     } catch (err) {
-      setError(errorMessage(err, "发送失败"))
+      setError(errorMessage(err, uiText("发送失败")))
     } finally {
       setSending(false)
     }
@@ -300,7 +334,7 @@ export function MiniAppPage() {
   if (booting) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-background text-sm text-muted-foreground">
-        正在打开邮箱…
+        {uiText("正在打开邮箱…")}
       </div>
     )
   }
@@ -310,9 +344,9 @@ export function MiniAppPage() {
       <div className="flex min-h-dvh items-center justify-center bg-background px-4">
         <div className="w-full max-w-sm rounded-md border border-border/70 bg-card p-5 text-center">
           <Inbox className="mx-auto size-6 text-brand" />
-          <p className="mt-3 text-sm font-medium">打不开邮箱</p>
+          <p className="mt-3 text-sm font-medium">{uiText("打不开邮箱")}</p>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            {error || "没有找到可用的邮箱。"}
+            {error || uiText("没有找到可用的邮箱。")}
           </p>
           <Button
             type="button"
@@ -323,7 +357,7 @@ export function MiniAppPage() {
               setBootAttempt((value) => value + 1)
             }}
           >
-            重试
+            {uiText("重试")}
           </Button>
         </div>
       </div>
@@ -345,7 +379,7 @@ export function MiniAppPage() {
                 setOpen(null)
                 setError("")
               }}
-              aria-label="返回"
+              aria-label={uiText("返回")}
             >
               <ArrowLeft className="size-4" />
             </Button>
@@ -357,12 +391,12 @@ export function MiniAppPage() {
           <div className="min-w-0 flex-1">
             <h1 className="truncate text-[15px] font-semibold leading-tight">
               {view.kind === "compose"
-                ? "写邮件"
+                ? uiText("写邮件")
                 : view.kind === "read"
-                  ? "邮件详情"
+                  ? uiText("邮件详情")
                   : folder === "Sent"
-                    ? "已发送"
-                    : "收件箱"}
+                    ? uiText("已发送")
+                    : uiText("收件箱")}
             </h1>
             {view.kind === "list" && activeMailbox ? (
               <p className="truncate text-[11px] text-muted-foreground">{activeMailbox.address}</p>
@@ -374,7 +408,7 @@ export function MiniAppPage() {
                 <Select value={mailboxId} onValueChange={setMailboxId}>
                   <SelectTrigger
                     className="h-8 max-w-[8.5rem] text-[11px] font-medium"
-                    aria-label="选择邮箱"
+                    aria-label={uiText("选择邮箱")}
                   >
                     <SelectValue />
                   </SelectTrigger>
@@ -393,7 +427,7 @@ export function MiniAppPage() {
                 size="icon"
                 className="size-8"
                 onClick={() => void loadMessages(mailboxId, folder, true)}
-                aria-label="刷新"
+                aria-label={uiText("刷新")}
               >
                 <RefreshCw className={refreshSpin ? "size-3.5 animate-spin" : "size-3.5"} />
               </Button>
@@ -417,7 +451,7 @@ export function MiniAppPage() {
                   }
                   onClick={() => setFolder(item)}
                 >
-                  {item === "Inbox" ? "收件箱" : "已发送"}
+                  {uiText(item === "Inbox" ? "收件箱" : "已发送")}
                 </Button>
               ))}
             </div>
@@ -437,11 +471,11 @@ export function MiniAppPage() {
       {view.kind === "list" ? (
         <main className="px-3 py-2">
           {loading ? (
-            <p className="py-16 text-center text-sm text-muted-foreground">加载中…</p>
+            <p className="py-16 text-center text-sm text-muted-foreground">{uiText("加载中…")}</p>
           ) : messages.length === 0 ? (
             <div className="rounded-md border border-border/70 bg-card py-16 text-center">
               <p className="text-sm text-muted-foreground">
-                {folder === "Sent" ? "已发送是空的" : "收件箱是空的"}
+                {uiText(folder === "Sent" ? "已发送是空的" : "收件箱是空的")}
               </p>
             </div>
           ) : (
@@ -481,14 +515,14 @@ export function MiniAppPage() {
                           : "truncate text-[12.5px] font-medium"
                       }
                     >
-                      {message.subject || "(无主题)"}
+                      {message.subject || uiText("(无主题)")}
                     </p>
                     {message.hasAttachments ? (
                       <Paperclip className="size-3 shrink-0 text-muted-foreground" />
                     ) : null}
                   </div>
                   <p className="line-clamp-1 text-[11px] leading-relaxed text-muted-foreground">
-                    {message.snippet || "（无摘要）"}
+                    {message.snippet || uiText("（无摘要）")}
                   </p>
                 </Button>
               ))}
@@ -500,13 +534,13 @@ export function MiniAppPage() {
       {view.kind === "read" ? (
         <main className="px-3 py-2">
           {!open ? (
-            <p className="py-16 text-center text-sm text-muted-foreground">加载中…</p>
+            <p className="py-16 text-center text-sm text-muted-foreground">{uiText("加载中…")}</p>
           ) : (
             <article className="overflow-hidden rounded-md border border-border/70 bg-card">
               <div className="border-b border-border/60 px-3 py-3">
                 <div className="flex items-start gap-2">
                   <h2 className="min-w-0 flex-1 break-words text-[15px] font-semibold leading-snug">
-                    {open.subject || "(无主题)"}
+                    {open.subject || uiText("(无主题)")}
                   </h2>
                   <Button
                     type="button"
@@ -514,7 +548,7 @@ export function MiniAppPage() {
                     size="icon"
                     className="size-8 shrink-0"
                     onClick={() => void toggleStar(open)}
-                    aria-label="星标"
+                    aria-label={uiText("星标")}
                     aria-pressed={open.isStarred}
                   >
                     <Star
@@ -563,7 +597,7 @@ export function MiniAppPage() {
               {sendableMailboxes.length > 0 ? (
                 <div className="border-t border-border/60 p-2.5">
                   <Button type="button" className="h-11 w-full" onClick={() => startCompose(open)}>
-                    <PenLine className="size-4" /> 回复
+                    <PenLine className="size-4" /> {uiText("回复")}
                   </Button>
                 </div>
               ) : null}
@@ -576,7 +610,7 @@ export function MiniAppPage() {
         <main className="px-3 py-2">
           <div className="space-y-3 rounded-md border border-border/70 bg-card p-3">
             <label className="block text-[11px] text-muted-foreground">
-              发件人
+              {uiText("发件人")}
               <span className="mt-1 flex items-center">
                 <Select
                   value={draft.mailboxId}
@@ -586,7 +620,7 @@ export function MiniAppPage() {
                 >
                   <SelectTrigger
                     className="h-11 w-full text-[13px] text-foreground"
-                    aria-label="选择发件人"
+                    aria-label={uiText("选择发件人")}
                   >
                     <SelectValue />
                   </SelectTrigger>
@@ -601,7 +635,7 @@ export function MiniAppPage() {
               </span>
             </label>
             <label className="block text-[11px] text-muted-foreground">
-              收件人
+              {uiText("收件人")}
               <Input
                 className="mt-1 h-11 px-2.5 text-[13px] text-foreground md:text-[13px]"
                 value={draft.to}
@@ -614,7 +648,7 @@ export function MiniAppPage() {
               />
             </label>
             <label className="block text-[11px] text-muted-foreground">
-              主题
+              {uiText("主题")}
               <Input
                 className="mt-1 h-11 px-2.5 text-[13px] text-foreground md:text-[13px]"
                 value={draft.subject}
@@ -627,7 +661,7 @@ export function MiniAppPage() {
               />
             </label>
             <label className="block text-[11px] text-muted-foreground">
-              正文
+              {uiText("正文")}
               <Textarea
                 className="mt-1 min-h-44 resize-y px-2.5 py-2 text-[13px] leading-6 text-foreground md:text-[13px]"
                 value={draft.text}
@@ -642,11 +676,11 @@ export function MiniAppPage() {
               disabled={sending || !draft.to.trim() || !draftMailbox}
               onClick={() => void sendDraft()}
             >
-              <Send className="size-3.5" /> {sending ? "发送中…" : "发送"}
+              <Send className="size-3.5" /> {uiText(sending ? "发送中…" : "发送")}
             </Button>
             {draftMailbox ? (
               <p className="text-center text-[10px] text-muted-foreground">
-                从 {draftMailbox.address} 发出
+                {uiText("从 {0} 发出", [draftMailbox.address])}
               </p>
             ) : null}
           </div>
@@ -659,7 +693,7 @@ export function MiniAppPage() {
           className="fixed bottom-4 right-4 gap-1 px-3 text-[12px]"
           onClick={() => startCompose()}
         >
-          <PenLine className="size-3.5" /> 写信
+          <PenLine className="size-3.5" /> {uiText("写信")}
         </Button>
       ) : null}
     </div>

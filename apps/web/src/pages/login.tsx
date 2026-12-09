@@ -153,6 +153,7 @@ export function LoginPage() {
                 type="email"
                 autoComplete="username"
                 required
+                maxLength={254}
                 className="h-11 text-base"
               />
             </div>
@@ -165,6 +166,7 @@ export function LoginPage() {
                 name="password"
                 autoComplete="current-password"
                 required
+                maxLength={256}
                 className="h-11 text-base"
               />
             </div>

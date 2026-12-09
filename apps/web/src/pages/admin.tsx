@@ -1834,13 +1834,16 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const messages = useInfiniteQuery({
     queryKey: ["admin", "messages", mailboxId, folder, debouncedQuery],
-    queryFn: ({ pageParam }) =>
-      api.adminMessages({
-        mailboxId: mailboxId === "all" ? "" : mailboxId,
-        folder: folder === "all" ? "" : folder,
-        q: debouncedQuery,
-        cursor: typeof pageParam === "string" ? pageParam : "",
-      }),
+    queryFn: ({ pageParam, signal }) =>
+      api.adminMessages(
+        {
+          mailboxId: mailboxId === "all" ? "" : mailboxId,
+          folder: folder === "all" ? "" : folder,
+          q: debouncedQuery,
+          cursor: typeof pageParam === "string" ? pageParam : "",
+        },
+        signal
+      ),
     initialPageParam: "",
     getNextPageParam: (lastPage) => lastPage.nextCursor || undefined,
   })
@@ -2092,15 +2095,18 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
       debouncedFrom,
       debouncedTo,
     ],
-    queryFn: ({ pageParam }) =>
-      api.adminSendAudit({
-        mailboxId: mailboxId === "all" ? "" : mailboxId,
-        event: event === "all" ? "" : event,
-        messageId: debouncedMessageId.trim(),
-        from: debouncedFrom,
-        to: debouncedTo,
-        cursor: typeof pageParam === "string" ? pageParam : "",
-      }),
+    queryFn: ({ pageParam, signal }) =>
+      api.adminSendAudit(
+        {
+          mailboxId: mailboxId === "all" ? "" : mailboxId,
+          event: event === "all" ? "" : event,
+          messageId: debouncedMessageId.trim(),
+          from: debouncedFrom,
+          to: debouncedTo,
+          cursor: typeof pageParam === "string" ? pageParam : "",
+        },
+        signal
+      ),
     initialPageParam: "",
     getNextPageParam: (lastPage) => lastPage.nextCursor || undefined,
   })
@@ -2330,8 +2336,8 @@ function AdminDeliveryQueueSection({
   // 在浏览器里过滤，队列超过 100 行后更早的失败行在界面上永远看不到。
   const queue = useInfiniteQuery({
     queryKey: ["admin", "delivery-queue", type, status],
-    queryFn: ({ pageParam }) =>
-      api.adminDeliveryQueue({ queueType: type, status, page: pageParam, limit: 50 }),
+    queryFn: ({ pageParam, signal }) =>
+      api.adminDeliveryQueue({ queueType: type, status, page: pageParam, limit: 50 }, signal),
     initialPageParam: 1,
     getNextPageParam: (last) =>
       (last.items || []).length >= (last.limit || 50) ? (last.page || 1) + 1 : undefined,
@@ -2637,6 +2643,10 @@ function SystemSettingsSection({
     | "security"
     | "about"
   >("base")
+  // 有未保存修改时待确认切换的目标标签（替代原生 window.confirm）。
+  const [pendingSettingsTab, setPendingSettingsTab] = React.useState<typeof settingsTab | null>(
+    null
+  )
   const maildirHealth = useQuery({
     queryKey: ["admin", "maildir-sync", "health"],
     queryFn: api.maildirSyncHealth,
@@ -2710,8 +2720,13 @@ function SystemSettingsSection({
     onSuccess: (result) => {
       qc.invalidateQueries({ queryKey: ["admin", "sender-logo-pack"] })
       toast({
-        title: "品牌图标库已更新",
-        description: `${result.version} · ${result.files} 个文件 · ${formatBytes(result.bytes)} · ${(result.durationMs / 1000).toFixed(1)}s`,
+        title: uiText("品牌图标库已更新"),
+        description: uiText("{0} · {1} 个文件 · {2} · {3}s", [
+          result.version,
+          result.files,
+          formatBytes(result.bytes),
+          (result.durationMs / 1000).toFixed(1),
+        ]),
       })
     },
     onError: (error) => toast({ title: "图标库更新失败", description: errorMessage(error) }),
@@ -2950,11 +2965,8 @@ function SystemSettingsSection({
               // 只比较当前可见控件与首次渲染值的差异，Radix 隐藏 input 在
               // 挂载/同步时触发的 change 不算用户编辑。
               const form = event.currentTarget.form
-              if (
-                form &&
-                formHasUnsavedChanges(form) &&
-                !window.confirm("当前标签有未保存的修改，切换会丢弃这些修改，继续？")
-              ) {
+              if (form && formHasUnsavedChanges(form)) {
+                setPendingSettingsTab(tab.key)
                 return
               }
               setSettingsTab(tab.key)
@@ -2963,6 +2975,19 @@ function SystemSettingsSection({
             {uiText(tab.label)}
           </Button>
         ))}
+        <ConfirmDialog
+          open={pendingSettingsTab !== null}
+          title="当前标签有未保存的修改，切换会丢弃这些修改，继续？"
+          confirmText="丢弃并切换"
+          destructive
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setPendingSettingsTab(null)
+          }}
+          onConfirm={() => {
+            if (pendingSettingsTab) setSettingsTab(pendingSettingsTab)
+            setPendingSettingsTab(null)
+          }}
+        />
       </div>
 
       {/* 设置字段仍随快照重挂载，避免未控输入框停在上一次的值；模板面板放到这个
@@ -3034,10 +3059,15 @@ function SystemSettingsSection({
               <CardContent className="space-y-3">
                 <p className="text-sm text-muted-foreground">
                   {logoPack.data?.installed
-                    ? `当前 ${logoPack.data.installed.version}，${logoPack.data.installed.files} 个文件，${formatBytes(logoPack.data.installed.bytes)}，更新于 ${formatDateTime(logoPack.data.installed.appliedAt)}`
+                    ? uiText("当前 {0}，{1} 个文件，{2}，更新于 {3}", [
+                        logoPack.data.installed.version,
+                        logoPack.data.installed.files,
+                        formatBytes(logoPack.data.installed.bytes),
+                        formatDateTime(logoPack.data.installed.appliedAt),
+                      ])
                     : logoPack.data
-                      ? `目录内 ${logoPack.data.files} 个文件，尚未记录版本`
-                      : "正在读取图标库状态..."}
+                      ? uiText("目录内 {0} 个文件，尚未记录版本", [logoPack.data.files])
+                      : uiText("正在读取图标库状态...")}
                 </p>
                 {logoPack.error ? (
                   <p className="text-sm text-destructive">{errorMessage(logoPack.error)}</p>

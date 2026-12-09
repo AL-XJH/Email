@@ -580,7 +580,8 @@ export const api = {
   deleteAlias: (id: string) =>
     request<{ ok: boolean }>(`/api/admin/aliases/${id}`, { method: "DELETE" }),
   adminMessages: (
-    params: { mailboxId?: string; folder?: string; q?: string; cursor?: string } = {}
+    params: { mailboxId?: string; folder?: string; q?: string; cursor?: string } = {},
+    signal?: AbortSignal
   ) => {
     const query = new URLSearchParams()
     if (params.mailboxId) query.set("mailboxId", params.mailboxId)
@@ -588,7 +589,9 @@ export const api = {
     if (params.q) query.set("q", params.q)
     if (params.cursor) query.set("cursor", params.cursor)
     const suffix = query.toString()
-    return request<ListResponse<MailMessage>>(`/api/admin/messages${suffix ? `?${suffix}` : ""}`)
+    return request<ListResponse<MailMessage>>(`/api/admin/messages${suffix ? `?${suffix}` : ""}`, {
+      signal,
+    })
   },
   adminMessage: (id: string) => request<MailMessage>(`/api/admin/messages/${id}`),
   adminSendAudit: (
@@ -599,7 +602,8 @@ export const api = {
       from?: string
       to?: string
       cursor?: string
-    } = {}
+    } = {},
+    signal?: AbortSignal
   ) => {
     const query = new URLSearchParams()
     if (params.mailboxId) query.set("mailboxId", params.mailboxId)
@@ -610,11 +614,13 @@ export const api = {
     if (params.cursor) query.set("cursor", params.cursor)
     const suffix = query.toString()
     return request<ListResponse<SendQueueAuditEvent>>(
-      `/api/admin/send-audit${suffix ? `?${suffix}` : ""}`
+      `/api/admin/send-audit${suffix ? `?${suffix}` : ""}`,
+      { signal }
     )
   },
   adminDeliveryQueue: (
-    params: { queueType?: string; status?: string; page?: number; limit?: number } = {}
+    params: { queueType?: string; status?: string; page?: number; limit?: number } = {},
+    signal?: AbortSignal
   ) => {
     const query = new URLSearchParams()
     if (params.queueType && params.queueType !== "all") query.set("queueType", params.queueType)
@@ -623,7 +629,8 @@ export const api = {
     if (params.limit) query.set("limit", String(params.limit))
     const suffix = query.toString()
     return request<ListResponse<AdminDeliveryQueueItem> & { page: number; limit: number }>(
-      `/api/admin/delivery-queue${suffix ? `?${suffix}` : ""}`
+      `/api/admin/delivery-queue${suffix ? `?${suffix}` : ""}`,
+      { signal }
     )
   },
   retryAdminDeliveryQueue: (queueType: AdminDeliveryQueueItem["queueType"], id: string) =>
@@ -882,12 +889,21 @@ export const api = {
       `/api/me/external-imap-accounts/${id}/folder-order`,
       { method: "POST", body: JSON.stringify({ folders }) }
     ),
-  externalMessages: (id: string, folder: string, cursor = "", q = "", limit = 30, filter = "") => {
+  externalMessages: (
+    id: string,
+    folder: string,
+    cursor = "",
+    q = "",
+    limit = 30,
+    filter = "",
+    signal?: AbortSignal
+  ) => {
     const params = new URLSearchParams({ folder, cursor, q })
     params.set("limit", String(limit))
     if (filter) params.set("filter", filter)
     return request<ListResponse<MailMessage>>(
-      `/api/mail/external-accounts/${id}/messages?${params.toString()}`
+      `/api/mail/external-accounts/${id}/messages?${params.toString()}`,
+      { signal }
     )
   },
   externalMessage: (id: string, remoteId: string) =>
@@ -976,13 +992,16 @@ export const api = {
     cursor = "",
     mailboxId?: string,
     limit = 30,
-    filter = "all"
+    filter = "all",
+    signal?: AbortSignal
   ) => {
     const params = new URLSearchParams({ folder, q, cursor })
     params.set("limit", String(limit))
     if (mailboxId) params.set("mailboxId", mailboxId)
     if (filter && filter !== "all") params.set("filter", filter)
-    return request<ListResponse<MailMessage>>(`/api/mail/messages?${params.toString()}`)
+    return request<ListResponse<MailMessage>>(`/api/mail/messages?${params.toString()}`, {
+      signal,
+    })
   },
   threads: (mailboxId?: string) =>
     request<ListResponse<MailMessage>>(
@@ -996,20 +1015,32 @@ export const api = {
     cursor = "",
     mailboxId?: string,
     limit = 30,
-    filter = "all"
+    filter = "all",
+    signal?: AbortSignal
   ) => {
     const params = new URLSearchParams({ labelId, q, cursor })
     params.set("limit", String(limit))
     if (mailboxId) params.set("mailboxId", mailboxId)
     if (filter && filter !== "all") params.set("filter", filter)
-    return request<ListResponse<MailMessage>>(`/api/mail/messages?${params.toString()}`)
+    return request<ListResponse<MailMessage>>(`/api/mail/messages?${params.toString()}`, {
+      signal,
+    })
   },
-  starredMessages: (q = "", cursor = "", mailboxId?: string, limit = 30, filter = "all") => {
+  starredMessages: (
+    q = "",
+    cursor = "",
+    mailboxId?: string,
+    limit = 30,
+    filter = "all",
+    signal?: AbortSignal
+  ) => {
     const params = new URLSearchParams({ q, cursor })
     params.set("limit", String(limit))
     if (mailboxId) params.set("mailboxId", mailboxId)
     if (filter && filter !== "all") params.set("filter", filter)
-    return request<ListResponse<MailMessage>>(`/api/mail/starred?${params.toString()}`)
+    return request<ListResponse<MailMessage>>(`/api/mail/starred?${params.toString()}`, {
+      signal,
+    })
   },
   message: (id: string, options: { markRead?: boolean } = {}) =>
     request<MailMessage>(
