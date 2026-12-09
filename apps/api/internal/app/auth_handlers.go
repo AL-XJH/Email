@@ -250,6 +250,15 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
+	// 注册的 409 会暴露账号是否存在：按 IP 复用登录限速计数，防止批量探测。
+	if retryAfter, err := a.checkLoginRateLimit(r.Context(), "", r.RemoteAddr); err != nil {
+		a.log.Warn("failed to check registration rate limit", "error", err)
+		respondError(w, http.StatusInternalServerError, "注册失败，请稍后重试")
+		return
+	} else if retryAfter > 0 {
+		respondLoginRateLimited(w, retryAfter)
+		return
+	}
 	if err := a.verifyTurnstile(r.Context(), req.TurnstileToken, r.RemoteAddr); err != nil {
 		respondTurnstileError(w, err)
 		return
@@ -327,7 +336,7 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if _, _, err := a.userByEmail(r.Context(), email); err == nil {
-		respondError(w, http.StatusConflict, "该邮箱已被注册")
+		a.respondRegisterConflict(w, r, "该邮箱已被注册")
 		return
 	} else if !errors.Is(err, errNotFound) {
 		respondError(w, http.StatusInternalServerError, "failed to check user")
@@ -365,7 +374,7 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if _, err := tx.ExecContext(r.Context(), `INSERT INTO users(id,email,display_name,role,password_hash,disabled,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?)`, userID, email, displayName, "user", string(passwordHash), 0, now, now); err != nil {
 		if isUniqueViolation(err) {
-			respondError(w, http.StatusConflict, "该邮箱已被注册")
+			a.respondRegisterConflict(w, r, "该邮箱已被注册")
 			return
 		}
 		respondError(w, http.StatusInternalServerError, "注册失败，请稍后重试")
@@ -403,7 +412,7 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 			case errors.Is(err, errMailboxCountLimitReached), errors.Is(err, errMailboxDailyLimitReached):
 				respondError(w, http.StatusForbidden, "邮箱数量已达上限，请联系管理员")
 			case isUniqueViolation(err):
-				respondError(w, http.StatusConflict, "该邮箱前缀已被使用，请换一个前缀")
+				a.respondRegisterConflict(w, r, "该邮箱前缀已被使用，请换一个前缀")
 			default:
 				a.log.Warn("failed to create mailbox for registered user", "error", err, "email", email)
 				respondError(w, http.StatusInternalServerError, "注册失败，请稍后重试")
@@ -638,4 +647,13 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// respondRegisterConflict 返回可枚举的 409 前先为客户端 IP 记一次失败，
+// 让逐个探测邮箱会进入与登录相同的 429 限速。
+func (a *App) respondRegisterConflict(w http.ResponseWriter, r *http.Request, message string) {
+	if _, err := a.recordLoginFailure(r.Context(), "", r.RemoteAddr); err != nil {
+		a.log.Warn("failed to record registration conflict", "error", err)
+	}
+	respondError(w, http.StatusConflict, message)
 }

@@ -36,7 +36,7 @@ export function attachmentHref(message: MailMessage, attachmentId: string) {
   if (message.externalAccountId) {
     return `/api/mail/external-accounts/${encodeURIComponent(message.externalAccountId)}/attachments/${encodeURIComponent(message.id)}/${encodeURIComponent(attachmentId)}`
   }
-  return `/api/mail/attachments/${attachmentId}`
+  return `/api/mail/attachments/${encodeURIComponent(attachmentId)}`
 }
 
 // 内嵌图只能以 <img> 子资源形式渲染：附件接口带 ?inline=1 时只放行位图，

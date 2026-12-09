@@ -1335,7 +1335,7 @@ type ScheduledSend struct {
 func (a *App) handleMailSend(w http.ResponseWriter, r *http.Request) {
 	var req mailComposeInput
 	if err := a.decodeComposeJSON(r, &req); err != nil {
-		badRequest(w, err)
+		respondComposeDecodeError(w, err)
 		return
 	}
 	mb, err := a.mailboxForCurrentUserWithID(r, req.MailboxID)
@@ -1703,6 +1703,34 @@ func (a *App) decodeComposeJSON(r *http.Request, dst any) error {
 	return decodeJSONWithLimit(r, dst, composeRequestBodyLimit(userLimits(currentUser(r))))
 }
 
+// respondComposeDecodeError 请求体超限回 413 固定文案，其余按 400 处理。
+func respondComposeDecodeError(w http.ResponseWriter, err error) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		respondError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		return
+	}
+	badRequest(w, err)
+}
+
+// openAttachmentUnderRoot 通过 os.Root 打开附件，校验与打开之间路径被替换成
+// 指向根外的符号链接时也无法逃逸（消除 TOCTOU）。
+func openAttachmentUnderRoot(rootDir, path string) (*os.File, error) {
+	rel, ok, err := pathRelUnderRoot(rootDir, path)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.Open(rel)
+}
+
 func validateAttachmentLimit(attachments []AttachmentInput, limits PermissionLimits) error {
 	if len(attachments) > maxAttachmentsPerMessage {
 		return fmt.Errorf("%w: max %d", errTooManyAttachments, maxAttachmentsPerMessage)
@@ -1999,7 +2027,7 @@ func (a *App) releaseSMTPRateCharge(ctx context.Context, chargeID string) {
 func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	var req mailDraftInput
 	if err := a.decodeComposeJSON(r, &req); err != nil {
-		badRequest(w, err)
+		respondComposeDecodeError(w, err)
 		return
 	}
 	mb, err := a.mailboxForCurrentUserWithID(r, req.MailboxID)
@@ -2573,7 +2601,7 @@ func (a *App) handleRetrySendQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := queueTimestamp(a.now().UTC())
-	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL WHERE id=? AND status=? AND EXISTS (SELECT 1 FROM mailboxes mb WHERE mb.id=send_queue.mailbox_id AND mb.user_id=?)`,
+	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL WHERE id=? AND status=? AND EXISTS (SELECT 1 FROM mailboxes mb WHERE mb.id=send_queue.mailbox_id AND mb.user_id=? AND mb.status='active' AND EXISTS (SELECT 1 FROM domains d WHERE d.id=mb.domain_id AND d.status='active'))`,
 		sendQueueStatusQueued, now, now, id, sendQueueStatusFailed, user.ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to retry send queue item")
@@ -2899,7 +2927,7 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 		BatchID string `json:"batchId"`
 	}
 	if err := a.decodeComposeJSON(r, &req); err != nil {
-		badRequest(w, err)
+		respondComposeDecodeError(w, err)
 		return
 	}
 	batchID := strings.TrimSpace(req.BatchID)
@@ -3257,6 +3285,11 @@ func (a *App) processScheduledSend(ctx context.Context, id, mailboxID, draftID, 
 		a.markScheduledSendFailed(ctx, id, "mailbox not found")
 		return
 	}
+	// 域名停用后 Webmail 立即发送已被拒绝，到点的排期也不能外发。
+	if active, derr := a.domainActive(ctx, mb.DomainID); derr != nil || !active {
+		a.markScheduledSendFailed(ctx, id, "domain disabled")
+		return
+	}
 	user, err := a.userByID(ctx, mb.UserID)
 	if err != nil || user.Disabled || !userHasPermission(user, PermissionMailSchedule) || !userHasPermission(user, PermissionMailSend) {
 		// 停用账号的排期不能在封禁后继续外发。SMTP 提交与规则转发都查
@@ -3283,7 +3316,7 @@ func (a *App) processScheduledSend(ctx context.Context, id, mailboxID, draftID, 
 			return
 		}
 	}
-	compose := mailComposeInput{MailboxID: payload.MailboxID, To: payload.To, CC: payload.CC, BCC: payload.BCC, Subject: payload.Subject, Text: payload.Text, HTML: payload.HTML, InReplyTo: payload.InReplyTo, References: payload.References, Attachments: payload.Attachments}
+	compose := mailComposeInput{MailboxID: payload.MailboxID, From: payload.From, FromName: payload.FromName, To: payload.To, CC: payload.CC, BCC: payload.BCC, Subject: payload.Subject, Text: payload.Text, HTML: payload.HTML, InReplyTo: payload.InReplyTo, References: payload.References, Attachments: payload.Attachments}
 	if _, err := a.sendMailNow(ctx, user, mb, compose); err != nil {
 		// 限流是临时性的：改回 pending 并顺延 60 秒，而不是直接终态失败（BUG-015）。
 		if errors.Is(err, errSMTPRateLimited) {
@@ -3445,6 +3478,9 @@ func (a *App) pendingScheduledSendIDsForDraft(ctx context.Context, draftID strin
 		if rows.Scan(&id) == nil && id != "" {
 			ids = append(ids, id)
 		}
+	}
+	if err := rows.Err(); err != nil {
+		a.log.Warn("scheduled sends for deleted draft read incompletely", "draft_id", draftID, "error", err)
 	}
 	return ids
 }
@@ -3726,7 +3762,7 @@ func (a *App) handleAttachment(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "attachment not found")
 		return
 	}
-	f, err := os.Open(path)
+	f, err := openAttachmentUnderRoot(filepath.Join(a.config().DataDir, "attachments"), path)
 	if err != nil {
 		respondError(w, http.StatusNotFound, "attachment file missing")
 		return
@@ -3778,7 +3814,7 @@ func (a *App) handleAdminAttachment(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "attachment not found")
 		return
 	}
-	f, err := os.Open(path)
+	f, err := openAttachmentUnderRoot(filepath.Join(a.config().DataDir, "attachments"), path)
 	if err != nil {
 		respondError(w, http.StatusNotFound, "attachment file missing")
 		return
@@ -4229,6 +4265,9 @@ func (a *App) attachmentsForMessage(ctx context.Context, messageID string) ([]At
 		item.CreatedAt = parseTime(created)
 		items = append(items, item)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return items, nil
 }
 
@@ -4451,6 +4490,9 @@ func (a *App) deleteMessageFiles(ctx context.Context, messageID string) {
 				a.log.Warn("failed to delete attachment file", "error", err, "message_id", messageID)
 			}
 		}
+	}
+	if err := rows.Err(); err != nil {
+		a.log.Warn("attachment file list read incompletely", "error", err, "message_id", messageID)
 	}
 	// A failure here leaves files on disk with no database row pointing at them.
 	// Nothing retries, so the warning is the only trace an operator gets.
@@ -4736,6 +4778,11 @@ func (a *App) deleteAttachmentsExcept(ctx context.Context, messageID string, kee
 		if scanErr := rows.Scan(&ref.ID, &ref.Path); scanErr == nil && !keepIDs[ref.ID] {
 			stale = append(stale, ref)
 		}
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		rows.Close()
+		a.log.Warn("failed to list attachments for rollback", "message", messageID, "error", iterErr)
+		return
 	}
 	rows.Close()
 	for _, ref := range stale {

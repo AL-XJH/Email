@@ -847,6 +847,10 @@ func (a *App) handleListDomains(w http.ResponseWriter, r *http.Request) {
 		d.CreatedAt = parseTime(created)
 		items = append(items, d)
 	}
+	if err := rows.Err(); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to list domains")
+		return
+	}
 	respondJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 

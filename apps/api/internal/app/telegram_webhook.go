@@ -145,6 +145,9 @@ func (a *App) ensureTelegramWebhooks(ctx context.Context) {
 		}
 		targets = append(targets, item)
 	}
+	if err := rows.Err(); err != nil {
+		a.log.Warn("Telegram webhook list read incompletely", "error", err)
+	}
 	_ = rows.Close()
 	for _, item := range targets {
 		token, err := a.decryptNotificationSecret(item.ciphertext)

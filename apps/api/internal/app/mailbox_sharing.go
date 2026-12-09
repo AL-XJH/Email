@@ -990,6 +990,9 @@ func (a *App) generateExpiringShareNotifications(ctx context.Context, userID str
 			items = append(items, item)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		a.log.Warn("expiring share list read incompletely", "error", err)
+	}
 	rows.Close()
 	for _, item := range items {
 		a.addNotification(ctx, a.db, userID, "mailbox_share_expiring", "邮箱共享即将到期", item.address+" 的共享将在 7 天内到期", map[string]any{"shareId": item.id, "mailboxId": item.mailboxID, "expiresAt": item.expiresAt}, "share-expiring:"+item.id+":"+item.expiresAt+":"+userID)

@@ -2014,6 +2014,9 @@ func (a *App) hiddenExternalLocalFolderIDs(ctx context.Context, mailboxID string
 			out[id] = true
 		}
 	}
+	if err := rows.Err(); err != nil {
+		a.log.Warn("hidden external folders read incompletely", "mailbox", mailboxID, "error", err)
+	}
 	return out
 }
 
@@ -2135,6 +2138,9 @@ func (a *App) externalIMAPExcludedFolderIDs(ctx context.Context, accountID strin
 			ids = append(ids, id)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		a.log.Warn("excluded external folders read incompletely", "account", accountID, "error", err)
+	}
 	return ids
 }
 
@@ -2151,6 +2157,9 @@ func (a *App) externalIMAPFolderOrder(ctx context.Context, accountID string) []s
 		if err := rows.Scan(&name); err == nil {
 			out = append(out, name)
 		}
+	}
+	if err := rows.Err(); err != nil {
+		a.log.Warn("external folder order read incompletely", "account", accountID, "error", err)
 	}
 	return out
 }
@@ -2212,6 +2221,12 @@ func (a *App) reorderExternalIMAPLocalFolders(ctx context.Context, account exter
 		}
 		localByRemote[remote] = folderID
 		orders = append(orders, sortOrder)
+	}
+	if err := rows.Err(); err != nil {
+		// 读不全时重排会错位，直接放弃本次重排。
+		rows.Close()
+		a.log.Warn("external local folders read incompletely", "account", account.ID, "error", err)
+		return
 	}
 	rows.Close()
 	if len(localByRemote) == 0 {
@@ -2702,6 +2717,9 @@ func (a *App) retryExternalIMAPPendingFetches(ctx context.Context, account exter
 		if err := rows.Scan(&uid); err == nil && uid > 0 {
 			uids = append(uids, uid)
 		}
+	}
+	if err := rows.Err(); err != nil {
+		a.log.Warn("external imap pending fetches read incompletely", "account", account.ID, "folder", folder.Name, "error", err)
 	}
 	rows.Close()
 	for _, uid := range uids {

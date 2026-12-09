@@ -4728,7 +4728,7 @@ function AdminMessageDialog({
                   {message.attachments.map((attachment) => (
                     <a
                       className="flex items-center justify-between rounded-lg bg-card p-3 text-sm transition-colors hover:bg-accent/70"
-                      href={`/api/admin/attachments/${attachment.id}`}
+                      href={`/api/admin/attachments/${encodeURIComponent(attachment.id)}`}
                       key={attachment.id}
                     >
                       <span className="truncate">{attachment.filename}</span>

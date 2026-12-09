@@ -101,6 +101,7 @@ function readTelegramInitData() {
 }
 
 // 复用主站的错误脱敏：服务端错误码/拼接的底层细节不原样展示；只有通用提示时用场景化兜底文案。
+// 只存未翻译的源文案，渲染时再调用 uiText，这样切换语言后已显示的错误也会更新。
 function errorMessage(error: unknown, fallback: string) {
   const message = safeErrorMessage(error, error instanceof ApiError ? error.status : undefined)
   return message === GENERIC_ERROR_MESSAGE ? fallback : message
@@ -154,7 +155,7 @@ export function MiniAppPage() {
           try {
             await api.miniAppSession(initData)
           } catch (err) {
-            sessionError = errorMessage(err, uiText("Telegram 登录失败，请从机器人菜单重新打开。"))
+            sessionError = errorMessage(err, "Telegram 登录失败，请从机器人菜单重新打开。")
           }
         }
         let list
@@ -190,7 +191,7 @@ export function MiniAppPage() {
         setDraft((current) => ({ ...current, mailboxId: writable?.id || "" }))
         setError("")
       } catch (err) {
-        if (!cancelled) setError(errorMessage(err, uiText("无法打开 Mini App")))
+        if (!cancelled) setError(errorMessage(err, "无法打开 Mini App"))
       } finally {
         if (!cancelled) setBooting(false)
       }
@@ -215,7 +216,7 @@ export function MiniAppPage() {
       setError("")
     } catch (err) {
       if (seq !== requestSeq.current) return
-      setError(errorMessage(err, uiText("加载失败")))
+      setError(errorMessage(err, "加载失败"))
     } finally {
       // 被新请求取代时由新请求负责收尾，不提前清掉它的 loading。
       if (seq === requestSeq.current) {
@@ -252,7 +253,7 @@ export function MiniAppPage() {
         current.map((item) => (item.id === id ? { ...item, isRead: true } : item))
       )
     } catch (err) {
-      setError(errorMessage(err, uiText("打开邮件失败")))
+      setError(errorMessage(err, "打开邮件失败"))
       setView({ kind: "list" })
     }
   }
@@ -275,7 +276,7 @@ export function MiniAppPage() {
       setMessages((current) =>
         current.map((item) => (item.id === message.id ? { ...item, isStarred: !next } : item))
       )
-      setError(errorMessage(err, uiText("星标操作失败")))
+      setError(errorMessage(err, "星标操作失败"))
     }
   }
 
@@ -325,7 +326,7 @@ export function MiniAppPage() {
       setView({ kind: "list" })
       await loadMessages(sender.id, folder, true)
     } catch (err) {
-      setError(errorMessage(err, uiText("发送失败")))
+      setError(errorMessage(err, "发送失败"))
     } finally {
       setSending(false)
     }
@@ -346,7 +347,7 @@ export function MiniAppPage() {
           <Inbox className="mx-auto size-6 text-brand" />
           <p className="mt-3 text-sm font-medium">{uiText("打不开邮箱")}</p>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            {error || uiText("没有找到可用的邮箱。")}
+            {error ? uiText(error) : uiText("没有找到可用的邮箱。")}
           </p>
           <Button
             type="button"
@@ -464,7 +465,7 @@ export function MiniAppPage() {
           role="alert"
           className="mx-3 mt-2 rounded-md border border-destructive/25 bg-destructive/5 px-2.5 py-2 text-[11px] leading-relaxed text-destructive"
         >
-          {error}
+          {uiText(error)}
         </p>
       ) : null}
 

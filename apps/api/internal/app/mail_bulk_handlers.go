@@ -235,6 +235,11 @@ func (a *App) messageCopyBelongsToSameSource(ctx context.Context, twin *MailMess
 			return true
 		}
 	}
+	if err := rows.Err(); err != nil {
+		// 映射读不全时无法判断归属，保守地不删除。
+		a.log.Warn("failed to load mapping for duplicate copy", "message", twin.ID, "error", err)
+		return false
+	}
 	if mapped {
 		// 映射到别的账号：那是另一个邮箱里的同一封信，不能碰。
 		return false

@@ -433,7 +433,7 @@ func (a *App) handleOpenAPIRetrySend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := queueTimestamp(a.now().UTC())
-	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL WHERE id=? AND status=? AND EXISTS (SELECT 1 FROM mailboxes mb WHERE mb.id=send_queue.mailbox_id AND mb.user_id=?)`, sendQueueStatusQueued, now, now, item.ID, sendQueueStatusFailed, currentUser(r).ID)
+	res, err := a.db.ExecContext(r.Context(), `UPDATE send_queue SET status=?,attempt_count=0,next_attempt_at=?,last_error='',updated_at=?,delivered_at=NULL WHERE id=? AND status=? AND EXISTS (SELECT 1 FROM mailboxes mb WHERE mb.id=send_queue.mailbox_id AND mb.user_id=? AND mb.status='active' AND EXISTS (SELECT 1 FROM domains d WHERE d.id=mb.domain_id AND d.status='active'))`, sendQueueStatusQueued, now, now, item.ID, sendQueueStatusFailed, currentUser(r).ID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to retry send item")
 		return

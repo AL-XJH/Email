@@ -250,6 +250,9 @@ func (a *App) handlePublicSettings(w http.ResponseWriter, r *http.Request) {
 				}
 				settings.MailboxDomains = append(settings.MailboxDomains, d)
 			}
+			if err := rows.Err(); err != nil {
+				a.log.Warn("public registration domains read incompletely", "error", err)
+			}
 		}
 	}
 

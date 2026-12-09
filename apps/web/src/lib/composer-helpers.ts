@@ -138,7 +138,9 @@ export function normalizeInsertUrl(value: string, kind: InsertDialogState["kind"
   const trimmed = value.trim()
   if (!trimmed) return ""
   const allowed =
-    kind === "image" ? /^(https?:|cid:|data:image\/|\/)/i : /^(https?:|mailto:|tel:|#|\/)/i
+    kind === "image"
+      ? /^(https?:|cid:|data:image\/|\/(?![/\\]))/i
+      : /^(https?:|mailto:|tel:|#|\/(?![/\\]))/i
   return allowed.test(trimmed) ? trimmed : `https://${trimmed}`
 }
 

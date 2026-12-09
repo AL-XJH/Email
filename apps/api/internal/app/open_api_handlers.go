@@ -651,7 +651,7 @@ func (a *App) handleOpenAPIResetMailboxPassword(w http.ResponseWriter, r *http.R
 func (a *App) handleOpenAPISendMail(w http.ResponseWriter, r *http.Request) {
 	var req mailComposeInput
 	if err := a.decodeComposeJSON(r, &req); err != nil {
-		badRequest(w, err)
+		respondComposeDecodeError(w, err)
 		return
 	}
 	mb, err := a.mailboxForCurrentUserWithID(r, req.MailboxID)

@@ -401,6 +401,14 @@ func (a *App) processSendQueueItem(ctx context.Context, id string) {
 		a.log.Warn("send queue lease changed before delivery; skipping", "id", item.ID)
 		return
 	}
+	// 入队后用户被禁用、邮箱或域名被停用时，不能继续从该身份外发。
+	if ok, serr := a.sendQueueSenderActive(ctx, item); serr != nil || !ok {
+		if serr != nil {
+			a.log.Warn("failed to verify send queue sender state", "id", item.ID, "error", serr)
+		}
+		a.failSendQueueRow(ctx, item, "sender domain/mailbox disabled")
+		return
+	}
 	result, err := a.sendSMTP(item.MailFrom, item.Recipients, item.MIMEBytes)
 	leaseGone := false
 	select {
@@ -527,6 +535,20 @@ func (a *App) markSendQueueDelivered(ctx context.Context, item sendQueueItem) er
 	_ = a.deleteSendQueueDeliveredMarker(item.ID)
 	a.recordSendAudit(ctx, sendAuditDelivered, sendQueueStatusDelivered, sendAuditInputFromQueue(item, ""))
 	return nil
+}
+
+// sendQueueSenderActive 复核投递前发件身份仍有效：用户未禁用、邮箱与域名均 active。
+func (a *App) sendQueueSenderActive(ctx context.Context, item sendQueueItem) (bool, error) {
+	var n int
+	err := a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mailboxes mb JOIN users u ON u.id=mb.user_id JOIN domains d ON d.id=mb.domain_id WHERE mb.id=? AND mb.status='active' AND d.status='active' AND COALESCE(u.disabled,0)=0`, item.MailboxID).Scan(&n)
+	return n > 0, err
+}
+
+// domainActive 报告域名是否仍为 active。
+func (a *App) domainActive(ctx context.Context, domainID string) (bool, error) {
+	var n int
+	err := a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM domains WHERE id=? AND status='active'`, domainID).Scan(&n)
+	return n > 0, err
 }
 
 func (a *App) claimSendQueueItem(ctx context.Context, id string) (sendQueueItem, error) {

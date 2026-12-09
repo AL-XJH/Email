@@ -1919,6 +1919,9 @@ func (a *App) migrateMailRulesBuilder(ctx context.Context) error {
 		}
 		columns[name] = true
 	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	alter := []struct {
 		name string
 		sql  string

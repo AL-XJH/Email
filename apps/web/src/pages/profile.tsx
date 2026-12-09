@@ -25,6 +25,8 @@ import {
   Contact,
   Copy,
   Eye,
+  ArrowDown,
+  ArrowUp,
   GripVertical,
   History,
   Info,
@@ -1440,7 +1442,7 @@ function ProfileOverview({
                   onClick={() => avatarInputRef.current?.click()}
                   disabled={uploadAvatar.isPending}
                 >
-                  {uploadAvatar.isPending ? "上传中..." : "上传头像"}
+                  {uploadAvatar.isPending ? uiText("上传中...") : uiText("上传头像")}
                 </Button>
                 {user.avatarUrl && (
                   <>
@@ -1471,7 +1473,7 @@ function ProfileOverview({
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
-                {uiText("支持 JPG、PNG、WebP，最大 2 MB")}
+                {uiText("支持 JPG、PNG、WebP、GIF，最大 2 MB")}
               </p>
             </div>
             <Input
@@ -2875,6 +2877,11 @@ function ExternalFolderVisibilityDialog({
       return current
     })
   }
+  // 键盘/触屏可达的排序：与拖拽共用 moveFolder，按当前显示顺序移动一位。
+  function moveFolderBy(name: string, delta: number) {
+    const target = items[items.findIndex((item) => item.name === name) + delta]
+    if (target) moveFolder(name, target.name)
+  }
   return (
     <Dialog open={!!account} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="max-w-lg">
@@ -2893,7 +2900,7 @@ function ExternalFolderVisibilityDialog({
           {!folders.isLoading && items.length === 0 && (
             <div className="py-4 text-sm text-muted-foreground">{uiText("没有可显示的文件夹")}</div>
           )}
-          {items.map((item) => {
+          {items.map((item, index) => {
             const visible = !hidden.includes(item.name)
             const isInbox = (item.role || "").toLowerCase() === "inbox"
             return (
@@ -2922,6 +2929,32 @@ function ExternalFolderVisibilityDialog({
                     </span>
                   )}
                 </span>
+                <div className="flex shrink-0 items-center">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7"
+                    disabled={index === 0}
+                    aria-label={uiText("上移")}
+                    title={uiText("上移")}
+                    onClick={() => moveFolderBy(item.name, -1)}
+                  >
+                    <ArrowUp className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7"
+                    disabled={index === items.length - 1}
+                    aria-label={uiText("下移")}
+                    title={uiText("下移")}
+                    onClick={() => moveFolderBy(item.name, 1)}
+                  >
+                    <ArrowDown className="h-4 w-4" />
+                  </Button>
+                </div>
                 <Switch
                   checked={visible}
                   disabled={isInbox}
