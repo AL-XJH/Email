@@ -225,8 +225,8 @@ func (a *App) Router() http.Handler {
 			r.With(a.requirePermission(PermissionMessagesAttachment)).Get("/admin/attachments/{id}", a.handleAdminAttachment)
 			r.With(a.requirePermission(PermissionMessagesAttachment)).Head("/admin/attachments/{id}", a.handleAdminAttachment)
 			r.With(a.requirePermission(PermissionSettingsView)).Get("/admin/settings", a.handleGetSystemSettings)
-		r.With(a.requirePermission(PermissionSettingsView)).Get("/admin/settings/sender-logos", a.handleGetSenderLogoPack)
-		r.With(a.requirePermission(PermissionSettingsUpdate)).Post("/admin/settings/sender-logos", a.handleUpdateSenderLogoPack)
+			r.With(a.requirePermission(PermissionSettingsView)).Get("/admin/settings/sender-logos", a.handleGetSenderLogoPack)
+			r.With(a.requirePermission(PermissionSettingsUpdate)).Post("/admin/settings/sender-logos", a.handleUpdateSenderLogoPack)
 			// Invite codes can grant permission groups, which makes creating one an
 			// authorization decision rather than a settings tweak. They are therefore
 			// restricted to actual super administrators: leaving them on
@@ -262,7 +262,7 @@ func (a *App) Router() http.Handler {
 			r.With(a.requireSuperAdmin).Get("/admin/backups/jobs/{id}/discovery", a.handleBackupDiscoveryResults)
 			r.With(a.requireSuperAdmin).Post("/admin/backups/jobs/{id}/cancel", a.handleCancelBackupUpload)
 			r.With(a.requireSuperAdmin).Post("/admin/backups/jobs/{id}/resume", a.handleResumeBackupUpload)
-		r.With(a.requireSuperAdmin).Delete("/admin/backups/jobs/{id}", a.handleDeleteBackupUpload)
+			r.With(a.requireSuperAdmin).Delete("/admin/backups/jobs/{id}", a.handleDeleteBackupUpload)
 			r.With(a.requirePermission(PermissionSettingsView)).Get("/admin/maildir-sync/health", a.handleMaildirSyncHealth)
 			r.With(a.requirePermission(PermissionSettingsView)).Get("/admin/delivery-queue", a.handleAdminDeliveryQueue)
 			r.With(a.requirePermission(PermissionSettingsUpdate)).Post("/admin/delivery-queue/{queueType}/{id}/retry", a.handleAdminDeliveryQueueRetry)
