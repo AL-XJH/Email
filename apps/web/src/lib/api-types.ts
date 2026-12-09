@@ -1045,3 +1045,16 @@ export type LinuxDoRegistrationPayload = {
   password: string
   turnstileToken?: string
 }
+
+export type SenderLogoPack = {
+  dir: string
+  source: string
+  installed: {
+    version: string
+    sha256: string
+    files: number
+    bytes: number
+    appliedAt: string
+  } | null
+  files: number
+}

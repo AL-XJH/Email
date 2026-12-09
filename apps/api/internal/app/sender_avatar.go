@@ -426,6 +426,14 @@ func removeSenderLogoCache(path string) {
 	senderLogoCache.mu.Unlock()
 }
 
+// clearSenderLogoCache drops every cached entry. 图标包整批替换后 mtime 可能
+// 与旧文件相同（tar 保留源文件时间），只靠 stat 校验会继续发旧字节。
+func clearSenderLogoCache() {
+	senderLogoCache.mu.Lock()
+	senderLogoCache.entries = make(map[string]senderLogoCacheEntry)
+	senderLogoCache.mu.Unlock()
+}
+
 func senderLogoETagMatches(ifNoneMatch []string, etag string) bool {
 	target := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
 	for _, header := range ifNoneMatch {

@@ -53,6 +53,7 @@ import type {
   SmtpTestOverrides,
   SystemSettings,
   SystemSettingsPayload,
+  SenderLogoPack,
   PublicSettings,
   LoginPayload,
   LoginResponse,
@@ -808,6 +809,12 @@ export const api = {
   },
   deleteFavicon: () =>
     request<{ ok: boolean }>("/api/admin/settings/favicon", { method: "DELETE" }),
+  senderLogoPack: () => request<SenderLogoPack>("/api/admin/settings/sender-logos"),
+  updateSenderLogoPack: () =>
+    request<{ ok: boolean; version: string; files: number; bytes: number; durationMs: number }>(
+      "/api/admin/settings/sender-logos",
+      { method: "POST" }
+    ),
   registrationInvites: () =>
     request<ListResponse<RegistrationInvite>>("/api/admin/registration-invites"),
   createRegistrationInvite: (payload: {

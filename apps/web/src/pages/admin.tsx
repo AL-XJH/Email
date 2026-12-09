@@ -19,6 +19,7 @@ import {
   CheckCircle2,
   Circle,
   Copy,
+  Download,
   ExternalLink,
   GitBranch,
   MoreHorizontal,
@@ -2698,6 +2699,22 @@ function SystemSettingsSection({
     },
     onError: (error) => toast({ title: "移除图标失败", description: errorMessage(error) }),
   })
+  const logoPack = useQuery({
+    queryKey: ["admin", "sender-logo-pack"],
+    queryFn: api.senderLogoPack,
+    enabled: canSettingsView && settingsTab === "base",
+  })
+  const logoPackUpdate = useMutation({
+    mutationFn: api.updateSenderLogoPack,
+    onSuccess: (result) => {
+      qc.invalidateQueries({ queryKey: ["admin", "sender-logo-pack"] })
+      toast({
+        title: "品牌图标库已更新",
+        description: `${result.version} · ${result.files} 个文件 · ${formatBytes(result.bytes)} · ${(result.durationMs / 1000).toFixed(1)}s`,
+      })
+    },
+    onError: (error) => toast({ title: "图标库更新失败", description: errorMessage(error) }),
+  })
   const applySettingsState = React.useCallback((value?: SystemSettings) => {
     if (!value) return
     setSmtpRequireTls(value.smtpRequireTls)
@@ -3003,6 +3020,39 @@ function SystemSettingsSection({
                   onCheckedChange={setAllowInsecureHttp}
                   className="md:col-span-2"
                 />
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle>{uiText("品牌图标库")}</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <p className="text-sm text-muted-foreground">
+                  {logoPack.data?.installed
+                    ? `当前 ${logoPack.data.installed.version}，${logoPack.data.installed.files} 个文件，${formatBytes(logoPack.data.installed.bytes)}，更新于 ${formatDateTime(logoPack.data.installed.appliedAt)}`
+                    : logoPack.data
+                      ? `目录内 ${logoPack.data.files} 个文件，尚未记录版本`
+                      : "正在读取图标库状态..."}
+                </p>
+                {logoPack.error ? (
+                  <p className="text-sm text-destructive">{errorMessage(logoPack.error)}</p>
+                ) : null}
+                {canUpdateSettings && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={logoPackUpdate.isPending}
+                      onClick={() => logoPackUpdate.mutate()}
+                    >
+                      <Download className={cn("h-4 w-4", logoPackUpdate.isPending && "animate-pulse")} />
+                      {logoPackUpdate.isPending ? "正在下载并解压..." : "从 GitHub 下载并应用"}
+                    </Button>
+                    <span className="text-xs text-muted-foreground">
+                      下载会覆盖同名图标，并删除新包中不存在的旧图标。
+                    </span>
+                  </div>
+                )}
               </CardContent>
             </Card>
             {canUpdateSettings && (
