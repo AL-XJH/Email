@@ -452,7 +452,7 @@ func (a *App) handleDefaultSignature(w http.ResponseWriter, r *http.Request) {
 	mailboxID := strings.TrimSpace(r.URL.Query().Get("mailboxId"))
 	if mailboxID != "" {
 		if _, err := a.mailboxForUserByID(r.Context(), user.ID, mailboxID); err != nil {
-			respondError(w, http.StatusForbidden, "mailbox not found")
+			respondError(w, http.StatusNotFound, "mailbox not found")
 			return
 		}
 	}
@@ -1170,7 +1170,7 @@ func (a *App) normalizeSignatureInput(w http.ResponseWriter, r *http.Request, us
 	mailboxID := strings.TrimSpace(rawMailboxID)
 	if mailboxID != "" {
 		if _, err := a.mailboxForUserByID(r.Context(), userID, mailboxID); err != nil {
-			respondError(w, http.StatusForbidden, "mailbox not found")
+			respondError(w, http.StatusNotFound, "mailbox not found")
 			return "", "", "", false
 		}
 	}

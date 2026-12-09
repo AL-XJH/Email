@@ -439,6 +439,7 @@ func TestTelegramRequestTimeoutAndNotificationTextLimit(t *testing.T) {
 }
 
 func TestTelegramHeaderSenderSubjectAndNoAddresses(t *testing.T) {
+	pinRuleDateZoneUTC(t)
 	text := telegramCardText("您的临时 ChatGPT 验证码", "ChatGPT", "noreply@example.test", "me@example.test", "2026-12-04T10:53:21Z")
 	lines := strings.Split(text, "\n")
 	if len(lines) != 5 {

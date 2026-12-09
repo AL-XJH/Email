@@ -3183,6 +3183,8 @@ export function MailPage() {
     }
     setSelectedId(messageId)
     if (message && !message.isRead && canOrganizeSelectedMailbox && externalReadStateWritable) {
+      // 与详情自动已读 effect 共用守卫，避免同一封邮件发两次 mark-read。
+      autoReadMessageRef.current = message.id
       if (mailView === "external" && selectedExternalAccountId)
         markExternalRead.mutate({ id: selectedExternalAccountId, remoteId: message.id, read: true })
       else markRead.mutate({ id: message.id, read: true })

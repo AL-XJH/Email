@@ -28,6 +28,16 @@ import { validatePasswordConfirm } from "@/lib/validation"
 // 本地校验失败时请求还没发出去，Turnstile token 没有被消费，不能触发重置。
 class RegisterValidationError extends Error {}
 
+// 与后端邮箱前缀规则一致：字母、数字及 . _ % -，不能以点开头或结尾、不能连续点。
+const LOCAL_PART_PATTERN = /^[A-Za-z0-9_%-]+(\.[A-Za-z0-9_%-]+)*$/
+
+function validateLocalPart(localPart: string) {
+  if (!LOCAL_PART_PATTERN.test(localPart))
+    throw new RegisterValidationError(
+      uiText("邮箱前缀只能包含字母、数字以及 . _ % - ，且不能以点开头或结尾")
+    )
+}
+
 export function RegisterPage() {
   useUiLanguage()
 
@@ -71,6 +81,10 @@ export function RegisterPage() {
   }, [domainId, domains, firstDomainId])
 
   const turnstileRequired = !!publicSettings.data?.turnstileEnabled
+  const inviteCodeRequired =
+    !linuxDoRegistration &&
+    !!publicSettings.data?.inviteRegistrationEnabled &&
+    !publicSettings.data.openRegistration
   // isPending 要等重新渲染才生效，连点时第二次 submit 仍会触发；用同步 ref 锁防重复注册。
   const submittingRef = React.useRef(false)
   // 注册成功后 fetchQuery(["me"]) 会触发重渲染，下方 Navigate to="/" 会抢在 navigate("/profile") 前生效。
@@ -79,6 +93,7 @@ export function RegisterPage() {
     mutationFn: (form: FormData) => {
       const password = String(form.get("password") || "")
       const confirmPassword = String(form.get("confirmPassword") || "")
+      if (password.length < 8) throw new RegisterValidationError(uiText("密码至少需要 8 个字符"))
       try {
         validatePasswordConfirm(password, confirmPassword)
       } catch (e) {
@@ -89,6 +104,7 @@ export function RegisterPage() {
         const localPart = String(form.get("localPart") || "").trim()
         if (!domainId || !selectedDomain || !localPart)
           throw new RegisterValidationError(uiText("请选择邮箱域名并填写邮箱前缀"))
+        validateLocalPart(localPart)
         return api.linuxDoRegister({
           domainId,
           localPart,
@@ -101,6 +117,9 @@ export function RegisterPage() {
       if (domainId && selectedDomain) {
         const localPart = String(form.get("localPart") || "").trim()
         if (!localPart) throw new RegisterValidationError(uiText("请输入邮箱前缀"))
+        validateLocalPart(localPart)
+        if (inviteCodeRequired && !String(form.get("inviteCode") || "").trim())
+          throw new RegisterValidationError(uiText("请输入邀请码"))
         return api.register({
           email: `${localPart}@${selectedDomain.name}`,
           displayName: String(form.get("displayName") || ""),
@@ -114,6 +133,10 @@ export function RegisterPage() {
 
       // Fallback: no domains available, use email directly
       if (domains.length > 0) throw new RegisterValidationError(uiText("请选择邮箱域名"))
+      if (!String(form.get("email") || "").trim())
+        throw new RegisterValidationError(uiText("请输入邮箱"))
+      if (inviteCodeRequired && !String(form.get("inviteCode") || "").trim())
+        throw new RegisterValidationError(uiText("请输入邀请码"))
       return api.register({
         email: String(form.get("email") || ""),
         displayName: String(form.get("displayName") || ""),
@@ -207,6 +230,8 @@ export function RegisterPage() {
       ) : (
         <form
           className="space-y-4"
+          // 关闭浏览器原生校验：其提示跟随浏览器 locale，改在提交时用 uiText 校验。
+          noValidate
           onSubmit={(e) => {
             e.preventDefault()
             if (turnstileRequired && !turnstileToken) {
@@ -243,7 +268,7 @@ export function RegisterPage() {
                   required
                 />
                 <Select value={domainId} onValueChange={setDomainId} required>
-                  <SelectTrigger className="h-11">
+                  <SelectTrigger className="h-11" aria-label={uiText("邮箱域名")}>
                     <SelectValue placeholder={uiText("选择域名")} />
                   </SelectTrigger>
                   <SelectContent>

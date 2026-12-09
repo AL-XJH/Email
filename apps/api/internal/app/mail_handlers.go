@@ -1539,6 +1539,8 @@ func (a *App) sendMailWithSource(ctx context.Context, user *User, mb *Mailbox, r
 	if strings.TrimSpace(req.FromName) != "" && normalizeEmail(req.From) == normalizeEmail(mb.Address) {
 		fromName = strings.TrimSpace(req.FromName)
 	}
+	// R7 BUG-004：显示名与 Subject 一样过滤 CR/LF 等控制字符后再入库、建 MIME。
+	fromName = strings.TrimSpace(normalizeMailSubject(fromName))
 	messageID := fmt.Sprintf("<%s@%s>", newID("msg"), strings.Split(mb.Address, "@")[1])
 	req.InReplyTo = formatMessageIDHeader(req.InReplyTo)
 	req.References = normalizeReferencesHeader(req.References)
@@ -2874,6 +2876,8 @@ func (a *App) refreshPendingScheduledSendContent(ctx context.Context, userID, dr
 func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		MailboxID   string            `json:"mailboxId"`
+		From        string            `json:"from"`
+		FromName    string            `json:"fromName"`
 		To          []string          `json:"to"`
 		CC          []string          `json:"cc"`
 		BCC         []string          `json:"bcc"`
@@ -2922,7 +2926,22 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("sendAt must be within one year"))
 		return
 	}
-	compose := mailComposeInput{MailboxID: req.MailboxID, To: req.To, CC: req.CC, BCC: req.BCC, Subject: normalizeMailSubject(req.Subject), Text: req.Text, HTML: req.HTML, InReplyTo: req.InReplyTo, References: req.References, Attachments: req.Attachments}
+	// R7 BUG-005：定时发送也接住 from/fromName，显示名同样过滤控制字符。
+	compose := mailComposeInput{MailboxID: req.MailboxID, From: strings.TrimSpace(req.From), FromName: strings.TrimSpace(normalizeMailSubject(req.FromName)), To: req.To, CC: req.CC, BCC: req.BCC, Subject: normalizeMailSubject(req.Subject), Text: req.Text, HTML: req.HTML, InReplyTo: req.InReplyTo, References: req.References, Attachments: req.Attachments}
+	// 入库前预校验发件地址（到点 sendMailWithSource 会再校验一次），与 /mail/send 一样未授权返回 403。
+	previewFrom, previewFromName, err := a.authorizedSender(r.Context(), mb, compose.From)
+	if err != nil {
+		if errors.Is(err, errSenderNotAuthorized) {
+			respondError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		a.log.Error("request failed", "handler", "schedule send", "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to schedule send")
+		return
+	}
+	if compose.FromName != "" && normalizeEmail(compose.From) == normalizeEmail(mb.Address) {
+		previewFromName = compose.FromName
+	}
 	if err := validateAttachmentLimit(compose.Attachments, userLimits(currentUser(r))); err != nil {
 		if errors.Is(err, errAttachmentTooLarge) || errors.Is(err, errTooManyAttachments) || errors.Is(err, errInvalidMIME) {
 			a.respondComposeInputError(w, err)
@@ -2973,7 +2992,7 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 	}
 	// Preflight the actual wire representation before creating a scheduled row.
 	// Match sendMailWithSource's generated header lengths and normalization.
-	preview, err := BuildMIME(MIMEMessage{From: mb.Address, FromName: mb.DisplayName,
+	preview, err := BuildMIME(MIMEMessage{From: previewFrom, FromName: previewFromName,
 		To: compose.To, CC: compose.CC, BCC: compose.BCC, Subject: compose.Subject,
 		Text: compose.Text, HTML: compose.HTML, Attachments: compose.Attachments,
 		InReplyTo: compose.InReplyTo, References: compose.References,
@@ -3551,7 +3570,9 @@ func (a *App) handleMove(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := a.applyMessageMove(r.Context(), msg, req.Folder); err != nil {
 		if isExternalIMAPRemoteMutationError(err) {
-			respondError(w, http.StatusBadGateway, err.Error())
+			// R7 BUG-002：底层 net/IMAP/DB 错误只写日志，响应只给固定文案。
+			a.log.Warn("external imap remote mutation failed", "message", msg.ID, "error", err)
+			respondError(w, http.StatusBadGateway, "外部邮箱远端操作失败，请稍后重试")
 			return
 		}
 		respondError(w, http.StatusInternalServerError, "failed to move message")
@@ -3659,7 +3680,9 @@ func (a *App) handleDeleteMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := a.applyMessageDelete(r.Context(), msg); err != nil {
 		if isExternalIMAPRemoteMutationError(err) {
-			respondError(w, http.StatusBadGateway, err.Error())
+			// R7 BUG-002：底层 net/IMAP/DB 错误只写日志，响应只给固定文案。
+			a.log.Warn("external imap remote mutation failed", "message", msg.ID, "error", err)
+			respondError(w, http.StatusBadGateway, "外部邮箱远端操作失败，请稍后重试")
 			return
 		}
 		respondError(w, http.StatusInternalServerError, "failed to delete message")

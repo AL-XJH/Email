@@ -125,8 +125,23 @@ export function LoginPage() {
     >
       <form
         className="space-y-4"
+        // 关闭浏览器原生校验：其提示跟随浏览器 locale，改在提交时用 uiText 校验。
+        noValidate
         onSubmit={(e) => {
           e.preventDefault()
+          const values = new FormData(e.currentTarget)
+          if (challengeToken || linuxDoTwoFactorRequired) {
+            if (!/^\d{6}$/.test(String(values.get("twoFactorCode") || "").trim())) {
+              toast({ title: uiText("请输入 6 位双因素验证码") })
+              return
+            }
+          } else if (
+            !String(values.get("email") || "").trim() ||
+            !String(values.get("password") || "")
+          ) {
+            toast({ title: uiText("请输入邮箱和密码") })
+            return
+          }
           if (linuxDoTwoFactorRequired) {
             linuxDoTwoFactor.mutate(new FormData(e.currentTarget))
             return

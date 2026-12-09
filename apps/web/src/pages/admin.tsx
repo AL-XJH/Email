@@ -1020,9 +1020,10 @@ function PermissionGroupDialog({
     onSuccess: () => {
       invalidateAdmin(qc)
       setDialogOpen(false)
-      toast({ title: group ? "权限组已更新" : "权限组已创建" })
+      toast({ title: uiText(group ? "权限组已更新" : "权限组已创建") })
     },
-    onError: (e) => toast({ title: group ? "更新失败" : "创建失败", description: errorMessage(e) }),
+    onError: (e) =>
+      toast({ title: uiText(group ? "更新失败" : "创建失败"), description: errorMessage(e) }),
   })
   const trigger = group ? null : (
     <DialogTrigger asChild>
@@ -2405,7 +2406,7 @@ function AdminDeliveryQueueSection({
       <CardContent className="space-y-4 p-6">
         <div className="grid grid-cols-2 gap-3 sm:flex sm:items-center">
           <Select value={type} onValueChange={setType}>
-            <SelectTrigger className="sm:w-[140px]">
+            <SelectTrigger className="sm:w-[140px]" aria-label={uiText("类型筛选")}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -2416,7 +2417,7 @@ function AdminDeliveryQueueSection({
             </SelectContent>
           </Select>
           <Select value={status} onValueChange={setStatus}>
-            <SelectTrigger className="sm:w-[120px]">
+            <SelectTrigger className="sm:w-[120px]" aria-label={uiText("状态筛选")}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -2605,7 +2606,7 @@ function AdminDeliveryQueueSection({
       </CardContent>
       <ConfirmDialog
         open={!!confirmCancel}
-        title="取消这个任务？"
+        title={uiText("取消这个任务？")}
         description={uiMessage(
           confirmCancel?.queueType === "send"
             ? "取消后这条排队中的邮件会被丢弃，无法再重试；已投递或正在投递的任务不受影响。"
@@ -3000,7 +3001,7 @@ function SystemSettingsSection({
         ))}
         <ConfirmDialog
           open={pendingSettingsTab !== null}
-          title="当前标签有未保存的修改，切换会丢弃这些修改，继续？"
+          title={uiText("当前标签有未保存的修改，切换会丢弃这些修改，继续？")}
           confirmText="丢弃并切换"
           destructive
           onOpenChange={(nextOpen) => {
@@ -3766,7 +3767,7 @@ function SystemSettingsSection({
                           setLinuxDoRegistrationGroupIds(value === "none" ? [] : [value])
                         }
                       >
-                        <SelectTrigger>
+                        <SelectTrigger aria-label={uiText("Linux.do 注册后加入的用户组")}>
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -3855,7 +3856,8 @@ function RegistrationInvitesPanel() {
   })
   const [createOpen, setCreateOpen] = React.useState(false)
   const [code, setCode] = React.useState("")
-  const [maxUses, setMaxUses] = React.useState(1)
+  // 存字符串：受控 number 输入框清空时 Number("") 会回填为 0。
+  const [maxUses, setMaxUses] = React.useState("1")
   const [groupId, setGroupId] = React.useState("")
   const [removeItem, setRemoveItem] = React.useState<RegistrationInvite | null>(null)
   const groups = useQuery({
@@ -3872,14 +3874,14 @@ function RegistrationInvitesPanel() {
     mutationFn: () =>
       api.createRegistrationInvite({
         code: code.trim() || undefined,
-        maxUses,
+        maxUses: Number(maxUses),
         permissionGroupIds: groupId ? [groupId] : [],
       }),
     onSuccess: (item) => {
       qc.invalidateQueries({ queryKey: ["admin", "registration-invites"] })
       setCreateOpen(false)
       setCode("")
-      setMaxUses(1)
+      setMaxUses("1")
       setGroupId("")
       toast({ title: uiText("邀请码已创建"), description: item.code })
     },
@@ -3896,7 +3898,8 @@ function RegistrationInvitesPanel() {
   })
   const items = invites.data?.items || []
   const submitCreate = () => {
-    if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > 1_000_000) {
+    const parsedMaxUses = maxUses.trim() === "" ? Number.NaN : Number(maxUses)
+    if (!Number.isInteger(parsedMaxUses) || parsedMaxUses < 1 || parsedMaxUses > 1_000_000) {
       toast({ title: uiText("可用次数必须在 1 到 1000000 之间") })
       return
     }
@@ -3940,7 +3943,7 @@ function RegistrationInvitesPanel() {
                   min={1}
                   max={1_000_000}
                   value={maxUses}
-                  onChange={(event) => setMaxUses(Number(event.target.value))}
+                  onChange={(event) => setMaxUses(event.target.value)}
                 />
               </div>
               <div className="space-y-2">
@@ -4011,7 +4014,7 @@ function RegistrationInvitesPanel() {
                       aria-label={uiText("复制邀请码")}
                       onClick={() =>
                         void copyToClipboard(item.code).then((ok) =>
-                          toast({ title: ok ? "邀请码已复制" : "复制失败，请手动选择" })
+                          toast({ title: uiText(ok ? "邀请码已复制" : "复制失败，请手动选择") })
                         )
                       }
                     >
@@ -6234,7 +6237,7 @@ function DNSRecordRow({ record }: { record: DNSRecord }) {
           className="h-7 gap-1 text-xs"
           onClick={() => {
             void copyToClipboard(text).then((ok) =>
-              toast({ title: ok ? "已复制" : "复制失败，请手动选择" })
+              toast({ title: uiText(ok ? "已复制" : "复制失败，请手动选择") })
             )
           }}
         >

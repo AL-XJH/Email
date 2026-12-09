@@ -464,7 +464,9 @@ export function ProfilePage() {
           current ? { ...current, preferences: data.preferences } : current
       )
       toast({
-        title: data.preferences.showRemoteImages ? "已默认显示远程图片" : "已关闭默认显示远程图片",
+        title: uiText(
+          data.preferences.showRemoteImages ? "已默认显示远程图片" : "已关闭默认显示远程图片"
+        ),
       })
     },
     onError: (error) => toast({ title: uiText("设置失败"), description: errorMessage(error) }),
@@ -697,7 +699,7 @@ export function ProfilePage() {
     mutationFn: api.requestForwardAddressVerification,
     onSuccess: (item) => {
       qc.invalidateQueries({ queryKey: ["forward-addresses"] })
-      toast({ title: item.verified ? "邮箱已验证" : "验证码已发送" })
+      toast({ title: uiText(item.verified ? "邮箱已验证" : "验证码已发送") })
     },
     onError: (error) => toast({ title: uiText("发送失败"), description: errorMessage(error) }),
   })
@@ -917,7 +919,7 @@ export function ProfilePage() {
   const logout = useLogout()
   async function copy(text: string) {
     const ok = await copyToClipboard(text)
-    toast({ title: ok ? "已复制" : "复制失败，请手动选择文本" })
+    toast({ title: uiText(ok ? "已复制" : "复制失败，请手动选择文本") })
   }
   function setTab(next: Tab) {
     const visibleNext = visibleTabKeys.includes(next) ? next : "profile"

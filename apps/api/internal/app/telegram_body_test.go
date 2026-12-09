@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHTMLToPlainTextKeepsParagraphs(t *testing.T) {
@@ -63,7 +64,17 @@ func TestTelegramReceivedStampUsesAbsoluteDate(t *testing.T) {
 	}
 }
 
+// R7 BUG-010：卡片时间按 ruleDateLocation() 渲染，未配置时回退 time.Local；
+// 期望值按 UTC 写死，所以测试显式固定时区并在结束时恢复。
+func pinRuleDateZoneUTC(t *testing.T) {
+	t.Helper()
+	prev := ruleDateZone.Load()
+	ruleDateZone.Store(time.UTC)
+	t.Cleanup(func() { ruleDateZone.Store(prev) })
+}
+
 func TestTelegramCardTextLayout(t *testing.T) {
+	pinRuleDateZoneUTC(t)
 	card := telegramCardText("您的临时验证码", "ChatGPT", "noreply@chatgpt.example", "me@example.test", "2026-12-04T10:53:21Z")
 	want := "您的临时验证码\n" + telegramCardDivider + "\nFrom\t:\tChatGPT <noreply@chatgpt.example>\nTo\t\t:\tme@example.test\nDate\t:\t12/04 10:53"
 	if card != want {
@@ -73,6 +84,7 @@ func TestTelegramCardTextLayout(t *testing.T) {
 
 // 新卡片把正文放进引用块，最多 12 行；第 13 行只留省略号。
 func TestTelegramCardCarriesBodyInQuote(t *testing.T) {
+	pinRuleDateZoneUTC(t)
 	parts := telegramMessagePartsFor(telegramMessageContent{
 		From: "Sender", Subject: "主题", Body: "这段正文应该出现在推送卡片里", ReceivedAt: "2026-12-04T10:53:21Z",
 	})

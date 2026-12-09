@@ -449,6 +449,13 @@ func sendSMTPPlain(addr, host string, auth smtp.Auth, from string, recipients []
 		return smtpSendResult{}, err
 	}
 	defer client.Close()
+	// R7 BUG-006：未强制 TLS 时也做机会式 STARTTLS；仅在中继未通告时才明文继续。
+	// 通告了却升级失败则报错，不回退明文（避免降级）。
+	if ok, _ := client.Extension("STARTTLS"); ok {
+		if err := client.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
+			return smtpSendResult{}, err
+		}
+	}
 	return sendSMTPMessage(client, auth, from, recipients, mimeBytes)
 }
 

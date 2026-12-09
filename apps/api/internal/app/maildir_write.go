@@ -827,7 +827,10 @@ func (a *App) removeMaildirFolderIfEmpty(mailboxID, folderName string) {
 	if root == "" || strings.TrimSpace(mailboxID) == "" || strings.TrimSpace(folderName) == "" {
 		return
 	}
-	mb, err := a.maildirMailboxByID(context.Background(), mailboxID)
+	// R7 BUG-008：查询加超时，避免 SQLite 被锁时无限阻塞。
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	mb, err := a.maildirMailboxByID(ctx, mailboxID)
 	if err != nil {
 		return
 	}

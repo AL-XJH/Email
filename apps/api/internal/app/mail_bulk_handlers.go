@@ -335,7 +335,9 @@ func (a *App) applyMessageDeleteOne(ctx context.Context, msg *MailMessage) error
 	if mapErr != nil {
 		// 读映射失败不能当成「本地邮件」直接删本地：远端那份还在，下一轮同步
 		// 会把它重新导回来。交给调用方报错，等同步状态可读后再删。
-		return externalIMAPRemoteError("读取外部邮件同步状态失败：%v", mapErr)
+		// R7 BUG-002：DB 错误只写日志，不回显给客户端。
+		a.log.Warn("failed to read external imap mappings before delete", "message", msg.ID, "error", mapErr)
+		return externalIMAPRemoteError("读取外部邮件同步状态失败，请稍后重试")
 	}
 	if len(mappings) > 0 {
 		accountID := mappings[0].AccountID
