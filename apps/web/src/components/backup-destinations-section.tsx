@@ -532,7 +532,7 @@ export function BackupDestinationsSection() {
                       onCheckedChange={() => toggle(selected)}
                     />
                   </div>
-                  <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+                  <div className="space-y-2">
                     <BackupRunNowButton
                       key={`run-${me.data?.user.id || ""}-${selected.id}`}
                       userId={me.data?.user.id || ""}
@@ -541,9 +541,11 @@ export function BackupDestinationsSection() {
                       editable={editable}
                       onCreated={setInspectedJob}
                     />
-                    <p className="flex min-w-0 items-start gap-1.5 pt-2 text-xs leading-5 text-muted-foreground">
+                    <p className="flex items-start gap-1.5 text-xs leading-5 text-muted-foreground">
                       <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      {uiText("可新建不停服在线备份或上传已有归档；生产覆盖恢复尚未接入")}
+                      <span className="min-w-0">
+                        {uiText("可新建不停服在线备份或上传已有归档；生产覆盖恢复尚未接入")}
+                      </span>
                     </p>
                   </div>
                   <dl className="grid grid-cols-2 gap-x-6 gap-y-4">
