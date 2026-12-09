@@ -719,7 +719,8 @@ export function MailPage() {
     enabled: !!sendQueueAuditId && canViewSendQueue,
   })
   const mailRefreshInterval = publicSettings.data?.mailAutoRefresh
-    ? Math.max(publicSettings.data.mailRefreshMs || 30000, 5000)
+    ? // 下限 5 秒；上限 1 小时，防止超过定时器上限（2^31-1ms）后退化成约 1ms 的轮询风暴。
+      Math.min(Math.max(publicSettings.data.mailRefreshMs || 30000, 5000), 3_600_000)
     : false
   // 只有「未筛选的纯收件箱」才能直接拿列表首屏做新邮件通知源。
   // 带筛选（星标/有附件）时列表里没有新到邮件，必须回退到不带筛选的探针，
@@ -1964,8 +1965,22 @@ export function MailPage() {
   const messagePages =
     (mailView === "external" ? externalMessages.data?.pages : messages.data?.pages) || []
   const currentMessagePage = messagePages[messagePageIndex] || messagePages[0]
-  const allMessages = currentMessagePage?.items || []
+  const allMessages = React.useMemo(
+    () => currentMessagePage?.items || [],
+    [currentMessagePage?.items]
+  )
   const messageTotalCount = currentMessagePage?.totalCount
+  // 搜索条件变化后，旧的选中邮件若不在新结果中就清空，避免详情区像是命中了搜索。
+  const selectionQueryRef = React.useRef(debouncedQuery)
+  const messagesSettled =
+    !!currentMessagePage && !messages.isFetching && !externalMessages.isFetching
+  React.useEffect(() => {
+    if (selectionQueryRef.current === debouncedQuery || !messagesSettled) return
+    selectionQueryRef.current = debouncedQuery
+    if (selectedId && !allMessages.some((message) => message.id === selectedId)) {
+      setSelectedId(null)
+    }
+  }, [allMessages, debouncedQuery, messagesSettled, selectedId])
   React.useEffect(() => {
     if (
       messagePageIndex > 0 &&
@@ -3356,6 +3371,8 @@ export function MailPage() {
               className="h-9 w-9 shrink-0 rounded-lg"
               onClick={copyCurrentMailbox}
               disabled={!selectedMailbox}
+              aria-label={uiText("复制邮箱地址")}
+              title={uiText("复制邮箱地址")}
             >
               <Copy className="h-4 w-4" />
             </Button>
@@ -3391,9 +3408,10 @@ export function MailPage() {
           <SidebarGroup className="p-0">
             {!sidebarCollapsed && (
               <div className="flex items-center justify-between px-2 pb-1 pt-3">
-                <button
+                <Button
                   type="button"
-                  className="flex items-center gap-1 text-xs font-semibold uppercase text-muted-foreground transition-colors hover:text-foreground"
+                  variant="ghost"
+                  className="h-auto gap-1 p-0 text-xs font-semibold uppercase text-muted-foreground hover:bg-transparent hover:text-foreground [&_svg]:size-3.5"
                   aria-expanded={!externalCollapsed}
                   onClick={() => setExternalCollapsed((value) => !value)}
                 >
@@ -3406,7 +3424,7 @@ export function MailPage() {
                   <SidebarGroupLabel className="m-0 h-5 p-0 text-xs font-semibold uppercase text-muted-foreground">
                     {uiText("外部邮箱")}
                   </SidebarGroupLabel>
-                </button>
+                </Button>
               </div>
             )}
             <SidebarGroupContent>
@@ -3522,9 +3540,10 @@ export function MailPage() {
         <SidebarGroup className="p-0">
           {!sidebarCollapsed && (
             <div className="flex items-center justify-between px-2 pb-1 pt-3">
-              <button
+              <Button
                 type="button"
-                className="flex items-center gap-1 text-xs font-semibold uppercase text-muted-foreground transition-colors hover:text-foreground"
+                variant="ghost"
+                className="h-auto gap-1 p-0 text-xs font-semibold uppercase text-muted-foreground hover:bg-transparent hover:text-foreground [&_svg]:size-3.5"
                 aria-expanded={!foldersCollapsed}
                 onClick={() => setFoldersCollapsed((value) => !value)}
               >
@@ -3537,7 +3556,7 @@ export function MailPage() {
                 <SidebarGroupLabel className="m-0 h-5 p-0 text-xs font-semibold uppercase text-muted-foreground">
                   {uiText("文件夹")}
                 </SidebarGroupLabel>
-              </button>
+              </Button>
             </div>
           )}
           <SidebarGroupContent>
@@ -3557,9 +3576,10 @@ export function MailPage() {
           <SidebarGroup className="p-0">
             {!sidebarCollapsed && (
               <div className="flex items-center justify-between px-2 pb-1 pt-3">
-                <button
+                <Button
                   type="button"
-                  className="flex items-center gap-1 text-xs font-semibold uppercase text-muted-foreground transition-colors hover:text-foreground"
+                  variant="ghost"
+                  className="h-auto gap-1 p-0 text-xs font-semibold uppercase text-muted-foreground hover:bg-transparent hover:text-foreground [&_svg]:size-3.5"
                   aria-expanded={!labelsCollapsed}
                   aria-haspopup={canManageSelectedLabels ? "menu" : undefined}
                   onClick={() => {
@@ -3581,7 +3601,7 @@ export function MailPage() {
                   <SidebarGroupLabel className="m-0 h-5 p-0 text-xs font-semibold uppercase text-muted-foreground">
                     {uiText("标签")}
                   </SidebarGroupLabel>
-                </button>
+                </Button>
               </div>
             )}
             <SidebarGroupContent>
@@ -3952,10 +3972,11 @@ export function MailPage() {
               </div>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
                     className={cn(
-                      "relative inline-flex h-9 flex-none items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-[border-color,background-color,color,box-shadow] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/20",
+                      "relative inline-flex h-9 flex-none items-center gap-1.5 rounded-lg border px-2.5 text-xs font-normal transition-[border-color,background-color,color,box-shadow] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/20",
                       mailFilter === "all"
                         ? "border-input bg-background/80 text-muted-foreground shadow-[var(--control-shadow)] hover:border-brand/30 hover:bg-accent/70 hover:text-foreground"
                         : "border-brand/30 bg-brand-soft text-brand"
@@ -3963,7 +3984,7 @@ export function MailPage() {
                   >
                     <SlidersHorizontal className="h-4 w-4" />
                     <span className="hidden sm:inline">{uiText("筛选")}</span>
-                  </button>
+                  </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   {(Object.keys(filterLabels) as MailFilter[])
@@ -6948,14 +6969,15 @@ function CompactMailView({
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {filterLabel && (
-            <button
+            <Button
               type="button"
+              variant="ghost"
               onClick={onClearFilter}
               aria-label={uiText("清除筛选 {0}", [filterLabel])}
-              className="max-w-[40vw] truncate rounded-lg bg-brand-soft px-2 py-1 text-xs font-medium text-brand"
+              className="block h-auto max-w-[40vw] truncate rounded-lg bg-brand-soft px-2 py-1 text-xs font-medium text-brand hover:bg-brand-soft hover:text-brand"
             >
               {filterLabel} ×
-            </button>
+            </Button>
           )}
           {selectedIds.length > 0 ? (
             <>

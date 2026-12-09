@@ -2,6 +2,7 @@ import * as React from "react"
 import { buildMailFrameSrcDoc } from "@/components/mail-content"
 import { rebuildSrcsetWithoutRemote } from "@/lib/srcset"
 import { translateUiText, uiText, useLanguage } from "@/lib/language"
+import { Button } from "@/components/ui/button"
 import { useMe } from "@/hooks/use-me"
 
 /**
@@ -442,13 +443,15 @@ export function MailHtmlFrame({
   return (
     <div className="relative">
       {blocked.count > 0 && !showRemote && (
-        <button
+        <Button
           type="button"
+          variant="outline"
+          size="sm"
           onClick={() => setShowRemote(true)}
-          className="mb-2 rounded-md border bg-background px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
+          className="mb-2 h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
         >
           {uiText("显示远程图片")}
-        </button>
+        </Button>
       )}
       <iframe
         ref={iframeRef}

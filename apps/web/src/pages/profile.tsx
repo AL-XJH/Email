@@ -1168,6 +1168,7 @@ export function ProfilePage() {
     if (tab === "apiTokens")
       return (
         <ApiTokensSection
+          user={user}
           items={apiTokens.data?.items || []}
           loading={apiTokens.isLoading}
           pending={createApiToken.isPending || updateApiToken.isPending || deleteApiToken.isPending}
@@ -1427,13 +1428,15 @@ function ProfileOverview({
                     onClick={() => removeAvatar.mutate()}
                     disabled={removeAvatar.isPending}
                   >
-                    {removeAvatar.isPending ? "移除中..." : "移除头像"}
+                    {removeAvatar.isPending ? uiText("移除中...") : uiText("移除头像")}
                   </Button>
                 )}
               </div>
-              <p className="text-xs text-muted-foreground">支持 JPG、PNG、WebP，最大 2 MB</p>
+              <p className="text-xs text-muted-foreground">
+                {uiText("支持 JPG、PNG、WebP，最大 2 MB")}
+              </p>
             </div>
-            <input
+            <Input
               ref={avatarInputRef}
               type="file"
               accept="image/jpeg,image/png,image/webp,image/gif"
@@ -3104,6 +3107,27 @@ const apiTokenScopeOptions = [
   ["aliases:write", "管理别名"],
 ] as const
 
+// 与 docs/API.md 的 scope 权限表一致：管理类 scope 需要至少一个 admin.* 权限，
+// 重置密码还需 admin.users.reset_password。scope 只会收缩权限，不向无权用户展示。
+const apiTokenAdminScopes = new Set([
+  "domains:read",
+  "domains:write",
+  "mailboxes:read",
+  "mailboxes:write",
+  "users:reset-password",
+  "dns:read",
+  "dns:check",
+  "aliases:read",
+  "aliases:write",
+])
+
+function apiTokenScopeAllowed(user: User | undefined | null, scope: string) {
+  if (!apiTokenAdminScopes.has(scope)) return true
+  if (!hasAdminAccess(user)) return false
+  if (scope === "users:reset-password") return hasPermission(user, "admin.users.reset_password")
+  return true
+}
+
 function toggleApiTokenScope(current: string[], value: string, checked: boolean) {
   if (checked) {
     if (value === "*") return ["*"]
@@ -3121,6 +3145,7 @@ function apiTokenScopesEqual(a: string[], b: string[]) {
 }
 
 function ApiTokensSection({
+  user,
   items,
   loading,
   pending,
@@ -3129,6 +3154,7 @@ function ApiTokensSection({
   onDelete,
   onCopy,
 }: {
+  user: User | undefined | null
   items: APIToken[]
   loading: boolean
   pending: boolean
@@ -3207,17 +3233,14 @@ function ApiTokensSection({
         <CardHeader>
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <CardTitle>创建 Token</CardTitle>
-              <div className="mt-1 text-sm text-muted-foreground">
-                {uiText("用于服务端集成调用 `/api/open`，创建后请立即保存。")}
-              </div>
+              <CardTitle>{uiText("创建 Token")}</CardTitle>
             </div>
           </div>
         </CardHeader>
         <CardContent className="space-y-5">
           {createdToken && (
             <div className="rounded-lg border border-amber-200 bg-amber-50/80 p-4 text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-100">
-              <div className="text-sm font-medium">{uiText("只显示一次")}</div>
+              <div className="text-sm font-medium">{uiText("只显示一次，请立即复制保存")}</div>
               <div className="mt-2 flex min-w-0 flex-col gap-2 sm:flex-row">
                 <code className="min-w-0 flex-1 overflow-x-auto rounded border border-border/70 bg-background/80 px-3 py-2 text-xs">
                   {createdToken}
@@ -3264,22 +3287,24 @@ function ApiTokensSection({
             </div>
             <Field label={uiText("授权范围")}>
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {apiTokenScopeOptions.map(([value, label]) => (
-                  <label
-                    key={value}
-                    className="flex items-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-sm"
-                  >
-                    <Checkbox
-                      checked={scopes.includes(value)}
-                      onCheckedChange={(checked) =>
-                        setScopes((current) =>
-                          toggleApiTokenScope(current, value, checked === true)
-                        )
-                      }
-                    />
-                    <span>{uiText(label)}</span>
-                  </label>
-                ))}
+                {apiTokenScopeOptions
+                  .filter(([value]) => apiTokenScopeAllowed(user, value))
+                  .map(([value, label]) => (
+                    <label
+                      key={value}
+                      className="flex items-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-sm"
+                    >
+                      <Checkbox
+                        checked={scopes.includes(value)}
+                        onCheckedChange={(checked) =>
+                          setScopes((current) =>
+                            toggleApiTokenScope(current, value, checked === true)
+                          )
+                        }
+                      />
+                      <span>{uiText(label)}</span>
+                    </label>
+                  ))}
               </div>
             </Field>
             <div className="flex justify-end">
@@ -3419,22 +3444,27 @@ function ApiTokensSection({
             <DialogTitle>{uiText("编辑 Token 权限")}</DialogTitle>
           </DialogHeader>
           <div className="grid gap-2 sm:grid-cols-2">
-            {apiTokenScopeOptions.map(([value, label]) => (
-              <label
-                key={value}
-                className="flex items-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-sm"
-              >
-                <Checkbox
-                  checked={editingScopes.includes(value)}
-                  onCheckedChange={(checked) =>
-                    setEditingScopes((current) =>
-                      toggleApiTokenScope(current, value, checked === true)
-                    )
-                  }
-                />
-                <span>{uiText(label)}</span>
-              </label>
-            ))}
+            {apiTokenScopeOptions
+              .filter(
+                ([value]) =>
+                  apiTokenScopeAllowed(user, value) || (editingToken?.scopes || []).includes(value)
+              )
+              .map(([value, label]) => (
+                <label
+                  key={value}
+                  className="flex items-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-sm"
+                >
+                  <Checkbox
+                    checked={editingScopes.includes(value)}
+                    onCheckedChange={(checked) =>
+                      setEditingScopes((current) =>
+                        toggleApiTokenScope(current, value, checked === true)
+                      )
+                    }
+                  />
+                  <span>{uiText(label)}</span>
+                </label>
+              ))}
           </div>
           <Field label={uiText("当前密码")}>
             <Input

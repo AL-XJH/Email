@@ -1177,7 +1177,8 @@ export function ComposeDialog({
                 value={subjectValue}
                 onChange={(event) => {
                   userEditedRef.current = true
-                  setSubjectValue(event.target.value)
+                  // 主题是单行头字段：粘贴进来的换行统一替换为空格。
+                  setSubjectValue(event.target.value.replace(/[\r\n]+/g, " "))
                 }}
                 className="h-9 min-w-0 flex-none rounded-md border border-border/50 bg-muted/70 px-2 shadow-none focus-visible:ring-1 focus-visible:ring-brand/20 sm:flex-1"
               />
@@ -2038,13 +2039,14 @@ function MailBodyComposer({
           <div className="flex items-center justify-between gap-2 px-4 py-2 text-xs text-muted-foreground sm:px-6">
             <span className="truncate">{uiText("以下是原邮件，发送时原样附带（只读）")}</span>
             {onRemoveQuote && (
-              <button
+              <Button
                 type="button"
-                className="shrink-0 rounded px-1.5 py-0.5 hover:bg-accent hover:text-foreground"
+                variant="ghost"
+                className="h-auto shrink-0 rounded px-1.5 py-0.5 text-xs font-normal hover:bg-accent hover:text-foreground"
                 onClick={onRemoveQuote}
               >
                 {uiText("删除")}
-              </button>
+              </Button>
             )}
           </div>
           <div className="max-h-[360px] overflow-y-auto overflow-x-hidden border-t border-border/70 bg-white px-2 py-2 sm:px-4">

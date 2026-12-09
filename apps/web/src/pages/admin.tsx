@@ -858,11 +858,6 @@ function PermissionGroupsSection({
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div>
             <CardTitle>{uiText("权限组管理")}</CardTitle>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {uiText(
-                "注册用户默认继承“普通用户”系统组；编辑该组并取消“发送邮件”即可统一设为只收不发。"
-              )}
-            </p>
           </div>
           {canCreate && <PermissionGroupDialog catalog={catalog} />}
         </div>
@@ -901,7 +896,7 @@ function PermissionGroupsSection({
                 {(canUpdate || canDelete) && (
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button variant="ghost" size="icon">
+                      <Button variant="ghost" size="icon" aria-label={uiText("更多操作")}>
                         <MoreHorizontal className="h-4 w-4" />
                       </Button>
                     </DropdownMenuTrigger>
@@ -3016,6 +3011,7 @@ function SystemSettingsSection({
                   label={uiText("Maildir 扫描秒数")}
                   type="number"
                   min={1}
+                  max={86400}
                   defaultValue={String(settings?.maildirScanSeconds || 5)}
                 />
                 <SwitchRow
@@ -3057,9 +3053,6 @@ function SystemSettingsSection({
                         ? uiText("正在下载并解压...")
                         : uiText("从 GitHub 下载并应用")}
                     </Button>
-                    <span className="text-xs text-muted-foreground">
-                      {uiText("下载会覆盖同名图标，并删除新包中不存在的旧图标。")}
-                    </span>
                     <ConfirmDialog
                       open={logoPackConfirmOpen}
                       title={uiText("下载并应用图标包？")}
@@ -3336,6 +3329,7 @@ function SystemSettingsSection({
                       label={uiText("刷新间隔秒数")}
                       type="number"
                       min={5}
+                      max={3600}
                       defaultValue={String(settings?.mailRefreshSeconds || 30)}
                     />
                   </div>
@@ -3446,7 +3440,7 @@ function SystemSettingsSection({
                 />
                 <p className="text-sm leading-relaxed text-muted-foreground">
                   {uiText(
-                    "启用前需要在 BotFather 里为机器人配置 Mini App 域名（例如 mail.alxjh.cn），否则 Telegram 会拒绝打开 /tg。"
+                    "启用前需要在 BotFather 里为机器人配置 Mini App 域名（例如 mail.example.com），否则 Telegram 会拒绝打开 /tg。"
                   )}
                 </p>
               </CardContent>
@@ -3538,6 +3532,7 @@ function SystemSettingsSection({
                         label={uiText("后台同步间隔秒数")}
                         type="number"
                         min={30}
+                        max={86400}
                         defaultValue={String(settings?.externalImapSyncSeconds || 300)}
                       />
                     </div>
@@ -3854,9 +3849,6 @@ function RegistrationInvitesPanel() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="font-medium">{uiText("邀请码")}</div>
-          <div className="text-xs text-muted-foreground">
-            {uiText("邀请码可重复查看，每次成功注册会扣减一次。")}
-          </div>
         </div>
         <Dialog open={createOpen} onOpenChange={setCreateOpen}>
           <DialogTrigger asChild>

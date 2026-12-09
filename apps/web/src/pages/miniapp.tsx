@@ -1,19 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { useMinSpin } from "@/lib/use-min-spin"
-import {
-  ArrowLeft,
-  ChevronDown,
-  Inbox,
-  Paperclip,
-  PenLine,
-  RefreshCw,
-  Send,
-  Star,
-} from "lucide-react"
+import { ArrowLeft, Inbox, Paperclip, PenLine, RefreshCw, Send, Star } from "lucide-react"
 import { api, type MailMessage, type Mailbox } from "@/lib/api"
 import { MailHtmlFrame } from "@/components/mail-html-frame"
 import { inlineImageSources } from "@/lib/mail-format"
 import { ApiError, errorMessage as safeErrorMessage } from "@/lib/ui-errors"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 
 const GENERIC_ERROR_MESSAGE = safeErrorMessage(undefined)
 
@@ -26,6 +27,7 @@ declare global {
         expand: () => void
         setHeaderColor?: (color: string) => void
         setBackgroundColor?: (color: string) => void
+        isVersionAtLeast?: (version: string) => boolean
         HapticFeedback?: { impactOccurred: (style: string) => void }
       }
     }
@@ -110,8 +112,11 @@ export function MiniAppPage() {
     const webApp = window.Telegram?.WebApp
     webApp?.ready()
     webApp?.expand()
-    webApp?.setHeaderColor?.("#f8fafc")
-    webApp?.setBackgroundColor?.("#f8fafc")
+    // setHeaderColor/setBackgroundColor 自 Bot API 6.1 起才支持，旧客户端调用只会产生警告。
+    if (webApp?.isVersionAtLeast?.("6.1")) {
+      webApp.setHeaderColor?.("#f8fafc")
+      webApp.setBackgroundColor?.("#f8fafc")
+    }
     let cancelled = false
     const boot = async () => {
       try {
@@ -134,6 +139,12 @@ export function MiniAppPage() {
         try {
           list = await api.myMailboxes()
         } catch (err) {
+          // 没有 initData 时 401 只说明没从 Telegram 打开，不是「会话失效」。
+          if (!initData && err instanceof ApiError && err.status === 401) {
+            throw new Error("没有拿到 Telegram 登录信息，请从机器人菜单重新打开。", {
+              cause: err,
+            })
+          }
           throw new Error(
             sessionError ||
               errorMessage(
@@ -303,9 +314,9 @@ export function MiniAppPage() {
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
             {error || "没有找到可用的邮箱。"}
           </p>
-          <button
+          <Button
             type="button"
-            className="mt-4 h-10 w-full rounded-md bg-primary text-sm font-medium text-primary-foreground"
+            className="mt-4 h-10 w-full"
             onClick={() => {
               setError("")
               setBooting(true)
@@ -313,7 +324,7 @@ export function MiniAppPage() {
             }}
           >
             重试
-          </button>
+          </Button>
         </div>
       </div>
     )
@@ -324,9 +335,11 @@ export function MiniAppPage() {
       <header className="sticky top-0 z-10 border-b border-border/70 bg-background/95 backdrop-blur">
         <div className="flex items-center gap-2 px-3 py-2">
           {view.kind !== "list" ? (
-            <button
+            <Button
               type="button"
-              className="flex size-9 shrink-0 items-center justify-center rounded-md border border-border/70 bg-card text-foreground"
+              variant="outline"
+              size="icon"
+              className="shrink-0"
               onClick={() => {
                 setView({ kind: "list" })
                 setOpen(null)
@@ -335,7 +348,7 @@ export function MiniAppPage() {
               aria-label="返回"
             >
               <ArrowLeft className="size-4" />
-            </button>
+            </Button>
           ) : (
             <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-brand-soft text-brand">
               <Inbox className="size-4" />
@@ -358,30 +371,32 @@ export function MiniAppPage() {
           {view.kind === "list" ? (
             <div className="flex shrink-0 items-center gap-1.5">
               {mailboxes.length > 1 ? (
-                <label className="relative flex items-center">
-                  <select
-                    className="h-8 max-w-[8.5rem] appearance-none truncate rounded-md border border-border/70 bg-card pl-2 pr-7 text-[11px] font-medium outline-none"
-                    value={mailboxId}
-                    onChange={(event) => setMailboxId(event.target.value)}
+                <Select value={mailboxId} onValueChange={setMailboxId}>
+                  <SelectTrigger
+                    className="h-8 max-w-[8.5rem] text-[11px] font-medium"
                     aria-label="选择邮箱"
                   >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
                     {mailboxes.map((item) => (
-                      <option key={item.id} value={item.id}>
+                      <SelectItem key={item.id} value={item.id}>
                         {item.address}
-                      </option>
+                      </SelectItem>
                     ))}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute right-1.5 size-3.5 text-muted-foreground" />
-                </label>
+                  </SelectContent>
+                </Select>
               ) : null}
-              <button
+              <Button
                 type="button"
-                className="flex size-8 items-center justify-center rounded-md border border-border/70 bg-card"
+                variant="outline"
+                size="icon"
+                className="size-8"
                 onClick={() => void loadMessages(mailboxId, folder, true)}
                 aria-label="刷新"
               >
                 <RefreshCw className={refreshSpin ? "size-3.5 animate-spin" : "size-3.5"} />
-              </button>
+              </Button>
             </div>
           ) : null}
         </div>
@@ -389,18 +404,21 @@ export function MiniAppPage() {
           <div className="px-3 pb-2">
             <div className="flex rounded-md border border-border/70 bg-muted p-0.5">
               {(["Inbox", "Sent"] as ListFolder[]).map((item) => (
-                <button
+                <Button
                   key={item}
                   type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-pressed={folder === item}
                   className={
                     folder === item
-                      ? "flex-1 rounded-sm bg-card px-3 py-1.5 text-[12px] font-medium text-brand"
-                      : "flex-1 rounded-sm px-3 py-1.5 text-[12px] font-medium text-muted-foreground"
+                      ? "h-auto flex-1 rounded-sm bg-card px-3 py-1.5 text-[12px] text-brand"
+                      : "h-auto flex-1 rounded-sm px-3 py-1.5 text-[12px] text-muted-foreground"
                   }
                   onClick={() => setFolder(item)}
                 >
                   {item === "Inbox" ? "收件箱" : "已发送"}
-                </button>
+                </Button>
               ))}
             </div>
           </div>
@@ -429,10 +447,11 @@ export function MiniAppPage() {
           ) : (
             <div className="overflow-hidden rounded-md border border-border/70 bg-card">
               {messages.map((message, index) => (
-                <button
+                <Button
                   key={message.id}
                   type="button"
-                  className={`flex w-full flex-col gap-1 px-3 py-2.5 text-left transition-colors active:bg-accent/60 ${
+                  variant="ghost"
+                  className={`h-auto w-full flex-col items-stretch justify-start gap-1 whitespace-normal rounded-none px-3 py-2.5 text-left font-normal active:scale-100 ${
                     index > 0 ? "border-t border-border/60" : ""
                   } ${!message.isRead ? "bg-brand-soft/25" : ""}`}
                   onClick={() => void openMessage(message.id)}
@@ -471,7 +490,7 @@ export function MiniAppPage() {
                   <p className="line-clamp-1 text-[11px] leading-relaxed text-muted-foreground">
                     {message.snippet || "（无摘要）"}
                   </p>
-                </button>
+                </Button>
               ))}
             </div>
           )}
@@ -489,11 +508,14 @@ export function MiniAppPage() {
                   <h2 className="min-w-0 flex-1 break-words text-[15px] font-semibold leading-snug">
                     {open.subject || "(无主题)"}
                   </h2>
-                  <button
+                  <Button
                     type="button"
-                    className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border/70 bg-muted/50"
+                    variant="outline"
+                    size="icon"
+                    className="size-8 shrink-0"
                     onClick={() => void toggleStar(open)}
                     aria-label="星标"
+                    aria-pressed={open.isStarred}
                   >
                     <Star
                       className={
@@ -502,7 +524,7 @@ export function MiniAppPage() {
                           : "size-4 text-muted-foreground"
                       }
                     />
-                  </button>
+                  </Button>
                 </div>
                 <div className="mt-3 flex items-center gap-2">
                   <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-brand-soft text-[11px] font-semibold text-brand">
@@ -539,13 +561,9 @@ export function MiniAppPage() {
                 </div>
               ) : null}
               <div className="border-t border-border/60 p-2.5">
-                <button
-                  type="button"
-                  className="flex h-11 w-full items-center justify-center gap-2 rounded-md bg-primary text-sm font-medium text-primary-foreground"
-                  onClick={() => startCompose(open)}
-                >
+                <Button type="button" className="h-11 w-full" onClick={() => startCompose(open)}>
                   <PenLine className="size-4" /> 回复
-                </button>
+                </Button>
               </div>
             </article>
           )}
@@ -557,28 +575,33 @@ export function MiniAppPage() {
           <div className="space-y-3 rounded-md border border-border/70 bg-card p-3">
             <label className="block text-[11px] text-muted-foreground">
               发件人
-              <span className="relative mt-1 flex items-center">
-                <select
-                  className="h-11 w-full appearance-none rounded-md border border-input bg-background pl-2.5 pr-8 text-[13px] text-foreground outline-none focus:border-brand/50"
+              <span className="mt-1 flex items-center">
+                <Select
                   value={draft.mailboxId}
-                  onChange={(event) =>
-                    setDraft((current) => ({ ...current, mailboxId: event.target.value }))
+                  onValueChange={(value) =>
+                    setDraft((current) => ({ ...current, mailboxId: value }))
                   }
-                  aria-label="选择发件人"
                 >
-                  {sendableMailboxes.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.address}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="pointer-events-none absolute right-2 size-4 text-muted-foreground" />
+                  <SelectTrigger
+                    className="h-11 w-full text-[13px] text-foreground"
+                    aria-label="选择发件人"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {sendableMailboxes.map((item) => (
+                      <SelectItem key={item.id} value={item.id}>
+                        {item.address}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </span>
             </label>
             <label className="block text-[11px] text-muted-foreground">
               收件人
-              <input
-                className="mt-1 h-11 w-full rounded-md border border-input bg-background px-2.5 text-[13px] text-foreground outline-none focus:border-brand/50"
+              <Input
+                className="mt-1 h-11 px-2.5 text-[13px] text-foreground md:text-[13px]"
                 value={draft.to}
                 onChange={(event) =>
                   setDraft((current) => ({ ...current, to: event.target.value }))
@@ -590,32 +613,35 @@ export function MiniAppPage() {
             </label>
             <label className="block text-[11px] text-muted-foreground">
               主题
-              <input
-                className="mt-1 h-11 w-full rounded-md border border-input bg-background px-2.5 text-[13px] text-foreground outline-none focus:border-brand/50"
+              <Input
+                className="mt-1 h-11 px-2.5 text-[13px] text-foreground md:text-[13px]"
                 value={draft.subject}
                 onChange={(event) =>
-                  setDraft((current) => ({ ...current, subject: event.target.value }))
+                  setDraft((current) => ({
+                    ...current,
+                    subject: event.target.value.replace(/[\r\n]+/g, " "),
+                  }))
                 }
               />
             </label>
             <label className="block text-[11px] text-muted-foreground">
               正文
-              <textarea
-                className="mt-1 min-h-44 w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-[13px] leading-6 text-foreground outline-none focus:border-brand/50"
+              <Textarea
+                className="mt-1 min-h-44 resize-y px-2.5 py-2 text-[13px] leading-6 text-foreground md:text-[13px]"
                 value={draft.text}
                 onChange={(event) =>
                   setDraft((current) => ({ ...current, text: event.target.value }))
                 }
               />
             </label>
-            <button
+            <Button
               type="button"
-              className="ml-auto flex h-9 items-center justify-center gap-1.5 rounded-md bg-primary px-4 text-[13px] font-medium text-primary-foreground disabled:opacity-50"
+              className="ml-auto flex gap-1.5 text-[13px]"
               disabled={sending || !draft.to.trim() || !draftMailbox}
               onClick={() => void sendDraft()}
             >
               <Send className="size-3.5" /> {sending ? "发送中…" : "发送"}
-            </button>
+            </Button>
             {draftMailbox ? (
               <p className="text-center text-[10px] text-muted-foreground">
                 从 {draftMailbox.address} 发出
@@ -626,13 +652,13 @@ export function MiniAppPage() {
       ) : null}
 
       {view.kind === "list" ? (
-        <button
+        <Button
           type="button"
-          className="fixed bottom-4 right-4 flex h-9 items-center gap-1 rounded-md bg-primary px-3 text-[12px] font-medium text-primary-foreground shadow-sm active:opacity-90"
+          className="fixed bottom-4 right-4 gap-1 px-3 text-[12px]"
           onClick={() => startCompose()}
         >
           <PenLine className="size-3.5" /> 写信
-        </button>
+        </Button>
       ) : null}
     </div>
   )

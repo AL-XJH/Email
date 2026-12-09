@@ -845,15 +845,16 @@ export function MessageMetaPanel({
                     />
                     <span>{label.name}</span>
                     {onRemoveLabel && (
-                      <button
+                      <Button
                         type="button"
-                        className="label-badge-delete -mr-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full hover:bg-muted"
+                        variant="ghost"
+                        className="label-badge-delete -mr-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full p-0 hover:bg-muted [&_svg]:size-2.5"
                         onClick={() => onRemoveLabel(label.id)}
                         disabled={labelPending}
                         aria-label={uiText("移除标签 {0}", [label.name])}
                       >
                         <X className="h-2.5 w-2.5" />
-                      </button>
+                      </Button>
                     )}
                   </Badge>
                 )
@@ -861,13 +862,14 @@ export function MessageMetaPanel({
               {availableLabels && onAddLabel && onRemoveLabel && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <button
+                    <Button
                       type="button"
-                      className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-lg border border-border/70 text-xs text-muted-foreground transition-colors hover:border-brand/30 hover:bg-brand-soft hover:text-brand"
+                      variant="ghost"
+                      className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-lg border border-border/70 p-0 text-xs text-muted-foreground hover:border-brand/30 hover:bg-brand-soft hover:text-brand [&_svg]:size-3"
                       aria-label={uiText("添加标签")}
                     >
                       <Plus className="h-3 w-3" />
-                    </button>
+                    </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="w-48">
                     {availableLabels.length === 0 && (

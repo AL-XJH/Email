@@ -16,6 +16,9 @@ type SenderAvatarProps = {
  * a local mapping table and returns a local file; no third-party image request
  * is made by the browser. Unknown senders keep the existing initial avatar.
  */
+// 跨组件、跨邮件记住已失败的头像地址：未知发件人只请求一次，不在每行/每封信重复 404。
+const failedAvatarSrcs = new Set<string>()
+
 export function SenderAvatar({ name, address, size = 28, className }: SenderAvatarProps) {
   const [showSenderAvatars] = useShowSenderAvatars()
   // 失败状态绑定到具体头像地址，换发件人时首帧就能直接渲染新图，不必等 effect 复位。
@@ -28,7 +31,7 @@ export function SenderAvatar({ name, address, size = 28, className }: SenderAvat
     const params = new URLSearchParams({ domain })
     if (name?.trim()) params.set("name", name.trim())
     const src = `/api/mail/sender-avatar?${params.toString()}`
-    if (src !== failedSrc) {
+    if (src !== failedSrc && !failedAvatarSrcs.has(src)) {
       return (
         <img
           src={src}
@@ -38,7 +41,10 @@ export function SenderAvatar({ name, address, size = 28, className }: SenderAvat
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
-          onError={() => setFailedSrc(src)}
+          onError={() => {
+            failedAvatarSrcs.add(src)
+            setFailedSrc(src)
+          }}
           className={cn("shrink-0 rounded-[4px] bg-background object-contain", className)}
           style={{ width: size, height: size }}
         />

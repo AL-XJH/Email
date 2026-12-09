@@ -59,7 +59,8 @@ for (const file of walk(srcDir)) {
   const lines = content.split(/\r?\n/)
   lines.forEach((line, index) => {
     for (const rule of forbidden) {
-      const re = new RegExp(`<${rule.tag}(\\s|>|/)`)
+      // 标签名后可以是空白、>、/ 或行尾（Prettier 折行后 `<button` 会独占一行）。
+      const re = new RegExp(`<${rule.tag}(?=[\\s>/]|$)`)
       if (re.test(line)) {
         violations.push({ file: rel, line: index + 1, tag: rule.tag, replacement: rule.replacement, code: line.trim() })
       }

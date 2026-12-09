@@ -321,11 +321,12 @@ function VerificationCodeChip({ code }: { code: string }) {
   }, [])
   if (!code) return null
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
       data-copied={copied ? "true" : undefined}
       className={cn(
-        "verification-code-chip inline-flex h-[18px] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-1.5 py-0 text-xs leading-4",
+        "verification-code-chip inline-flex h-[18px] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-1.5 py-0 text-xs font-normal leading-4 [&_svg]:size-3",
         "transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out-quart",
         "active:scale-[0.94]",
         copied
@@ -353,7 +354,7 @@ function VerificationCodeChip({ code }: { code: string }) {
       </span>
       <code className="font-mono font-semibold">{code}</code>
       {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3 opacity-60" />}
-    </button>
+    </Button>
   )
 }
 

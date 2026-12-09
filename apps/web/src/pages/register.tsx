@@ -71,6 +71,8 @@ export function RegisterPage() {
   }, [domainId, domains, firstDomainId])
 
   const turnstileRequired = !!publicSettings.data?.turnstileEnabled
+  // isPending 要等重新渲染才生效，连点时第二次 submit 仍会触发；用同步 ref 锁防重复注册。
+  const submittingRef = React.useRef(false)
   const register = useMutation({
     mutationFn: (form: FormData) => {
       const password = String(form.get("password") || "")
@@ -207,7 +209,13 @@ export function RegisterPage() {
               toast({ title: "请先完成人机验证" })
               return
             }
-            register.mutate(new FormData(e.currentTarget))
+            if (submittingRef.current || register.isPending) return
+            submittingRef.current = true
+            register.mutate(new FormData(e.currentTarget), {
+              onSettled: () => {
+                submittingRef.current = false
+              },
+            })
           }}
         >
           {linuxDoRegistration && pendingLinuxDo.data && (
@@ -227,6 +235,7 @@ export function RegisterPage() {
                   name="localPart"
                   className="h-11 text-base"
                   placeholder={uiText("邮箱前缀")}
+                  maxLength={64}
                   required
                 />
                 <Select value={domainId} onValueChange={setDomainId} required>

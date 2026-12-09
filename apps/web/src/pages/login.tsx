@@ -30,6 +30,8 @@ export function LoginPage() {
   // widget，否则用户看到「验证成功」，但下一次提交必然带失效 token 被人机验证拒绝。
   const [turnstileResetKey, setTurnstileResetKey] = React.useState(0)
   const [challengeToken, setChallengeToken] = React.useState("")
+  // 同步锁：isPending 生效前的连点不会重复发登录请求。
+  const submittingRef = React.useRef(false)
   const login = useMutation({
     mutationFn: (form: FormData) =>
       challengeToken
@@ -130,7 +132,13 @@ export function LoginPage() {
             toast({ title: "请先完成人机验证" })
             return
           }
-          login.mutate(new FormData(e.currentTarget))
+          if (submittingRef.current || login.isPending) return
+          submittingRef.current = true
+          login.mutate(new FormData(e.currentTarget), {
+            onSettled: () => {
+              submittingRef.current = false
+            },
+          })
         }}
       >
         {!challengeToken && !linuxDoTwoFactorRequired ? (
