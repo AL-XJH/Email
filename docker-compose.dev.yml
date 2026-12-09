@@ -25,7 +25,7 @@ services:
       - LANQIN_SENDER_LOGO_DIR=/app/logos
     volumes:
       - ./apps/api:/workspace/apps/api
-      - ./logos:/app/logos:ro
+      - ./logos:/app/logos
       - go-pkg-cache:/go/pkg/mod
       - go-build-cache:/root/.cache/go-build
       - dev-data:/data

@@ -54,11 +54,11 @@ Gate、AdsPower、Ciallo 等大牌做手工覆盖。新增品牌时优先改脚�
 
 ## 同步图标
 
-运行机（当前 US-搬瓦工 /opt/lanqin-email）本地已有 `logos/`；生产容器通过 compose 只读挂载：
+运行机（当前 US-搬瓦工 /opt/lanqin-email）本地已有 `logos/`；生产容器通过 compose 挂载该目录。后台「设置 → 基础 → 品牌图标库 → 从 GitHub 下载并应用」会把压缩包解到该目录，因此挂载必须可写，不能加 `:ro`：
 
 ```yaml
 volumes:
-  - ./logos:/app/logos:ro
+  - ./logos:/app/logos
 environment:
   LANQIN_SENDER_LOGO_DIR: /app/logos
 ```
