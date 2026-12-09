@@ -1029,7 +1029,7 @@ export function MailPage() {
     },
     onError: (error, variables, snapshot) => {
       restoreMessageFields(snapshot)
-      toast({ title: "操作失败", description: errorMessage(error) })
+      toast({ title: uiText("操作失败"), description: errorMessage(error) })
     },
   })
   // 远端直连视图的星标：没有本地导入行，只能直接对远端 UID 写 \Flagged。
@@ -1058,7 +1058,7 @@ export function MailPage() {
     },
     onError: (error, _variables, snapshot) => {
       restoreMessageFields(snapshot)
-      toast({ title: "操作失败", description: errorMessage(error) })
+      toast({ title: uiText("操作失败"), description: errorMessage(error) })
     },
   })
   const toggleStar = (message: MailMessage) => {
@@ -1086,9 +1086,10 @@ export function MailPage() {
       await qc.invalidateQueries({ queryKey: ["mail-external-folders"] })
       await qc.invalidateQueries({ queryKey: ["external-messages"] })
       await qc.invalidateQueries({ queryKey: ["folders"] })
-      toast({ title: "外部邮箱已删除" })
+      toast({ title: uiText("外部邮箱已删除") })
     },
-    onError: (error) => toast({ title: "删除外部邮箱失败", description: errorMessage(error) }),
+    onError: (error) =>
+      toast({ title: uiText("删除外部邮箱失败"), description: errorMessage(error) }),
   })
   const markRead = useMutation({
     mutationFn: ({ id, read }: { id: string; read: boolean }) => api.markRead(id, read),
@@ -1113,7 +1114,7 @@ export function MailPage() {
     },
     onError: (error, _variables, snapshot) => {
       restoreMessageFields(snapshot)
-      toast({ title: "操作失败", description: errorMessage(error) })
+      toast({ title: uiText("操作失败"), description: errorMessage(error) })
     },
   })
   // useMutation 的 mutate 引用稳定，可安全放进通知 effect 依赖。
@@ -1144,7 +1145,7 @@ export function MailPage() {
     },
     onError: (error, _variables, snapshot) => {
       restoreMessageFields(snapshot)
-      toast({ title: "操作失败", description: errorMessage(error) })
+      toast({ title: uiText("操作失败"), description: errorMessage(error) })
     },
   })
   const addLabel = useMutation({
@@ -1167,7 +1168,7 @@ export function MailPage() {
     },
     onError: (error, _vars, snapshot) => {
       restoreMessageFields(snapshot)
-      toast({ title: "添加标签失败", description: errorMessage(error) })
+      toast({ title: uiText("添加标签失败"), description: errorMessage(error) })
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ["messages"] })
@@ -1193,7 +1194,7 @@ export function MailPage() {
     },
     onError: (error, _vars, snapshot) => {
       restoreMessageFields(snapshot)
-      toast({ title: "移除标签失败", description: errorMessage(error) })
+      toast({ title: uiText("移除标签失败"), description: errorMessage(error) })
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ["messages"] })
@@ -1228,7 +1229,7 @@ export function MailPage() {
     },
     onError: (error, _name, context) => {
       if (context?.prevLabels) qc.setQueryData(["labels", activeMailboxId], context.prevLabels)
-      toast({ title: "创建标签失败", description: errorMessage(error) })
+      toast({ title: uiText("创建标签失败"), description: errorMessage(error) })
     },
     onSettled: () => qc.invalidateQueries({ queryKey: ["labels"] }),
   })
@@ -1251,7 +1252,7 @@ export function MailPage() {
     },
     onError: (error, _labelIds, context) => {
       if (context?.previous) qc.setQueryData(["labels", activeMailboxId], context.previous)
-      toast({ title: "标签排序失败", description: errorMessage(error) })
+      toast({ title: uiText("标签排序失败"), description: errorMessage(error) })
     },
     onSettled: () => qc.invalidateQueries({ queryKey: ["labels", activeMailboxId] }),
   })
@@ -1268,9 +1269,10 @@ export function MailPage() {
           : current
       )
       setLabelRename(null)
-      toast({ title: "标签已重命名" })
+      toast({ title: uiText("标签已重命名") })
     },
-    onError: (error) => toast({ title: "重命名标签失败", description: errorMessage(error) }),
+    onError: (error) =>
+      toast({ title: uiText("重命名标签失败"), description: errorMessage(error) }),
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ["labels"] })
       qc.invalidateQueries({ queryKey: ["messages"] })
@@ -1334,7 +1336,7 @@ export function MailPage() {
         updateCachedMessage(messageID, { labels })
       }
       void qc.invalidateQueries({ queryKey: ["messages"] })
-      toast({ title: "删除标签失败", description: errorMessage(error) })
+      toast({ title: uiText("删除标签失败"), description: errorMessage(error) })
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ["labels"] })
@@ -1355,9 +1357,9 @@ export function MailPage() {
       await qc.invalidateQueries({ queryKey: ["folders"] })
       await qc.invalidateQueries({ queryKey: ["mail-stats"] })
       await qc.invalidateQueries({ queryKey: ["labels"] })
-      toast({ title: "已删除" })
+      toast({ title: uiText("已删除") })
     },
-    onError: (error) => toast({ title: "删除失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("删除失败"), description: errorMessage(error) }),
   })
   const move = useMutation({
     mutationFn: ({
@@ -1377,9 +1379,9 @@ export function MailPage() {
       await qc.invalidateQueries({ queryKey: ["folders"] })
       await qc.invalidateQueries({ queryKey: ["mail-stats"] })
       await qc.invalidateQueries({ queryKey: ["labels"] })
-      toast({ title: "已移动" })
+      toast({ title: uiText("已移动") })
     },
-    onError: (error) => toast({ title: "移动失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("移动失败"), description: errorMessage(error) }),
   })
   const cancelScheduledSend = useMutation({
     mutationFn: (item: ScheduledSend) => api.cancelScheduledSend(item.id),
@@ -1390,7 +1392,7 @@ export function MailPage() {
     },
     onError: (error) =>
       toast({
-        title: "操作失败",
+        title: uiText("操作失败"),
         description: errorMessage(error),
       }),
     onSettled: () => setCancelingScheduledId(""),
@@ -1401,11 +1403,11 @@ export function MailPage() {
       qc.invalidateQueries({ queryKey: ["folders"] })
       setFolderDialogOpen(false)
       openFolder(created.name)
-      toast({ title: "文件夹已创建" })
+      toast({ title: uiText("文件夹已创建") })
     },
     onError: (error) =>
       toast({
-        title: "创建文件夹失败",
+        title: uiText("创建文件夹失败"),
         description: errorMessage(error),
       }),
   })
@@ -1421,11 +1423,11 @@ export function MailPage() {
       } else {
         await qc.invalidateQueries({ queryKey: ["messages"] })
       }
-      toast({ title: "文件夹已重命名" })
+      toast({ title: uiText("文件夹已重命名") })
     },
     onError: (error) =>
       toast({
-        title: "重命名文件夹失败",
+        title: uiText("重命名文件夹失败"),
         description: errorMessage(error),
       }),
   })
@@ -1458,7 +1460,7 @@ export function MailPage() {
     onError: (error, _items, context) => {
       if (context?.previous) qc.setQueryData(["folders", activeMailboxId], context.previous)
       toast({
-        title: "文件夹排序失败",
+        title: uiText("文件夹排序失败"),
         description: errorMessage(error),
       })
     },
@@ -1485,7 +1487,7 @@ export function MailPage() {
     },
     onError: (error, _ids, context) => {
       if (context?.previous) qc.setQueryData(["mail-external-accounts"], context.previous)
-      toast({ title: "外部邮箱排序失败", description: errorMessage(error) })
+      toast({ title: uiText("外部邮箱排序失败"), description: errorMessage(error) })
     },
     onSettled: () => qc.invalidateQueries({ queryKey: ["mail-external-accounts"] }),
   })
@@ -1511,13 +1513,13 @@ export function MailPage() {
         )
       }
       toast({
-        title: "文件夹已删除",
+        title: uiText("文件夹已删除"),
         description: details.length > 0 ? { key: "", lines: details } : undefined,
       })
     },
     onError: (error) =>
       toast({
-        title: "删除文件夹失败",
+        title: uiText("删除文件夹失败"),
         description: errorMessage(error),
       }),
   })
@@ -1527,11 +1529,11 @@ export function MailPage() {
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["send-queue"] })
       await qc.invalidateQueries({ queryKey: ["send-queue-audit"] })
-      toast({ title: "已重新加入发送队列" })
+      toast({ title: uiText("已重新加入发送队列") })
     },
     onError: (error) =>
       toast({
-        title: "重试失败",
+        title: uiText("重试失败"),
         description: errorMessage(error),
       }),
     onSettled: () => setSendQueuePendingId(""),
@@ -1542,11 +1544,11 @@ export function MailPage() {
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["send-queue"] })
       await qc.invalidateQueries({ queryKey: ["send-queue-audit"] })
-      toast({ title: "已取消发送任务" })
+      toast({ title: uiText("已取消发送任务") })
     },
     onError: (error) =>
       toast({
-        title: "取消失败",
+        title: uiText("取消失败"),
         description: errorMessage(error),
       }),
     onSettled: () => setSendQueuePendingId(""),
@@ -1606,7 +1608,7 @@ export function MailPage() {
               : "当前没有未读邮件",
       })
     },
-    onError: (error) => toast({ title: "操作失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("操作失败"), description: errorMessage(error) }),
   })
 
   React.useEffect(() => {
@@ -1650,7 +1652,10 @@ export function MailPage() {
     if (!deepLinkMailboxId || !deepLinkMessageId || !mailboxList.isSuccess) return
     const target = mailboxList.data?.items.find((item) => item.id === deepLinkMailboxId)
     if (!target) {
-      toast({ title: "无法打开邮件", description: "邮件链接无效或当前账号无权访问" })
+      toast({
+        title: uiText("无法打开邮件"),
+        description: uiText("邮件链接无效或当前账号无权访问"),
+      })
       const next = new URLSearchParams(urlParams)
       next.delete("mailboxId")
       next.delete("messageId")
@@ -2205,7 +2210,7 @@ export function MailPage() {
       }
     } catch (error) {
       if (mailListScopeRef.current !== scopeAtStart) return
-      toast({ title: "加载下一页失败", description: errorMessage(error) })
+      toast({ title: uiText("加载下一页失败"), description: errorMessage(error) })
     }
   }
   async function refreshMailData() {
@@ -2275,7 +2280,7 @@ export function MailPage() {
       }
     } catch (error) {
       toast({
-        title: "批量操作失败",
+        title: uiText("批量操作失败"),
         description: errorMessage(error),
       })
     } finally {
@@ -2304,7 +2309,7 @@ export function MailPage() {
       return
     }
     setPendingConfirm({
-      title: "全部标为已读？",
+      title: uiText("全部标为已读？"),
       description: uiMessage("将把“{0}”中的全部未读邮件标为已读，包括不在当前页的邮件。", [
         folderLabels[folder] || folder,
       ]),
@@ -2357,7 +2362,10 @@ export function MailPage() {
     const full = await withFullBody(message)
     if (intent !== composeOpenIntentRef.current) return
     if (!full) {
-      toast({ title: "原文加载失败", description: "引用所需的正文没有取到，已取消打开回复。" })
+      toast({
+        title: uiText("原文加载失败"),
+        description: uiText("引用所需的正文没有取到，已取消打开回复。"),
+      })
       return
     }
     const self = selfAddressesFor(full)
@@ -2386,7 +2394,10 @@ export function MailPage() {
     const full = await withFullBody(message)
     if (intent !== composeOpenIntentRef.current) return
     if (!full) {
-      toast({ title: "原文加载失败", description: "引用所需的正文没有取到，已取消打开回复。" })
+      toast({
+        title: uiText("原文加载失败"),
+        description: uiText("引用所需的正文没有取到，已取消打开回复。"),
+      })
       return
     }
     const self = selfAddressesFor(full)
@@ -2430,8 +2441,8 @@ export function MailPage() {
       if (!full) {
         if (intent !== composeOpenIntentRef.current) return
         toast({
-          title: "原文加载失败",
-          description: "引用所需的正文和附件没有取到，已取消打开转发。",
+          title: uiText("原文加载失败"),
+          description: uiText("引用所需的正文和附件没有取到，已取消打开转发。"),
         })
         return
       }
@@ -2452,14 +2463,17 @@ export function MailPage() {
       )
     } catch (error) {
       if (intent !== composeOpenIntentRef.current) return
-      toast({ title: "转发失败", description: errorMessage(error) })
+      toast({ title: uiText("转发失败"), description: errorMessage(error) })
     }
   }
   async function openDraft(message: MailMessage) {
     if (!canManageSelectedDrafts) return
     const intent = ++composeOpenIntentRef.current
     if (scheduledDraftIds.has(message.id)) {
-      toast({ title: "这封草稿已在待发送队列中", description: "请先取消定时发送，再继续编辑。" })
+      toast({
+        title: uiText("这封草稿已在待发送队列中"),
+        description: uiText("请先取消定时发送，再继续编辑。"),
+      })
       openScheduled()
       return
     }
@@ -2492,7 +2506,7 @@ export function MailPage() {
     } catch (error) {
       if (intent !== composeOpenIntentRef.current) return
       toast({
-        title: "打开草稿失败",
+        title: uiText("打开草稿失败"),
         description: errorMessage(error),
       })
     }
@@ -2596,7 +2610,7 @@ export function MailPage() {
   function confirmDeleteExternalAccount(account: ExternalImapAccount) {
     setPendingConfirm({
       title: uiMessage("删除外部邮箱“{0}”？", [externalAccountLabel(account)]),
-      description: "会删除这个账号的本地同步邮件和映射；远端邮箱本身不会被删除。",
+      description: uiText("会删除这个账号的本地同步邮件和映射；远端邮箱本身不会被删除。"),
       confirmText: "删除外部邮箱",
       onConfirm: () => deleteExternalAccount.mutate(account.id),
     })
@@ -2677,7 +2691,7 @@ export function MailPage() {
     if (item.type !== "folder" || !item.custom) return
     setPendingConfirm({
       title: uiMessage("删除文件夹“{0}”？", [item.label]),
-      description: "文件夹内的邮件会移回收件箱，不会被删除。",
+      description: uiText("文件夹内的邮件会移回收件箱，不会被删除。"),
       confirmText: "删除文件夹",
       onConfirm: () => deleteFolder.mutate(item),
     })
@@ -2687,7 +2701,7 @@ export function MailPage() {
     // 就直接删了，误点只能逐封重新打标。与文件夹删除同一套确认弹窗。
     setPendingConfirm({
       title: uiMessage("删除标签“{0}”？", [label.name]),
-      description: "标签会从所有邮件上移除，邮件本身不会被删除。",
+      description: uiText("标签会从所有邮件上移除，邮件本身不会被删除。"),
       confirmText: "删除标签",
       onConfirm: () => deleteLabel.mutate(label.id),
     })
@@ -3185,7 +3199,7 @@ export function MailPage() {
         try {
           await api.syncExternalImapAccount(externalAccount.id)
         } catch (error) {
-          toast({ title: "同步外部邮箱失败", description: errorMessage(error) })
+          toast({ title: uiText("同步外部邮箱失败"), description: errorMessage(error) })
         }
       }
       await Promise.all([
@@ -3691,7 +3705,7 @@ export function MailPage() {
                             item.name.trim().replace(/\s+/g, " ").toLocaleLowerCase() === key
                         )
                         if (duplicate) {
-                          toast({ title: "标签已存在" })
+                          toast({ title: uiText("标签已存在") })
                         } else {
                           createLabel.mutate(name)
                         }

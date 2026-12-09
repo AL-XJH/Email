@@ -1436,8 +1436,18 @@ function MailBodyComposer({
         if (!html && !text) return false
         event.preventDefault()
         const content = html ? sanitizeComposerHtml(html) : plainTextToHtml(text)
-        const container = document.createElement("div")
-        container.innerHTML = content || plainTextToHtml(text)
+        // 用惰性 DOMParser 文档代替游离 div：后者在 Chrome 中会立即加载 img。
+        // 同时去掉远程图片，避免编辑器在应用同源页面里请求追踪像素。
+        const container = new DOMParser().parseFromString(
+          content || plainTextToHtml(text),
+          "text/html"
+        ).body
+        container.querySelectorAll("img").forEach((img) => {
+          const src = (img.getAttribute("src") || "").trim().toLowerCase()
+          if (!src.startsWith("data:") && !src.startsWith("cid:") && !src.startsWith("blob:"))
+            img.remove()
+        })
+        container.querySelectorAll("[srcset]").forEach((el) => el.removeAttribute("srcset"))
         const slice = ProseMirrorDOMParser.fromSchema(view.state.schema).parseSlice(container)
         view.dispatch(view.state.tr.replaceSelection(slice).scrollIntoView())
         return true

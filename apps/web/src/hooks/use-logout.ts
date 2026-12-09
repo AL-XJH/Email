@@ -5,6 +5,7 @@ import { toast } from "@/hooks/use-toast"
 import { api } from "@/lib/api"
 import { authSessionGeneration, expireAuthSession } from "@/lib/auth-session"
 import { errorMessage } from "@/lib/ui-errors"
+import { uiText } from "@/lib/language"
 
 export function useLogout() {
   const qc = useQueryClient()
@@ -19,7 +20,7 @@ export function useLogout() {
       // 服务端负责删除会话并让 cookie 失效。请求失败时若只清本地状态，
       // 刷新页面后会凭仍然有效的 cookie 恢复登录，必须让用户知道退出未完成。
       toast({
-        title: "退出失败",
+        title: uiText("退出失败"),
         description: errorMessage(error),
         variant: "destructive",
       })

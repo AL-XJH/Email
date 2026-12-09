@@ -2892,7 +2892,11 @@ func (a *App) saveExternalIMAPFolderState(ctx context.Context, accountID, folder
 }
 
 func (a *App) syncExternalIMAPFolder(ctx context.Context, account externalIMAPAccountRecord, client externalIMAPClient, folder externalIMAPRemoteFolder) (int, int, int, error) {
-	state := a.loadExternalIMAPFolderState(ctx, account.ID, folder.Name)
+	state, err := a.loadExternalIMAPFolderState(ctx, account.ID, folder.Name)
+	if err != nil {
+		a.log.Warn("failed to load external imap folder cursor; skipping folder", "account", account.ID, "folder", folder.Name, "error", err)
+		return 0, 0, 0, err
+	}
 	localFolderName := a.externalIMAPLocalFolderName(ctx, account, folder.Name)
 	localFolderID := state.LocalFolderID
 	if localFolderID != "" {
@@ -3274,10 +3278,18 @@ type externalIMAPFolderState struct {
 	RescanUIDValidity uint32
 }
 
-func (a *App) loadExternalIMAPFolderState(ctx context.Context, accountID, folder string) externalIMAPFolderState {
+// 只有「没有这一行」才算零值游标；其他查询错误必须中止，否则空游标会
+// 被当真同步并持久化，用户删过的信整批回流（r05 BUG-006）。
+func (a *App) loadExternalIMAPFolderState(ctx context.Context, accountID, folder string) (externalIMAPFolderState, error) {
 	var state externalIMAPFolderState
-	_ = a.db.QueryRowContext(ctx, `SELECT local_folder_id,uid_validity,last_uid,rescan_uid_validity FROM external_imap_folder_states WHERE account_id=? AND remote_folder=?`, accountID, folder).Scan(&state.LocalFolderID, &state.UIDValidity, &state.LastUID, &state.RescanUIDValidity)
-	return state
+	err := a.db.QueryRowContext(ctx, `SELECT local_folder_id,uid_validity,last_uid,rescan_uid_validity FROM external_imap_folder_states WHERE account_id=? AND remote_folder=?`, accountID, folder).Scan(&state.LocalFolderID, &state.UIDValidity, &state.LastUID, &state.RescanUIDValidity)
+	if errors.Is(err, sql.ErrNoRows) {
+		return externalIMAPFolderState{}, nil
+	}
+	if err != nil {
+		return externalIMAPFolderState{}, err
+	}
+	return state, nil
 }
 
 // externalIMAPFolderDisplayName 去掉 Gmail 的层级前缀，并把常见的英文系统

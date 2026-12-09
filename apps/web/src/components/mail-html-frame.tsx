@@ -230,9 +230,10 @@ function stripRemoteContent(html: string): { html: string; count: number } {
 
 // 正则清不掉所有 CSS 写法（image-set、嵌套函数等），再加一层 CSP 兜底：
 // 即使有漏网的 URL，sandbox 里的浏览器也不会去请求。
-function blockRemoteCSP(html: string) {
-  const meta =
-    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: cid: 'self'; style-src 'unsafe-inline'; font-src data:;\">"
+// allowRemoteImages 只放宽 img-src；字体、媒体、object 等其余资源仍由 default-src 'none' 拦截。
+function blockRemoteCSP(html: string, allowRemoteImages = false) {
+  const imgSrc = allowRemoteImages ? "data: cid: 'self' https: http:" : "data: cid: 'self'"
+  const meta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${imgSrc}; style-src 'unsafe-inline'; font-src data:;">`
   if (/<head[^>]*>/i.test(html)) return html.replace(/<head([^>]*)>/i, `<head$1>${meta}`)
   return meta + html
 }
@@ -280,7 +281,7 @@ export function MailHtmlFrame({
     // 只要用户没有允许远程内容，就无条件注入 CSP。以前按 blocked.count>0 决定，
     // 一旦 stripRemoteContent 漏掉某种标签（<svg><image>、<video poster>…），
     // 整封邮件就完全没有 CSP，打开即外连。宁可多一层永远在的兜底。
-    return showRemote ? built : blockRemoteCSP(built)
+    return blockRemoteCSP(built, showRemote)
   }, [activeHtml, bodyText, language, showRemote, cidImages])
 
   const rafRef = React.useRef<number | null>(null)

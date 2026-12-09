@@ -73,6 +73,8 @@ export function RegisterPage() {
   const turnstileRequired = !!publicSettings.data?.turnstileEnabled
   // isPending 要等重新渲染才生效，连点时第二次 submit 仍会触发；用同步 ref 锁防重复注册。
   const submittingRef = React.useRef(false)
+  // 注册成功后 fetchQuery(["me"]) 会触发重渲染，下方 Navigate to="/" 会抢在 navigate("/profile") 前生效。
+  const justRegisteredRef = React.useRef(false)
   const register = useMutation({
     mutationFn: (form: FormData) => {
       const password = String(form.get("password") || "")
@@ -121,6 +123,7 @@ export function RegisterPage() {
       })
     },
     onSuccess: async () => {
+      justRegisteredRef.current = true
       startAuthSession(qc)
       await qc.fetchQuery({ queryKey: ["me"], queryFn: api.me, staleTime: 0 })
       toast({ title: uiText(linuxDoRegistration ? "Linux.do 账号注册成功" : "注册成功") })
@@ -135,7 +138,8 @@ export function RegisterPage() {
       toast({ title: uiText("注册失败"), description: errorMessage(e) })
     },
   })
-  if (!me.isError && me.data?.user && me.isFetchedAfterMount) return <Navigate to="/" replace />
+  if (!justRegisteredRef.current && !me.isError && me.data?.user && me.isFetchedAfterMount)
+    return <Navigate to="/" replace />
   const registrationClosed =
     publicSettings.isSuccess &&
     !publicSettings.data.openRegistration &&
@@ -262,6 +266,7 @@ export function RegisterPage() {
                 name="email"
                 type="email"
                 autoComplete="username"
+                maxLength={254}
                 required
                 className="h-11 text-base"
               />
@@ -306,6 +311,7 @@ export function RegisterPage() {
               name="password"
               autoComplete="new-password"
               minLength={8}
+              maxLength={256}
               required
               className="h-11 text-base"
             />
@@ -319,6 +325,7 @@ export function RegisterPage() {
               name="confirmPassword"
               autoComplete="new-password"
               minLength={8}
+              maxLength={256}
               required
               className="h-11 text-base"
             />

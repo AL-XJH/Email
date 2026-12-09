@@ -428,7 +428,7 @@ function setupChecklist(
   return [
     {
       key: "domain",
-      title: "添加邮件域名",
+      title: uiText("添加邮件域名"),
       detail: hasDomain
         ? uiText("{0} 个域名已添加", [domains.length])
         : "先添加 example.com 这样的邮件域名",
@@ -437,14 +437,14 @@ function setupChecklist(
     },
     {
       key: "dns",
-      title: "完成 DNS 检测",
+      title: uiText("完成 DNS 检测"),
       detail: dnsReady ? "至少一个域名 DNS 正常" : "配置 MX、SPF、DKIM、DMARC 后执行检测",
       done: dnsReady,
       section: "domains" as Section,
     },
     {
       key: "mailbox",
-      title: "添加邮箱",
+      title: uiText("添加邮箱"),
       detail: hasMailbox
         ? uiText("{0} 个活跃邮箱", [overview?.activeMailboxes || 0])
         : "给超级管理员或普通用户创建第一个邮箱",
@@ -453,7 +453,7 @@ function setupChecklist(
     },
     {
       key: "smtp",
-      title: "确认发信链路",
+      title: uiText("确认发信链路"),
       detail: settings?.smtpHost
         ? uiText("内置 Postfix：{0}:{1}", [settings.smtpHost, settings.smtpPort])
         : "默认使用内置 Postfix",
@@ -462,7 +462,7 @@ function setupChecklist(
     },
     {
       key: "mail",
-      title: "完成收发测试",
+      title: uiText("完成收发测试"),
       detail: hasMail
         ? uiText("{0} 封邮件已入库", [overview?.messages || 0])
         : "发送或接收一封测试邮件",
@@ -538,9 +538,9 @@ function UsersSection({
     onSuccess: () => {
       setPendingConfirm(null)
       invalidateAdmin(qc)
-      toast({ title: "用户已删除" })
+      toast({ title: uiText("用户已删除") })
     },
-    onError: (e) => toast({ title: "删除失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("删除失败"), description: errorMessage(e) }),
   })
   return (
     <div className="space-y-4" data-lanqin-i18n-ignore>
@@ -668,7 +668,7 @@ function UsersSection({
                           canDelete
                             ? () =>
                                 setPendingConfirm({
-                                  title: "删除用户？",
+                                  title: uiText("删除用户？"),
                                   description: uiMessage("将删除 {0} 及其关联数据。", [user.email]),
                                   confirmText: "删除用户",
                                   requirePassword: true,
@@ -767,7 +767,7 @@ function UsersSection({
                               canDelete
                                 ? () =>
                                     setPendingConfirm({
-                                      title: "删除用户？",
+                                      title: uiText("删除用户？"),
                                       description: uiMessage("将删除 {0} 及其关联数据。", [
                                         user.email,
                                       ]),
@@ -840,9 +840,9 @@ function PermissionGroupsSection({
     onSuccess: () => {
       setPendingConfirm(null)
       invalidateAdmin(qc)
-      toast({ title: "权限组已删除" })
+      toast({ title: uiText("权限组已删除") })
     },
-    onError: (e) => toast({ title: "删除失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("删除失败"), description: errorMessage(e) }),
   })
   const filtered = groups.filter((group) => {
     const keyword = query.trim().toLowerCase()
@@ -915,7 +915,7 @@ function PermissionGroupsSection({
                         disabled={!isDeletable(group) || !canDelete}
                         onSelect={() =>
                           setPendingConfirm({
-                            title: "删除权限组？",
+                            title: uiText("删除权限组？"),
                             description: uiMessage("{0} 删除后不能再分配给用户。", [group.name]),
                             confirmText: "删除权限组",
                             onConfirm: () => remove.mutate(group.id),
@@ -1173,6 +1173,7 @@ function PermissionLimitEditor({
   onChange: (value: PermissionLimits) => void
 }) {
   useUiLanguage()
+  const idPrefix = React.useId()
 
   function update(key: keyof PermissionLimits, raw: string) {
     // 输入框清空的中间态不能当成 0（0 = 不限），否则改一个数字会顺手把上限删掉。
@@ -1191,8 +1192,9 @@ function PermissionLimitEditor({
       </div>
       <div className="grid gap-3 md:grid-cols-3">
         <div className="space-y-2">
-          <Label>{uiText("附件上限 MB")}</Label>
+          <Label htmlFor={`${idPrefix}-maxAttachmentMb`}>{uiText("附件上限 MB")}</Label>
           <Input
+            id={`${idPrefix}-maxAttachmentMb`}
             type="number"
             min={0}
             value={value.maxAttachmentMb}
@@ -1200,8 +1202,9 @@ function PermissionLimitEditor({
           />
         </div>
         <div className="space-y-2">
-          <Label>{uiText("SMTP 每日收件人数")}</Label>
+          <Label htmlFor={`${idPrefix}-smtpDailyLimit`}>{uiText("SMTP 每日收件人数")}</Label>
           <Input
+            id={`${idPrefix}-smtpDailyLimit`}
             type="number"
             min={0}
             value={value.smtpDailyLimit}
@@ -1209,8 +1212,9 @@ function PermissionLimitEditor({
           />
         </div>
         <div className="space-y-2">
-          <Label>{uiText("SMTP 每分钟封数")}</Label>
+          <Label htmlFor={`${idPrefix}-smtpMinuteLimit`}>{uiText("SMTP 每分钟封数")}</Label>
           <Input
+            id={`${idPrefix}-smtpMinuteLimit`}
             type="number"
             min={0}
             value={value.smtpMinuteLimit}
@@ -1218,8 +1222,9 @@ function PermissionLimitEditor({
           />
         </div>
         <div className="space-y-2">
-          <Label>{uiText("IMAP 每分钟命令数")}</Label>
+          <Label htmlFor={`${idPrefix}-imapMinuteLimit`}>{uiText("IMAP 每分钟命令数")}</Label>
           <Input
+            id={`${idPrefix}-imapMinuteLimit`}
             type="number"
             min={0}
             value={value.imapMinuteLimit}
@@ -1227,8 +1232,9 @@ function PermissionLimitEditor({
           />
         </div>
         <div className="space-y-2">
-          <Label>{uiText("POP3 每分钟命令数")}</Label>
+          <Label htmlFor={`${idPrefix}-pop3MinuteLimit`}>{uiText("POP3 每分钟命令数")}</Label>
           <Input
+            id={`${idPrefix}-pop3MinuteLimit`}
             type="number"
             min={0}
             value={value.pop3MinuteLimit}
@@ -1237,10 +1243,11 @@ function PermissionLimitEditor({
         </div>
         <div className="space-y-2">
           <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-            <Label>{uiText("邮箱数量上限")}</Label>
+            <Label htmlFor={`${idPrefix}-maxMailboxes`}>{uiText("邮箱数量上限")}</Label>
             <Badge variant="outline">{uiText("按当前拥有邮箱数计算")}</Badge>
           </div>
           <Input
+            id={`${idPrefix}-maxMailboxes`}
             type="number"
             min={0}
             value={value.maxMailboxes}
@@ -1250,10 +1257,11 @@ function PermissionLimitEditor({
         </div>
         <div className="space-y-2">
           <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-            <Label>{uiText("每日新建邮箱上限")}</Label>
+            <Label htmlFor={`${idPrefix}-maxMailboxesPerDay`}>{uiText("每日新建邮箱上限")}</Label>
             <span className="text-xs text-muted-foreground">{uiText("滚动 24 小时")}</span>
           </div>
           <Input
+            id={`${idPrefix}-maxMailboxesPerDay`}
             type="number"
             min={0}
             value={value.maxMailboxesPerDay}
@@ -1347,18 +1355,18 @@ function DomainsSection({ domains }: { domains: Domain[] }) {
     onSuccess: () => {
       setPendingConfirm(null)
       invalidateAdmin(qc)
-      toast({ title: "域名已更新" })
+      toast({ title: uiText("域名已更新") })
     },
-    onError: (e) => toast({ title: "更新失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("更新失败"), description: errorMessage(e) }),
   })
   const remove = useMutation({
     mutationFn: api.deleteDomain,
     onSuccess: () => {
       setPendingConfirm(null)
       invalidateAdmin(qc)
-      toast({ title: "域名已删除" })
+      toast({ title: uiText("域名已删除") })
     },
-    onError: (e) => toast({ title: "删除失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("删除失败"), description: errorMessage(e) }),
   })
   return (
     <Card>
@@ -1403,7 +1411,7 @@ function DomainsSection({ domains }: { domains: Domain[] }) {
                       return
                     }
                     setPendingConfirm({
-                      title: "停用域名？",
+                      title: uiText("停用域名？"),
                       description: uiMessage(
                         "停用后 {0} 下的所有邮箱将立即停止收信，已存在的邮件仍保留。重新启用后恢复收信。",
                         [domain.name]
@@ -1423,7 +1431,7 @@ function DomainsSection({ domains }: { domains: Domain[] }) {
                   size="sm"
                   onClick={() =>
                     setPendingConfirm({
-                      title: "删除域名？",
+                      title: uiText("删除域名？"),
                       description: uiMessage(
                         "将从服务器移除域名 {0}。域名下仍有邮箱时无法删除，请先删除或迁移这些邮箱。",
                         [domain.name]
@@ -1505,9 +1513,9 @@ function MailboxesSection({
     onSuccess: () => {
       setPendingConfirm(null)
       invalidateAdmin(qc)
-      toast({ title: "邮箱已删除" })
+      toast({ title: uiText("邮箱已删除") })
     },
-    onError: (e) => toast({ title: "删除失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("删除失败"), description: errorMessage(e) }),
   })
   return (
     <Card>
@@ -1536,7 +1544,7 @@ function MailboxesSection({
                     canDelete
                       ? () =>
                           setPendingConfirm({
-                            title: "删除邮箱？",
+                            title: uiText("删除邮箱？"),
                             description: uiMessage("将删除 {0} 和其中邮件。", [mailbox.address]),
                             confirmText: "删除邮箱",
                             requirePassword: true,
@@ -1602,7 +1610,7 @@ function MailboxesSection({
                         canDelete
                           ? () =>
                               setPendingConfirm({
-                                title: "删除邮箱？",
+                                title: uiText("删除邮箱？"),
                                 description: uiMessage("将删除 {0} 和其中邮件。", [
                                   mailbox.address,
                                 ]),
@@ -1660,18 +1668,18 @@ function AliasesSection({ aliases, domains }: { aliases: Alias[]; domains: Domai
     }) => api.updateAlias(id, payload),
     onSuccess: () => {
       invalidateAdmin(qc)
-      toast({ title: "别名已更新" })
+      toast({ title: uiText("别名已更新") })
     },
-    onError: (e) => toast({ title: "更新失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("更新失败"), description: errorMessage(e) }),
   })
   const remove = useMutation({
     mutationFn: api.deleteAlias,
     onSuccess: () => {
       setPendingConfirm(null)
       invalidateAdmin(qc)
-      toast({ title: "别名已删除" })
+      toast({ title: uiText("别名已删除") })
     },
-    onError: (e) => toast({ title: "删除失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("删除失败"), description: errorMessage(e) }),
   })
   return (
     <Card>
@@ -1716,7 +1724,7 @@ function AliasesSection({ aliases, domains }: { aliases: Alias[]; domains: Domai
                     canDelete
                       ? () =>
                           setPendingConfirm({
-                            title: "删除别名？",
+                            title: uiText("删除别名？"),
                             description: uiMessage("{0} 将不再转发到 {1}。", [
                               alias.source,
                               alias.destination,
@@ -1785,7 +1793,7 @@ function AliasesSection({ aliases, domains }: { aliases: Alias[]; domains: Domai
                         canDelete
                           ? () =>
                               setPendingConfirm({
-                                title: "删除别名？",
+                                title: uiText("删除别名？"),
                                 description: uiMessage("{0} 将不再转发到 {1}。", [
                                   alias.source,
                                   alias.destination,
@@ -2165,7 +2173,7 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
               </SelectContent>
             </Select>
             <Select value={event} onValueChange={setEvent}>
-              <SelectTrigger className="xl:w-[150px]">
+              <SelectTrigger className="xl:w-[150px]" aria-label={uiText("筛选事件")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -2352,9 +2360,9 @@ function AdminDeliveryQueueSection({
       api.retryAdminDeliveryQueue(item.queueType, item.id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["admin", "delivery-queue"] })
-      toast({ title: "已重新加入队列" })
+      toast({ title: uiText("已重新加入队列") })
     },
-    onError: (e) => toast({ title: "重试失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("重试失败"), description: errorMessage(e) }),
   })
   const cancel = useMutation({
     mutationFn: (item: AdminDeliveryQueueItem) =>
@@ -2362,9 +2370,9 @@ function AdminDeliveryQueueSection({
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["admin", "delivery-queue"] })
       setConfirmCancel(null)
-      toast({ title: "任务已取消" })
+      toast({ title: uiText("任务已取消") })
     },
-    onError: (e) => toast({ title: "取消失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("取消失败"), description: errorMessage(e) }),
   })
   const label = (value: string) =>
     (
@@ -2696,17 +2704,17 @@ function SystemSettingsSection({
     mutationFn: api.uploadFavicon,
     onSuccess: () => {
       refreshFavicon()
-      toast({ title: "网站图标已更新" })
+      toast({ title: uiText("网站图标已更新") })
     },
-    onError: (error) => toast({ title: "图标上传失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("图标上传失败"), description: errorMessage(error) }),
   })
   const faviconDelete = useMutation({
     mutationFn: api.deleteFavicon,
     onSuccess: () => {
       refreshFavicon()
-      toast({ title: "网站图标已移除" })
+      toast({ title: uiText("网站图标已移除") })
     },
-    onError: (error) => toast({ title: "移除图标失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("移除图标失败"), description: errorMessage(error) }),
   })
   const logoPack = useQuery({
     queryKey: ["admin", "sender-logo-pack"],
@@ -2729,7 +2737,8 @@ function SystemSettingsSection({
         ]),
       })
     },
-    onError: (error) => toast({ title: "图标库更新失败", description: errorMessage(error) }),
+    onError: (error) =>
+      toast({ title: uiText("图标库更新失败"), description: errorMessage(error) }),
   })
   const applySettingsState = React.useCallback((value?: SystemSettings) => {
     if (!value) return
@@ -2850,13 +2859,13 @@ function SystemSettingsSection({
       qc.invalidateQueries({ queryKey: ["admin", "maildir-sync", "health"] })
       qc.invalidateQueries({ queryKey: ["dns-records"] })
       qc.invalidateQueries({ queryKey: ["public-settings"] })
-      toast({ title: "系统设置已保存" })
+      toast({ title: uiText("系统设置已保存") })
     },
     onError: (e) => {
       // 保存失败时开关停留在未持久化的位置会被当成「已生效」。回滚到当前
       // 服务端快照（不用 invalidate：那会重挂表单、丢掉其它标签的未保存编辑）。
       applySettingsState(settings)
-      toast({ title: "保存失败", description: errorMessage(e) })
+      toast({ title: uiText("保存失败"), description: errorMessage(e) })
     },
   })
   const formKey = settings
@@ -2945,7 +2954,7 @@ function SystemSettingsSection({
         const form = new FormData(event.currentTarget)
         const problem = numericSettingProblem(form)
         if (problem) {
-          toast({ title: "设置未保存", description: problem })
+          toast({ title: uiText("设置未保存"), description: problem })
           return
         }
         save.mutate(form)
@@ -3857,23 +3866,23 @@ function RegistrationInvitesPanel() {
       setCode("")
       setMaxUses(1)
       setGroupId("")
-      toast({ title: "邀请码已创建", description: item.code })
+      toast({ title: uiText("邀请码已创建"), description: item.code })
     },
-    onError: (error) => toast({ title: "创建失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("创建失败"), description: errorMessage(error) }),
   })
   const remove = useMutation({
     mutationFn: (id: string) => api.deleteRegistrationInvite(id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["admin", "registration-invites"] })
       setRemoveItem(null)
-      toast({ title: "邀请码已删除" })
+      toast({ title: uiText("邀请码已删除") })
     },
-    onError: (error) => toast({ title: "删除失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("删除失败"), description: errorMessage(error) }),
   })
   const items = invites.data?.items || []
   const submitCreate = () => {
     if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > 1_000_000) {
-      toast({ title: "可用次数必须在 1 到 1000000 之间" })
+      toast({ title: uiText("可用次数必须在 1 到 1000000 之间") })
       return
     }
     create.mutate()
@@ -4121,7 +4130,7 @@ function MaildirSyncHealthCard({
       <CardContent className="space-y-4">
         {error && (
           <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-            {uiText(errorMessage(queryErrorMessage(error)))}
+            {queryErrorMessage(error)}
           </div>
         )}
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
@@ -4248,8 +4257,9 @@ function formatRunDuration(
   return formatDuration(lastRun?.durationMs)
 }
 
+// 渲染时翻译；不透传原始异常信息，未知错误交给 errorMessage 降级为通用提示。
 function queryErrorMessage(error: unknown) {
-  return error instanceof Error ? error.message : "读取 Maildir 同步健康失败"
+  return error instanceof Error ? errorMessage(error) : uiText("读取 Maildir 同步健康失败")
 }
 
 function parseSemver(tag: string): number[] {
@@ -4293,7 +4303,7 @@ function AboutProjectCard() {
   React.useEffect(() => {
     if (updateAvailable && latestRelease.data) {
       toast({
-        title: "发现新版本",
+        title: uiText("发现新版本"),
         description: uiMessage("{0} 已可用，点击版本号查看详情。", [latestRelease.data.tag_name]),
       })
     }
@@ -4442,9 +4452,9 @@ function TestSMTPDialog({
       api.testSmtp(String(form.get("to") || ""), overrides ? overrides() : undefined),
     onSuccess: () => {
       setOpen(false)
-      toast({ title: "测试邮件已发送" })
+      toast({ title: uiText("测试邮件已发送") })
     },
-    onError: (e) => toast({ title: "发送失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("发送失败"), description: errorMessage(e) }),
   })
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -4514,9 +4524,9 @@ function MailTemplatesPanel({
     mutationFn: () => api.updateMailTemplate(selected!.key, { subject, bodyText, bodyHtml }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["admin", "mail-templates"] })
-      toast({ title: "模板已保存" })
+      toast({ title: uiText("模板已保存") })
     },
-    onError: (e) => toast({ title: "保存失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("保存失败"), description: errorMessage(e) }),
   })
   const reset = useMutation({
     mutationFn: () => api.resetMailTemplate(selected!.key),
@@ -4528,9 +4538,9 @@ function MailTemplatesPanel({
         setBodyHtml(template.bodyHtml)
       }
       qc.invalidateQueries({ queryKey: ["admin", "mail-templates"] })
-      toast({ title: "模板已恢复" })
+      toast({ title: uiText("模板已恢复") })
     },
-    onError: (e) => toast({ title: "恢复失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("恢复失败"), description: errorMessage(e) }),
   })
   if (error && templates.length === 0)
     return (
@@ -4751,7 +4761,7 @@ function adminSenderDisplayName(message: MailMessage) {
   const name = namedAddress?.[1]?.trim()
   if (name) return name
   const address = text.match(/<([^>]+)>/)?.[1]?.trim() || text
-  return address.split("@")[0]?.trim() || text || "未知发件人"
+  return address.split("@")[0]?.trim() || text || uiText("未知发件人")
 }
 
 // 收件人与邮箱地址一致时不再重复展示（投递到本地邮箱的常态）；别名/未注册收件等
@@ -5192,9 +5202,12 @@ function UserActions({
     onSuccess: () => {
       setResetTwoFactorOpen(false)
       invalidateAdmin(qc)
-      toast({ title: "已重置双因素认证", description: "该用户的会话与 API Token 已同时失效" })
+      toast({
+        title: uiText("已重置双因素认证"),
+        description: uiText("该用户的会话与 API Token 已同时失效"),
+      })
     },
-    onError: (e) => toast({ title: "重置失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("重置失败"), description: errorMessage(e) }),
   })
   const update = useMutation({
     mutationFn: (payload: {
@@ -5207,9 +5220,9 @@ function UserActions({
     onSuccess: () => {
       setPendingStatus(null)
       invalidateAdmin(qc)
-      toast({ title: "用户已更新" })
+      toast({ title: uiText("用户已更新") })
     },
-    onError: (e) => toast({ title: "更新失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("更新失败"), description: errorMessage(e) }),
   })
   // 只提交这次真的要改的字段。整份行快照会把并发管理员改过的显示名、
   // 权限组按旧值写回去，而且不会有任何提示。
@@ -5378,9 +5391,9 @@ function CreateUserDialog({ permissionGroups }: { permissionGroups: PermissionGr
       setPermissionGroupIds([])
       setRole("user")
       setStatus("active")
-      toast({ title: "用户已创建" })
+      toast({ title: uiText("用户已创建") })
     },
-    onError: (e) => toast({ title: "创建失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("创建失败"), description: errorMessage(e) }),
   })
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -5584,9 +5597,9 @@ function EditUserDialog({
     onSuccess: () => {
       invalidateAdmin(qc)
       onOpenChange(false)
-      toast({ title: "用户已更新" })
+      toast({ title: uiText("用户已更新") })
     },
-    onError: (e) => toast({ title: "更新失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("更新失败"), description: errorMessage(e) }),
   })
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -5665,9 +5678,9 @@ function ResetPasswordDialog({
     onSuccess: () => {
       onOpenChange(false)
       formRef.current?.reset()
-      toast({ title: "密码已重置" })
+      toast({ title: uiText("密码已重置") })
     },
-    onError: (e) => toast({ title: "重置失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("重置失败"), description: errorMessage(e) }),
   })
   const formRef = React.useRef<HTMLFormElement>(null)
   return (
@@ -5746,9 +5759,9 @@ function EditMailboxDialog({
       invalidateAdmin(qc)
       setPendingSave(null)
       onOpenChange(false)
-      toast({ title: "邮箱已更新" })
+      toast({ title: uiText("邮箱已更新") })
     },
-    onError: (e) => toast({ title: "更新失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("更新失败"), description: errorMessage(e) }),
   })
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -5763,7 +5776,10 @@ function EditMailboxDialog({
             const form = new FormData(e.currentTarget)
             const quotaMb = parseQuotaMb(form)
             if (quotaMb === null) {
-              toast({ title: "配额无效", description: "配额请填 0 或正整数（0 为不限）" })
+              toast({
+                title: uiText("配额无效"),
+                description: uiText("配额请填 0 或正整数（0 为不限）"),
+              })
               return
             }
             if (ownerChanged) {
@@ -5853,13 +5869,27 @@ function CreateDomainDialog() {
   const { toast } = useToast()
   const [open, setOpen] = React.useState(false)
   const mut = useMutation({
-    mutationFn: (form: FormData) => api.createDomain(String(form.get("name"))),
+    mutationFn: (form: FormData) => {
+      const name = String(form.get("name") || "")
+        .trim()
+        .replace(/\.$/, "")
+      // RFC 1035：总长 ≤253，单个标签 1-63；后端仍需权威校验。
+      if (
+        !name ||
+        name.length > 253 ||
+        name.split(".").some((label) => !label || label.length > 63)
+      )
+        return Promise.reject(
+          new Error(uiText("域名过长或格式无效（总长不超过 253，每段不超过 63 个字符）"))
+        )
+      return api.createDomain(name)
+    },
     onSuccess: () => {
       invalidateAdmin(qc)
       setOpen(false)
-      toast({ title: "域名已创建" })
+      toast({ title: uiText("域名已创建") })
     },
-    onError: (e) => toast({ title: "创建失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("创建失败"), description: errorMessage(e) }),
   })
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -5880,7 +5910,7 @@ function CreateDomainDialog() {
             mut.mutate(new FormData(e.currentTarget))
           }}
         >
-          <Field name="name" label={uiText("域名")} placeholder="example.com" />
+          <Field name="name" label={uiText("域名")} placeholder="example.com" maxLength={253} />
           <DialogFooter>
             <Button disabled={mut.isPending}>{uiText("创建")}</Button>
           </DialogFooter>
@@ -5919,9 +5949,9 @@ function CreateMailboxDialog({ domains, users }: { domains: Domain[]; users: Adm
     onSuccess: () => {
       invalidateAdmin(qc)
       setOpen(false)
-      toast({ title: "邮箱已创建" })
+      toast({ title: uiText("邮箱已创建") })
     },
-    onError: (e) => toast({ title: "创建失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("创建失败"), description: errorMessage(e) }),
   })
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -5943,7 +5973,10 @@ function CreateMailboxDialog({ domains, users }: { domains: Domain[]; users: Adm
             const form = new FormData(e.currentTarget)
             const quotaMb = parseQuotaMb(form)
             if (quotaMb === null) {
-              toast({ title: "配额无效", description: "配额请填 0 或正整数（0 为不限）" })
+              toast({
+                title: uiText("配额无效"),
+                description: uiText("配额请填 0 或正整数（0 为不限）"),
+              })
               return
             }
             mut.mutate({ form, quotaMb })
@@ -6000,9 +6033,9 @@ function CreateAliasDialog({ domains }: { domains: Domain[] }) {
     onSuccess: () => {
       invalidateAdmin(qc)
       setOpen(false)
-      toast({ title: "别名已创建" })
+      toast({ title: uiText("别名已创建") })
     },
-    onError: (e) => toast({ title: "创建失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("创建失败"), description: errorMessage(e) }),
   })
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -6068,7 +6101,7 @@ function DNSPanel({ domain, embedded = false }: { domain?: Domain; embedded?: bo
           .join("；"),
       })
     },
-    onError: (e) => toast({ title: "DNS 检测失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("DNS 检测失败"), description: errorMessage(e) }),
   })
   if (!domain)
     return (

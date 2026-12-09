@@ -1,3 +1,4 @@
+import { uiText } from "@/lib/language"
 import DOMPurify from "dompurify"
 
 import type { Attachment, MailMessage } from "@/lib/api-types"
@@ -22,7 +23,7 @@ function displayNameFromAddress(value: string) {
   if (name) return name
   const address = text.match(/<([^>]+)>/)?.[1]?.trim() || text
   const localPart = address.split("@")[0]?.trim()
-  return localPart || text || "未知发件人"
+  return localPart || text || uiText("未知发件人")
 }
 
 export function senderTitle(message: MailMessage) {

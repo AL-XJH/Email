@@ -929,7 +929,9 @@ func (a *App) handleTestSMTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := sendSMTPWithConfig(cfg, from, []string{to}, mimeBytes); err != nil {
-		respondError(w, http.StatusBadGateway, err.Error())
+		// r05 BUG-002：底层错误带内网地址/端口状态，只写日志，响应给固定文案。
+		a.log.Warn("smtp test failed", "host", cfg.SMTPHost, "port", cfg.SMTPPort, "error", err)
+		respondError(w, http.StatusBadGateway, smtpTestErrorMessage(err))
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -1172,9 +1174,10 @@ func (a *App) openSettingSecret(value string) string {
 
 // sealPersistedSettingSecrets 把历史明文密钥原地加密；否则升级后只有再次保存
 // 设置才会加密，备份/数据库泄露仍然能看到 SMTP 口令和 IMAP 根密钥。
+var settingSecretKeys = []string{"smtpPassword", "turnstileSecretKey", "linuxDoClientSecret", "externalImapSecretKey", "externalImapGmailClientSecret", "externalImapOutlookClientSecret", "translateAiKey", "summaryAiKey"}
+
 func (a *App) sealPersistedSettingSecrets(ctx context.Context) error {
-	keys := []string{"smtpPassword", "turnstileSecretKey", "linuxDoClientSecret", "externalImapSecretKey", "externalImapGmailClientSecret", "externalImapOutlookClientSecret", "translateAiKey", "summaryAiKey"}
-	for _, key := range keys {
+	for _, key := range settingSecretKeys {
 		var value string
 		err := a.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key=?`, key).Scan(&value)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1185,6 +1188,9 @@ func (a *App) sealPersistedSettingSecrets(ctx context.Context) error {
 		}
 		sealed := a.sealSettingSecret(value)
 		if sealed == value {
+			if strings.TrimSpace(value) != "" && !strings.HasPrefix(value, "enc:v1:") {
+				a.log.Warn("setting secret stored in plaintext; configure LANQIN_NOTIFICATION_SECRET_KEY to encrypt it", "key", key)
+			}
 			continue
 		}
 		if _, err := a.db.ExecContext(ctx, `UPDATE system_settings SET value=?,updated_at=? WHERE key=?`, sealed, a.now().UTC().Format(time.RFC3339Nano), key); err != nil {

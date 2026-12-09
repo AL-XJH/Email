@@ -261,7 +261,7 @@ export function ProfilePage() {
       invalidateExternalImapAccounts(qc)
       // 新建账号与「重新授权」走同一个回调参数；文案必须两边都对，
       // 不能对重授权说「已添加」——用户会以为多了一条重复账号。
-      toast({ title: "外部邮箱授权成功" })
+      toast({ title: uiText("外部邮箱授权成功") })
     }
     refreshAfterOAuth()
     function onPageShow(event: PageTransitionEvent) {
@@ -431,13 +431,29 @@ export function ProfilePage() {
   })
 
   const profile = useMutation({
-    mutationFn: (form: FormData) =>
-      api.updateProfile({ displayName: String(form.get("displayName") || "") }),
+    mutationFn: (form: FormData) => {
+      const displayName = String(form.get("displayName") || "")
+      // 拒绝控制字符、双向格式字符（RLO 等）与零宽字符，防止伪造显示名；后端仍需权威校验。
+      const hasUnsafeChar = Array.from(displayName).some((ch) => {
+        const c = ch.codePointAt(0) ?? 0
+        return (
+          c <= 0x1f ||
+          (c >= 0x7f && c <= 0x9f) ||
+          (c >= 0x200b && c <= 0x200f) ||
+          (c >= 0x202a && c <= 0x202e) ||
+          (c >= 0x2066 && c <= 0x2069) ||
+          c === 0xfeff
+        )
+      })
+      if (hasUnsafeChar)
+        return Promise.reject(new Error(uiText("显示名称不能包含控制字符或不可见字符")))
+      return api.updateProfile({ displayName })
+    },
     onSuccess: (data) => {
       qc.setQueryData(["me"], data)
-      toast({ title: "个人资料已保存" })
+      toast({ title: uiText("个人资料已保存") })
     },
-    onError: (error) => toast({ title: "保存失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("保存失败"), description: errorMessage(error) }),
   })
   const updatePreferences = useMutation({
     mutationFn: api.updatePreferences,
@@ -451,7 +467,7 @@ export function ProfilePage() {
         title: data.preferences.showRemoteImages ? "已默认显示远程图片" : "已关闭默认显示远程图片",
       })
     },
-    onError: (error) => toast({ title: "设置失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("设置失败"), description: errorMessage(error) }),
   })
   const password = useMutation({
     mutationFn: (form: FormData) => {
@@ -461,6 +477,9 @@ export function ProfilePage() {
         String(form.get("confirmPassword") || ""),
         "两次输入的新密码不一致"
       )
+      // 后端 bcrypt 上限 72 字节（UTF-8），提交前本地校验，避免提交后才报错。
+      if (new TextEncoder().encode(newPassword).length > 72)
+        throw new Error(uiText("密码过长，最多 72 字节（一个中文字符约占 3 字节）"))
       return api.changePassword({
         currentPassword: String(form.get("currentPassword") || ""),
         newPassword,
@@ -468,14 +487,14 @@ export function ProfilePage() {
     },
     onSuccess: () => {
       passwordFormRef.current?.reset()
-      toast({ title: "密码已更新" })
+      toast({ title: uiText("密码已更新") })
     },
-    onError: (error) => toast({ title: "修改失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("修改失败"), description: errorMessage(error) }),
   })
   const setupTwoFactor = useMutation({
     mutationFn: (currentPassword: string) => api.setupTwoFactor(currentPassword),
-    onSuccess: () => toast({ title: "双因素密钥已生成" }),
-    onError: (error) => toast({ title: "生成失败", description: errorMessage(error) }),
+    onSuccess: () => toast({ title: uiText("双因素密钥已生成") }),
+    onError: (error) => toast({ title: uiText("生成失败"), description: errorMessage(error) }),
   })
   const enableTwoFactor = useMutation({
     mutationFn: (form: FormData) =>
@@ -487,9 +506,9 @@ export function ProfilePage() {
       qc.setQueryData(["me"], data)
       setupTwoFactor.reset()
       twoFactorFormRef.current?.reset()
-      toast({ title: "双因素认证已启用" })
+      toast({ title: uiText("双因素认证已启用") })
     },
-    onError: (error) => toast({ title: "启用失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("启用失败"), description: errorMessage(error) }),
   })
   const disableTwoFactor = useMutation({
     mutationFn: (form: FormData) =>
@@ -500,9 +519,9 @@ export function ProfilePage() {
     onSuccess: (data) => {
       qc.setQueryData(["me"], data)
       twoFactorFormRef.current?.reset()
-      toast({ title: "双因素认证已关闭" })
+      toast({ title: uiText("双因素认证已关闭") })
     },
-    onError: (error) => toast({ title: "关闭失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("关闭失败"), description: errorMessage(error) }),
   })
   const createApiToken = useMutation({
     mutationFn: (payload: {
@@ -513,10 +532,10 @@ export function ProfilePage() {
     }) => api.createApiToken(payload),
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["api-tokens"] })
-      toast({ title: "API Token 已创建" })
+      toast({ title: uiText("API Token 已创建") })
       return res
     },
-    onError: (error) => toast({ title: "创建失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("创建失败"), description: errorMessage(error) }),
   })
   const updateApiToken = useMutation({
     mutationFn: ({
@@ -534,17 +553,17 @@ export function ProfilePage() {
     }) => api.updateApiToken(id, payload),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["api-tokens"] })
-      toast({ title: "API Token 已更新" })
+      toast({ title: uiText("API Token 已更新") })
     },
-    onError: (error) => toast({ title: "更新失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("更新失败"), description: errorMessage(error) }),
   })
   const deleteApiToken = useMutation({
     mutationFn: api.deleteApiToken,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["api-tokens"] })
-      toast({ title: "API Token 已撤销" })
+      toast({ title: uiText("API Token 已撤销") })
     },
-    onError: (error) => toast({ title: "撤销失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("撤销失败"), description: errorMessage(error) }),
   })
   const createContact = useMutation({
     mutationFn: (form: FormData) =>
@@ -555,17 +574,17 @@ export function ProfilePage() {
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["contacts"] })
-      toast({ title: "联系人已保存" })
+      toast({ title: uiText("联系人已保存") })
     },
-    onError: (error) => toast({ title: "保存失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("保存失败"), description: errorMessage(error) }),
   })
   const deleteContact = useMutation({
     mutationFn: api.deleteContact,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["contacts"] })
-      toast({ title: "联系人已删除" })
+      toast({ title: uiText("联系人已删除") })
     },
-    onError: (error) => toast({ title: "删除失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("删除失败"), description: errorMessage(error) }),
   })
   const createSignature = useMutation({
     mutationFn: (form: FormData) =>
@@ -578,9 +597,9 @@ export function ProfilePage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["signatures"] })
       qc.invalidateQueries({ queryKey: ["signature"] })
-      toast({ title: "签名已保存" })
+      toast({ title: uiText("签名已保存") })
     },
-    onError: (error) => toast({ title: "保存失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("保存失败"), description: errorMessage(error) }),
   })
   const updateSignature = useMutation({
     mutationFn: ({ id, form }: { id: string; form: FormData }) =>
@@ -593,27 +612,27 @@ export function ProfilePage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["signatures"] })
       qc.invalidateQueries({ queryKey: ["signature"] })
-      toast({ title: "签名已更新" })
+      toast({ title: uiText("签名已更新") })
     },
-    onError: (error) => toast({ title: "保存失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("保存失败"), description: errorMessage(error) }),
   })
   const setDefaultSignature = useMutation({
     mutationFn: api.setDefaultSignature,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["signatures"] })
       qc.invalidateQueries({ queryKey: ["signature"] })
-      toast({ title: "默认签名已更新" })
+      toast({ title: uiText("默认签名已更新") })
     },
-    onError: (error) => toast({ title: "设置失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("设置失败"), description: errorMessage(error) }),
   })
   const deleteSignature = useMutation({
     mutationFn: api.deleteSignature,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["signatures"] })
       qc.invalidateQueries({ queryKey: ["signature"] })
-      toast({ title: "签名已删除" })
+      toast({ title: uiText("签名已删除") })
     },
-    onError: (error) => toast({ title: "删除失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("删除失败"), description: errorMessage(error) }),
   })
   const createRule = useMutation({
     mutationFn: (payload: {
@@ -637,42 +656,42 @@ export function ProfilePage() {
       const failed = rule.appliedExistingFailed ?? 0
       toast({ title: ruleSavedTitle(applied, failed) })
     },
-    onError: (error) => toast({ title: "保存失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("保存失败"), description: errorMessage(error) }),
   })
   const deleteRule = useMutation({
     mutationFn: api.deleteRule,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["rules"] })
-      toast({ title: "规则已删除" })
+      toast({ title: uiText("规则已删除") })
     },
-    onError: (error) => toast({ title: "删除失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("删除失败"), description: errorMessage(error) }),
   })
   const saveTelegramSettings = useMutation({
     mutationFn: api.saveTelegramSettings,
     onSuccess: (item) => {
       qc.setQueryData(["telegram-settings"], item)
-      toast({ title: "Telegram 通知已保存" })
+      toast({ title: uiText("Telegram 通知已保存") })
     },
-    onError: (error) => toast({ title: "保存失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("保存失败"), description: errorMessage(error) }),
   })
   const testTelegramSettings = useMutation({
     mutationFn: api.testTelegramSettings,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["telegram-settings"] })
-      toast({ title: "Telegram 测试消息已发送" })
+      toast({ title: uiText("Telegram 测试消息已发送") })
     },
     onError: (error) => {
       qc.invalidateQueries({ queryKey: ["telegram-settings"] })
-      toast({ title: "测试失败", description: errorMessage(error) })
+      toast({ title: uiText("测试失败"), description: errorMessage(error) })
     },
   })
   const deleteTelegramSettings = useMutation({
     mutationFn: api.deleteTelegramSettings,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["telegram-settings"] })
-      toast({ title: "Telegram 配置已删除" })
+      toast({ title: uiText("Telegram 配置已删除") })
     },
-    onError: (error) => toast({ title: "删除失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("删除失败"), description: errorMessage(error) }),
   })
   const requestForwardAddress = useMutation({
     mutationFn: api.requestForwardAddressVerification,
@@ -680,23 +699,23 @@ export function ProfilePage() {
       qc.invalidateQueries({ queryKey: ["forward-addresses"] })
       toast({ title: item.verified ? "邮箱已验证" : "验证码已发送" })
     },
-    onError: (error) => toast({ title: "发送失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("发送失败"), description: errorMessage(error) }),
   })
   const verifyForwardAddress = useMutation({
     mutationFn: ({ id, code }: { id: string; code: string }) => api.verifyForwardAddress(id, code),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["forward-addresses"] })
-      toast({ title: "转发邮箱验证成功" })
+      toast({ title: uiText("转发邮箱验证成功") })
     },
-    onError: (error) => toast({ title: "验证失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("验证失败"), description: errorMessage(error) }),
   })
   const deleteForwardAddress = useMutation({
     mutationFn: api.deleteForwardAddress,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["forward-addresses"] })
-      toast({ title: "转发邮箱已移除" })
+      toast({ title: uiText("转发邮箱已移除") })
     },
-    onError: (error) => toast({ title: "移除失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("移除失败"), description: errorMessage(error) }),
   })
   const createBlocked = useMutation({
     mutationFn: (form: FormData) =>
@@ -711,19 +730,19 @@ export function ProfilePage() {
       // 用户会以为「加了拦截但没生效」。
       if (item.removedOpposite) qc.invalidateQueries({ queryKey: ["allowed-senders"] })
       toast({
-        title: "拦截规则已保存",
+        title: uiText("拦截规则已保存"),
         description: item.removedOpposite ? "该地址原在白名单中，已自动移出白名单" : undefined,
       })
     },
-    onError: (error) => toast({ title: "保存失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("保存失败"), description: errorMessage(error) }),
   })
   const deleteBlocked = useMutation({
     mutationFn: api.deleteBlockedSender,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["blocked-senders"] })
-      toast({ title: "拦截规则已删除" })
+      toast({ title: uiText("拦截规则已删除") })
     },
-    onError: (error) => toast({ title: "删除失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("删除失败"), description: errorMessage(error) }),
   })
   const createAllowed = useMutation({
     mutationFn: (form: FormData) =>
@@ -736,19 +755,19 @@ export function ProfilePage() {
       qc.invalidateQueries({ queryKey: ["allowed-senders"] })
       if (item.removedOpposite) qc.invalidateQueries({ queryKey: ["blocked-senders"] })
       toast({
-        title: "白名单已添加",
+        title: uiText("白名单已添加"),
         description: item.removedOpposite ? "该地址原在拦截列表中，已自动移出拦截列表" : undefined,
       })
     },
-    onError: (error) => toast({ title: "保存失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("保存失败"), description: errorMessage(error) }),
   })
   const deleteAllowed = useMutation({
     mutationFn: api.deleteAllowedSender,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["allowed-senders"] })
-      toast({ title: "白名单已移除" })
+      toast({ title: uiText("白名单已移除") })
     },
-    onError: (error) => toast({ title: "移除失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("移除失败"), description: errorMessage(error) }),
   })
   const cleanup = useMutation({
     // 清理入口现在挂在「数据统计」页，目标邮箱由该页自己的选择器决定，所以把
@@ -767,7 +786,7 @@ export function ProfilePage() {
       qc.invalidateQueries({ queryKey: ["messages"] })
       toast({ title: uiMessage("已处理 {0} 封邮件", [res.affected]) })
     },
-    onError: (error) => toast({ title: "清理失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("清理失败"), description: errorMessage(error) }),
   })
   const applyMailbox = useMutation({
     mutationFn: api.applyMailbox,
@@ -776,39 +795,39 @@ export function ProfilePage() {
       qc.invalidateQueries({ queryKey: ["mailbox-apply-options"] })
       qc.invalidateQueries({ queryKey: ["me"] })
       setMailboxId(mailbox.id)
-      toast({ title: "邮箱已申请" })
+      toast({ title: uiText("邮箱已申请") })
     },
-    onError: (error) => toast({ title: "申请失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("申请失败"), description: errorMessage(error) }),
   })
   const createExternalImap = useMutation({
     mutationFn: api.createExternalImapAccount,
     onSuccess: () => {
       invalidateExternalImapAccounts(qc)
-      toast({ title: "外部 IMAP 已保存" })
+      toast({ title: uiText("外部 IMAP 已保存") })
     },
-    onError: (error) => toast({ title: "保存失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("保存失败"), description: errorMessage(error) }),
   })
   const updateExternalImap = useMutation({
     mutationFn: ({ id, payload }: { id: string; payload: ExternalImapAccountPayload }) =>
       api.updateExternalImapAccount(id, payload),
     onSuccess: () => {
       invalidateExternalImapAccounts(qc)
-      toast({ title: "外部 IMAP 已更新" })
+      toast({ title: uiText("外部 IMAP 已更新") })
     },
-    onError: (error) => toast({ title: "更新失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("更新失败"), description: errorMessage(error) }),
   })
   const deleteExternalImap = useMutation({
     mutationFn: api.deleteExternalImapAccount,
     onSuccess: () => {
       invalidateExternalImapAccounts(qc)
-      toast({ title: "外部 IMAP 已删除" })
+      toast({ title: uiText("外部 IMAP 已删除") })
     },
-    onError: (error) => toast({ title: "删除失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("删除失败"), description: errorMessage(error) }),
   })
   const testExternalImap = useMutation({
     mutationFn: api.testExternalImapAccount,
     onSuccess: (res) => toast({ title: uiMessage("连接成功，发现 {0} 个文件夹", [res.folders]) }),
-    onError: (error) => toast({ title: "连接失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("连接失败"), description: errorMessage(error) }),
   })
   const syncExternalImap = useMutation({
     mutationFn: api.syncExternalImapAccount,
@@ -818,7 +837,7 @@ export function ProfilePage() {
       qc.invalidateQueries({ queryKey: ["messages"] })
       toast({ title: uiMessage("同步完成：导入 {0}，跳过 {1}", [run.imported, run.skipped]) })
     },
-    onError: (error) => toast({ title: "同步失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("同步失败"), description: errorMessage(error) }),
   })
   const startExternalOAuth = useMutation({
     mutationFn: ({
@@ -850,7 +869,7 @@ export function ProfilePage() {
       }
       window.location.assign(target)
     },
-    onError: (error) => toast({ title: "授权失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("授权失败"), description: errorMessage(error) }),
   })
 
   React.useEffect(() => {
@@ -880,15 +899,15 @@ export function ProfilePage() {
       code: { title: "Linux.do 绑定失败", description: "Linux.do 未返回授权码" },
       upstream: { title: "Linux.do 绑定失败", description: "无法验证 Linux.do 账号，请稍后重试" },
       configuration: {
-        title: "Linux.do 绑定失败",
-        description: "Linux.do SSO 配置已变更或当前不可用",
+        title: uiText("Linux.do 绑定失败"),
+        description: uiText("Linux.do SSO 配置已变更或当前不可用"),
       },
       ineligible: { title: "Linux.do 绑定失败", description: "该 Linux.do 账号未激活或已被禁言" },
       conflict: { title: "Linux.do 绑定失败", description: "该身份或当前用户已有其他绑定" },
       session: { title: "Linux.do 绑定失败", description: "登录会话已失效，请重新登录" },
       save: { title: "Linux.do 绑定失败", description: "绑定信息保存失败，请稍后重试" },
     }
-    toast(messages[result] || { title: "Linux.do 绑定未完成" })
+    toast(messages[result] || { title: uiText("Linux.do 绑定未完成") })
     if (result === "linked") qc.invalidateQueries({ queryKey: ["linuxdo-identity"] })
     const next = new URLSearchParams(params)
     next.delete("linuxdo")
@@ -1381,17 +1400,18 @@ function ProfileOverview({
     mutationFn: api.updateAvatar,
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["me"] })
-      toast({ title: "头像已更新" })
+      toast({ title: uiText("头像已更新") })
     },
-    onError: (error) => toast({ title: "头像上传失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("头像上传失败"), description: errorMessage(error) }),
   })
+  const [confirmRemoveAvatar, setConfirmRemoveAvatar] = React.useState(false)
   const removeAvatar = useMutation({
     mutationFn: api.deleteAvatar,
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["me"] })
-      toast({ title: "头像已移除" })
+      toast({ title: uiText("头像已移除") })
     },
-    onError: (error) => toast({ title: "移除头像失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("移除头像失败"), description: errorMessage(error) }),
   })
   const [setupPassword, setSetupPassword] = React.useState("")
 
@@ -1421,15 +1441,31 @@ function ProfileOverview({
                   {uploadAvatar.isPending ? "上传中..." : "上传头像"}
                 </Button>
                 {user.avatarUrl && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => removeAvatar.mutate()}
-                    disabled={removeAvatar.isPending}
-                  >
-                    {removeAvatar.isPending ? uiText("移除中...") : uiText("移除头像")}
-                  </Button>
+                  <>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setConfirmRemoveAvatar(true)}
+                      disabled={removeAvatar.isPending}
+                    >
+                      {removeAvatar.isPending ? uiText("移除中...") : uiText("移除头像")}
+                    </Button>
+                    <ConfirmDialog
+                      open={confirmRemoveAvatar}
+                      title="移除头像？"
+                      description="移除后将显示默认头像，需要重新上传才能恢复。"
+                      confirmText="移除"
+                      destructive
+                      pending={removeAvatar.isPending}
+                      onOpenChange={setConfirmRemoveAvatar}
+                      onConfirm={() =>
+                        removeAvatar.mutate(undefined, {
+                          onSettled: () => setConfirmRemoveAvatar(false),
+                        })
+                      }
+                    />
+                  </>
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
@@ -1746,6 +1782,7 @@ function ProfileOverview({
                   name="newPassword"
                   autoComplete="new-password"
                   minLength={8}
+                  maxLength={72}
                   required
                 />
               </Field>
@@ -1754,6 +1791,7 @@ function ProfileOverview({
                   name="confirmPassword"
                   autoComplete="new-password"
                   minLength={8}
+                  maxLength={72}
                   required
                 />
               </Field>
@@ -1795,7 +1833,7 @@ function LinuxDoAuthSection({ twoFactorEnabled }: { twoFactorEnabled: boolean })
       }
       window.location.assign(target)
     },
-    onError: (error) => toast({ title: "无法开始绑定", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("无法开始绑定"), description: errorMessage(error) }),
   })
   const unlink = useMutation({
     mutationFn: (form: FormData) =>
@@ -1806,9 +1844,9 @@ function LinuxDoAuthSection({ twoFactorEnabled }: { twoFactorEnabled: boolean })
     onSuccess: () => {
       formRef.current?.reset()
       qc.invalidateQueries({ queryKey: ["linuxdo-identity"] })
-      toast({ title: "Linux.do 账号已解除绑定" })
+      toast({ title: uiText("Linux.do 账号已解除绑定") })
     },
-    onError: (error) => toast({ title: "解除绑定失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("解除绑定失败"), description: errorMessage(error) }),
   })
   const linked = !!identity.data?.linked
   return (
@@ -2793,7 +2831,6 @@ function ExternalFolderVisibilityDialog({
     onSuccess: () => {
       invalidateExternalImapAccounts(qc)
       qc.invalidateQueries({ queryKey: ["mail-external-folders"] })
-      qc.invalidateQueries({ queryKey: ["mail-folders"] })
       qc.invalidateQueries({ queryKey: ["external-imap-run-folders"] })
       qc.invalidateQueries({ queryKey: ["external-imap-folder-settings"] })
       toast({ title: uiText("文件夹显示设置已保存") })
@@ -3233,9 +3270,22 @@ function ApiTokensSection({
     const target = event.currentTarget
     const form = new FormData(target)
     const expiresAt = dateInputToISOString(String(form.get("expiresAt") || ""))
+    const name = String(form.get("name") || "").trim()
+    // 提交前做字段级校验：纯空格名称、过去的到期日期都直接标在对应输入框上。
+    const nameInput = target.elements.namedItem("name")
+    const expiresInput = target.elements.namedItem("expiresAt")
+    if (nameInput instanceof HTMLInputElement) {
+      nameInput.setCustomValidity(name ? "" : uiText("请输入名称"))
+      if (!name) return void nameInput.reportValidity()
+    }
+    if (expiresInput instanceof HTMLInputElement) {
+      const expired = !!expiresAt && new Date(expiresAt).getTime() <= Date.now()
+      expiresInput.setCustomValidity(expired ? uiText("到期日期需要晚于今天") : "")
+      if (expired) return void expiresInput.reportValidity()
+    }
     try {
       const res = await onCreate({
-        name: String(form.get("name") || ""),
+        name,
         expiresAt,
         scopes,
         currentPassword: String(form.get("currentPassword") || ""),
@@ -3431,7 +3481,7 @@ function ApiTokensSection({
                     disabled={pending}
                     onClick={() =>
                       setPendingConfirm({
-                        title: "撤销 API Token？",
+                        title: uiText("撤销 API Token？"),
                         description: uiMessage(
                           "Token “{0}” 撤销后无法恢复，正在使用它的集成会立即失效。",
                           [item.name]
@@ -3766,7 +3816,7 @@ function SignaturesSection({
                       disabled={pending}
                       onClick={() =>
                         setPendingConfirm({
-                          title: "删除签名？",
+                          title: uiText("删除签名？"),
                           description: uiMessage("签名“{0}”将被删除。", [item.name]),
                           confirmText: "删除签名",
                           onConfirm: () => {
@@ -3907,10 +3957,10 @@ function ContactsSection({
             }}
           >
             <Field label={uiText("姓名")}>
-              <Input name="name" placeholder={uiText("张三")} />
+              <Input name="name" placeholder={uiText("张三")} maxLength={80} />
             </Field>
             <Field label={uiText("邮箱")}>
-              <Input name="email" type="email" required />
+              <Input name="email" type="email" maxLength={254} required />
             </Field>
             <Field label={uiText("备注")}>
               <Input name="note" />
@@ -3953,7 +4003,7 @@ function ContactsSection({
                   className="size-8 text-destructive"
                   onClick={() =>
                     setPendingConfirm({
-                      title: "删除联系人？",
+                      title: uiText("删除联系人？"),
                       description: uiMessage("{0} 将从联系人列表中移除。", [item.email]),
                       confirmText: "删除联系人",
                       onConfirm: () => {
@@ -4897,10 +4947,10 @@ function BlockedSection({
               <MailboxSelect value={mailboxId} mailboxes={mailboxes} onChange={onMailboxChange} />
             </Field>
             <Field label={uiText("发件人邮箱")}>
-              <Input name="email" type="email" required />
+              <Input name="email" type="email" maxLength={254} required />
             </Field>
             <Field label={uiText("原因")}>
-              <Input name="reason" />
+              <Input name="reason" maxLength={200} />
             </Field>
             <Button className="w-full" disabled={pending}>
               {pending ? uiText("保存中...") : uiText("加入拦截")}
@@ -4933,7 +4983,7 @@ function BlockedSection({
                 className="size-8 text-destructive"
                 onClick={() =>
                   setPendingConfirm({
-                    title: "移除拦截规则？",
+                    title: uiText("移除拦截规则？"),
                     description: uiMessage("{0} 之后将不再被此规则拦截。", [item.email]),
                     confirmText: "移除规则",
                     onConfirm: () => {
@@ -4976,10 +5026,10 @@ function BlockedSection({
               />
             </Field>
             <Field label={uiText("发件人邮箱")}>
-              <Input name="email" type="email" required />
+              <Input name="email" type="email" maxLength={254} required />
             </Field>
             <Field label={uiText("备注")}>
-              <Input name="reason" />
+              <Input name="reason" maxLength={200} />
             </Field>
             <Button className="w-full" disabled={allowedPending}>
               {allowedPending ? uiText("保存中...") : uiText("加入白名单")}
@@ -5012,7 +5062,7 @@ function BlockedSection({
                 className="size-8 text-destructive"
                 onClick={() =>
                   setPendingConfirm({
-                    title: "移出白名单？",
+                    title: uiText("移出白名单？"),
                     description: uiMessage("{0} 之后将不再自动进入收件箱。", [item.email]),
                     confirmText: "移出白名单",
                     onConfirm: () => {
@@ -5290,9 +5340,9 @@ function MailboxSharingSection({ mailboxes }: { mailboxes: Mailbox[] }) {
       setAllowAttachments(true)
       setExpiration("0")
       setCustomExpiresAt("")
-      toast({ title: "邮箱已共享" })
+      toast({ title: uiText("邮箱已共享") })
     },
-    onError: (error) => toast({ title: "共享失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("共享失败"), description: errorMessage(error) }),
   })
   const remove = useMutation({
     mutationFn: api.deleteMailboxShare,
@@ -5300,9 +5350,9 @@ function MailboxSharingSection({ mailboxes }: { mailboxes: Mailbox[] }) {
       qc.invalidateQueries({ queryKey: ["mailbox-shares"] })
       qc.invalidateQueries({ queryKey: ["mailboxes"] })
       setRevoking(null)
-      toast({ title: "共享已撤销" })
+      toast({ title: uiText("共享已撤销") })
     },
-    onError: (error) => toast({ title: "撤销失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("撤销失败"), description: errorMessage(error) }),
   })
   const update = useMutation({
     mutationFn: ({ id, payload }: { id: string; payload: MailboxShareUpdatePayload }) =>
@@ -5311,9 +5361,9 @@ function MailboxSharingSection({ mailboxes }: { mailboxes: Mailbox[] }) {
       qc.invalidateQueries({ queryKey: ["mailbox-shares"] })
       qc.invalidateQueries({ queryKey: ["mailboxes"] })
       setEditing(null)
-      toast({ title: "共享设置已更新" })
+      toast({ title: uiText("共享设置已更新") })
     },
-    onError: (error) => toast({ title: "更新失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("更新失败"), description: errorMessage(error) }),
   })
   const leave = useMutation({
     mutationFn: api.leaveMailboxShare,
@@ -5322,9 +5372,9 @@ function MailboxSharingSection({ mailboxes }: { mailboxes: Mailbox[] }) {
       qc.invalidateQueries({ queryKey: ["mailboxes"] })
       qc.invalidateQueries({ queryKey: ["notifications"] })
       setLeaving(null)
-      toast({ title: "已退出邮箱共享" })
+      toast({ title: uiText("已退出邮箱共享") })
     },
-    onError: (error) => toast({ title: "退出失败", description: errorMessage(error) }),
+    onError: (error) => toast({ title: uiText("退出失败"), description: errorMessage(error) }),
   })
   const readNotification = useMutation({
     mutationFn: api.readNotification,

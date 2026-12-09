@@ -44,7 +44,7 @@ export function LoginPage() {
     onSuccess: async (data) => {
       if (data.twoFactorRequired && data.challengeToken) {
         setChallengeToken(data.challengeToken)
-        toast({ title: "请输入双因素验证码" })
+        toast({ title: uiText("请输入双因素验证码") })
         return
       }
       // 换账号登录：先把上一个人留下的缓存快照和内存数据清掉
@@ -57,7 +57,7 @@ export function LoginPage() {
         setTurnstileToken("")
         setTurnstileResetKey((key) => key + 1)
       }
-      toast({ title: "登录失败", description: errorMessage(e) })
+      toast({ title: uiText("登录失败"), description: errorMessage(e) })
     },
   })
   const linuxDoTwoFactorRequired = params.get("linuxdo") === "2fa"
@@ -68,7 +68,7 @@ export function LoginPage() {
       startAuthSession(qc)
       await qc.fetchQuery({ queryKey: ["me"], queryFn: api.me, staleTime: 0 })
     },
-    onError: (e) => toast({ title: "验证失败", description: errorMessage(e) }),
+    onError: (e) => toast({ title: uiText("验证失败"), description: errorMessage(e) }),
   })
   React.useEffect(() => {
     const result = params.get("linuxdo")
@@ -87,7 +87,10 @@ export function LoginPage() {
       registration: "无法开始账号注册，请稍后重试",
     }
     const message = Object.prototype.hasOwnProperty.call(messages, result) ? messages[result] : ""
-    toast({ title: "Linux.do 登录失败", description: message || "Linux.do 登录未完成" })
+    toast({
+      title: uiText("Linux.do 登录失败"),
+      description: uiText(message || "Linux.do 登录未完成"),
+    })
     setParams({}, { replace: true })
   }, [params, setParams, toast])
   const requestedPath =
@@ -129,7 +132,7 @@ export function LoginPage() {
             return
           }
           if (!challengeToken && turnstileRequired && !turnstileToken) {
-            toast({ title: "请先完成人机验证" })
+            toast({ title: uiText("请先完成人机验证") })
             return
           }
           if (submittingRef.current || login.isPending) return

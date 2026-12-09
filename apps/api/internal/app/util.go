@@ -47,6 +47,12 @@ var blockedOutboundCIDRs = func() []*net.IPNet {
 		"64:ff9b:1::/48", // NAT64 local-use
 		"2002::/16",      // 6to4
 		"2001::/32",      // Teredo
+		// r05 BUG-003：IPv4-compatible 与 SIIT 同样内嵌 IPv4，Go 视为 global unicast
+		"::/96",           // IPv4-compatible（已废弃）
+		"::ffff:0:0:0/96", // SIIT IPv4-translated（注意不是 ::ffff:0:0/96，那是 IPv4-mapped，会误拦所有 IPv4）
+		"100::/64",        // discard-only
+		"2001:db8::/32",   // 文档地址
+		"fec0::/10",       // 已废弃的站点本地地址
 	}
 	out := make([]*net.IPNet, 0, len(cidrs))
 	for _, value := range cidrs {
