@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -116,18 +117,12 @@ func (a *App) deleteBackupJobObject(ctx context.Context, job backupJob, result s
 	if err := mark("pending"); err != nil {
 		return err
 	}
-	verify, remove := a.backupVerifyRemote, a.backupDeleteRemote
-	if verify == nil {
-		verify = storage.VerifyRemote
-	}
+	// DeleteVerifiedGuarded already performs the full readback (age header,
+	// length and SHA-256) before it builds the DELETE, so a separate
+	// VerifyRemote call would download the whole object a second time.
+	remove := a.backupDeleteRemote
 	if remove == nil {
 		remove = storage.DeleteVerifiedGuarded
-	}
-	if err := verify(ctx, record.Config, result.ObjectKey, job.Artifact.SHA256, job.Artifact.Bytes, credentials); err != nil {
-		if errors.Is(err, storage.ErrRemoteObjectMissing) {
-			return mark("missing")
-		}
-		return errBackupDeleteRemote
 	}
 	guard := func(ctx context.Context) error {
 		registry, _, err := a.backupRegistry(ctx)
@@ -150,7 +145,9 @@ func (a *App) deleteBackupJobObject(ctx context.Context, job backupJob, result s
 		if errors.Is(err, storage.ErrRemoteObjectMissing) {
 			return mark("missing")
 		}
-		return errBackupDeleteRemote
+		// Keep the errors.Is contract for the HTTP mapping while making the
+		// underlying cause visible in the "backup delete failed" log line.
+		return fmt.Errorf("%w: %v", errBackupDeleteRemote, err)
 	}
 	return mark("deleted")
 }

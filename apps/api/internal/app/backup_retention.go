@@ -571,6 +571,9 @@ func (a *App) pruneBackupDestination(ctx context.Context, lease backupLease, job
 				}
 				continue
 			}
+			if a.log != nil {
+				a.log.Warn("backup retention delete failed", "job", item.JobID, "destination", target.ID, "error", err)
+			}
 			if code := backupRetentionErrorCode(ctx, err); code != "" {
 				return deleted, code
 			}

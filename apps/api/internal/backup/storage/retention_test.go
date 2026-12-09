@@ -14,17 +14,23 @@ import (
 func TestRetentionProtocolsVerifyBeforeConditionalDelete(t *testing.T) {
 	_, hash, data := fixture(t)
 	for _, kind := range []string{"s3", "webdav", "drive"} {
-		for _, scenario := range []string{"success", "wrong-hash", "changed", "weak-tag", "no-tag", "wrong-parent", "delete-async", "redirect", "missing", "revoked-during-readback"} {
+		for _, scenario := range []string{"success", "wrong-hash", "changed", "weak-tag", "no-tag", "wrong-parent", "delete-async", "delete-200", "redirect", "missing", "revoked-during-readback"} {
 			t.Run(kind+"/"+scenario, func(t *testing.T) {
 				d, c, object := downloadDestination(kind)
 				var deletes atomic.Int32
 				server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.Method == "DELETE" {
 						deletes.Add(1)
-						if r.Header.Get("If-Match") != `"synthetic-version"` {
+						if kind == "drive" {
+							if got := r.Header.Get("If-Match"); got != "" {
+								t.Errorf("drive delete sent If-Match %q", got)
+							}
+						} else if r.Header.Get("If-Match") != `"synthetic-version"` {
 							t.Error("unconditional delete")
 						}
-						if scenario == "changed" {
+						if scenario == "delete-200" {
+							w.WriteHeader(http.StatusOK)
+						} else if scenario == "changed" {
 							w.WriteHeader(412)
 						} else if scenario == "delete-async" {
 							w.WriteHeader(202)
@@ -73,11 +79,13 @@ func TestRetentionProtocolsVerifyBeforeConditionalDelete(t *testing.T) {
 					}
 					return ctx.Err()
 				})
-				success := scenario == "success" || scenario == "wrong-parent" && kind != "drive"
+				success := scenario == "success" || scenario == "wrong-parent" && kind != "drive" ||
+					kind == "drive" && (scenario == "no-tag" || scenario == "weak-tag" || scenario == "delete-200") ||
+					kind == "webdav" && scenario == "delete-200"
 				if (err == nil) != success {
 					t.Fatal("unexpected result", err)
 				}
-				expectDelete := success || scenario == "changed" || scenario == "delete-async"
+				expectDelete := success || scenario == "changed" || scenario == "delete-async" || scenario == "delete-200"
 				if (deletes.Load() == 1) != expectDelete {
 					t.Fatal("unsafe delete count", deletes.Load())
 				}

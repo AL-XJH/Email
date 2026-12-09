@@ -107,13 +107,16 @@ func retainRemote(ctx context.Context, d Destination, object, expected string, s
 		return nil
 	}
 	tag := body.(*remoteDownload).etag
-	// RFC 9110 strong entity-tag; reject weak, missing, malformed or injected tags.
-	if len(tag) < 3 || len(tag) > 1024 || tag[0] != '"' || tag[len(tag)-1] != '"' {
-		return errors.New("retention requires a strong entity tag")
-	}
-	for _, b := range []byte(tag[1 : len(tag)-1]) {
-		if b < 0x21 || b == '"' || b == 0x7f {
+	if d.Type != "drive" {
+		// RFC 9110 strong entity-tag; reject weak, missing, malformed or injected tags.
+		// Drive has no conditional delete, so it is exempt (see the DELETE below).
+		if len(tag) < 3 || len(tag) > 1024 || tag[0] != '"' || tag[len(tag)-1] != '"' {
 			return errors.New("retention requires a strong entity tag")
+		}
+		for _, b := range []byte(tag[1 : len(tag)-1]) {
+			if b < 0x21 || b == '"' || b == 0x7f {
+				return errors.New("retention requires a strong entity tag")
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -146,7 +149,11 @@ func retainRemote(ctx context.Context, d Destination, object, expected string, s
 	if err != nil {
 		return errors.New("invalid retention request")
 	}
-	req.Header.Set("If-Match", tag)
+	// Google Drive files.delete takes no If-Match and its identity was already
+	// proven by the readback plus the parents/appProperties metadata check.
+	if d.Type != "drive" {
+		req.Header.Set("If-Match", tag)
+	}
 	if d.Type == "webdav" {
 		req.SetBasicAuth(c.Username, c.Password)
 	} else {
@@ -160,7 +167,10 @@ func retainRemote(ctx context.Context, d Destination, object, expected string, s
 		return classify(err)
 	}
 	r.Body.Close()
-	if r.StatusCode != http.StatusNoContent && (d.Type != "webdav" || r.StatusCode != http.StatusOK) {
+	// Delivery is confirmed by 204 everywhere, and by an empty 200 for WebDAV
+	// and Drive (Drive documents files.delete as returning an empty body).
+	confirmed := r.StatusCode == http.StatusNoContent || ((d.Type == "webdav" || d.Type == "drive") && r.StatusCode == http.StatusOK)
+	if !confirmed {
 		return classifyRetentionDelete(statusError(r.StatusCode))
 	}
 	return nil

@@ -398,12 +398,9 @@ func TestBackupUploadHTTPDeleteTerminalJob(t *testing.T) {
 	if err := a.finishBackupUpload(t.Context(), *lease, []storage.Result{{DestinationID: records[0].Config.ID, State: "succeeded", CompletedAt: &now, ObjectKey: object, Attempts: 1}}, ""); err != nil {
 		t.Fatal(err)
 	}
-	verified, removed := 0, 0
-	a.backupVerifyRemote = func(_ context.Context, _ storage.Destination, got, _ string, _ int64, _ storage.Credentials) error {
-		verified++
-		if got != object {
-			t.Errorf("verified object=%q", got)
-		}
+	removed := 0
+	a.backupVerifyRemote = func(context.Context, storage.Destination, string, string, int64, storage.Credentials) error {
+		t.Error("manual delete read the object back twice")
 		return nil
 	}
 	a.backupDeleteRemote = func(ctx context.Context, _ storage.Destination, got, _ string, _ int64, _ storage.Credentials, guard func(context.Context) error) error {
@@ -419,8 +416,8 @@ func TestBackupUploadHTTPDeleteTerminalJob(t *testing.T) {
 	if code := client.do("DELETE", "/api/admin/backups/jobs/"+response.ID, nil, nil); code != http.StatusOK {
 		t.Fatalf("delete code=%d", code)
 	}
-	if verified != 1 || removed != 1 {
-		t.Fatalf("remote work verified=%d removed=%d", verified, removed)
+	if removed != 1 {
+		t.Fatalf("remote work removed=%d", removed)
 	}
 	if code := client.do("GET", "/api/admin/backups/jobs/"+response.ID, nil, nil); code != http.StatusNotFound {
 		t.Fatalf("deleted job still visible code=%d", code)
