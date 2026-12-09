@@ -93,11 +93,14 @@ export function RegisterPage() {
     mutationFn: (form: FormData) => {
       const password = String(form.get("password") || "")
       const confirmPassword = String(form.get("confirmPassword") || "")
-      if (password.length < 8) throw new RegisterValidationError(uiText("密码至少需要 8 个字符"))
-      try {
-        validatePasswordConfirm(password, confirmPassword)
-      } catch (e) {
-        throw new RegisterValidationError(e instanceof Error ? e.message : String(e))
+      // 按表单从上到下的顺序校验：密码放在邮箱前缀、域名、邀请码之后。
+      const checkPassword = () => {
+        if (password.length < 8) throw new RegisterValidationError(uiText("密码至少需要 8 个字符"))
+        try {
+          validatePasswordConfirm(password, confirmPassword)
+        } catch (e) {
+          throw new RegisterValidationError(e instanceof Error ? e.message : String(e))
+        }
       }
 
       if (linuxDoRegistration) {
@@ -105,6 +108,7 @@ export function RegisterPage() {
         if (!domainId || !selectedDomain || !localPart)
           throw new RegisterValidationError(uiText("请选择邮箱域名并填写邮箱前缀"))
         validateLocalPart(localPart)
+        checkPassword()
         return api.linuxDoRegister({
           domainId,
           localPart,
@@ -120,6 +124,7 @@ export function RegisterPage() {
         validateLocalPart(localPart)
         if (inviteCodeRequired && !String(form.get("inviteCode") || "").trim())
           throw new RegisterValidationError(uiText("请输入邀请码"))
+        checkPassword()
         return api.register({
           email: `${localPart}@${selectedDomain.name}`,
           displayName: String(form.get("displayName") || ""),
@@ -137,6 +142,7 @@ export function RegisterPage() {
         throw new RegisterValidationError(uiText("请输入邮箱"))
       if (inviteCodeRequired && !String(form.get("inviteCode") || "").trim())
         throw new RegisterValidationError(uiText("请输入邀请码"))
+      checkPassword()
       return api.register({
         email: String(form.get("email") || ""),
         displayName: String(form.get("displayName") || ""),
@@ -158,7 +164,10 @@ export function RegisterPage() {
         setTurnstileToken("")
         setTurnstileResetKey((key) => key + 1)
       }
-      toast({ title: uiText("注册失败"), description: errorMessage(e) })
+      toast({
+        title: uiText(e instanceof RegisterValidationError ? "请检查输入" : "注册失败"),
+        description: errorMessage(e),
+      })
     },
   })
   if (!justRegisteredRef.current && !me.isError && me.data?.user && me.isFetchedAfterMount)

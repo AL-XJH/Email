@@ -186,6 +186,7 @@ func (a *App) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusForbidden, err.Error())
 		return
 	}
+	scopes = narrowWildcardScopesForUser(user, scopes)
 	id := newID("apt")
 	token := "lq_" + randomToken()
 	nowTime := a.now().UTC()
@@ -285,6 +286,7 @@ func (a *App) handleUpdateAPIToken(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusForbidden, err.Error())
 			return
 		}
+		scopes = narrowWildcardScopesForUser(user, scopes)
 	}
 	// 改权限、延长有效期、重新启用都是把一枚已存在的 token 变得更强；
 	// 只凭会话就能做等于绕过 .171 给创建路径加的再认证：被盗会话可以把
@@ -478,6 +480,19 @@ func authorizeAPITokenScopes(user *User, scopes []string) error {
 		}
 	}
 	return nil
+}
+
+// nonAdminWildcardScopes 是普通用户签发 "*" 时实际落库的作用域：只覆盖普通用户
+// 本来就能签发的 messages:* 。若原样存 "*"，日后用户被授予管理权限时，这枚旧
+// token 会自动获得管理类 Open API 访问权，绕过 BUG-023 的签发期校验（r08 BUG-001）。
+var nonAdminWildcardScopes = []string{"messages:read", "messages:send", "messages:manage"}
+
+// narrowWildcardScopesForUser 在用户没有管理权限时把 "*" 收窄为 nonAdminWildcardScopes。
+func narrowWildcardScopesForUser(user *User, scopes []string) []string {
+	if len(scopes) == 1 && scopes[0] == "*" && !userHasAdminAccess(user) {
+		return append([]string(nil), nonAdminWildcardScopes...)
+	}
+	return scopes
 }
 
 func sameAPITokenScopeSet(a, b []string) bool {

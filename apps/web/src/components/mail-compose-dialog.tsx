@@ -173,7 +173,7 @@ function isPlausibleRecipient(raw: string): boolean {
   const open = raw.lastIndexOf("<")
   const close = raw.lastIndexOf(">")
   const addr = (open >= 0 && close > open ? raw.slice(open + 1, close) : raw).trim()
-  return /^[^\s@<>]+@[^\s@<>.]+(?:\.[^\s@<>.]+)*$/.test(addr)
+  return /^[^\s@<>]+@[^\s@<>.]+(?:\.[^\s@<>.]+)+$/.test(addr)
 }
 
 function newDraftClientToken() {
@@ -416,8 +416,8 @@ export function ComposeDialog({
             if (!attachmentFailureToastRef.current) {
               attachmentFailureToastRef.current = true
               toast({
-                title: "附件保存失败",
-                description: "草稿只保存了正文，请重新添加附件后再发送。",
+                title: uiText("附件保存失败"),
+                description: uiText("草稿只保存了正文，请重新添加附件后再发送。"),
               })
             }
             payload = basePayload
@@ -511,7 +511,7 @@ export function ComposeDialog({
 
   function closeWithoutSaving() {
     setSendIntent({
-      title: "草稿未保存",
+      title: uiText("草稿未保存"),
       description: {
         key: "",
         lines: ["自动保存没有成功。仍然关闭会丢失这次修改。"],
@@ -535,7 +535,7 @@ export function ComposeDialog({
       if (!saved) {
         if (draftConflictRef.current) {
           setSendIntent({
-            title: "草稿已在其他窗口修改",
+            title: uiText("草稿已在其他窗口修改"),
             description: {
               key: "",
               lines: ["继续关闭会丢失当前编辑器里的修改。可先点「覆盖保存」保留本次内容。"],
@@ -568,7 +568,7 @@ export function ComposeDialog({
       setDraftStatus("idle")
       void flushDraft()
     } catch (error) {
-      toast({ title: "覆盖保存失败", description: errorMessage(error) })
+      toast({ title: uiText("覆盖保存失败"), description: errorMessage(error) })
     }
   }
 
@@ -600,8 +600,8 @@ export function ComposeDialog({
           payloads.length > 1
             ? sent.length > 0
               ? uiMessage("已分别发送 {0} 封邮件", [sent.length])
-              : "没有需要重新发送的收件人"
-            : "发送成功",
+              : uiText("没有需要重新发送的收件人")
+            : uiText("发送成功"),
       })
       sentRecipientsRef.current.clear()
       setFiles([])
@@ -614,7 +614,7 @@ export function ComposeDialog({
       sendStartedRef.current = false
       preparingRef.current = false
       void flushDraft()
-      toast({ title: "发送失败", description: errorMessage(e) })
+      toast({ title: uiText("发送失败"), description: errorMessage(e) })
     },
   })
   const scheduleSend = useMutation({
@@ -662,7 +662,7 @@ export function ComposeDialog({
       // 顺序提交失败时 mutationFn 已把前面排上的撤回，这里刷新一次列表，
       // 别让「定时发送」页挂着已经不存在的排期。
       void qc.invalidateQueries({ queryKey: ["scheduled-sends"] })
-      toast({ title: "定时发送失败", description: errorMessage(e) })
+      toast({ title: uiText("定时发送失败"), description: errorMessage(e) })
     },
   })
 
@@ -851,13 +851,13 @@ export function ComposeDialog({
     }
     if (blockedBySize > 0) {
       toast({
-        title: "附件超过权限组上限",
+        title: uiText("附件超过权限组上限"),
         description: uiMessage("当前单个附件上限 {0}", [maxAttachmentText]),
       })
     }
     if (blockedByTotal > 0) {
       toast({
-        title: "附件总大小超限",
+        title: uiText("附件总大小超限"),
         description: uiMessage("每封邮件附件合计最多 {0}，超出的文件未添加。", [
           formatBytes(MAX_TOTAL_ATTACHMENT_BYTES),
         ]),
@@ -868,7 +868,7 @@ export function ComposeDialog({
       const room = Math.max(0, MAX_ATTACHMENT_COUNT - files.length)
       if (allowed.length > room) {
         toast({
-          title: "附件数量已达上限",
+          title: uiText("附件数量已达上限"),
           description: uiMessage("每封邮件最多 {0} 个附件，多出的文件未添加。", [
             MAX_ATTACHMENT_COUNT,
           ]),
@@ -888,7 +888,7 @@ export function ComposeDialog({
     })
     if (problem === "count") {
       toast({
-        title: "附件数量已达上限",
+        title: uiText("附件数量已达上限"),
         description: uiMessage("每封邮件最多 {0} 个附件，请先删掉多余的附件。", [
           MAX_ATTACHMENT_COUNT,
         ]),
@@ -897,14 +897,14 @@ export function ComposeDialog({
     }
     if (problem === "file-size") {
       toast({
-        title: "附件超过权限组上限",
+        title: uiText("附件超过权限组上限"),
         description: uiMessage("当前单个附件上限 {0}", [maxAttachmentText]),
       })
       return false
     }
     if (problem === "total-size") {
       toast({
-        title: "附件总大小超限",
+        title: uiText("附件总大小超限"),
         description: uiMessage("每封邮件附件合计最多 {0}，请删减后再发送。", [
           formatBytes(MAX_TOTAL_ATTACHMENT_BYTES),
         ]),
@@ -914,7 +914,7 @@ export function ComposeDialog({
     const { text, html } = composeMessageBody(body, quotedText, quotedHtml)
     if (estimatedMIMEBytes(files, text, html) > maxEncodedMessageBytes) {
       toast({
-        title: "整封邮件大小超限",
+        title: uiText("整封邮件大小超限"),
         description: uiMessage(
           "正文和附件编码后预计超过 {0}，请删减内容；确切大小以服务器校验为准。",
           [formatBytes(maxEncodedMessageBytes)]
@@ -938,7 +938,7 @@ export function ComposeDialog({
   function recipientsValid() {
     const invalid = firstInvalidRecipient()
     if (invalid === null) return true
-    toast({ title: "收件人地址无效", description: invalid })
+    toast({ title: uiText("收件人地址无效"), description: invalid })
     return false
   }
 
@@ -954,7 +954,7 @@ export function ComposeDialog({
     // To 不再是 HTML required：只填抄送/密送也是合法邮件（后端与定时发送都支持）。
     // 改为业务校验，至少有一个收件人。
     if (!hasAnyRecipient()) {
-      toast({ title: "请至少填写一个收件人" })
+      toast({ title: uiText("请至少填写一个收件人") })
       return
     }
     if (!recipientsValid()) return
@@ -966,7 +966,7 @@ export function ComposeDialog({
       await prepareSendPrepared()
     } catch (error) {
       preparingRef.current = false
-      toast({ title: "发送失败", description: errorMessage(error) })
+      toast({ title: uiText("发送失败"), description: errorMessage(error) })
       void flushDraft()
     }
   }
@@ -978,7 +978,7 @@ export function ComposeDialog({
     const payload: SendPayload = { ...composePayload, mailboxId: mailbox.id, attachments }
     const payloads = separateRecipientPayloads(payload, sendSeparately, draftClientTokenRef.current)
     confirmOrRun({
-      title: "确认发送这封邮件？",
+      title: uiText("确认发送这封邮件？"),
       confirmText: sendSeparately && payloads.length > 1 ? "继续分别发送" : "继续发送",
       warnings: buildSendWarnings(attachments.length),
       onConfirm: () => {
@@ -993,7 +993,7 @@ export function ComposeDialog({
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
     if (!mailbox) {
-      toast({ title: "请选择发件邮箱" })
+      toast({ title: uiText("请选择发件邮箱") })
       return
     }
     await prepareSend()
@@ -1001,11 +1001,11 @@ export function ComposeDialog({
   async function scheduleAt(sendAt: string) {
     if (!canSchedule) return
     if (!mailbox) {
-      toast({ title: "请选择发件邮箱" })
+      toast({ title: uiText("请选择发件邮箱") })
       return
     }
     if (!hasAnyRecipient()) {
-      toast({ title: "请至少填写一个收件人" })
+      toast({ title: uiText("请至少填写一个收件人") })
       return
     }
     if (!recipientsValid()) return
@@ -1016,7 +1016,7 @@ export function ComposeDialog({
       await scheduleAtPrepared(sendAt)
     } catch (error) {
       preparingRef.current = false
-      toast({ title: "定时发送失败", description: errorMessage(error) })
+      toast({ title: uiText("定时发送失败"), description: errorMessage(error) })
       void flushDraft()
     }
   }
@@ -2245,7 +2245,7 @@ function ScheduleDialog({
     const form = new FormData(event.currentTarget)
     const title = String(form.get("title") || "").trim()
     if (!title) {
-      toast({ title: "请输入日程主题" })
+      toast({ title: uiText("请输入日程主题") })
       return
     }
     const durationMinutes = customDuration

@@ -4195,10 +4195,9 @@ func (a *App) storeAttachmentWithDB(ctx context.Context, db dbExecutor, messageI
 // 返回已落盘的文件路径（失败时也返回，供调用方回滚删除）。
 func (a *App) storeAttachmentBytesWithDB(ctx context.Context, db dbExecutor, messageID string, input AttachmentInput, data []byte) (string, error) {
 	filename := sanitizeAttachmentFilename(input.Filename)
-	contentType := input.ContentType
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
+	// 入库前规范化：含 CR/LF 等控制字符或无法解析的类型回落 application/octet-stream，
+	// 不依赖每个出口各自净化（r08 BUG-003）。
+	contentType := safeOutboundAttachmentContentType(input.ContentType)
 	dir := filepath.Join(a.config().DataDir, "attachments", messageID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err

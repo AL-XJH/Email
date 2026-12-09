@@ -8,6 +8,7 @@ import { InputModalitySync } from "@/components/input-modality-sync"
 import { SiteTitleSync } from "@/components/site-title-sync"
 import { persistQueryCache, restoreQueryCache } from "@/lib/query-cache"
 import { setUnauthorizedHandler } from "@/lib/api"
+import { ApiError } from "@/lib/ui-errors"
 import { ProtectedLayout } from "@/components/protected-layout"
 import { RootErrorBoundary, RouteErrorPage } from "@/components/route-error-page"
 import { AdminOnly } from "@/components/admin-only"
@@ -61,7 +62,16 @@ function RedirectToRoot() {
 }
 
 const queryClient = new QueryClient({
-  defaultOptions: { queries: { refetchOnWindowFocus: false, staleTime: 10_000 } },
+  defaultOptions: {
+    queries: {
+      refetchOnWindowFocus: false,
+      staleTime: 10_000,
+      // 4xx 是确定性失败（如无效搜索），重试只会让旧的 placeholder 列表多挂几秒。
+      retry: (failureCount, error) =>
+        !(error instanceof ApiError && error.status >= 400 && error.status < 500) &&
+        failureCount < 3,
+    },
+  },
 })
 // 必须在第一次渲染前 hydrate，否则还是会先闪一下骨架屏
 setUnauthorizedHandler(() => {

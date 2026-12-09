@@ -91,11 +91,11 @@ export function ScheduleSendDialog({
     event.preventDefault()
     const date = new Date(value)
     if (!value || Number.isNaN(date.getTime()) || !date.getTime()) {
-      toast({ title: "请选择发送时间" })
+      toast({ title: uiText("请选择发送时间") })
       return
     }
     if (date.getTime() < minimumSendAt.getTime() || date.getTime() <= Date.now()) {
-      toast({ title: "发送时间需要晚于当前时间" })
+      toast({ title: uiText("发送时间需要晚于当前时间") })
       return
     }
     onConfirm(date.toISOString())
@@ -234,7 +234,7 @@ export function InsertContentDialog({
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!url.trim()) {
-      toast({ title: kind === "link" ? "请输入链接地址" : "请输入图片地址" })
+      toast({ title: uiText(kind === "link" ? "请输入链接地址" : "请输入图片地址") })
       return
     }
     onConfirm({ url, text, alt })

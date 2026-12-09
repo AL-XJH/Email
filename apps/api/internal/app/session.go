@@ -76,8 +76,10 @@ func revokeUserSessionsTx(ctx context.Context, tx *sql.Tx, userID, keepTokenHash
 // full API access past the very action taken to cut them off. Tokens are disabled
 // rather than deleted so the owner can see what was stopped and re-enable it.
 //
-// A user changing their own password keeps their tokens: that is not containment, and
-// they can revoke tokens from their own settings.
+// A user changing their own password also loses every API token (see
+// handleChangePassword in auth_handlers.go): a password change after a suspected
+// compromise must cut off credentials that authenticate independently of the
+// password. Do not remove that revocation.
 func (a *App) containUserAfterAdminResetTx(ctx context.Context, tx *sql.Tx, userID, now string) error {
 	if err := revokeUserSessionsTx(ctx, tx, userID, ""); err != nil {
 		return err

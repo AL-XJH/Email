@@ -141,6 +141,10 @@ export function LoginPage() {
           ) {
             toast({ title: uiText("请输入邮箱和密码") })
             return
+          } else if (!/^[^\s@]+@[^\s@]+$/.test(String(values.get("email") || "").trim())) {
+            // noValidate 关掉了原生校验；格式明显不对时不发请求，省一次限流与 Turnstile token。
+            toast({ title: uiText("邮箱格式不正确") })
+            return
           }
           if (linuxDoTwoFactorRequired) {
             linuxDoTwoFactor.mutate(new FormData(e.currentTarget))

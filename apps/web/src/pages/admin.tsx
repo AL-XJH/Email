@@ -1858,7 +1858,7 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
   })
   const detail = useQuery({
     queryKey: ["admin", "message", selectedId],
-    queryFn: () => api.adminMessage(selectedId!),
+    queryFn: ({ signal }) => api.adminMessage(selectedId as string, signal),
     enabled: !!selectedId,
   })
   const items = messages.data?.pages.flatMap((page) => page.items || []) || []

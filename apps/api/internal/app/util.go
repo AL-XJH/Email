@@ -770,6 +770,40 @@ func validatePasswordLength(password string) error {
 	if len(password) > maxPasswordBytes {
 		return fmt.Errorf("密码过长，最多 %d 字节（一个中文字符约占 3 字节）", maxPasswordBytes)
 	}
+	return validatePasswordStrength(password)
+}
+
+// commonWeakPasswords 只收录满足长度下限、但极易被撞库的常见口令（小写比较）。
+var commonWeakPasswords = map[string]struct{}{
+	"password": {}, "password1": {}, "password123": {}, "passw0rd": {}, "qwertyuiop": {},
+	"qwerty123": {}, "iloveyou": {}, "abcdefgh": {}, "abcd1234": {}, "1qaz2wsx": {},
+	"qwer1234": {}, "asdfghjkl": {}, "admin123": {}, "letmein1": {}, "welcome1": {},
+}
+
+// validatePasswordStrength 是最小强度规则：拒绝纯数字、单一字符重复和常见弱口令。
+// 邮箱账户同时开放 SMTP/IMAP/POP3，弱口令容易被撞库。
+func validatePasswordStrength(password string) error {
+	allDigits, allSame := true, true
+	var first rune
+	for i, r := range password {
+		if r < '0' || r > '9' {
+			allDigits = false
+		}
+		if i == 0 {
+			first = r
+		} else if r != first {
+			allSame = false
+		}
+	}
+	if allDigits {
+		return errors.New("密码不能全部是数字")
+	}
+	if allSame {
+		return errors.New("密码不能由同一个字符重复组成")
+	}
+	if _, weak := commonWeakPasswords[strings.ToLower(password)]; weak {
+		return errors.New("密码过于常见，请换一个更难猜的密码")
+	}
 	return nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/textproto"
 	"os"
@@ -271,11 +272,17 @@ func (a *App) recoverStaleSendQueueItems(ctx context.Context) error {
 	}
 	now := queueTimestamp(a.now().UTC())
 	for _, item := range items {
-		delivered, err := a.hasSendQueueDeliveredMarker(item.ID)
+		delivered, deferred, err := a.readSendQueueMarker(item.ID)
 		if err != nil {
 			// 单行标记读不出来（比如权限错误）不能让整轮恢复失败：否则下面
 			// 到期的正常队列行每 10 秒都被跳过，和这行无关的信全部饿死。
 			a.log.Warn("failed to inspect send queue delivered marker", "id", item.ID, "error", err)
+			continue
+		}
+		if delivered && len(deferred) > 0 {
+			if err := a.deferSendQueueRecipients(ctx, item, deferred); err != nil {
+				a.log.Warn("failed to reschedule recovered deferred recipients", "id", item.ID, "error", err)
+			}
 			continue
 		}
 		if delivered {
@@ -424,6 +431,18 @@ func (a *App) processSendQueueItem(ctx context.Context, id string) {
 		}
 		return
 	}
+	if len(result.Deferred) > 0 && leaseGone {
+		// 租约丢了但仍有 4xx 收件人：标记里带上剩余收件人，接管者只重投这部分，
+		// 既不重复投给已接受的地址，也不把 4xx 地址当成已投递（r08 BUG-004）。
+		if err := a.writeSendQueueDeferredMarker(item.ID, result.Deferred); err != nil {
+			a.log.Warn("failed to persist send queue deferred marker", "id", item.ID, "error", err)
+		}
+		a.log.Error("send queue lease lost during delivery; deferred recipients recorded in marker", "id", item.ID, "message", item.SentMessageID)
+		if err := a.deferSendQueueRecipients(ctx, item, result.Deferred); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			a.log.Warn("failed to reschedule deferred recipients", "id", item.ID, "error", err)
+		}
+		return
+	}
 	if err := a.writeSendQueueDeliveredMarker(item.ID); err != nil {
 		a.log.Warn("failed to persist send queue delivered marker", "id", item.ID, "error", err)
 	}
@@ -531,7 +550,13 @@ func (a *App) claimSendQueueItem(ctx context.Context, id string) (sendQueueItem,
 	item.Recipients = jsonDecodeSlice(recipientsJSON)
 	// 上一次投递其实已经成功、只是没来得及把行标成 delivered：这时不能重发。
 	// 标记按 queue id 存，与 lease_token 无关，接管者也能看见。
-	if delivered, markerErr := a.hasSendQueueDeliveredMarker(item.ID); markerErr == nil && delivered {
+	if delivered, deferred, markerErr := a.readSendQueueMarker(item.ID); markerErr == nil && delivered {
+		if len(deferred) > 0 {
+			if err := a.deferSendQueueRecipients(ctx, item, deferred); err != nil {
+				a.log.Warn("failed to reschedule recovered deferred recipients", "id", item.ID, "error", err)
+			}
+			return sendQueueItem{}, sql.ErrNoRows
+		}
 		if err := a.markSendQueueDelivered(ctx, item); err != nil {
 			a.log.Warn("failed to mark recovered send delivered", "id", item.ID, "error", err)
 		}
@@ -737,6 +762,54 @@ func (a *App) writeSendQueueDeliveredMarker(id string) error {
 		return err
 	}
 	return nil
+}
+
+// sendQueueMarkerPayload 是投递标记的 JSON 形式。Deferred 非空表示：已接受的收件人
+// 已投出，但这些 4xx 收件人仍需重投（r08 BUG-004）。旧标记只有时间戳，视为整封已投递。
+type sendQueueMarkerPayload struct {
+	WrittenAt string            `json:"writtenAt"`
+	Deferred  map[string]string `json:"deferred,omitempty"`
+}
+
+// writeSendQueueDeferredMarker 在租约丢失时写入带剩余收件人的标记，接管者据此只重投这部分。
+func (a *App) writeSendQueueDeferredMarker(id string, deferred map[string]string) error {
+	path := a.sendQueueDeliveredMarkerPath(id)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	body, err := json.Marshal(sendQueueMarkerPayload{WrittenAt: a.now().UTC().Format(time.RFC3339Nano), Deferred: deferred})
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir, filepath.Base(path)+"."+newID("tmp"))
+	if err := os.WriteFile(tmp, body, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// readSendQueueMarker 返回标记是否存在，以及其中记录的待重投收件人（可能为空）。
+func (a *App) readSendQueueMarker(id string) (bool, map[string]string, error) {
+	body, err := os.ReadFile(a.sendQueueDeliveredMarkerPath(id))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil, nil
+		}
+		return false, nil, err
+	}
+	trimmed := strings.TrimSpace(string(body))
+	if strings.HasPrefix(trimmed, "{") {
+		var payload sendQueueMarkerPayload
+		if json.Unmarshal([]byte(trimmed), &payload) == nil && len(payload.Deferred) > 0 {
+			return true, payload.Deferred, nil
+		}
+	}
+	return true, nil, nil
 }
 
 func (a *App) hasSendQueueDeliveredMarker(id string) (bool, error) {

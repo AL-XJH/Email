@@ -593,7 +593,8 @@ export const api = {
       signal,
     })
   },
-  adminMessage: (id: string) => request<MailMessage>(`/api/admin/messages/${id}`),
+  adminMessage: (id: string, signal?: AbortSignal) =>
+    request<MailMessage>(`/api/admin/messages/${id}`, { signal }),
   adminSendAudit: (
     params: {
       mailboxId?: string

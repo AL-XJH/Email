@@ -61,8 +61,22 @@ func TestValidatePasswordLengthBounds(t *testing.T) {
 	if err := validatePasswordLength(strings.Repeat("a", maxPasswordBytes+1)); err == nil {
 		t.Error("a password longer than bcrypt's limit was accepted")
 	}
-	if err := validatePasswordLength(strings.Repeat("a", maxPasswordBytes)); err != nil {
+	// 单一字符重复会被强度规则拒绝，边界用例改用混合字符。
+	if err := validatePasswordLength(strings.Repeat("ab1", maxPasswordBytes/3)); err != nil {
 		t.Errorf("a password exactly at the limit was rejected: %v", err)
+	}
+}
+
+func TestValidatePasswordStrength(t *testing.T) {
+	for _, weak := range []string{"12345678", "00000000", "aaaaaaaa", "Password", "QWERTY123", "abcd1234"} {
+		if err := validatePasswordLength(weak); err == nil {
+			t.Errorf("weak password %q was accepted", weak)
+		}
+	}
+	for _, ok := range []string{"Password123!", "ChangeMe123!", "synthetic password", "密码强度够了吧"} {
+		if err := validatePasswordLength(ok); err != nil {
+			t.Errorf("password %q was rejected: %v", ok, err)
+		}
 	}
 }
 

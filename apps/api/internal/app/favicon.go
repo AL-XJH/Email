@@ -18,7 +18,9 @@ func (a *App) handleGetFavicon(w http.ResponseWriter, r *http.Request) {
 	file, err := os.Open(a.faviconPath())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			http.NotFound(w, r)
+			// 未上传自定义图标是正常状态：index.html 固定引用本地址，返回 404 会在每个页面留下控制台错误。
+			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		respondError(w, http.StatusInternalServerError, "failed to read favicon")

@@ -953,7 +953,9 @@ func (a *App) deleteSentDedupeKey(ctx context.Context, mailboxID, folderID, mess
 	if strings.TrimSpace(messageID) == "" {
 		return
 	}
-	_, _ = a.db.ExecContext(ctx, `DELETE FROM sent_message_dedupe_keys WHERE mailbox_id=? AND folder_id=? AND message_id=?`, mailboxID, folderID, messageID)
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM sent_message_dedupe_keys WHERE mailbox_id=? AND folder_id=? AND message_id=?`, mailboxID, folderID, messageID); err != nil {
+		a.log.Warn("delete sent dedupe key failed", "mailbox", mailboxID, "error", err)
+	}
 }
 
 func readMessageHeader(raw []byte) (textproto.MIMEHeader, []byte, error) {
