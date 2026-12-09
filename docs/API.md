@@ -81,7 +81,7 @@ These session-authenticated routes require an actual super administrator (`user.
 | `GET /api/admin/backups/maintenance/plans` | `{available,items:[{id,templateSHA256,driver,queueQuarantine}]}`；仅返回 root helper 预批准计划的安全元数据；未配置/不可用时 `200 {available:false,items:[]}`，不返回 socket、路径或密钥 |
 | `POST /api/admin/backups/maintenance/requests` | `{sourceJobId,planId,templateSHA256,requestId,password,twoFactorCode?,confirm:true}`；源必须为成功、ready、未取消的在线恢复任务，driver 与计划匹配；密码/TOTP 重新认证和限流后提交本地主机 helper，返回 `202` 安全状态；不接受私钥、路径、命令、UID/GID 或 DSN |
 | `GET /api/admin/backups/maintenance/requests/{id}` | 查询 helper 的持久安全状态 `{version,id,planId,webJob,state,phase,errorCode?,createdAt,updatedAt,progress?:{step,startedAt}}`；仅当前超级管理员会话，不依赖原恢复数据库仍保留旧任务或原发起人会话 |
-| `GET /api/admin/backups/jobs?cursor=...` | `{items, nextCursor}`，每页最多 10 条；游标由服务端返回 |
+| `GET /api/admin/backups/jobs?cursor=...` | `{items, nextCursor}`，按任务创建时间倒序，每页最多 10 条；游标由服务端返回 |
 | `POST /api/admin/backups/jobs` | `{artifactId, destinationIds, requestId, destinationsRevision}`，校验后入队并立即返回 `202` 及任务，不在 HTTP 请求中上传 |
 | `GET /api/admin/backups/jobs/{id}` | 查询任务及逐地点结果；`?download=1` 下载同一脱敏 JSON 报告 |
 | `POST /api/admin/backups/jobs/{id}/cancel` | 返回 `202`；排队任务移出队列，运行任务异步取消，不删除远端对象 |

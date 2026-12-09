@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -114,14 +115,13 @@ type backupJobCursor struct {
 func (a *App) handleListBackupUploads(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	column := keyColumnSQL(a.config().DBDriver)
-	query := `SELECT ` + column + `,value,updated_at FROM system_settings WHERE ` + column + ` LIKE ?`
-	args := []any{backupJobPrefix + "%"}
+	var cursor backupJobCursor
+	hasCursor := false
 	if raw := r.URL.Query().Get("cursor"); raw != "" {
 		if len(raw) > 256 {
 			a.backupError(w, errBackupInvalid)
 			return
 		}
-		var cursor backupJobCursor
 		data, err := base64.RawURLEncoding.DecodeString(raw)
 		if err != nil || json.Unmarshal(data, &cursor) != nil || !strings.HasPrefix(cursor.Key, backupJobPrefix) || !backupJobIDPattern.MatchString(strings.TrimPrefix(cursor.Key, backupJobPrefix)) {
 			a.backupError(w, errBackupInvalid)
@@ -132,20 +132,22 @@ func (a *App) handleListBackupUploads(w http.ResponseWriter, r *http.Request) {
 			a.backupError(w, errBackupInvalid)
 			return
 		}
-		query += ` AND (updated_at<? OR (updated_at=? AND ` + column + `<?))`
-		args = append(args, cursor.Time, cursor.Time, cursor.Key)
+		hasCursor = true
 	}
-	query += ` ORDER BY updated_at DESC,` + column + ` DESC LIMIT 11`
-	rows, err := a.db.QueryContext(r.Context(), query, args...)
+	// 按任务自身的 createdAt 排序，不用行的 updated_at：进度写入会不停刷新
+	// updated_at，拿它排序会让进行中的任务在列表里来回跳，翻页游标也会随
+	// 时间漂移，同一任务在两页里重复或漏掉。createdAt 在加密的 value 里，
+	// 只能读出来在内存里排；任务行受 30 天保留期约束，数量有界。
+	rows, err := a.db.QueryContext(r.Context(), `SELECT `+column+`,value FROM system_settings WHERE `+column+` LIKE ? ORDER BY `+column+` DESC`, backupJobPrefix+"%")
 	if err != nil {
 		a.backupError(w, err)
 		return
 	}
-	type row struct{ key, raw, stamp string }
-	saved := []row{}
+	type sealedJob struct{ key, raw string }
+	saved := []sealedJob{}
 	for rows.Next() {
-		var v row
-		if err := rows.Scan(&v.key, &v.raw, &v.stamp); err != nil {
+		var v sealedJob
+		if err := rows.Scan(&v.key, &v.raw); err != nil {
 			rows.Close()
 			a.backupError(w, err)
 			return
@@ -158,15 +160,14 @@ func (a *App) handleListBackupUploads(w http.ResponseWriter, r *http.Request) {
 		a.backupError(w, err)
 		return
 	}
-	items := []backupJobView{}
-	next := ""
-	for i, v := range saved {
-		if i == 10 {
-			last := saved[9]
-			data, _ := json.Marshal(backupJobCursor{Time: last.stamp, Key: last.key})
-			next = base64.RawURLEncoding.EncodeToString(data)
-			break
-		}
+	// SQLite 只有一条连接：先读完并关掉游标，再逐行解密，避免解密期间占住
+	// 连接阻断业务写入与租约心跳。
+	type jobEntry struct {
+		key string
+		job backupJob
+	}
+	entries := []jobEntry{}
+	for _, v := range saved {
 		var job backupJob
 		if err := a.backupOpen(v.key, v.raw, &job); err != nil {
 			continue
@@ -174,7 +175,38 @@ func (a *App) handleListBackupUploads(w http.ResponseWriter, r *http.Request) {
 		if v.key != backupJobPrefix+job.ID || !validBackupJob(job) {
 			continue
 		}
-		items = append(items, backupJobResponse(job))
+		entries = append(entries, jobEntry{key: v.key, job: job})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		ti, tj := entries[i].job.CreatedAt, entries[j].job.CreatedAt
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		return entries[i].key > entries[j].key
+	})
+	page := entries
+	if hasCursor {
+		cutoff, _ := time.Parse(time.RFC3339Nano, cursor.Time)
+		filtered := make([]jobEntry, 0, len(entries))
+		for _, entry := range entries {
+			stamp := entry.job.CreatedAt.UTC()
+			if stamp.After(cutoff) || (stamp.Equal(cutoff) && entry.key >= cursor.Key) {
+				continue
+			}
+			filtered = append(filtered, entry)
+		}
+		page = filtered
+	}
+	next := ""
+	if len(page) > 10 {
+		last := page[9]
+		data, _ := json.Marshal(backupJobCursor{Time: last.job.CreatedAt.UTC().Format(backupSQLTime), Key: last.key})
+		next = base64.RawURLEncoding.EncodeToString(data)
+		page = page[:10]
+	}
+	items := []backupJobView{}
+	for _, entry := range page {
+		items = append(items, backupJobResponse(entry.job))
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": next})
 }

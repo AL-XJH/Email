@@ -4,6 +4,8 @@ import { Check, Copy, KeyRound, Pencil, RefreshCcw, ShieldCheck } from "lucide-r
 import { api, type BackupDriveClientConfiguration } from "@/lib/api"
 import { uiText, useLanguage } from "@/lib/language"
 import { ApiError, errorMessage } from "@/lib/ui-errors"
+import { cn } from "@/lib/utils"
+import { useMinSpin } from "@/lib/use-min-spin"
 import { StatusBadge } from "@/components/status-badge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -47,6 +49,7 @@ export function BackupDriveClientSettings({ userId }: { userId: string }) {
     enabled: !!userId,
     retry: false,
   })
+  const configurationSpin = useMinSpin(configuration.isFetching)
   const value = configuration.data || emptyConfiguration
   const locked = value.source === "environment" && !value.editable
   const configured = value.configured && value.clientSecretSet
@@ -187,7 +190,7 @@ export function BackupDriveClientSettings({ userId }: { userId: string }) {
               disabled={configuration.isFetching}
               onClick={() => void configuration.refetch()}
             >
-              <RefreshCcw className="h-4 w-4" />
+              <RefreshCcw className={cn("h-4 w-4", configurationSpin && "animate-spin")} />
             </Button>
           )}
         </div>

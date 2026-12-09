@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
+import { useMinSpin } from "@/lib/use-min-spin"
 import {
   ArrowLeft,
   ChevronDown,
@@ -86,6 +87,7 @@ export function MiniAppPage() {
   const [folder, setFolder] = useState<ListFolder>("Inbox")
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
+  const refreshSpin = useMinSpin(refreshing)
   const [error, setError] = useState("")
   const [booting, setBooting] = useState(true)
   const [bootAttempt, setBootAttempt] = useState(0)
@@ -373,7 +375,7 @@ export function MiniAppPage() {
                 onClick={() => void loadMessages(mailboxId, folder, true)}
                 aria-label="刷新"
               >
-                <RefreshCw className={refreshing ? "size-3.5 animate-spin" : "size-3.5"} />
+                <RefreshCw className={refreshSpin ? "size-3.5 animate-spin" : "size-3.5"} />
               </button>
             </div>
           ) : null}

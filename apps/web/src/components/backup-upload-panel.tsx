@@ -13,7 +13,8 @@ import { ApiError, errorMessage } from "@/lib/ui-errors"
 import { BackupRestoreDialog } from "@/components/backup-restore-dialog"
 import { BackupMaintenancePanel } from "@/components/backup-maintenance-panel"
 import { BackupDiscoveryResults } from "@/components/backup-discovery-results"
-import { formatBytes, formatDateTime } from "@/lib/utils"
+import { cn, formatBytes, formatDateTime } from "@/lib/utils"
+import { useMinSpin } from "@/lib/use-min-spin"
 import { StatusBadge, type StatusTone } from "@/components/status-badge"
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import { Button } from "@/components/ui/button"
@@ -253,6 +254,8 @@ export function BackupUploadPanel({
     retry: false,
     refetchInterval: (q) => (active(q.state.data) ? 2000 : false),
   })
+  const jobsRefreshing = jobs.isFetching || artifacts.isFetching || capabilities.isFetching
+  const jobsSpin = useMinSpin(jobsRefreshing)
   const [maintenanceSource, setMaintenanceSource] = React.useState<BackupUploadJob>()
   React.useEffect(() => {
     const job =
@@ -427,7 +430,7 @@ export function BackupUploadPanel({
             variant="ghost"
             size="icon"
             aria-label={uiText("刷新上传任务")}
-            disabled={pending || jobs.isFetching || artifacts.isFetching}
+            disabled={pending || jobsRefreshing}
             onClick={() => {
               setError("")
               void jobs.refetch()
@@ -435,7 +438,7 @@ export function BackupUploadPanel({
               void capabilities.refetch()
             }}
           >
-            <RefreshCcw className="h-4 w-4" />
+            <RefreshCcw className={cn("h-4 w-4", jobsSpin && "animate-spin")} />
           </Button>
           <Button
             size="sm"

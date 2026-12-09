@@ -15,7 +15,8 @@ import {
 } from "@/lib/backup-targets"
 import { uiText, useLanguage } from "@/lib/language"
 import { errorMessage } from "@/lib/ui-errors"
-import { formatDateTime } from "@/lib/utils"
+import { cn, formatDateTime } from "@/lib/utils"
+import { useMinSpin } from "@/lib/use-min-spin"
 import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -125,6 +126,8 @@ export function BackupSchedulePanel({
     enabled: !!userId,
     retry: false,
   })
+  const scheduleRefreshing = schedules.isFetching || capabilities.isFetching
+  const scheduleSpin = useMinSpin(scheduleRefreshing)
   const schedule = schedules.data?.items.find((item) => item.destinationId === destination.id)
   const [editor, setEditor] = React.useState<{
     revision: string
@@ -268,13 +271,13 @@ export function BackupSchedulePanel({
             size="icon"
             variant="ghost"
             aria-label={uiText("刷新备份计划")}
-            disabled={pending || schedules.isFetching}
+            disabled={pending || scheduleRefreshing}
             onClick={() => {
               void schedules.refetch()
               void capabilities.refetch()
             }}
           >
-            <RefreshCcw className="h-4 w-4" />
+            <RefreshCcw className={cn("h-4 w-4", scheduleSpin && "animate-spin")} />
           </Button>
           <Button
             type="button"

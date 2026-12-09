@@ -52,6 +52,7 @@ import {
   SystemSettings,
 } from "@/lib/api"
 import { cn, decodeMimeHeader, formatBytes, formatDate, formatDateTime } from "@/lib/utils"
+import { useMinSpin } from "@/lib/use-min-spin"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -498,6 +499,7 @@ function UsersSection({
   onRefresh: () => void
 }) {
   useUiLanguage()
+  const refreshSpin = useMinSpin(refreshing)
 
   const me = useMe()
   const user = me.data?.user
@@ -566,7 +568,7 @@ function UsersSection({
             <CardTitle>{uiText("用户管理")}</CardTitle>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" onClick={onRefresh} disabled={refreshing}>
-                <RefreshCcw className={cn("mr-2 h-4 w-4", refreshing && "animate-spin")} />
+                <RefreshCcw className={cn("mr-2 h-4 w-4", refreshSpin && "animate-spin")} />
                 {refreshing ? uiText("刷新中...") : uiText("刷新")}
               </Button>
               {canCreate && <CreateUserDialog permissionGroups={permissionGroups} />}
@@ -1826,6 +1828,7 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
 
   const qc = useQueryClient()
   const [refreshing, setRefreshing] = React.useState(false)
+  const refreshSpin = useMinSpin(refreshing)
   const [query, setQuery] = React.useState("")
   const debouncedQuery = useDebouncedValue(query, 300)
   const [mailboxId, setMailboxId] = React.useState("all")
@@ -1884,7 +1887,7 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
               onClick={() => void refresh()}
               disabled={refreshing}
             >
-              <RefreshCcw className={cn("h-4 w-4", refreshing && "animate-spin")} />
+              <RefreshCcw className={cn("h-4 w-4", refreshSpin && "animate-spin")} />
             </Button>
           </div>
           <div className="grid grid-cols-2 gap-3 xl:flex xl:items-center">
@@ -2071,6 +2074,7 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
 
   const qc = useQueryClient()
   const [refreshing, setRefreshing] = React.useState(false)
+  const refreshSpin = useMinSpin(refreshing)
   const [mailboxId, setMailboxId] = React.useState("all")
   const [event, setEvent] = React.useState("all")
   const [messageId, setMessageId] = React.useState("")
@@ -2137,7 +2141,7 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
               onClick={() => void refresh()}
               disabled={refreshing}
             >
-              <RefreshCcw className={cn("h-4 w-4", refreshing && "animate-spin")} />
+              <RefreshCcw className={cn("h-4 w-4", refreshSpin && "animate-spin")} />
             </Button>
           </div>
           <div className="grid grid-cols-2 gap-3 xl:flex xl:items-center">
@@ -3949,6 +3953,7 @@ function MaildirSyncHealthCard({
   fallbackRoot: string
 }) {
   useUiLanguage()
+  const refreshSpin = useMinSpin(refreshing)
 
   const root = health?.root || fallbackRoot
   const configured = health?.configured ?? !!root
@@ -3987,7 +3992,7 @@ function MaildirSyncHealthCard({
               onClick={onRefresh}
               disabled={loading || refreshing}
             >
-              <RefreshCcw className={cn("mr-2 h-4 w-4", refreshing && "animate-spin")} />
+              <RefreshCcw className={cn("mr-2 h-4 w-4", refreshSpin && "animate-spin")} />
               {uiText("刷新")}
             </Button>
           </div>

@@ -482,11 +482,13 @@ func TestBackupUploadHTTPQueueHistoryAndLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	lastID := ""
 	for i := range 23 {
 		payload := map[string]any{"artifactId": entry.ID, "destinationIds": []string{records[0].Config.ID}, "requestId": fmt.Sprintf("synthetic-page-%04d", i), "destinationsRevision": backupRevision(vaultRaw)}
 		if code := client.do("POST", "/api/admin/backups/jobs", payload, &response); code != http.StatusAccepted {
 			t.Fatalf("enqueue code=%d", code)
 		}
+		lastID = response.ID
 		if err := a.cancelBackupUpload(t.Context(), response.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -497,6 +499,14 @@ func TestBackupUploadHTTPQueueHistoryAndLimits(t *testing.T) {
 	}
 	if code := client.do("GET", "/api/admin/backups/jobs", nil, &page); code != http.StatusOK || len(page.Items) != 10 || page.NextCursor == "" {
 		t.Fatal("history first page invalid")
+	}
+	if page.Items[0].ID != lastID {
+		t.Fatalf("history is not newest first: got %s want %s", page.Items[0].ID, lastID)
+	}
+	for i := 1; i < len(page.Items); i++ {
+		if page.Items[i].CreatedAt.After(page.Items[i-1].CreatedAt) {
+			t.Fatal("history is not ordered by createdAt desc")
+		}
 	}
 	seen := map[string]bool{}
 	for _, job := range page.Items {

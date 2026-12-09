@@ -73,6 +73,7 @@ import {
   SendQueueStatus,
 } from "@/lib/api"
 import { cn, formatBytes, formatDateTime, labelColorForIndex } from "@/lib/utils"
+import { useMinSpin } from "@/lib/use-min-spin"
 import { applyTheme, getInitialTheme } from "@/lib/theme"
 import { useDisplayMode } from "@/lib/display-mode"
 import { SELECTED_MAILBOX_STORAGE_KEY } from "@/lib/mail-storage"
@@ -916,6 +917,7 @@ export function MailPage() {
   const autoRefreshing = Boolean(
     publicSettings.data?.mailAutoRefresh && (listAutoRefreshing || inboxProbe.isRefetching)
   )
+  const mailRefreshSpin = useMinSpin(refreshing || autoRefreshing)
   // 失败回滚只回滚这一封。整体还原快照会把同一时间别的邮件的乐观更新一起抹掉：
   // 弱网下连着点几个星标/已读，只要有一个请求失败，已经成功的几个会从界面上跳回去。
   // cachedMessage 按详情→列表顺序取当前缓存行，用于字段级乐观回滚。
@@ -3978,9 +3980,7 @@ export function MailPage() {
                   disabled={refreshing || autoRefreshing}
                   title={autoRefreshing ? uiText("自动刷新中") : uiText("刷新邮件")}
                 >
-                  <RefreshCcw
-                    className={cn("h-4 w-4", (refreshing || autoRefreshing) && "animate-spin")}
-                  />
+                  <RefreshCcw className={cn("h-4 w-4", mailRefreshSpin && "animate-spin")} />
                 </Button>
                 {selectedCountOnPage > 0 && canOrganizeCurrentView && (
                   <BulkActionMenu
@@ -4344,9 +4344,7 @@ export function MailPage() {
                   )}
                   title={autoRefreshing ? uiText("自动刷新中") : uiText("刷新邮件")}
                 >
-                  <RefreshCcw
-                    className={cn("h-4 w-4", (refreshing || autoRefreshing) && "animate-spin")}
-                  />
+                  <RefreshCcw className={cn("h-4 w-4", mailRefreshSpin && "animate-spin")} />
                 </Button>
                 <div className="min-w-0 flex-1 truncate text-lg font-semibold">
                   {mailView === "label" && selectedLabel ? (

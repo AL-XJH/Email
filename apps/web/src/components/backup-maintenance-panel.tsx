@@ -1,6 +1,6 @@
 import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { TriangleAlert } from "lucide-react"
+import { RefreshCcw, TriangleAlert } from "lucide-react"
 import { api, type BackupMaintenanceStatus, type BackupUploadJob } from "@/lib/api"
 import { uiText, useLanguage } from "@/lib/language"
 import { ApiError, errorMessage } from "@/lib/ui-errors"
@@ -113,7 +113,7 @@ function savedAttempt(userId: string): MaintenanceAttempt | null {
   return null
 }
 
-function BackupMaintenanceProgress({
+export function BackupMaintenanceProgress({
   requestId,
   sourceJobId,
   status,
@@ -479,7 +479,12 @@ export function BackupMaintenancePanel({
           {uiText("恢复验证任务")}: {source?.id}
         </div>
       )}
-      {!attempt && plans.isPending && <div role="status">{uiText("正在读取主机恢复计划")}</div>}
+      {!attempt && plans.isPending && (
+        <div role="status" className="flex items-center gap-2">
+          <RefreshCcw className="h-4 w-4 animate-spin" />
+          {uiText("正在读取主机恢复计划")}
+        </div>
+      )}
       {!attempt && !plans.isPending && !choices.length && (
         <div role="status" className="text-sm">
           {uiText(

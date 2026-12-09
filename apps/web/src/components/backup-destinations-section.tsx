@@ -30,6 +30,7 @@ import {
 import { uiMessage, uiText, useLanguage } from "@/lib/language"
 import { errorMessage } from "@/lib/ui-errors"
 import { cn, formatDateTime } from "@/lib/utils"
+import { useMinSpin } from "@/lib/use-min-spin"
 import { BackupUploadPanel } from "@/components/backup-upload-panel"
 import { BackupDiscoveryPanel } from "@/components/backup-discovery-panel"
 import { BackupSchedulePanel } from "@/components/backup-schedule-panel"
@@ -130,6 +131,7 @@ export function BackupDestinationsSection() {
     enabled: allowed,
     retry: false,
   })
+  const destinationsSpin = useMinSpin(destinations.isFetching)
   const [editor, setEditor] = React.useState<{ id?: string; revision: string } | null>(null)
   const [deletion, setDeletion] = React.useState<{
     item: BackupDestination
@@ -328,7 +330,7 @@ export function BackupDestinationsSection() {
                 void destinations.refetch()
               }}
             >
-              <RefreshCcw className={cn("h-4 w-4", destinations.isFetching && "animate-spin")} />
+              <RefreshCcw className={cn("h-4 w-4", destinationsSpin && "animate-spin")} />
             </Button>
             <Button size="sm" disabled={!editable} onClick={() => openEditor()}>
               <Plus className="h-4 w-4" />
