@@ -1,7 +1,7 @@
 import React from "react"
 import ReactDOM from "react-dom/client"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { Navigate, RouterProvider, createBrowserRouter } from "react-router-dom"
+import { Navigate, RouterProvider, createBrowserRouter, useLocation } from "react-router-dom"
 import { Toaster } from "@/components/ui/toaster"
 import { LanguageDomSync } from "@/lib/language"
 import { InputModalitySync } from "@/components/input-modality-sync"
@@ -43,6 +43,12 @@ function lazyPage(element: React.ReactNode) {
   )
 }
 
+// 旧的 /mail 深链（书签、通知）带 mailboxId/messageId 查询参数，重定向时必须保留。
+function RedirectToRoot() {
+  const location = useLocation()
+  return <Navigate to={{ pathname: "/", search: location.search, hash: location.hash }} replace />
+}
+
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, staleTime: 10_000 } },
 })
@@ -68,8 +74,8 @@ const router = createBrowserRouter([
         element: <ProtectedLayout />,
         children: [
           { index: true, element: lazyPage(<MailPage />) },
-          { path: "mail", element: <Navigate to="/" replace /> },
-          { path: "mail/starred", element: <Navigate to="/" replace /> },
+          { path: "mail", element: <RedirectToRoot /> },
+          { path: "mail/starred", element: <RedirectToRoot /> },
           { path: "profile", element: lazyPage(<ProfilePage />) },
           { path: "admin", element: <AdminOnly>{lazyPage(<AdminPage />)}</AdminOnly> },
         ],

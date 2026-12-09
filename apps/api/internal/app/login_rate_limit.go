@@ -35,15 +35,33 @@ type loginRateLimitSubject struct {
 	scope string
 	hash  string
 	limit int
+	// recordOnly 的主体只计数（审计/策略用），不在 checkLoginRateLimit 中硬拒。
+	recordOnly bool
+}
+
+// loginRateLimitAccountIPScope 是 (账号, 客户端 IP) 组合维度。BUG-001：纯账号
+// 维度硬锁可被任意第三方用 5 次错密码触发，让本人正确密码也 429；硬锁改为
+// 按组合计数，纯账号维度只记录不拒绝，IP 维度硬限流保留。
+// 表上有 CHECK scope IN ('account','ip')，为避免改表结构，组合计数仍存为
+// scope=account，只用独立命名空间的哈希区分，与纯账号计数不会碰撞。
+const loginRateLimitAccountIPScope = "account_ip"
+
+func loginRateLimitAccountIPHash(account, clientIP string) string {
+	return loginRateLimitHash(loginRateLimitAccountIPScope, normalizeEmail(account)+"\x00"+normalizeLoginClientIP(clientIP))
 }
 
 func loginRateLimitSubjects(account, clientIP string) []loginRateLimitSubject {
-	subjects := make([]loginRateLimitSubject, 0, 2)
+	subjects := make([]loginRateLimitSubject, 0, 3)
 	if account = normalizeEmail(account); account != "" {
 		subjects = append(subjects, loginRateLimitSubject{
 			scope: loginRateLimitAccountScope,
-			hash:  loginRateLimitHash(loginRateLimitAccountScope, account),
+			hash:  loginRateLimitAccountIPHash(account, clientIP),
 			limit: loginRateLimitAccountFailures,
+		}, loginRateLimitSubject{
+			scope:      loginRateLimitAccountScope,
+			hash:       loginRateLimitHash(loginRateLimitAccountScope, account),
+			limit:      loginRateLimitAccountFailures,
+			recordOnly: true,
 		})
 	}
 	clientIP = normalizeLoginClientIP(clientIP)
@@ -111,6 +129,9 @@ func (a *App) checkLoginRateLimit(ctx context.Context, account, clientIP string)
 	now := a.now().UTC()
 	var retryAfter time.Duration
 	for _, subject := range loginRateLimitSubjects(account, clientIP) {
+		if subject.recordOnly {
+			continue
+		}
 		var blockedUntilValue string
 		err := a.db.QueryRowContext(ctx, `SELECT blocked_until FROM login_rate_limits WHERE scope=? AND subject_hash=?`, subject.scope, subject.hash).Scan(&blockedUntilValue)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -205,6 +226,16 @@ func clearLoginAccountFailures(ctx context.Context, execer loginRateLimitExecer,
 	}
 	_, err := execer.ExecContext(ctx, `DELETE FROM login_rate_limits WHERE scope=? AND subject_hash=?`,
 		loginRateLimitAccountScope, loginRateLimitHash(loginRateLimitAccountScope, account))
+	return err
+}
+
+// clearLoginAccountIPFailures 在凭据验证成功后清除该 (账号, IP) 组合的计数。
+func (a *App) clearLoginAccountIPFailures(ctx context.Context, account, clientIP string) error {
+	if normalizeEmail(account) == "" {
+		return nil
+	}
+	_, err := a.db.ExecContext(ctx, `DELETE FROM login_rate_limits WHERE scope=? AND subject_hash=?`,
+		loginRateLimitAccountScope, loginRateLimitAccountIPHash(account, clientIP))
 	return err
 }
 
@@ -339,6 +370,9 @@ func (a *App) reserveReauthAttempt(ctx context.Context, email, clientIP string) 
 	}
 
 	for i, subject := range subjects {
+		if subject.recordOnly {
+			continue
+		}
 		inFlight := 0
 		if entry := shared[reauthInFlightKey(subject)]; entry != nil {
 			inFlight = entry.count

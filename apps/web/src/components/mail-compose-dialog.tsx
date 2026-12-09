@@ -167,6 +167,15 @@ import {
   resolveMaxEncodedMessageBytes,
 } from "@/lib/mail-size"
 
+// 收件人基础格式校验（支持 `Name <addr>`），发送拦截与草稿过滤共用同一套规则；
+// 完整校验仍以后端为准。
+function isPlausibleRecipient(raw: string): boolean {
+  const open = raw.lastIndexOf("<")
+  const close = raw.lastIndexOf(">")
+  const addr = (open >= 0 && close > open ? raw.slice(open + 1, close) : raw).trim()
+  return /^[^\s@<>]+@[^\s@<>.]+(?:\.[^\s@<>.]+)*$/.test(addr)
+}
+
 function newDraftClientToken() {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()
@@ -377,8 +386,13 @@ export function ComposeDialog({
         setDraftStatus("saving")
         // 关闭窗口也必须等这份文件快照编码完成，不能先把空附件数组存下去。
         // 既有草稿未动附件时继续省略字段，让服务端保留原附件。
+        // 草稿允许收件人还没填完：格式明显不对的地址不提交（否则后端 400，正文也存不下），
+        // 只把合法地址存进草稿；发送路径仍由 recipientsValid 拦截并提示。
         const basePayload: DraftPayload = {
           ...latest.payload,
+          to: (latest.payload.to || []).filter(isPlausibleRecipient),
+          cc: (latest.payload.cc || []).filter(isPlausibleRecipient),
+          bcc: (latest.payload.bcc || []).filter(isPlausibleRecipient),
           // 草稿被另一端删除时会在 404 分支换掉幂等键；latest.payload 是
           // 上一次渲染的快照，发送这一刻必须带当前 token，否则重建草稿会
           // 撞上已删除行的旧 token。
@@ -916,10 +930,7 @@ export function ComposeDialog({
   function firstInvalidRecipient(): string | null {
     const all = [...splitEmails(toValue), ...splitEmails(ccValue), ...splitEmails(bccValue)]
     for (const raw of all) {
-      const open = raw.lastIndexOf("<")
-      const close = raw.lastIndexOf(">")
-      const addr = (open >= 0 && close > open ? raw.slice(open + 1, close) : raw).trim()
-      if (!/^[^\s@<>]+@[^\s@<>.]+(?:\.[^\s@<>.]+)*$/.test(addr)) return raw
+      if (!isPlausibleRecipient(raw)) return raw
     }
     return null
   }

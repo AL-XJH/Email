@@ -1979,9 +1979,12 @@ export function MailPage() {
   const messagePages =
     (mailView === "external" ? externalMessages.data?.pages : messages.data?.pages) || []
   const currentMessagePage = messagePages[messagePageIndex] || messagePages[0]
+  // 查询出错时不能继续展示上一份结果（placeholderData 留下的旧列表），否则
+  // 无效搜索看起来像「返回了全部邮件」；出错只显示下方的错误状态。
+  const messageListError = mailView === "external" ? externalMessages.isError : messages.isError
   const allMessages = React.useMemo(
-    () => currentMessagePage?.items || [],
-    [currentMessagePage?.items]
+    () => (messageListError ? [] : currentMessagePage?.items || []),
+    [messageListError, currentMessagePage?.items]
   )
   const messageTotalCount = currentMessagePage?.totalCount
   // 搜索条件变化后，旧的选中邮件若不在新结果中就清空，避免详情区像是命中了搜索。

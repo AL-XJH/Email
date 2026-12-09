@@ -127,6 +127,9 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		if err := a.clearLoginAccountFailures(r.Context(), user.Email); err != nil {
 			a.log.Warn("failed to clear authentication failures", "stage", "totp", "error", err)
 		}
+		if err := a.clearLoginAccountIPFailures(r.Context(), user.Email, clientIP); err != nil {
+			a.log.Warn("failed to clear authentication failures", "stage", "totp", "error", err)
+		}
 		a.auditLoginAttempt("totp", "success", user.Email, clientIP)
 		respondJSON(w, http.StatusOK, map[string]any{"user": user})
 		return
@@ -203,6 +206,9 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.clearLoginAccountFailures(r.Context(), user.Email); err != nil {
+		a.log.Warn("failed to clear authentication failures", "stage", "password", "error", err)
+	}
+	if err := a.clearLoginAccountIPFailures(r.Context(), user.Email, clientIP); err != nil {
 		a.log.Warn("failed to clear authentication failures", "stage", "password", "error", err)
 	}
 	a.auditPasswordStageSuccess(user.Email, clientIP, false)

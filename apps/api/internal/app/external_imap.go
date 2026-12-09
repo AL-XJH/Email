@@ -306,7 +306,7 @@ func (a *App) handleCreateExternalIMAPAccount(w http.ResponseWriter, r *http.Req
 	}
 	ciphertext, err := a.encryptExternalIMAPPassword(normalized.Password)
 	if err != nil {
-		respondError(w, http.StatusBadRequest, err.Error())
+		a.respondExternalIMAPCipherError(w, err)
 		return
 	}
 	// 先真连一次再落库：账号存进去才发现连不上，用户看到的是「添加成功但用不了」。
@@ -408,7 +408,7 @@ func (a *App) handleUpdateExternalIMAPAccount(w http.ResponseWriter, r *http.Req
 	if strings.TrimSpace(normalized.Password) != "" {
 		ciphertext, err = a.encryptExternalIMAPPassword(normalized.Password)
 		if err != nil {
-			respondError(w, http.StatusBadRequest, err.Error())
+			a.respondExternalIMAPCipherError(w, err)
 			return
 		}
 	}
@@ -511,10 +511,19 @@ func (a *App) handleSyncExternalIMAPAccount(w http.ResponseWriter, r *http.Reque
 			respondError(w, http.StatusConflict, err.Error())
 			return
 		}
-		respondError(w, http.StatusBadRequest, err.Error())
+		// R6 BUG-004：同步错误链可能含远端/内网主机端口，只写日志。
+		a.log.Warn("external imap sync failed", "account", account.ID, "error", err)
+		respondError(w, http.StatusBadRequest, "外部邮箱同步失败，请稍后重试")
 		return
 	}
 	respondJSON(w, http.StatusOK, run)
+}
+
+// respondExternalIMAPCipherError：加密失败属于服务端内部错误（R6 BUG-004），
+// 原始错误只写日志，返回 500 通用提示。
+func (a *App) respondExternalIMAPCipherError(w http.ResponseWriter, err error) {
+	a.log.Error("external imap credential encryption failed", "error", err)
+	respondError(w, http.StatusInternalServerError, "外部邮箱凭据处理失败，请稍后重试")
 }
 
 func (a *App) handleExternalIMAPSyncRuns(w http.ResponseWriter, r *http.Request) {
@@ -573,7 +582,9 @@ func (a *App) handleSyncExternalIMAPFolder(w http.ResponseWriter, r *http.Reques
 			respondError(w, http.StatusConflict, err.Error())
 			return
 		}
-		respondError(w, http.StatusBadRequest, err.Error())
+		// R6 BUG-004：同步错误链可能含远端/内网主机端口，只写日志。
+		a.log.Warn("external imap sync failed", "account", account.ID, "error", err)
+		respondError(w, http.StatusBadRequest, "外部邮箱同步失败，请稍后重试")
 		return
 	}
 	respondJSON(w, http.StatusOK, run)
@@ -663,7 +674,7 @@ func (a *App) handleStartExternalIMAPOAuth(w http.ResponseWriter, r *http.Reques
 	}
 	stateValue, err := a.encryptExternalIMAPOAuthState(state)
 	if err != nil {
-		respondError(w, http.StatusBadRequest, err.Error())
+		a.respondExternalIMAPCipherError(w, err)
 		return
 	}
 	// 把 nonce 绑到发起请求的浏览器：否则攻击者可以把自己的 state 链接发给
@@ -765,7 +776,7 @@ func (a *App) handleExternalIMAPOAuthCallback(w http.ResponseWriter, r *http.Req
 	}
 	accessCipher, err := a.encryptExternalIMAPPassword(token.AccessToken)
 	if err != nil {
-		respondError(w, http.StatusBadRequest, err.Error())
+		a.respondExternalIMAPCipherError(w, err)
 		return
 	}
 	// 没有 refresh token 的账号只有 1 小时寿命（access token 一过期就再也续不上），
@@ -776,7 +787,7 @@ func (a *App) handleExternalIMAPOAuthCallback(w http.ResponseWriter, r *http.Req
 	}
 	refreshCipher, err := a.encryptExternalIMAPPassword(token.RefreshToken)
 	if err != nil {
-		respondError(w, http.StatusBadRequest, err.Error())
+		a.respondExternalIMAPCipherError(w, err)
 		return
 	}
 	name := state.Name
@@ -1272,6 +1283,8 @@ func (a *App) handleExternalIMAPAttachment(w http.ResponseWriter, r *http.Reques
 				http.ServeContent(w, r, filename, info.ModTime(), f)
 				return
 			}
+			w.Header().Set("Content-Type", downloadAttachmentContentType(contentType))
+			w.Header().Set("Content-Security-Policy", attachmentDownloadCSP)
 			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
 			w.Header().Set("Cache-Control", "private, no-store")
 			// ServeContent 支持 Range：大附件能续传、音视频能拖动，也不会

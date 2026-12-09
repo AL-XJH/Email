@@ -93,6 +93,32 @@ func safeAttachmentContentType(value string) string {
 	return mediaType
 }
 
+// downloadAttachmentContentType 用于下载响应头。R6 BUG-003：发件人可控的
+// 活动内容类型不原样回显，避免浏览器在绕过 attachment/nosniff 的场景下按
+// 同源页面渲染执行。
+func downloadAttachmentContentType(value string) string {
+	mediaType := safeAttachmentContentType(value)
+	if activeAttachmentContentType(mediaType) {
+		return "application/octet-stream"
+	}
+	return mediaType
+}
+
+// attachmentDownloadCSP 让附件即使被当作文档打开也处于无脚本沙箱。
+const attachmentDownloadCSP = "sandbox; default-src 'none'"
+
+func activeAttachmentContentType(mediaType string) bool {
+	mediaType = strings.ToLower(mediaType)
+	switch mediaType {
+	case "text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml",
+		"text/javascript", "application/javascript", "application/ecmascript", "text/ecmascript",
+		"application/x-javascript", "text/xsl", "application/xslt+xml", "application/rdf+xml",
+		"application/mathml+xml", "text/vtt", "application/pdf+xml":
+		return true
+	}
+	return strings.HasSuffix(mediaType, "+xml")
+}
+
 // attachmentDisposition builds a Content-Disposition value that survives
 // non-ASCII filenames. The quoted form is kept as an ASCII fallback for old
 // clients and the RFC 5987 form carries the real name.
@@ -158,8 +184,9 @@ func rfc5987Escape(value string) string {
 // attachment endpoint. nosniff is defence in depth: Content-Disposition already
 // prevents rendering, but the media type is attacker-controlled.
 func writeAttachmentHeaders(w http.ResponseWriter, contentType, filename string, size int64) {
-	w.Header().Set("Content-Type", safeAttachmentContentType(contentType))
+	w.Header().Set("Content-Type", downloadAttachmentContentType(contentType))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", attachmentDownloadCSP)
 	w.Header().Set("Content-Disposition", attachmentDisposition(filename))
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	// 附件是登录用户私有内容：不要留在共享缓存/浏览器磁盘缓存里。

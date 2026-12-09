@@ -638,6 +638,19 @@ func (a *App) mailboxReadAccessWithID(r *http.Request, mailboxID string) (*mailb
 	return &mailboxReadAccess{Mailbox: &mb, ShareID: shareID, Scope: scope, IncludeStarred: includeStarred, AllowAttachments: allowAttachments}, nil
 }
 
+// shareAuthCountPositive 执行授权用的 COUNT 查询。R6 BUG-009：保持「出错即拒绝」，
+// 但 DB 错误（SQLITE_BUSY、超时等）写 Warn 日志，避免故障伪装成无权限且无迹可查。
+func (a *App) shareAuthCountPositive(ctx context.Context, check, query string, args ...any) bool {
+	var count int
+	if err := a.db.QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			a.log.Warn("mailbox share authorization query failed", "check", check, "error", err)
+		}
+		return false
+	}
+	return count > 0
+}
+
 func (a *App) mailboxShareCanReadFolder(ctx context.Context, access *mailboxReadAccess, folderID string) bool {
 	if access == nil {
 		return false
@@ -645,9 +658,7 @@ func (a *App) mailboxShareCanReadFolder(ctx context.Context, access *mailboxRead
 	if access.Owner || access.Scope == "all" {
 		return true
 	}
-	var count int
-	_ = a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mailbox_share_folders WHERE share_id=? AND folder_id=?`, access.ShareID, folderID).Scan(&count)
-	return count > 0
+	return a.shareAuthCountPositive(ctx, "folder", `SELECT COUNT(1) FROM mailbox_share_folders WHERE share_id=? AND folder_id=?`, access.ShareID, folderID)
 }
 
 func (a *App) mailboxShareCanReadLabel(ctx context.Context, access *mailboxReadAccess, labelID string) bool {
@@ -657,9 +668,7 @@ func (a *App) mailboxShareCanReadLabel(ctx context.Context, access *mailboxReadA
 	if access.Owner || access.Scope == "all" {
 		return true
 	}
-	var count int
-	_ = a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mailbox_share_labels WHERE share_id=? AND label_id=?`, access.ShareID, labelID).Scan(&count)
-	return count > 0
+	return a.shareAuthCountPositive(ctx, "label", `SELECT COUNT(1) FROM mailbox_share_labels WHERE share_id=? AND label_id=?`, access.ShareID, labelID)
 }
 
 // mailShareVisibilitySQL 返回「这条 SQL 里哪些邮件对当前访问者可见」的附加条件。
@@ -685,18 +694,14 @@ func (a *App) mailboxShareCanReadMessage(ctx context.Context, access *mailboxRea
 		return false
 	}
 	if access.Owner || access.Scope == "all" {
-		var count int
-		_ = a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM messages WHERE id=? AND mailbox_id=?`, messageID, access.Mailbox.ID).Scan(&count)
-		return count > 0
+		return a.shareAuthCountPositive(ctx, "message_owner", `SELECT COUNT(1) FROM messages WHERE id=? AND mailbox_id=?`, messageID, access.Mailbox.ID)
 	}
-	var count int
-	_ = a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM messages m
+	return a.shareAuthCountPositive(ctx, "message", `SELECT COUNT(1) FROM messages m
 		WHERE m.id=? AND m.mailbox_id=? AND (
 			EXISTS (SELECT 1 FROM mailbox_share_folders msf WHERE msf.share_id=? AND msf.folder_id=m.folder_id)
 			OR EXISTS (SELECT 1 FROM message_labels ml JOIN mailbox_share_labels msl ON msl.label_id=ml.label_id WHERE ml.message_id=m.id AND msl.share_id=?)
 			OR (?=1 AND m.is_starred=1)
-		)`, messageID, access.Mailbox.ID, access.ShareID, access.ShareID, access.IncludeStarred).Scan(&count)
-	return count > 0
+		)`, messageID, access.Mailbox.ID, access.ShareID, access.ShareID, access.IncludeStarred)
 }
 
 func (a *App) loadMessageForReadRequest(r *http.Request, id string, includeBody bool) (*MailMessage, error) {
@@ -992,9 +997,7 @@ func (a *App) generateExpiringShareNotifications(ctx context.Context, userID str
 }
 
 func (a *App) folderBelongsToMailbox(ctx context.Context, folderID, mailboxID string) bool {
-	var count int
-	_ = a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM folders WHERE id=? AND mailbox_id=?`, folderID, mailboxID).Scan(&count)
-	return count > 0
+	return a.shareAuthCountPositive(ctx, "folder_mailbox", `SELECT COUNT(1) FROM folders WHERE id=? AND mailbox_id=?`, folderID, mailboxID)
 }
 
 func uniqueNonEmpty(values []string) []string {

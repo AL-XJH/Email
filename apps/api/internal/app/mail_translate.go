@@ -192,7 +192,9 @@ func (a *App) handleTranslateExternalIMAPMessage(w http.ResponseWriter, r *http.
 	}
 	client, err := a.externalIMAP.openExternalIMAPClient(r.Context(), account)
 	if err != nil {
-		respondError(w, http.StatusBadRequest, "connection failed: "+err.Error())
+		// R6 BUG-004：外部连接错误可能含内网主机/端口，只写日志。
+		a.log.Warn("external imap connection failed", "handler", "translate", "error", err)
+		respondError(w, http.StatusBadRequest, "外部邮箱连接失败，请稍后重试")
 		return
 	}
 	defer client.Close()

@@ -1196,7 +1196,7 @@ func respondMailboxOwnerError(w http.ResponseWriter, err error) {
 func (a *App) respondSendError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errNoRecipients), errors.Is(err, errTooManyRecipients), errors.Is(err, errInvalidRecipient), errors.Is(err, errInvalidMIME), errors.Is(err, errAttachmentTooLarge), errors.Is(err, errTooManyAttachments):
-		badRequest(w, err)
+		a.respondComposeInputError(w, err)
 	case errors.Is(err, errSMTPRateLimited):
 		respondError(w, http.StatusTooManyRequests, err.Error())
 	case errors.Is(err, errSenderNotAuthorized):

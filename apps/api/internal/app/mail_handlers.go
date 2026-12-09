@@ -1402,7 +1402,7 @@ func (a *App) handleMailSend(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, errInvalidMIME) {
-			badRequest(w, err)
+			a.respondComposeInputError(w, err)
 			return
 		}
 		if errors.Is(err, errAttachmentTooLarge) || errors.Is(err, errTooManyAttachments) {
@@ -1456,6 +1456,32 @@ const maxScheduledBatchRows = 50
 
 var errTooManyRecipients = errors.New("too many recipients")
 var errInvalidMIME = errors.New("invalid mime message")
+
+// normalizeMailSubject：R6 BUG-005，Subject 中的 CR/LF 及其他 C0/DEL 控制字符
+// 替换为空格后再入库与建 MIME，避免下游（IMAP ENVELOPE、导出、通知）二次注入。
+func normalizeMailSubject(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\t' {
+			return r
+		}
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// respondComposeInputError 统一发送/草稿/定时发送的输入错误响应。R6 BUG-004：
+// errInvalidMIME 包裹的是解码器原始报错，只写日志，客户端收到固定文案。
+func (a *App) respondComposeInputError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errInvalidMIME) {
+		a.log.Warn("invalid compose input", "error", err)
+		respondError(w, http.StatusBadRequest, "附件内容编码无效")
+		return
+	}
+	badRequest(w, err)
+}
+
 var errAttachmentTooLarge = errors.New("attachment size exceeds permission limit")
 var errSMTPRateLimited = errors.New("smtp send rate limit exceeded")
 var errSenderNotAuthorized = errors.New("sender address is not authorized")
@@ -1493,6 +1519,7 @@ func (a *App) sendMailWithSource(ctx context.Context, user *User, mb *Mailbox, r
 	if len(allRecipients) > maxRecipientsPerMessage {
 		return nil, fmt.Errorf("%w: max %d", errTooManyRecipients, maxRecipientsPerMessage)
 	}
+	req.Subject = normalizeMailSubject(req.Subject)
 	if strings.TrimSpace(req.Subject) == "" {
 		req.Subject = "(no subject)"
 	}
@@ -1981,7 +2008,7 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	if req.Attachments != nil {
 		if err := validateAttachmentLimit(*req.Attachments, userLimits(currentUser(r))); err != nil {
 			if errors.Is(err, errAttachmentTooLarge) || errors.Is(err, errTooManyAttachments) || errors.Is(err, errInvalidMIME) {
-				badRequest(w, err)
+				a.respondComposeInputError(w, err)
 				return
 			}
 			a.log.Error("request failed", "handler", "save draft", "error", err)
@@ -1989,7 +2016,7 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	compose := mailComposeInput{MailboxID: req.MailboxID, To: req.To, CC: req.CC, BCC: req.BCC, Subject: req.Subject, Text: req.Text, HTML: req.HTML, InReplyTo: req.InReplyTo, References: req.References}
+	compose := mailComposeInput{MailboxID: req.MailboxID, To: req.To, CC: req.CC, BCC: req.BCC, Subject: normalizeMailSubject(req.Subject), Text: req.Text, HTML: req.HTML, InReplyTo: req.InReplyTo, References: req.References}
 	// 草稿也不能静默丢弃无效收件人，否则用户填的地址无提示消失（BUG-038）。
 	var invalidRecipients []string
 	for _, list := range [][]string{compose.To, compose.CC, compose.BCC} {
@@ -2895,10 +2922,10 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("sendAt must be within one year"))
 		return
 	}
-	compose := mailComposeInput{MailboxID: req.MailboxID, To: req.To, CC: req.CC, BCC: req.BCC, Subject: req.Subject, Text: req.Text, HTML: req.HTML, InReplyTo: req.InReplyTo, References: req.References, Attachments: req.Attachments}
+	compose := mailComposeInput{MailboxID: req.MailboxID, To: req.To, CC: req.CC, BCC: req.BCC, Subject: normalizeMailSubject(req.Subject), Text: req.Text, HTML: req.HTML, InReplyTo: req.InReplyTo, References: req.References, Attachments: req.Attachments}
 	if err := validateAttachmentLimit(compose.Attachments, userLimits(currentUser(r))); err != nil {
 		if errors.Is(err, errAttachmentTooLarge) || errors.Is(err, errTooManyAttachments) || errors.Is(err, errInvalidMIME) {
-			badRequest(w, err)
+			a.respondComposeInputError(w, err)
 			return
 		}
 		a.log.Error("request failed", "handler", "schedule send", "error", err)
@@ -2952,7 +2979,7 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 		InReplyTo: compose.InReplyTo, References: compose.References,
 		MessageID: fmt.Sprintf("<%s@%s>", newID("msg"), strings.Split(mb.Address, "@")[1]), Date: a.now().UTC()})
 	if err != nil {
-		badRequest(w, fmt.Errorf("%w: %v", errInvalidMIME, err))
+		a.respondComposeInputError(w, fmt.Errorf("%w: %v", errInvalidMIME, err))
 		return
 	}
 	if err := validateOutboundMessageSize(*a.config(), int64(len(preview))); err != nil {
@@ -3703,8 +3730,9 @@ func serveAttachmentFile(w http.ResponseWriter, r *http.Request, f *os.File, inf
 		http.ServeContent(w, r, filename, info.ModTime(), f)
 		return
 	}
-	w.Header().Set("Content-Type", safeAttachmentContentType(contentType))
+	w.Header().Set("Content-Type", downloadAttachmentContentType(contentType))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", attachmentDownloadCSP)
 	w.Header().Set("Content-Disposition", attachmentDisposition(filename))
 	w.Header().Set("Cache-Control", "private, no-store")
 	// ServeContent 负责 Content-Length / Range / If-Modified-Since：大附件可以断点续传、

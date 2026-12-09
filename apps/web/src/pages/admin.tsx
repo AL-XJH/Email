@@ -2352,7 +2352,21 @@ function AdminDeliveryQueueSection({
     enabled,
     refetchInterval: 15000,
   })
-  const items = queue.data?.pages.flatMap((page) => page.items || []) || []
+  // 页码分页 + 定时刷新时，各页不是同一份快照：条目状态变化后会整体前移，
+  // 同一条可能同时出现在相邻两页。合并时按 queueType+id 去重，避免重复行和重复 key。
+  const items = React.useMemo(() => {
+    const seen = new Set<string>()
+    const merged: AdminDeliveryQueueItem[] = []
+    for (const page of queue.data?.pages || []) {
+      for (const item of page.items || []) {
+        const key = `${item.queueType}:${item.id}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        merged.push(item)
+      }
+    }
+    return merged
+  }, [queue.data?.pages])
   const total = queue.data?.pages[0]?.totalCount ?? items.length
   const [confirmCancel, setConfirmCancel] = React.useState<AdminDeliveryQueueItem | null>(null)
   const retry = useMutation({
@@ -3207,6 +3221,7 @@ function SystemSettingsSection({
                     label={uiText("发信主机")}
                     defaultValue={settings?.smtpHost || ""}
                     placeholder="127.0.0.1"
+                    maxLength={253}
                     required={false}
                   />
                   <Field
@@ -5420,7 +5435,12 @@ function CreateUserDialog({ permissionGroups }: { permissionGroups: PermissionGr
             type="email"
             placeholder="user@example.com"
           />
-          <Field name="displayName" label={uiText("显示名称")} placeholder={uiText("用户名称")} />
+          <Field
+            name="displayName"
+            label={uiText("显示名称")}
+            placeholder={uiText("用户名称")}
+            maxLength={80}
+          />
           <Field name="password" label={uiText("初始密码")} type="password" minLength={8} />
           <Field
             name="currentPassword"
@@ -5615,7 +5635,12 @@ function EditUserDialog({
           }}
         >
           <Field name="email" label={uiText("登录邮箱")} value={user.email} readOnly />
-          <Field name="displayName" label={uiText("显示名称")} defaultValue={user.displayName} />
+          <Field
+            name="displayName"
+            label={uiText("显示名称")}
+            defaultValue={user.displayName}
+            maxLength={80}
+          />
           <div className="grid grid-cols-2 gap-3">
             <SelectField
               label={uiText("身份")}
@@ -5805,6 +5830,7 @@ function EditMailboxDialog({
               name="displayName"
               label={uiText("显示名称")}
               defaultValue={mailbox.displayName}
+              maxLength={80}
             />
             <Field
               name="quotaMb"
@@ -5985,7 +6011,7 @@ function CreateMailboxDialog({ domains, users }: { domains: Domain[]; users: Adm
           <DomainSelect domains={domains} value={domainId} onChange={setDomainId} />
           <div className="grid grid-cols-2 gap-3">
             <Field name="localPart" label={uiText("账号")} placeholder="alice" />
-            <Field name="displayName" label={uiText("显示名")} placeholder="Alice" />
+            <Field name="displayName" label={uiText("显示名")} placeholder="Alice" maxLength={80} />
           </div>
           <SelectField
             label={uiText("所属用户")}
