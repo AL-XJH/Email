@@ -5,7 +5,8 @@ import {
   uiText,
   useLanguage as useUiLanguage,
 } from "@/lib/language"
-import { errorMessage } from "@/lib/ui-errors"
+import { ApiError, errorMessage } from "@/lib/ui-errors"
+import { safeExternalRedirectUrl } from "@/lib/safe-redirect"
 import { SELECTED_MAILBOX_STORAGE_KEY } from "@/lib/mail-storage"
 import { copyToClipboard } from "@/lib/clipboard"
 import { MailStatistics } from "@/components/mail-statistics"
@@ -842,7 +843,12 @@ export function ProfilePage() {
         enabled: true,
       }),
     onSuccess: (res) => {
-      window.location.href = res.url
+      const target = safeExternalRedirectUrl(res.url)
+      if (!target) {
+        toast({ title: uiText("授权失败"), description: uiText("授权地址无效，请联系管理员") })
+        return
+      }
+      window.location.assign(target)
     },
     onError: (error) => toast({ title: "授权失败", description: errorMessage(error) }),
   })
@@ -1451,7 +1457,7 @@ function ProfileOverview({
                 <Input value={user.email} readOnly />
               </Field>
               <Field label={uiText("显示名称")}>
-                <Input name="displayName" defaultValue={user.displayName} required />
+                <Input name="displayName" defaultValue={user.displayName} maxLength={80} required />
               </Field>
             </div>
             <div className="flex justify-end">
@@ -1602,6 +1608,7 @@ function ProfileOverview({
                 value={setupPassword}
                 onChange={(event) => setSetupPassword(event.target.value)}
                 placeholder={uiText("当前登录密码")}
+                aria-label={uiText("当前登录密码")}
                 autoComplete="current-password"
                 required
               />
@@ -1728,14 +1735,24 @@ function ProfileOverview({
             }}
           >
             <Field label={uiText("当前密码")}>
-              <PasswordInput name="currentPassword" required />
+              <PasswordInput name="currentPassword" autoComplete="current-password" required />
             </Field>
             <div className="grid gap-4 md:grid-cols-2">
               <Field label={uiText("新密码")}>
-                <PasswordInput name="newPassword" minLength={8} required />
+                <PasswordInput
+                  name="newPassword"
+                  autoComplete="new-password"
+                  minLength={8}
+                  required
+                />
               </Field>
               <Field label={uiText("确认新密码")}>
-                <PasswordInput name="confirmPassword" minLength={8} required />
+                <PasswordInput
+                  name="confirmPassword"
+                  autoComplete="new-password"
+                  minLength={8}
+                  required
+                />
               </Field>
             </div>
             <div className="flex justify-end">
@@ -1767,7 +1784,14 @@ function LinuxDoAuthSection({ twoFactorEnabled }: { twoFactorEnabled: boolean })
         currentPassword: String(form.get("currentPassword") || ""),
         twoFactorCode: String(form.get("twoFactorCode") || ""),
       }),
-    onSuccess: (data) => window.location.assign(data.url),
+    onSuccess: (data) => {
+      const target = safeExternalRedirectUrl(data.url)
+      if (!target) {
+        toast({ title: uiText("无法开始绑定"), description: uiText("授权地址无效，请联系管理员") })
+        return
+      }
+      window.location.assign(target)
+    },
     onError: (error) => toast({ title: "无法开始绑定", description: errorMessage(error) }),
   })
   const unlink = useMutation({
@@ -2758,7 +2782,11 @@ function ExternalFolderVisibilityDialog({
         applyFolderSettings(result.data.items || [])
         setLoadedFor(account?.id || "")
       })
-      toast({ title: errorMessage(err.message) || err.message, variant: "destructive" })
+      toast({
+        title: uiText("保存失败"),
+        description: errorMessage(err, err instanceof ApiError ? err.status : undefined),
+        variant: "destructive",
+      })
     },
   })
   const allItems = React.useMemo(() => folders.data?.items || [], [folders.data])
@@ -4177,6 +4205,7 @@ function ForwardAddressRow({
   useUiLanguage()
 
   const [code, setCode] = React.useState("")
+  const [confirmOpen, setConfirmOpen] = React.useState(false)
   async function verify(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (code.length !== 6) return
@@ -4216,12 +4245,25 @@ function ForwardAddressRow({
         size="icon"
         className="size-8 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
         disabled={pending}
-        onClick={() => onDelete(item.id)}
+        onClick={() => setConfirmOpen(true)}
         aria-label={uiText("移除转发邮箱")}
         title={uiText("移除转发邮箱")}
       >
         <Trash2 className="h-4 w-4" />
       </Button>
+      <ConfirmDialog
+        open={confirmOpen}
+        title={uiText("移除转发邮箱？")}
+        description={uiText("移除后，使用该地址的转发规则将失效，重新添加需要再次验证。")}
+        confirmText={uiText("移除")}
+        destructive
+        pending={pending}
+        onOpenChange={setConfirmOpen}
+        onConfirm={() => {
+          setConfirmOpen(false)
+          onDelete(item.id)
+        }}
+      />
     </div>
   )
 }
@@ -4417,7 +4459,7 @@ function RuleDialog({
                       </SelectContent>
                     </Select>
                     {condition.field === "all" ? (
-                      <Input className="md:col-span-2" value="全部收到的邮件" readOnly />
+                      <Input className="md:col-span-2" value={uiText("全部收到的邮件")} readOnly />
                     ) : (
                       <>
                         <Select
@@ -4653,7 +4695,7 @@ function RuleActionValue({
       </Select>
     )
   }
-  return <Input value="无需填写" readOnly />
+  return <Input value={uiText("无需填写")} readOnly />
 }
 
 function RuleCheckbox({
@@ -6216,11 +6258,15 @@ function MailboxSelect({
 }
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   useUiLanguage()
+  const generatedId = React.useId()
+  // 把 id 注入唯一的子输入框，让 <Label htmlFor> 建立可访问名称；子元素自带 id 时沿用。
+  const child = React.isValidElement<{ id?: string }>(children) ? children : null
+  const id = child?.props.id || generatedId
 
   return (
     <div className="space-y-2">
-      <Label>{uiText(label)}</Label>
-      {children}
+      <Label htmlFor={child ? id : undefined}>{uiText(label)}</Label>
+      {child ? React.cloneElement(child, { id }) : children}
     </div>
   )
 }

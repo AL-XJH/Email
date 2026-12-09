@@ -2704,6 +2704,8 @@ function SystemSettingsSection({
     queryFn: api.senderLogoPack,
     enabled: canSettingsView && settingsTab === "base",
   })
+  const [logoPackConfirmOpen, setLogoPackConfirmOpen] = React.useState(false)
+  const [faviconDeleteConfirmOpen, setFaviconDeleteConfirmOpen] = React.useState(false)
   const logoPackUpdate = useMutation({
     mutationFn: api.updateSenderLogoPack,
     onSuccess: (result) => {
@@ -3004,6 +3006,9 @@ function SystemSettingsSection({
                   name="sessionTtlHours"
                   label={uiText("登录有效期小时")}
                   type="number"
+                  min={1}
+                  max={8760}
+                  step={1}
                   defaultValue={String(settings?.sessionTtlHours || 168)}
                 />
                 <Field
@@ -3043,14 +3048,33 @@ function SystemSettingsSection({
                       type="button"
                       variant="outline"
                       disabled={logoPackUpdate.isPending}
-                      onClick={() => logoPackUpdate.mutate()}
+                      onClick={() => setLogoPackConfirmOpen(true)}
                     >
-                      <Download className={cn("h-4 w-4", logoPackUpdate.isPending && "animate-pulse")} />
-                      {logoPackUpdate.isPending ? "正在下载并解压..." : "从 GitHub 下载并应用"}
+                      <Download
+                        className={cn("h-4 w-4", logoPackUpdate.isPending && "animate-pulse")}
+                      />
+                      {logoPackUpdate.isPending
+                        ? uiText("正在下载并解压...")
+                        : uiText("从 GitHub 下载并应用")}
                     </Button>
                     <span className="text-xs text-muted-foreground">
-                      下载会覆盖同名图标，并删除新包中不存在的旧图标。
+                      {uiText("下载会覆盖同名图标，并删除新包中不存在的旧图标。")}
                     </span>
+                    <ConfirmDialog
+                      open={logoPackConfirmOpen}
+                      title={uiText("下载并应用图标包？")}
+                      description={uiText(
+                        "将覆盖同名图标，并删除新包中不存在的旧图标，此操作无法撤销。"
+                      )}
+                      confirmText={uiText("下载并应用")}
+                      destructive
+                      pending={logoPackUpdate.isPending}
+                      onOpenChange={setLogoPackConfirmOpen}
+                      onConfirm={() => {
+                        setLogoPackConfirmOpen(false)
+                        logoPackUpdate.mutate()
+                      }}
+                    />
                   </div>
                 )}
               </CardContent>
@@ -3090,10 +3114,23 @@ function SystemSettingsSection({
                       aria-label={uiText("移除网站图标")}
                       title={uiText("移除网站图标")}
                       disabled={faviconUpload.isPending || faviconDelete.isPending}
-                      onClick={() => faviconDelete.mutate()}
+                      onClick={() => setFaviconDeleteConfirmOpen(true)}
                     >
                       <Trash2 className="h-4 w-4" />
                     </Button>
+                    <ConfirmDialog
+                      open={faviconDeleteConfirmOpen}
+                      title={uiText("移除网站图标？")}
+                      description={uiText("移除后将恢复为默认图标。")}
+                      confirmText={uiText("移除")}
+                      destructive
+                      pending={faviconDelete.isPending}
+                      onOpenChange={setFaviconDeleteConfirmOpen}
+                      onConfirm={() => {
+                        setFaviconDeleteConfirmOpen(false)
+                        faviconDelete.mutate()
+                      }}
+                    />
                   </div>
                 </CardContent>
               </Card>
@@ -3139,6 +3176,10 @@ function SystemSettingsSection({
                   <Field
                     name="smtpPort"
                     label={uiText("发信端口")}
+                    type="number"
+                    min={1}
+                    max={65535}
+                    step={1}
                     defaultValue={settings?.smtpPort || "25"}
                   />
                 </div>
@@ -3154,10 +3195,12 @@ function SystemSettingsSection({
                     name="smtpUsername"
                     label={uiText("中继用户名（内置 Postfix 留空）")}
                     defaultValue={settings?.smtpUsername || ""}
+                    autoComplete="off"
                     required={false}
                   />
                   <SecretField
                     name="smtpPassword"
+                    autoComplete="new-password"
                     isSet={settings?.smtpPasswordSet}
                     hint={settings?.smtpPasswordHint}
                     label={
@@ -3699,6 +3742,7 @@ function SystemSettingsSection({
                       />
                       <SecretField
                         name="linuxDoClientSecret"
+                        autoComplete="new-password"
                         isSet={settings?.linuxDoClientSecretSet}
                         label="Client Secret"
                         hint={settings?.linuxDoClientSecretHint}
@@ -5103,7 +5147,12 @@ function UserActions({
   const [pendingRoleChange, setPendingRoleChange] = React.useState<"admin" | "user" | null>(null)
   const [resetTwoFactorOpen, setResetTwoFactorOpen] = React.useState(false)
   const canUpdate = hasPermission(currentUser, "admin.users.update")
-  const canChangeStatus = canUpdate && (user.role !== "admin" || currentUser?.role === "admin")
+  // 目标是超级管理员时，只有超级管理员才能对其做敏感操作（停用/重置密码/重置 2FA）。
+  // 后端必须有同等校验，这里只是不暴露入口。
+  const canManageTarget = user.role !== "admin" || currentUser?.role === "admin"
+  const canChangeStatus = canUpdate && canManageTarget
+  // 角色变更（提权/降权）仅限超级管理员。
+  const canChangeRole = canUpdate && currentUser?.role === "admin"
   const canResetPassword = hasPermission(currentUser, "admin.users.reset_password")
   const resetTwoFactor = useMutation({
     mutationFn: (currentPassword: string) => api.resetUserTwoFactor(user.id, currentPassword),
@@ -5171,12 +5220,12 @@ function UserActions({
               {uiText("编辑用户")}
             </DropdownMenuItem>
           )}
-          {canResetPassword && (
+          {canResetPassword && canManageTarget && (
             <DropdownMenuItem onSelect={() => setPasswordOpen(true)}>
               {uiText("重置密码")}
             </DropdownMenuItem>
           )}
-          {canResetPassword && user.twoFactorEnabled && (
+          {canResetPassword && canManageTarget && user.twoFactorEnabled && (
             <DropdownMenuItem
               disabled={resetTwoFactor.isPending}
               onSelect={() => setResetTwoFactorOpen(true)}
@@ -5184,7 +5233,7 @@ function UserActions({
               {uiText("重置双因素认证")}
             </DropdownMenuItem>
           )}
-          {!user.protected && canUpdate && (
+          {!user.protected && canChangeRole && (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem

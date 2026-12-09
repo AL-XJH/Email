@@ -103,7 +103,8 @@ export function deliveryErrorMessage(error: unknown): string {
   ).trim()
   if (!raw) return ""
   if (Object.prototype.hasOwnProperty.call(deliveryErrorText, raw)) return deliveryErrorText[raw]
-  if (containsCJK(raw)) return raw
+  // 与 errorMessage 一致：中文前缀后拼接的底层错误（内网地址、端口等）不原样展示。
+  if (isUserFacingCJK(raw)) return raw
   if (raw.toLowerCase().includes("delivery outcome unknown")) {
     return "投递结果未知：服务器可能已经收下，为避免重复投递不会自动重试"
   }

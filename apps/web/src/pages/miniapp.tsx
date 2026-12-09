@@ -13,6 +13,9 @@ import {
 import { api, type MailMessage, type Mailbox } from "@/lib/api"
 import { MailHtmlFrame } from "@/components/mail-html-frame"
 import { inlineImageSources } from "@/lib/mail-format"
+import { ApiError, errorMessage as safeErrorMessage } from "@/lib/ui-errors"
+
+const GENERIC_ERROR_MESSAGE = safeErrorMessage(undefined)
 
 declare global {
   interface Window {
@@ -75,8 +78,10 @@ function readTelegramInitData() {
   return ""
 }
 
+// 复用主站的错误脱敏：服务端错误码/拼接的底层细节不原样展示；只有通用提示时用场景化兜底文案。
 function errorMessage(error: unknown, fallback: string) {
-  return error instanceof Error && error.message ? error.message : fallback
+  const message = safeErrorMessage(error, error instanceof ApiError ? error.status : undefined)
+  return message === GENERIC_ERROR_MESSAGE ? fallback : message
 }
 
 export function MiniAppPage() {

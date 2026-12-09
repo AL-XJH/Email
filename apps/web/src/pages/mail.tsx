@@ -1141,7 +1141,12 @@ export function MailPage() {
     mutationFn: ({ id, label }: { id: string; label: MailLabel }) =>
       api.addLabel(id, { name: label.name, color: label.color }),
     onMutate: async ({ id, label }) => {
-      await qc.cancelQueries({ queryKey: ["messages"] })
+      // 与 star 一致：patchCachedMessage 会改写这三处缓存，在途响应必须一并取消。
+      await Promise.all([
+        qc.cancelQueries({ queryKey: ["messages"] }),
+        qc.cancelQueries({ queryKey: ["external-messages"] }),
+        qc.cancelQueries({ queryKey: ["message"] }),
+      ])
       const snapshot = snapshotMessageFields(id, ["labels"])
       patchCachedMessage(id, (message) =>
         (message.labels || []).some((item) => item.id === label.id)
@@ -1156,13 +1161,19 @@ export function MailPage() {
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ["messages"] })
+      qc.invalidateQueries({ queryKey: ["external-messages"] })
+      qc.invalidateQueries({ queryKey: ["message"] })
       qc.invalidateQueries({ queryKey: ["labels"] })
     },
   })
   const removeLabel = useMutation({
     mutationFn: ({ id, labelId }: { id: string; labelId: string }) => api.removeLabel(id, labelId),
     onMutate: async ({ id, labelId }) => {
-      await qc.cancelQueries({ queryKey: ["messages"] })
+      await Promise.all([
+        qc.cancelQueries({ queryKey: ["messages"] }),
+        qc.cancelQueries({ queryKey: ["external-messages"] }),
+        qc.cancelQueries({ queryKey: ["message"] }),
+      ])
       const snapshot = snapshotMessageFields(id, ["labels"])
       patchCachedMessage(id, (message) => ({
         ...message,
@@ -1176,6 +1187,8 @@ export function MailPage() {
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ["messages"] })
+      qc.invalidateQueries({ queryKey: ["external-messages"] })
+      qc.invalidateQueries({ queryKey: ["message"] })
       qc.invalidateQueries({ queryKey: ["labels"] })
     },
   })
@@ -2258,6 +2271,24 @@ export function MailPage() {
         : uiMessage("邮件“{0}”将移入回收站。", [message.subject || uiMessage("无主题")]),
       confirmText: permanent ? "彻底删除" : "删除邮件",
       onConfirm: () => del.mutate(message.id),
+    })
+  }
+  // 文件夹视图的「全部已读」作用于整个文件夹（含未显示的分页），先确认再执行。
+  function confirmMarkAllRead() {
+    if (mailView !== "folder") {
+      markAllRead.mutate(allMessages)
+      return
+    }
+    setPendingConfirm({
+      title: "全部标为已读？",
+      description: uiMessage("将把“{0}”中的全部未读邮件标为已读，包括不在当前页的邮件。", [
+        folderLabels[folder] || folder,
+      ]),
+      confirmText: "全部已读",
+      onConfirm: () => {
+        setPendingConfirm(null)
+        markAllRead.mutate(allMessages)
+      },
     })
   }
   function openCompose(draft?: ComposeDraft, intent = ++composeOpenIntentRef.current) {
@@ -3841,7 +3872,7 @@ export function MailPage() {
       canManageBlocked={canManageBlocked}
       onMoveToFolder={moveMessageToFolder}
       onAllowSender={allowSender}
-      onMarkAllRead={() => markAllRead.mutate(allMessages)}
+      onMarkAllRead={confirmMarkAllRead}
       markAllReadPending={markAllRead.isPending}
       markAllReadDisabled={
         !activeMailboxId ||
@@ -3990,13 +4021,19 @@ export function MailPage() {
                     archiveAvailable={externalArchiveAvailable}
                   />
                 )}
-                {canOrganizeCurrentView && (
+                {selectedCountOnPage > 0 && (
+                  <span className="text-sm text-muted-foreground">
+                    {uiText("已选 {0} 封", [selectedCountOnPage])}
+                  </span>
+                )}
+                {/* 与窄屏一致：有勾选时不提供整箱「全部已读」，避免误把未勾选邮件也标为已读。 */}
+                {selectedCountOnPage === 0 && canOrganizeCurrentView && (
                   <Button
                     variant="ghost"
                     size="icon"
                     className="size-8 flex-none text-muted-foreground"
                     aria-label={uiText("全部已读")}
-                    onClick={() => markAllRead.mutate(allMessages)}
+                    onClick={confirmMarkAllRead}
                     disabled={
                       !activeMailboxId ||
                       markAllRead.isPending ||
