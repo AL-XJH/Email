@@ -560,11 +560,13 @@ export function MiniAppPage() {
                   ))}
                 </div>
               ) : null}
-              <div className="border-t border-border/60 p-2.5">
-                <Button type="button" className="h-11 w-full" onClick={() => startCompose(open)}>
-                  <PenLine className="size-4" /> 回复
-                </Button>
-              </div>
+              {sendableMailboxes.length > 0 ? (
+                <div className="border-t border-border/60 p-2.5">
+                  <Button type="button" className="h-11 w-full" onClick={() => startCompose(open)}>
+                    <PenLine className="size-4" /> 回复
+                  </Button>
+                </div>
+              ) : null}
             </article>
           )}
         </main>
@@ -651,7 +653,7 @@ export function MiniAppPage() {
         </main>
       ) : null}
 
-      {view.kind === "list" ? (
+      {view.kind === "list" && sendableMailboxes.length > 0 ? (
         <Button
           type="button"
           className="fixed bottom-4 right-4 gap-1 px-3 text-[12px]"

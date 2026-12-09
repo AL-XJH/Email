@@ -4,6 +4,7 @@ import { localizePermissionInfo, permissionMessages } from "@/lib/permission-tra
 import { dnsCheckMessage, dnsStatusLabel } from "@/lib/diagnostic-messages"
 import { uiMessage, type UiText, uiText, useLanguage as useUiLanguage } from "@/lib/language"
 import { deliveryErrorMessage, errorMessage } from "@/lib/ui-errors"
+import { safeExternalRedirectUrl } from "@/lib/safe-redirect"
 import { formHasUnsavedChanges } from "@/lib/form-dirty"
 import { copyToClipboard } from "@/lib/clipboard"
 import { inlineImageSources } from "@/lib/mail-format"
@@ -869,6 +870,7 @@ function PermissionGroupsSection({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={uiText("搜索权限组、说明或权限键")}
+            aria-label={uiText("搜索权限组、说明或权限键")}
             className="pl-9"
           />
         </div>
@@ -1871,6 +1873,7 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder={uiText("搜索主题、发件人或邮箱")}
+                aria-label={uiText("搜索主题、发件人或邮箱")}
                 className="pl-9"
               />
             </div>
@@ -1888,7 +1891,7 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
           </div>
           <div className="grid grid-cols-2 gap-3 xl:flex xl:items-center">
             <Select value={mailboxId} onValueChange={setMailboxId}>
-              <SelectTrigger className="xl:w-64">
+              <SelectTrigger className="xl:w-64" aria-label={uiText("筛选邮箱")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -1902,7 +1905,7 @@ function AdminMessagesSection({ mailboxes }: { mailboxes: MailboxType[] }) {
               </SelectContent>
             </Select>
             <Select value={folder} onValueChange={setFolder}>
-              <SelectTrigger className="xl:w-40">
+              <SelectTrigger className="xl:w-40" aria-label={uiText("筛选文件夹")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -2125,6 +2128,7 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
                 value={messageId}
                 onChange={(event) => setMessageId(event.target.value)}
                 placeholder={uiText("Message-ID 或已发送邮件 ID")}
+                aria-label={uiText("按 Message-ID 或已发送邮件 ID 搜索")}
                 className="pl-9"
               />
             </div>
@@ -2142,7 +2146,7 @@ function AdminSendAuditSection({ mailboxes }: { mailboxes: MailboxType[] }) {
           </div>
           <div className="grid grid-cols-2 gap-3 xl:flex xl:items-center">
             <Select value={mailboxId} onValueChange={setMailboxId}>
-              <SelectTrigger className="xl:w-[170px]">
+              <SelectTrigger className="xl:w-[170px]" aria-label={uiText("筛选邮箱")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -4284,7 +4288,14 @@ function AboutProjectCard() {
               </Button>
               {updateAvailable && latestRelease.data && (
                 <Button type="button" variant="default" className="font-normal" asChild>
-                  <a href={latestRelease.data.html_url} target="_blank" rel="noreferrer">
+                  <a
+                    href={
+                      safeExternalRedirectUrl(latestRelease.data.html_url, ["github.com"]) ??
+                      projectReleaseUrl
+                    }
+                    target="_blank"
+                    rel="noreferrer"
+                  >
                     <ExternalLink className="h-4 w-4" />
                     {uiText("新版本 {0}", [latestRelease.data.tag_name])}
                   </a>

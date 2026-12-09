@@ -911,6 +911,26 @@ export function ComposeDialog({
     return true
   }
 
+  // 发送前逐个做基础格式校验（支持 `Name <addr>`），定位具体哪一个地址有问题（r03 BUG-008）。
+  // 完整校验仍以后端为准，这里只拦截明显非法的输入。
+  function firstInvalidRecipient(): string | null {
+    const all = [...splitEmails(toValue), ...splitEmails(ccValue), ...splitEmails(bccValue)]
+    for (const raw of all) {
+      const open = raw.lastIndexOf("<")
+      const close = raw.lastIndexOf(">")
+      const addr = (open >= 0 && close > open ? raw.slice(open + 1, close) : raw).trim()
+      if (!/^[^\s@<>]+@[^\s@<>.]+(?:\.[^\s@<>.]+)*$/.test(addr)) return raw
+    }
+    return null
+  }
+
+  function recipientsValid() {
+    const invalid = firstInvalidRecipient()
+    if (invalid === null) return true
+    toast({ title: "收件人地址无效", description: invalid })
+    return false
+  }
+
   function hasAnyRecipient() {
     return (
       splitEmails(toValue).length + splitEmails(ccValue).length + splitEmails(bccValue).length > 0
@@ -926,6 +946,7 @@ export function ComposeDialog({
       toast({ title: "请至少填写一个收件人" })
       return
     }
+    if (!recipientsValid()) return
     // 普通/定时共用同步锁，覆盖编码、确认和请求；失败或取消确认才释放。
     if (preparingRef.current || sendStartedRef.current) return
     if (!attachmentsWithinLimit()) return
@@ -976,6 +997,7 @@ export function ComposeDialog({
       toast({ title: "请至少填写一个收件人" })
       return
     }
+    if (!recipientsValid()) return
     if (preparingRef.current || sendStartedRef.current) return
     if (!attachmentsWithinLimit()) return
     preparingRef.current = true

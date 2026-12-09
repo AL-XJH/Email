@@ -75,6 +75,7 @@ export function errorMessage(error: unknown, status?: number): string {
   if (status === 404) return "请求的内容不存在或无权访问"
   if (status === 409) return "数据已变化，请刷新后重试"
   if (status === 429) return "请求过于频繁，请稍后重试"
+  if (status === 414 || status === 431) return "搜索内容过长，请缩短后重试"
   if (status === 400 || status === 422) return "请检查输入内容后重试"
   return "操作未完成，请稍后重试"
 }

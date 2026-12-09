@@ -134,6 +134,8 @@ import { MailAttachment } from "@/components/mail-attachment"
 import { useMe } from "@/hooks/use-me"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useDebouncedValue } from "@/lib/use-debounced-value"
+
+const MAX_SEARCH_QUERY_LENGTH = 256
 import { MESSAGE_DETAIL_QUERY_KEY, MESSAGE_THREAD_QUERY_KEY } from "@/lib/query-cache"
 import {
   attachmentHref,
@@ -434,7 +436,8 @@ export function MailPage() {
   const [selectedLabelId, setSelectedLabelId] = React.useState("")
   const [query, setQuery] = React.useState("")
   // 搜索框输入即时回显，但只有停顿 300ms 才真的去请求，避免每敲一个字符打一次接口。
-  const debouncedQuery = useDebouncedValue(query, 300)
+  // 截断兜底：超长查询串会被反向代理以 431/414 拒绝（r03 BUG-007）。
+  const debouncedQuery = useDebouncedValue(query, 300).slice(0, MAX_SEARCH_QUERY_LENGTH)
   const [messagePageIndex, setMessagePageIndex] = React.useState(0)
   const [messagePageSize, setMessagePageSize] = React.useState<MailPageSize>(getInitialMailPageSize)
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
@@ -1109,6 +1112,8 @@ export function MailPage() {
       toast({ title: "操作失败", description: errorMessage(error) })
     },
   })
+  // useMutation 的 mutate 引用稳定，可安全放进通知 effect 依赖。
+  const markReadMutate = markRead.mutate
   const markExternalRead = useMutation({
     mutationFn: ({ id, remoteId, read }: { id: string; remoteId: string; read: boolean }) =>
       externalMessagesStoredLocally
@@ -1767,7 +1772,7 @@ export function MailPage() {
       // 无条件选中：toast 是模块级稳定函数，闭包里的 mailView 可能还是通知创建时的值，
       // 之前用 mailView === "folder" 做守卫，切过视图后点通知就什么都不发生。
       setSelectedId(first.id)
-      void api.markRead(first.id, true).catch(() => undefined)
+      markReadMutate({ id: first.id, read: true })
     }
     toast({
       title,
@@ -1794,7 +1799,7 @@ export function MailPage() {
         notification.close()
       }
     }
-  }, [activeMailboxId, notificationItems, qc, toast])
+  }, [activeMailboxId, markReadMutate, notificationItems, qc, toast])
 
   React.useEffect(() => {
     let source: EventSource | null = null
@@ -3967,6 +3972,8 @@ export function MailPage() {
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                   placeholder={uiText("搜索发件人、主题、内容...")}
+                  aria-label={uiText("搜索邮件")}
+                  maxLength={MAX_SEARCH_QUERY_LENGTH}
                   className="h-9 py-2 pl-9 pr-8 text-sm"
                 />
               </div>
@@ -4443,6 +4450,7 @@ export function MailPage() {
                             ? uiText("搜索待发送")
                             : uiText("搜索邮件")
                       }
+                      maxLength={MAX_SEARCH_QUERY_LENGTH}
                       className="h-10 pl-9"
                     />
                   </div>
