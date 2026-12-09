@@ -593,6 +593,15 @@ func (a *App) prepareSubmittedMessage(ctx context.Context, user *User, raw []byt
 	if normalizeEmail(mailFrom) != authAddress || normalizeEmail(fromAddress) != authAddress {
 		return nil, storedMessage{}, nil, smtpError(553, smtpserver.EnhancedCode{5, 7, 1}, "sender must match authenticated mailbox")
 	}
+	// Sender / Resent-* 同样是发件身份头，客户端会显示「X 代表…发送」，必须与认证邮箱一致（BUG-028）。
+	for _, name := range []string{"Sender", "Resent-From", "Resent-Sender"} {
+		for _, value := range header.Values(name) {
+			addr, _, ok := singleHeaderAddress(value)
+			if !ok || normalizeEmail(addr) != authAddress {
+				return nil, storedMessage{}, nil, smtpError(553, smtpserver.EnhancedCode{5, 7, 1}, "sender must match authenticated mailbox")
+			}
+		}
+	}
 	now := a.now().UTC()
 	messageID := strings.TrimSpace(header.Get("Message-Id"))
 	if messageID == "" {

@@ -229,6 +229,7 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		Role               *string   `json:"role"`
 		Disabled           *bool     `json:"disabled"`
 		PermissionGroupIDs *[]string `json:"permissionGroupIds"`
+		CurrentPassword    string    `json:"currentPassword"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		badRequest(w, err)
@@ -294,6 +295,13 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
+	// 角色变更（尤其提升为超级管理员）与重置密码、删除用户同级，必须再认证（BUG-025）。
+	// 放在受保护账号检查之后：被保护的账号仍先得到 400，而不是密码错误。
+	if role != existing.Role {
+		if !a.requireAdminReauth(w, r, req.CurrentPassword) {
+			return
+		}
+	}
 	// 只有请求显式改了角色或权限组才重算权限：旧条件是「目标现在/曾经是管理员
 	// 就重算」，于是管理员改别人的显示名时也会按 permissionGroupIDs 的零值
 	// 把权限组清空。
@@ -327,6 +335,11 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			} else {
 				permissions, err := a.effectivePermissionsForUserGroups(r.Context(), nil, permissionGroupIDs)
 				if err != nil {
+					// 不存在/不可分配的权限组是输入错误，与他改路径一致回 400（BUG-008）。
+					if errors.Is(err, errPermissionGroupNotAssignable) || strings.Contains(err.Error(), "permission group not") {
+						badRequest(w, err)
+						return
+					}
 					a.respondInternalError(w, err)
 					return
 				}
@@ -376,7 +389,7 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusInternalServerError, "failed to revoke sessions")
 			return
 		}
-		if _, err := tx.ExecContext(r.Context(), `UPDATE api_tokens SET disabled=1, updated_at=? WHERE user_id=? AND disabled=0`, now, id); err != nil {
+		if _, err := tx.ExecContext(r.Context(), `UPDATE api_tokens SET disabled=1, token_hash='revoked:'||id, updated_at=? WHERE user_id=? AND token_hash NOT LIKE 'revoked:%'`, now, id); err != nil {
 			respondError(w, http.StatusInternalServerError, "failed to revoke API tokens")
 			return
 		}

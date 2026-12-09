@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -171,7 +172,8 @@ func (a *App) ensureTelegramWebhooks(ctx context.Context) {
 // 与 secret_token 头；找不到匹配的已启用设置一律 404。
 func (a *App) handleTelegramWebhook(w http.ResponseWriter, r *http.Request) {
 	secret := strings.TrimSpace(chi.URLParam(r, "secret"))
-	if secret == "" || r.Header.Get(telegramWebhookSecretHeader) != secret {
+	// 常量时间比较，避免按时间差逐字节猜 secret（BUG-037）。
+	if secret == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get(telegramWebhookSecretHeader)), []byte(secret)) != 1 {
 		http.NotFound(w, r)
 		return
 	}

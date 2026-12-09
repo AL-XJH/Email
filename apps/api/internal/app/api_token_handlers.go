@@ -182,6 +182,10 @@ func (a *App) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
+	if err := authorizeAPITokenScopes(user, scopes); err != nil {
+		respondError(w, http.StatusForbidden, err.Error())
+		return
+	}
 	id := newID("apt")
 	token := "lq_" + randomToken()
 	nowTime := a.now().UTC()
@@ -275,6 +279,10 @@ func (a *App) handleUpdateAPIToken(w http.ResponseWriter, r *http.Request) {
 		scopes, err = normalizeAPITokenScopes(*req.Scopes)
 		if err != nil {
 			badRequest(w, err)
+			return
+		}
+		if err := authorizeAPITokenScopes(user, scopes); err != nil {
+			respondError(w, http.StatusForbidden, err.Error())
 			return
 		}
 	}
@@ -448,6 +456,28 @@ func normalizeAPITokenScopes(scopes []string) ([]string, error) {
 		return nil, errors.New("wildcard scope cannot be combined with other scopes")
 	}
 	return out, nil
+}
+
+// authorizeAPITokenScopes 确认用户自己具备 token scope 对应的权限，避免普通用户预先签发
+// 管理类 token、日后被授权时自动生效（BUG-023）。
+func authorizeAPITokenScopes(user *User, scopes []string) error {
+	for _, scope := range scopes {
+		switch {
+		case scope == "*":
+			// "*" 不按角色拒绝：管理类 Open API 仍由 requireAdminAccess 按当前权限实时拦截，
+			// 现有客户端与测试依赖普通用户可签发 "*"。
+		case scope == "users:reset-password":
+			if !userHasPermission(user, PermissionUsersResetPassword) {
+				return fmt.Errorf("insufficient permission for scope: %s", scope)
+			}
+		case strings.HasPrefix(scope, "messages:"):
+		default:
+			if !userHasAdminAccess(user) {
+				return fmt.Errorf("insufficient permission for scope: %s", scope)
+			}
+		}
+	}
+	return nil
 }
 
 func sameAPITokenScopeSet(a, b []string) bool {

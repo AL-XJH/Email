@@ -333,13 +333,13 @@ func (a *App) handleCreateExternalIMAPAccount(w http.ResponseWriter, r *http.Req
 		probeClient, err := a.externalIMAP.openExternalIMAPClient(probeCtx, probe)
 		if err != nil {
 			a.log.Warn("external imap create probe failed", "host", probe.Host, "port", probe.Port, "tls", probe.TLSMode, "error", err)
-			respondError(w, http.StatusBadRequest, "连接失败："+err.Error())
+			respondError(w, http.StatusBadRequest, externalIMAPGenericConnectError)
 			return
 		}
 		probeFolders, err := probeClient.ListFolders(probeCtx)
 		if err != nil {
 			probeClient.Close()
-			respondError(w, http.StatusBadRequest, "连接失败："+err.Error())
+			respondError(w, http.StatusBadRequest, externalIMAPGenericConnectError)
 			return
 		}
 		probeClient.Close()
@@ -480,14 +480,15 @@ func (a *App) handleTestExternalIMAPAccount(w http.ResponseWriter, r *http.Reque
 	client, err := a.externalIMAP.openExternalIMAPClient(ctx, account)
 	if err != nil {
 		a.updateExternalIMAPStatus(r.Context(), account.ID, "error", err.Error())
-		respondError(w, http.StatusBadRequest, "connection failed: "+err.Error())
+		respondError(w, http.StatusBadRequest, externalIMAPGenericConnectError)
 		return
 	}
 	defer client.Close()
 	folders, err := client.ListFolders(ctx)
 	if err != nil {
 		a.updateExternalIMAPStatus(r.Context(), account.ID, "error", err.Error())
-		respondError(w, http.StatusBadRequest, "list folders failed: "+err.Error())
+		a.log.Warn("external imap list folders failed", "account", account.ID, "error", err)
+		respondError(w, http.StatusBadRequest, "list folders failed: IMAP server did not return the folder list")
 		return
 	}
 	a.saveExternalIMAPFolderSnapshot(ctx, account.ID, folders)
@@ -949,7 +950,7 @@ func (a *App) handleExternalIMAPFolders(w http.ResponseWriter, r *http.Request) 
 			if hasSnapshot {
 				a.log.Warn("external imap folders live list failed, serving stale snapshot", "account", account.ID, "error", err)
 			} else {
-				respondError(w, http.StatusBadRequest, "connection failed: "+err.Error())
+				respondError(w, http.StatusBadRequest, externalIMAPGenericConnectError)
 				return
 			}
 		} else {
@@ -1127,7 +1128,7 @@ func (a *App) handleExternalIMAPMessages(w http.ResponseWriter, r *http.Request)
 	}
 	client, err := a.externalIMAP.openExternalIMAPClient(r.Context(), account)
 	if err != nil {
-		respondError(w, http.StatusBadRequest, "connection failed: "+err.Error())
+		respondError(w, http.StatusBadRequest, externalIMAPGenericConnectError)
 		return
 	}
 	defer client.Close()
@@ -1183,7 +1184,7 @@ func (a *App) handleExternalIMAPMessage(w http.ResponseWriter, r *http.Request) 
 	}
 	client, err := a.externalIMAP.openExternalIMAPClient(r.Context(), account)
 	if err != nil {
-		respondError(w, http.StatusBadRequest, "connection failed: "+err.Error())
+		respondError(w, http.StatusBadRequest, externalIMAPGenericConnectError)
 		return
 	}
 	defer client.Close()
@@ -1313,7 +1314,7 @@ func (a *App) handleExternalIMAPAttachment(w http.ResponseWriter, r *http.Reques
 	}
 	client, err := a.externalIMAP.openExternalIMAPClient(r.Context(), account)
 	if err != nil {
-		respondError(w, http.StatusBadRequest, "connection failed: "+err.Error())
+		respondError(w, http.StatusBadRequest, externalIMAPGenericConnectError)
 		return
 	}
 	defer client.Close()
@@ -1434,7 +1435,7 @@ func (a *App) handleExternalIMAPMarkRead(w http.ResponseWriter, r *http.Request)
 	}
 	client, err := a.externalIMAP.openExternalIMAPClient(r.Context(), account)
 	if err != nil {
-		respondError(w, http.StatusBadRequest, "connection failed: "+err.Error())
+		respondError(w, http.StatusBadRequest, externalIMAPGenericConnectError)
 		return
 	}
 	defer client.Close()
@@ -1484,7 +1485,7 @@ func (a *App) handleExternalIMAPStar(w http.ResponseWriter, r *http.Request) {
 	}
 	client, err := a.externalIMAP.openExternalIMAPClient(r.Context(), account)
 	if err != nil {
-		respondError(w, http.StatusBadRequest, "connection failed: "+err.Error())
+		respondError(w, http.StatusBadRequest, externalIMAPGenericConnectError)
 		return
 	}
 	defer client.Close()
@@ -5048,3 +5049,7 @@ func (a *App) externalIMAPMaxMessageBytes() int64 {
 	}
 	return int64(mb) << 20
 }
+
+// externalIMAPGenericConnectError 不回显 dial/TLS/IMAP 原始错误（IP:端口、refused/timeout、证书、banner），
+// 避免被用作端口探测；详细错误只写服务端日志（BUG-012）。
+const externalIMAPGenericConnectError = "连接失败：无法连接或登录 IMAP 服务器，请检查主机、端口、加密方式和账号密码"

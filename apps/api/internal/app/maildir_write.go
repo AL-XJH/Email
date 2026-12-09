@@ -634,6 +634,20 @@ func pathRelUnderRoot(root, path string) (string, bool, error) {
 	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", false, nil
 	}
+	// 字面比较之外再按真实路径复核：root 内指向根外的符号链接不能通过（BUG-003/011/035）。
+	// 路径尚不存在（例如即将创建的目录）时只能沿用字面判断。
+	if realPath, evalErr := filepath.EvalSymlinks(pathAbs); evalErr == nil {
+		realRoot, rootErr := filepath.EvalSymlinks(rootAbs)
+		if rootErr != nil {
+			realRoot = rootAbs
+		}
+		realRel, relErr := filepath.Rel(realRoot, realPath)
+		if relErr != nil || realRel == "." || realRel == ".." || strings.HasPrefix(realRel, ".."+string(filepath.Separator)) {
+			return "", false, nil
+		}
+	} else if !errors.Is(evalErr, os.ErrNotExist) {
+		return "", false, evalErr
+	}
 	return rel, true, nil
 }
 

@@ -406,7 +406,11 @@ func (a *App) handleUpdateMailboxShare(w http.ResponseWriter, r *http.Request) {
 	}
 	if affected, _ := result.RowsAffected(); affected == 0 {
 		var exists int
-		_ = tx.QueryRowContext(r.Context(), `SELECT COUNT(1) FROM mailbox_shares WHERE id=? AND owner_user_id=?`, id, user.ID).Scan(&exists)
+		if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(1) FROM mailbox_shares WHERE id=? AND owner_user_id=?`, id, user.ID).Scan(&exists); err != nil {
+			// 查询失败不能误报 404（BUG-041）。
+			respondError(w, http.StatusInternalServerError, "failed to update mailbox share")
+			return
+		}
 		if exists > 0 {
 			respondError(w, http.StatusConflict, "共享设置已被其他页面修改，请刷新后重试")
 		} else {

@@ -99,11 +99,19 @@ func (a *App) handleTelegramMiniAppSession(w http.ResponseWriter, r *http.Reques
 	for rows.Next() {
 		var item candidate
 		if err := rows.Scan(&item.userID, &item.ciphertext, &item.chatID); err != nil {
+			a.log.Warn("failed to scan telegram miniapp candidate", "error", err)
 			continue
 		}
 		candidates = append(candidates, item)
 	}
+	rowsErr := rows.Err()
 	_ = rows.Close()
+	if rowsErr != nil {
+		// 迭代中断时候选不完整，不能据此判定「未绑定」（BUG-029）。
+		a.log.Warn("failed to iterate telegram miniapp candidates", "error", rowsErr)
+		respondError(w, http.StatusInternalServerError, "failed to load Telegram settings")
+		return
+	}
 
 	for _, item := range candidates {
 		token, err := a.decryptNotificationSecret(item.ciphertext)

@@ -774,6 +774,11 @@ func (a *App) respondMailMessageListInternal(w http.ResponseWriter, r *http.Requ
 			badRequest(w, err)
 			return
 		}
+		// 只含引号/空白的查询解析后没有任何词，不能静默退化成「无过滤」返回全部邮件（BUG-002）。
+		if len(messageFTSTerms(q)) == 0 {
+			badRequest(w, errors.New("search query is empty"))
+			return
+		}
 		if a.canUseMessageFTS(q) {
 			// 附件名子查询必须与 FTS 结果合并成一个 IN 子查询：写成
 			// 「rowid IN (FTS) OR EXISTS(attachments)」会让 SQLite 放弃 FTS
@@ -1377,7 +1382,12 @@ func (a *App) handleMailSend(w http.ResponseWriter, r *http.Request) {
 		reserved = true
 		defer func() {
 			if reserved && !committed {
-				_, _ = a.db.ExecContext(context.Background(), `DELETE FROM send_idempotency_keys WHERE user_id=? AND idempotency_key=? AND sent_message_id=''`, currentUser(r).ID, idempotencyKey)
+				// 不随请求取消，但必须限时，避免 SQLite busy 时挂住处理协程（BUG-042）。
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+				defer cancel()
+				if _, err := a.db.ExecContext(cleanupCtx, `DELETE FROM send_idempotency_keys WHERE user_id=? AND idempotency_key=? AND sent_message_id=''`, currentUser(r).ID, idempotencyKey); err != nil {
+					a.log.Warn("failed to release send idempotency key", "error", err)
+				}
 			}
 		}()
 	}
@@ -1530,6 +1540,30 @@ func (a *App) sendMailWithSource(ctx context.Context, user *User, mb *Mailbox, r
 	}
 	// 配额在真的存下来之后才扣：以前先扣再建 MIME，配额已满的尝试也会烧掉
 	// 一次每日额度，几次之后连正常发信都被限速挡住。
+	// 未配置中继时外部收件人无法投递，不能返回成功后静默丢弃（BUG-013）。
+	if strings.TrimSpace(a.config().SMTPHost) == "" {
+		_, unknown, lerr := a.localRecipientTargets(ctx, allRecipients)
+		if lerr != nil {
+			a.deleteMessage(context.WithoutCancel(ctx), sentID)
+			return nil, lerr
+		}
+		// 本地域下的未注册地址交给 catch-all 处理，只有非本地域才算外部收件人。
+		var external []string
+		for _, addr := range unknown {
+			var n int
+			if derr := a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM domains WHERE name=? AND status='active'`, normalizeDomain(domainPart(addr))).Scan(&n); derr != nil {
+				a.deleteMessage(context.WithoutCancel(ctx), sentID)
+				return nil, derr
+			}
+			if n == 0 {
+				external = append(external, addr)
+			}
+		}
+		if len(external) > 0 {
+			a.deleteMessage(context.WithoutCancel(ctx), sentID)
+			return nil, fmt.Errorf("%w: external delivery is not configured (%s)", errInvalidRecipient, strings.Join(external, ", "))
+		}
+	}
 	chargeID, err := a.recordSMTPRate(ctx, user, mb, len(allRecipients))
 	if err != nil {
 		a.deleteMessage(context.WithoutCancel(ctx), sentID)
@@ -1956,6 +1990,17 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	compose := mailComposeInput{MailboxID: req.MailboxID, To: req.To, CC: req.CC, BCC: req.BCC, Subject: req.Subject, Text: req.Text, HTML: req.HTML, InReplyTo: req.InReplyTo, References: req.References}
+	// 草稿也不能静默丢弃无效收件人，否则用户填的地址无提示消失（BUG-038）。
+	var invalidRecipients []string
+	for _, list := range [][]string{compose.To, compose.CC, compose.BCC} {
+		if _, dropped := dedupeRecipientAddressesWithDropped(list); len(dropped) > 0 {
+			invalidRecipients = append(invalidRecipients, dropped...)
+		}
+	}
+	if len(invalidRecipients) > 0 {
+		badRequest(w, fmt.Errorf("invalid recipient address: %s", strings.Join(invalidRecipients, ", ")))
+		return
+	}
 	compose.To, compose.CC, compose.BCC = dedupeEmails(compose.To), dedupeEmails(compose.CC), dedupeEmails(compose.BCC)
 	compose.InReplyTo = formatMessageIDHeader(compose.InReplyTo)
 	compose.References = normalizeReferencesHeader(compose.References)
@@ -2094,7 +2139,12 @@ func (a *App) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var storedAttachmentBytes int64
 		var storedAttachmentCount int
-		_ = a.db.QueryRowContext(r.Context(), `SELECT COALESCE(SUM(size_bytes),0), COUNT(*), COALESCE(SUM(length(CAST(COALESCE(content_type,'') AS BLOB)) + length(CAST(COALESCE(content_id,'') AS BLOB))),0) FROM attachments WHERE message_id=?`, draftID).Scan(&storedAttachmentBytes, &storedAttachmentCount, &attachmentHeaderBytes)
+		if err := a.db.QueryRowContext(r.Context(), `SELECT COALESCE(SUM(size_bytes),0), COUNT(*), COALESCE(SUM(length(CAST(COALESCE(content_type,'') AS BLOB)) + length(CAST(COALESCE(content_id,'') AS BLOB))),0) FROM attachments WHERE message_id=?`, draftID).Scan(&storedAttachmentBytes, &storedAttachmentCount, &attachmentHeaderBytes); err != nil {
+			// 统计失败时不能按 0 字节放行大小/数量校验（BUG-040，fail-closed）。
+			a.log.Warn("failed to load draft attachment totals", "draft", draftID, "error", err)
+			respondError(w, http.StatusInternalServerError, "failed to load draft attachments")
+			return
+		}
 		attachmentBytes = storedAttachmentBytes
 		attachmentCount = storedAttachmentCount
 		size += attachmentBytes
@@ -2501,6 +2551,11 @@ func (a *App) handleRetrySendQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		// 记录仍在说明是并发请求先改了状态，应回 409 而不是 404（BUG-005）。
+		if _, lerr := a.loadSendQueueEntryForUser(r.Context(), id, user.ID); lerr == nil {
+			respondError(w, http.StatusConflict, "send queue item changed concurrently; refresh and try again")
+			return
+		}
 		respondError(w, http.StatusNotFound, "send queue item not found")
 		return
 	}
@@ -2545,6 +2600,10 @@ func (a *App) handleCancelSendQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		if _, lerr := a.loadSendQueueEntryForUser(r.Context(), id, user.ID); lerr == nil {
+			respondError(w, http.StatusConflict, "send queue item changed concurrently; refresh and try again")
+			return
+		}
 		respondError(w, http.StatusNotFound, "send queue item not found")
 		return
 	}
@@ -2829,6 +2888,11 @@ func (a *App) handleScheduleSend(w http.ResponseWriter, r *http.Request) {
 	}
 	if !sendAt.After(a.now().Add(30 * time.Second)) {
 		badRequest(w, errors.New("sendAt must be in the future"))
+		return
+	}
+	// 上限一年，避免 9999 年这类永久 pending 的任务（BUG-014）。
+	if sendAt.After(a.now().AddDate(1, 0, 0)) {
+		badRequest(w, errors.New("sendAt must be within one year"))
 		return
 	}
 	compose := mailComposeInput{MailboxID: req.MailboxID, To: req.To, CC: req.CC, BCC: req.BCC, Subject: req.Subject, Text: req.Text, HTML: req.HTML, InReplyTo: req.InReplyTo, References: req.References, Attachments: req.Attachments}
@@ -3175,6 +3239,13 @@ func (a *App) processScheduledSend(ctx context.Context, id, mailboxID, draftID, 
 	}
 	compose := mailComposeInput{MailboxID: payload.MailboxID, To: payload.To, CC: payload.CC, BCC: payload.BCC, Subject: payload.Subject, Text: payload.Text, HTML: payload.HTML, InReplyTo: payload.InReplyTo, References: payload.References, Attachments: payload.Attachments}
 	if _, err := a.sendMailNow(ctx, user, mb, compose); err != nil {
+		// 限流是临时性的：改回 pending 并顺延 60 秒，而不是直接终态失败（BUG-015）。
+		if errors.Is(err, errSMTPRateLimited) {
+			retryAt := queueTimestamp(a.now().Add(time.Minute))
+			if _, uerr := a.db.ExecContext(ctx, `UPDATE scheduled_sends SET status='pending',send_at=?,error=?,updated_at=? WHERE id=? AND status='sending'`, retryAt, "发送限流，已顺延重试："+err.Error(), queueTimestamp(a.now()), id); uerr == nil {
+				return
+			}
+		}
 		a.markScheduledSendFailed(ctx, id, err.Error())
 		return
 	}

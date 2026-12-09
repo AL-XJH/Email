@@ -1623,7 +1623,17 @@ const maxAttachmentFilenameBytes = 200
 
 func sanitizeAttachmentFilename(name string) string {
 	name = strings.ReplaceAll(strings.TrimSpace(name), "\\", "/")
-	name = strings.ReplaceAll(name, "\x00", "")
+	// 去掉所有控制字符（CR/LF/TAB 等）与 Unicode 双向控制符，防止伪造日志行和伪装扩展名（BUG-001/010/026/033）。
+	name = strings.Map(func(r rune) rune {
+		switch {
+		case r < 0x20, r == 0x7f, r >= 0x80 && r < 0xa0:
+			return -1
+		case r == 0x061c, r == 0x200e, r == 0x200f, r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
 	name = filepath.Base(name)
 	if name == "." || name == ".." || name == "" {
 		return "attachment.bin"

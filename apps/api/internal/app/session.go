@@ -82,7 +82,7 @@ func (a *App) containUserAfterAdminResetTx(ctx context.Context, tx *sql.Tx, user
 	if err := revokeUserSessionsTx(ctx, tx, userID, ""); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET disabled=1, updated_at=? WHERE user_id=? AND disabled=0`, now, userID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET disabled=1, token_hash='revoked:'||id, updated_at=? WHERE user_id=? AND token_hash NOT LIKE 'revoked:%'`, now, userID); err != nil {
 		return err
 	}
 	// Linux.do 是独立于密码的第二条登录通道；不解除绑定，攻击者重置完密码

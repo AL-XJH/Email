@@ -309,8 +309,15 @@ func (a *App) recoverStaleSendQueueItems(ctx context.Context) error {
 // renewSendQueueLease 把仍属于本次投递的行租约往后推。租约已被别的 worker 接管
 // （lease_token 变了）或行已进入终态时返回 false，调用方据此停止续租。
 func (a *App) renewSendQueueLease(item sendQueueItem) (bool, error) {
+	return a.renewSendQueueLeaseCtx(context.Background(), item)
+}
+
+// renewSendQueueLeaseCtx 续租时使用调用方 ctx 并限时 10s，停机或 SQLite 卡住时不会无限阻塞（BUG-019/030/042）。
+func (a *App) renewSendQueueLeaseCtx(ctx context.Context, item sendQueueItem) (bool, error) {
 	now := a.now().UTC()
-	res, err := a.db.ExecContext(context.Background(), `UPDATE send_queue SET lease_until=?,updated_at=? WHERE id=? AND status=? AND lease_token=?`,
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	res, err := a.db.ExecContext(ctx, `UPDATE send_queue SET lease_until=?,updated_at=? WHERE id=? AND status=? AND lease_token=?`,
 		queueTimestamp(now.Add(sendQueueLeaseDuration)), queueTimestamp(now), item.ID, sendQueueStatusSending, item.LeaseToken)
 	if err != nil {
 		return false, err
@@ -324,7 +331,7 @@ func (a *App) renewSendQueueLease(item sendQueueItem) (bool, error) {
 // startSendLeaseRenewal 在投递期间定期续租，返回停止函数和「租约已丢」信号。
 // 信号必须在投递结束后被检查：租约在 SMTP 对话中途丢失时，另一个 worker 可能
 // 已经接管这一行并重新投递，本次发送的结果无论成功失败都不能再当作唯一真相。
-func (a *App) startSendLeaseRenewal(item sendQueueItem) (func(), <-chan struct{}) {
+func (a *App) startSendLeaseRenewal(ctx context.Context, item sendQueueItem) (func(), <-chan struct{}) {
 	done := make(chan struct{})
 	lost := make(chan struct{})
 	go func() {
@@ -334,8 +341,10 @@ func (a *App) startSendLeaseRenewal(item sendQueueItem) (func(), <-chan struct{}
 			select {
 			case <-done:
 				return
+			case <-ctx.Done():
+				return
 			case <-ticker.C:
-				ok, err := a.renewSendQueueLease(item)
+				ok, err := a.renewSendQueueLeaseCtx(ctx, item)
 				if err != nil {
 					a.log.Warn("failed to renew send queue lease", "id", item.ID, "error", err)
 					continue
@@ -364,9 +373,9 @@ func (a *App) startSendLeaseRenewal(item sendQueueItem) (func(), <-chan struct{}
 func (a *App) sendQueueLeaseHeld(ctx context.Context, item sendQueueItem) bool {
 	var n int
 	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM send_queue WHERE id=? AND status=? AND lease_token=?`, item.ID, sendQueueStatusSending, item.LeaseToken).Scan(&n); err != nil {
-		// 查不出来时宁可照常投递：用户等的是信，不是租约的完美。
-		a.log.Warn("failed to confirm send queue lease", "id", item.ID, "error", err)
-		return true
+		// 查不出来时不投递（fail-closed）：租约到期后恢复逻辑会重新排期，宁可延迟也不重复发信（BUG-018）。
+		a.log.Warn("failed to confirm send queue lease; skipping delivery", "id", item.ID, "error", err)
+		return false
 	}
 	return n > 0
 }
@@ -379,7 +388,7 @@ func (a *App) processSendQueueItem(ctx context.Context, id string) {
 		}
 		return
 	}
-	stopRenewal, leaseLost := a.startSendLeaseRenewal(item)
+	stopRenewal, leaseLost := a.startSendLeaseRenewal(ctx, item)
 	defer stopRenewal()
 	if !a.sendQueueLeaseHeld(ctx, item) {
 		a.log.Warn("send queue lease changed before delivery; skipping", "id", item.ID)
@@ -394,11 +403,25 @@ func (a *App) processSendQueueItem(ctx context.Context, id string) {
 	}
 	// 即使整封最终失败（比如所有收件人都是 5xx），5xx 的地址也要留回执；
 	// 只记 queue.last_error 的话状态接口仍然看不到哪个地址被永久拒绝。
-	if len(result.Rejected) > 0 {
-		a.recordRejectedSendRecipients(ctx, item, result.Rejected)
+	permanentRejected := map[string]string{}
+	for rcpt, reason := range result.Rejected {
+		if _, deferred := result.Deferred[rcpt]; !deferred {
+			permanentRejected[rcpt] = reason
+		}
+	}
+	if len(permanentRejected) > 0 {
+		a.recordRejectedSendRecipients(ctx, item, permanentRejected)
 	}
 	if err != nil {
 		a.markSendQueueFailed(ctx, item, err)
+		return
+	}
+	if len(result.Deferred) > 0 && !leaseGone {
+		// 已接受的收件人这次已经收到；本行只保留 4xx 地址和报文，按退避重试，
+		// 避免整封重发造成重复投递，也避免 4xx 地址被永久丢弃（BUG-027）。
+		if err := a.deferSendQueueRecipients(ctx, item, result.Deferred); err != nil {
+			a.log.Warn("failed to reschedule deferred recipients", "id", item.ID, "error", err)
+		}
 		return
 	}
 	if err := a.writeSendQueueDeliveredMarker(item.ID); err != nil {
@@ -428,6 +451,49 @@ func (a *App) recordRejectedSendRecipients(ctx context.Context, item sendQueueIt
 			a.log.Warn("failed to record rejected recipient", "queue", item.ID, "recipient", recipient, "error", err)
 		}
 	}
+}
+
+// deferSendQueueRecipients 把本行收窄为只剩临时失败（4xx）的收件人，保留报文，
+// 状态置 failed 并按退避排期；达到最大次数时为终态。
+func (a *App) deferSendQueueRecipients(ctx context.Context, item sendQueueItem, deferred map[string]string) error {
+	remaining := make([]string, 0, len(deferred))
+	reasons := make([]string, 0, len(deferred))
+	for _, rcpt := range item.Recipients {
+		if reason, ok := deferred[rcpt]; ok {
+			remaining = append(remaining, rcpt)
+			reasons = append(reasons, rcpt+": "+reason)
+		}
+	}
+	if len(remaining) == 0 {
+		for rcpt, reason := range deferred {
+			remaining = append(remaining, rcpt)
+			reasons = append(reasons, rcpt+": "+reason)
+		}
+	}
+	now := a.now().UTC()
+	nextAttempt := now.Add(sendRetryDelay(item.AttemptCount))
+	terminal := item.AttemptCount >= item.MaxAttempts
+	if terminal {
+		nextAttempt = now.Add(365 * 24 * time.Hour)
+	}
+	lastError := "recipients deferred: " + strings.Join(reasons, "; ")
+	res, err := a.db.ExecContext(ctx, `UPDATE send_queue SET status=?,recipients_json=?,next_attempt_at=?,last_error=?,updated_at=?,lease_owner='',lease_token='',lease_until=NULL WHERE id=? AND status=? AND lease_token=?`,
+		sendQueueStatusFailed, jsonEncode(remaining), queueTimestamp(nextAttempt), lastError, queueTimestamp(now), item.ID, sendQueueStatusSending, item.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	_ = a.deleteSendQueueDeliveredMarker(item.ID)
+	event := sendAuditRetry
+	if terminal {
+		event = sendAuditFailed
+	}
+	auditItem := item
+	auditItem.Recipients = remaining
+	a.recordSendAudit(ctx, event, sendQueueStatusFailed, sendAuditInputFromQueue(auditItem, lastError))
+	return nil
 }
 
 func (a *App) markSendQueueDelivered(ctx context.Context, item sendQueueItem) error {

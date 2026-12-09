@@ -414,6 +414,9 @@ func (w *base64LineWriter) close() error {
 // addresses. The caller must persist these instead of reporting a clean delivery.
 type smtpSendResult struct {
 	Rejected map[string]string
+	// Deferred 是已有收件人被接受之后才收到的临时性 4xx 地址。整封不能重发
+	// （会让已接受的人收到两次），但这些地址本身必须单独重试，不能当作永久拒收。
+	Deferred map[string]string
 }
 
 func (a *App) sendSMTP(from string, recipients []string, mimeBytes []byte) (smtpSendResult, error) {
@@ -513,8 +516,17 @@ func sendSMTPMessage(client *smtp.Client, auth smtp.Auth, from string, recipient
 		if err := client.Rcpt(rcpt); err != nil {
 			var smtpErr *textproto.Error
 			permanent := errors.As(err, &smtpErr) && smtpErr.Code >= 500 && smtpErr.Code < 600
-			if permanent || accepted > 0 {
+			if permanent {
 				reject(rcpt, err)
+				continue
+			}
+			if accepted > 0 {
+				// 仍记入 Rejected（本次未送达），同时标 Deferred，队列据此只为这些地址重试。
+				reject(rcpt, err)
+				if result.Deferred == nil {
+					result.Deferred = map[string]string{}
+				}
+				result.Deferred[rcpt] = err.Error()
 				continue
 			}
 			return result, err

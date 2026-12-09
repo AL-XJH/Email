@@ -247,7 +247,14 @@ func (a *App) auditLoginAttempt(stage, outcome, account, clientIP string) {
 // 已经连续错太多次。这些接口以前完全不限速， stolen session 可以无限猜。
 var errReauthRateLimited = errors.New("reauthentication rate limited")
 
+// reauthAccountKey 让再认证使用独立的账号计数：匿名登录失败不能耗尽已登录
+// 会话的改密/关 2FA 额度（BUG-009）。按 IP 的计数仍然保留。
+func reauthAccountKey(email string) string {
+	return "reauth:" + normalizeEmail(email)
+}
+
 func (a *App) beginReauth(ctx context.Context, email, clientIP string) error {
+	email = reauthAccountKey(email)
 	retryAfter, err := a.checkLoginRateLimit(ctx, email, clientIP)
 	if err != nil {
 		return err
@@ -357,6 +364,7 @@ func (a *App) reserveReauthAttempt(ctx context.Context, email, clientIP string) 
 // releaseReauthAttempt 释放 beginReauth 预占的名额，必须与 beginReauth
 // 成功返回一一对应（调用方用 defer）。
 func (a *App) releaseReauthAttempt(email, clientIP string) {
+	email = reauthAccountKey(email)
 	a.reauthInFlightMu.Lock()
 	defer a.reauthInFlightMu.Unlock()
 	subjects := a.reauthInFlightSubjects()
@@ -395,7 +403,7 @@ func (a *App) loginRateLimitFailureCount(ctx context.Context, subject loginRateL
 }
 
 func (a *App) recordReauthFailure(ctx context.Context, email, clientIP string) error {
-	retryAfter, err := a.recordLoginFailure(ctx, email, clientIP)
+	retryAfter, err := a.recordLoginFailure(ctx, reauthAccountKey(email), clientIP)
 	if err != nil {
 		// 调用方只把 errReauthRateLimited 当回事，其余错误一律走普通 401；
 		// 不在这里留日志，写库失败（限流失效）就完全看不见。

@@ -42,6 +42,11 @@ var blockedOutboundCIDRs = func() []*net.IPNet {
 		"198.51.100.0/24", // TEST-NET-2
 		"203.0.113.0/24",  // TEST-NET-3
 		"240.0.0.0/4",     // 保留 + broadcast
+		// 内嵌 IPv4 的 IPv6 转换前缀：Go 视为 global unicast，可绕过回环/私网判断（BUG-036）
+		"64:ff9b::/96",   // NAT64 well-known
+		"64:ff9b:1::/48", // NAT64 local-use
+		"2002::/16",      // 6to4
+		"2001::/32",      // Teredo
 	}
 	out := make([]*net.IPNet, 0, len(cidrs))
 	for _, value := range cidrs {
@@ -579,6 +584,19 @@ func decodeJSONWithLimit(r *http.Request, dst any, limit int64) error {
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		// 不把 encoding/json 原文（含 Go 结构体名、字段类型）回显给客户端（BUG-004/034）。
+		// 超限错误原样返回，调用方仍可据此回 413。
+		var syntaxErr *json.SyntaxError
+		var typeErr *json.UnmarshalTypeError
+		switch {
+		case errors.As(err, &typeErr):
+			if typeErr.Field != "" {
+				return fmt.Errorf("invalid request body: field %s has wrong type", typeErr.Field)
+			}
+			return errors.New("invalid request body")
+		case errors.As(err, &syntaxErr), err.Error() == "unexpected EOF":
+			return errors.New("invalid request body")
+		}
 		return err
 	}
 	return nil
