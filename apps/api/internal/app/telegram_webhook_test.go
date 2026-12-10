@@ -50,9 +50,21 @@ func TestTelegramWebhookPreviewEditsMessage(t *testing.T) {
 		t.Fatalf("save Telegram code=%d", code)
 	}
 	user, mailbox := defaultAdminUserAndMailbox(t, a)
-	var secret string
-	if err := a.db.QueryRow(`SELECT webhook_secret FROM telegram_notification_settings WHERE user_id=?`, user.ID).Scan(&secret); err != nil || secret == "" {
-		t.Fatalf("webhook_secret=%q err=%v", secret, err)
+	var stored string
+	if err := a.db.QueryRow(`SELECT webhook_secret FROM telegram_notification_settings WHERE user_id=?`, user.ID).Scan(&stored); err != nil || !strings.HasPrefix(stored, "sha256:") {
+		t.Fatalf("stored webhook secret must be sha256-hashed, prefix ok=%v err=%v", strings.HasPrefix(stored, "sha256:"), err)
+	}
+	// 明文只在 setWebhook 调用里出现过一次，从模拟的 Bot API 取回。
+	secret := ""
+	mu.Lock()
+	for _, c := range calls {
+		if c.method == "setWebhook" {
+			secret, _ = c.body["secret_token"].(string)
+		}
+	}
+	mu.Unlock()
+	if secret == "" || hashTelegramWebhookSecret(secret) != stored {
+		t.Fatalf("setWebhook secret_token missing or does not match stored hash")
 	}
 
 	outboxID := newID("tgn")
@@ -95,8 +107,8 @@ func TestTelegramWebhookPreviewEditsMessage(t *testing.T) {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		return resp.StatusCode
 	}
-	if code := post("wrong-secret"); code != http.StatusNotFound {
-		t.Fatalf("wrong secret code=%d, want 404", code)
+	if code := post("wrong-secret"); code != http.StatusForbidden {
+		t.Fatalf("wrong secret code=%d, want 403", code)
 	}
 	if code := post(secret); code != http.StatusOK {
 		t.Fatalf("webhook code=%d, want 200", code)

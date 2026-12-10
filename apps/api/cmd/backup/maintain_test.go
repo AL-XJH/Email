@@ -35,7 +35,7 @@ func maintenanceCLIFixture(t *testing.T) (maintenance.Config, string) {
 		sha := sha256.Sum256([]byte(content))
 		return maintenance.PathDigest{Path: path, SHA256: hex.EncodeToString(sha[:])}
 	}
-	executable, err := os.Executable()
+	executable, err := privateTestExecutable(root)
 	if err != nil {
 		t.Fatal(err)
 	}

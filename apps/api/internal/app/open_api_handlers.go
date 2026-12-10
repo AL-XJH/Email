@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -262,6 +263,10 @@ func (a *App) handleOpenAPICreateMailbox(w http.ResponseWriter, r *http.Request)
 	if displayName == "" {
 		displayName = address
 	}
+	if err := validateDisplayText(displayName, 80, false); err != nil {
+		badRequest(w, fmt.Errorf("displayName: %w", err))
+		return
+	}
 	if strings.TrimSpace(req.UserID) != "" && !a.canAdministerTarget(r, strings.TrimSpace(req.UserID)) {
 		respondError(w, http.StatusForbidden, "cannot manage an account with permissions you do not hold")
 		return
@@ -421,6 +426,10 @@ func (a *App) handleOpenAPIUpdateMailbox(w http.ResponseWriter, r *http.Request)
 	displayName := strings.TrimSpace(req.DisplayName)
 	if displayName == "" {
 		displayName = current.DisplayName
+	}
+	if err := validateDisplayText(displayName, 80, false); err != nil {
+		badRequest(w, fmt.Errorf("displayName: %w", err))
+		return
 	}
 	// 省略 = 保留原值；显式 0 = 不限（与 Dovecot 0M / 配额校验同一口径）。
 	quotaMB := current.QuotaMB

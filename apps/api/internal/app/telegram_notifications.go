@@ -204,9 +204,16 @@ func (a *App) handleSaveTelegramSettings(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	webhookSecret := strings.TrimSpace(existing.WebhookSecret)
-	if webhookSecret == "" {
-		webhookSecret = newID("tgs")
+	// 决策2-4：库里只存 sha256:<hex>。启用时每次保存都轮换新 secret 并重新
+	// setWebhook（明文只在本次请求内存中出现，之后不可回读）；停用时保留
+	// 原值，若仍是历史明文则顺手哈希。
+	webhookSecret := ""
+	storedWebhookSecret := strings.TrimSpace(existing.WebhookSecret)
+	if req.Enabled {
+		webhookSecret = randomToken()
+		storedWebhookSecret = hashTelegramWebhookSecret(webhookSecret)
+	} else if storedWebhookSecret != "" && !telegramWebhookSecretHashed(storedWebhookSecret) {
+		storedWebhookSecret = hashTelegramWebhookSecret(storedWebhookSecret)
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	tx, err := a.db.BeginTx(r.Context(), nil)
@@ -219,7 +226,7 @@ func (a *App) handleSaveTelegramSettings(w http.ResponseWriter, r *http.Request)
 		VALUES(?,?,?,?,?,?,?,?,?)`, `(user_id)`,
 		`bot_token_ciphertext=excluded.bot_token_ciphertext,bot_username=excluded.bot_username,chat_id=excluded.chat_id,enabled=excluded.enabled,last_error='',webhook_secret=excluded.webhook_secret,updated_at=excluded.updated_at`,
 		`bot_token_ciphertext=VALUES(bot_token_ciphertext),bot_username=VALUES(bot_username),chat_id=VALUES(chat_id),enabled=VALUES(enabled),last_error='',webhook_secret=VALUES(webhook_secret),updated_at=VALUES(updated_at)`)
-	if _, err := tx.ExecContext(r.Context(), query, user.ID, ciphertext, botUsername, chatID, boolInt(req.Enabled), "", webhookSecret, now, now); err != nil {
+	if _, err := tx.ExecContext(r.Context(), query, user.ID, ciphertext, botUsername, chatID, boolInt(req.Enabled), "", storedWebhookSecret, now, now); err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to save Telegram settings")
 		return
 	}

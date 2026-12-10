@@ -1,3 +1,12 @@
+// Telegram webhook 回调与 secret 存储。
+//
+// webhook_secret 列自决策2 起存 "sha256:<hex>"（无前缀为历史明文，读路径兼容并记 Warn）。
+// 启动迁移 migrateTelegramWebhookSecrets 幂等地把明文改写为哈希。
+//
+// 回滚：哈希不可逆，旧二进制只认明文。回滚到旧版本时，用迁移前的备份
+// （internal/backup 导出的整库快照，其中 telegram_notification_settings.webhook_secret
+// 仍是明文）恢复该表；或让用户在旧版本里重新保存 Telegram 设置以生成并注册新 secret。
+// 迁移后产生的备份只含哈希，恢复后在新版本中校验照常工作。
 package app
 
 import (
@@ -17,6 +26,80 @@ import (
 )
 
 const telegramWebhookSecretHeader = "X-Telegram-Bot-Api-Secret-Token"
+
+// telegramWebhookSecretHashPrefix 标记 webhook_secret 列里的新格式值；无前缀即历史明文。
+const telegramWebhookSecretHashPrefix = "sha256:"
+
+func hashTelegramWebhookSecret(plain string) string {
+	return telegramWebhookSecretHashPrefix + hashToken(plain)
+}
+
+func telegramWebhookSecretHashed(stored string) bool {
+	return strings.HasPrefix(stored, telegramWebhookSecretHashPrefix)
+}
+
+// telegramWebhookSecretMatches 用常量时间比较校验来访明文；库里仍是明文
+// （迁移前/迁移失败）时直接比明文，调用方负责记 Warn。
+func telegramWebhookSecretMatches(stored, presented string) bool {
+	if stored == "" || presented == "" {
+		return false
+	}
+	want := presented
+	if telegramWebhookSecretHashed(stored) {
+		want = hashTelegramWebhookSecret(presented)
+	}
+	return subtle.ConstantTimeCompare([]byte(stored), []byte(want)) == 1
+}
+
+// migrateTelegramWebhookSecrets 把历史明文 webhook_secret 就地改写为 sha256:<hex>。
+// 幂等：只处理无前缀的非空值，UPDATE 带旧值条件防并发覆盖；日志只记行数。
+func (a *App) migrateTelegramWebhookSecrets(ctx context.Context) error {
+	rows, err := a.db.QueryContext(ctx, `SELECT user_id,webhook_secret FROM telegram_notification_settings
+		WHERE webhook_secret<>'' AND substr(webhook_secret,1,7)<>'sha256:'`)
+	if err != nil {
+		return err
+	}
+	type pending struct{ userID, plain string }
+	items := []pending{}
+	for rows.Next() {
+		var item pending
+		if err := rows.Scan(&item.userID, &item.plain); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	if len(items) == 0 {
+		return nil
+	}
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := queueTimestamp(a.now().UTC())
+	var migrated int64
+	for _, item := range items {
+		res, err := tx.ExecContext(ctx, `UPDATE telegram_notification_settings SET webhook_secret=?,updated_at=? WHERE user_id=? AND webhook_secret=?`,
+			hashTelegramWebhookSecret(item.plain), now, item.userID, item.plain)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			migrated += n
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	a.log.Info("telegram webhook secrets migrated to sha256", "rows", migrated)
+	return nil
+}
 
 type telegramChat struct {
 	ID int64 `json:"id"`
@@ -154,16 +237,26 @@ func (a *App) ensureTelegramWebhooks(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		if strings.TrimSpace(item.secret) == "" {
-			item.secret = newID("tgs")
-			if _, err := a.db.ExecContext(ctx, `UPDATE telegram_notification_settings SET webhook_secret=?,updated_at=? WHERE user_id=?`,
-				item.secret, queueTimestamp(a.now().UTC()), item.userID); err != nil {
-				a.log.Warn("failed to persist Telegram webhook secret", "error", err)
+		stored := strings.TrimSpace(item.secret)
+		switch {
+		case stored == "":
+			// 先注册再落库：落库失败时下次启动仍是空值，会重新生成并注册（自愈）。
+			plain := randomToken()
+			if err := a.setTelegramWebhook(ctx, token, plain); err != nil {
+				a.log.Warn("failed to register Telegram webhook", "error", err)
 				continue
 			}
-		}
-		if err := a.setTelegramWebhook(ctx, token, item.secret); err != nil {
-			a.log.Warn("failed to register Telegram webhook", "error", err)
+			if _, err := a.db.ExecContext(ctx, `UPDATE telegram_notification_settings SET webhook_secret=?,updated_at=? WHERE user_id=? AND webhook_secret=''`,
+				hashTelegramWebhookSecret(plain), queueTimestamp(a.now().UTC()), item.userID); err != nil {
+				a.log.Warn("failed to persist Telegram webhook secret", "error", err)
+			}
+		case !telegramWebhookSecretHashed(stored):
+			// 迁移失败遗留的明文：仍可用它补登。
+			if err := a.setTelegramWebhook(ctx, token, stored); err != nil {
+				a.log.Warn("failed to register Telegram webhook", "error", err)
+			}
+		default:
+			// 已哈希：Telegram 侧早已登记，明文不可回读，不重复 setWebhook。
 		}
 		if err := a.setTelegramMenuButton(ctx, token); err != nil {
 			a.log.Warn("failed to set Telegram menu button", "error", err)
@@ -177,17 +270,21 @@ func (a *App) handleTelegramWebhook(w http.ResponseWriter, r *http.Request) {
 	secret := strings.TrimSpace(chi.URLParam(r, "secret"))
 	// 常量时间比较，避免按时间差逐字节猜 secret（BUG-037）。
 	if secret == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get(telegramWebhookSecretHeader)), []byte(secret)) != 1 {
-		http.NotFound(w, r)
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	var settings telegramSettingsRecord
 	var enabled int
+	// 按哈希值查新行，按明文查迁移前遗留行；查到后再常量时间复核一次。
 	err := a.db.QueryRowContext(r.Context(), `SELECT user_id,bot_token_ciphertext,bot_username,chat_id,enabled,last_error,webhook_secret
-		FROM telegram_notification_settings WHERE webhook_secret=?`, secret).
+		FROM telegram_notification_settings WHERE webhook_secret IN (?,?) LIMIT 1`, hashTelegramWebhookSecret(secret), secret).
 		Scan(&settings.UserID, &settings.BotTokenCiphertext, &settings.BotUsername, &settings.ChatID, &enabled, &settings.LastError, &settings.WebhookSecret)
-	if err != nil || !intBool(enabled) || settings.BotTokenCiphertext == "" {
-		http.NotFound(w, r)
+	if err != nil || !telegramWebhookSecretMatches(settings.WebhookSecret, secret) || !intBool(enabled) || settings.BotTokenCiphertext == "" {
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
+	}
+	if !telegramWebhookSecretHashed(settings.WebhookSecret) {
+		a.log.Warn("Telegram webhook secret is still stored in plaintext; migration pending", "user_id", settings.UserID)
 	}
 	settings.Enabled = true
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))

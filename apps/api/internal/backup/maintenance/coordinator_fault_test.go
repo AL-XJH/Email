@@ -30,7 +30,7 @@ func faultConfig(t *testing.T) Config {
 		digest := sha256.Sum256([]byte(content))
 		return PathDigest{Path: file, SHA256: hex.EncodeToString(digest[:])}
 	}
-	executable, err := os.Executable()
+	executable, err := privateTestExecutable(root)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -439,6 +439,62 @@ func normalizeDomain(s string) string {
 // eventually reaches BuildMIME, which writes headers verbatim.
 var domainRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9\-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]*[a-z0-9])?)*$`)
 
+// validDomainName 在 domainRe 之外再加 DNS 长度上限：整名不超过 253 字节，
+// 每个 label 不超过 63 字节。只靠正则时，超长域名能入库，但永远解析不了。
+func validDomainName(name string) bool {
+	if name == "" || len(name) > 253 || !domainRe.MatchString(name) {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if len(label) > 63 {
+			return false
+		}
+	}
+	return true
+}
+
+var errEmailRewritten = errors.New("邮箱地址包含不允许的字符")
+
+// normalizeEmailStrict 用于创建入口：只容忍去掉首尾空白和转小写。
+// normalizeEmail 删掉字符、去掉首尾的点或域名末尾的点都算改写，此时直接拒绝，
+// 不悄悄存成另一个地址。登录、查找类入口仍然用宽松的 normalizeEmail。
+func normalizeEmailStrict(s string) (string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(s))
+	normalized := normalizeEmail(s)
+	if normalized != trimmed {
+		return "", errEmailRewritten
+	}
+	return normalized, nil
+}
+
+var errInvalidDisplayText = errors.New("包含不允许的控制字符或不可见字符")
+var errDisplayTextTooLong = errors.New("内容过长")
+
+// validateDisplayText 校验显示名、签名这类会进入邮件头或界面的文本：拒绝 C0/C1 控制字符
+// （allowNewline 为 true 时允许 \n、\r、\t）、Unicode 双向控制符、零宽字符和非法 UTF-8，
+// 并按 rune 数限制长度。
+func validateDisplayText(s string, maxRunes int, allowNewline bool) error {
+	count := 0
+	for _, r := range s {
+		count++
+		switch {
+		case r == 0xFFFD:
+			return errInvalidDisplayText
+		case allowNewline && (r == '\n' || r == '\r' || r == '\t'):
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			return errInvalidDisplayText
+		case r == 0x061C || r == 0x200E || r == 0x200F || (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069):
+			return errInvalidDisplayText
+		case (r >= 0x200B && r <= 0x200D) || r == 0x2060 || r == 0xFEFF:
+			return errInvalidDisplayText
+		}
+	}
+	if maxRunes > 0 && count > maxRunes {
+		return errDisplayTextTooLong
+	}
+	return nil
+}
+
 // validRecipientAddress reports whether an already-normalized address is safe to
 // place in a mail header.
 //
@@ -456,7 +512,7 @@ func validRecipientAddress(email string) bool {
 	if !ok || local == "" || domain == "" {
 		return false
 	}
-	if !domainRe.MatchString(domain) {
+	if !validDomainName(domain) {
 		return false
 	}
 	parsed, err := netmail.ParseAddress(email)

@@ -284,8 +284,8 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	email := normalizeEmail(req.Email)
-	if email == "" || !strings.Contains(email, "@") {
+	email, emailErr := normalizeEmailStrict(req.Email)
+	if emailErr != nil || email == "" || !strings.Contains(email, "@") {
 		badRequest(w, errors.New("邮箱地址无效"))
 		return
 	}
@@ -296,6 +296,10 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 	displayName := strings.TrimSpace(req.DisplayName)
 	if displayName == "" {
 		displayName = strings.Split(email, "@")[0]
+	}
+	if err := validateDisplayText(displayName, 0, false); err != nil {
+		badRequest(w, errors.New("显示名称包含不允许的字符"))
+		return
 	}
 	if len([]rune(displayName)) > 80 {
 		badRequest(w, errors.New("显示名称不能超过 80 个字符"))
@@ -535,6 +539,10 @@ func (a *App) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	displayName := strings.TrimSpace(req.DisplayName)
 	if displayName == "" {
 		badRequest(w, errors.New("请输入显示名称"))
+		return
+	}
+	if err := validateDisplayText(displayName, 0, false); err != nil {
+		badRequest(w, errors.New("显示名称包含不允许的字符"))
 		return
 	}
 	if len([]rune(displayName)) > 80 {

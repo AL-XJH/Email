@@ -94,6 +94,10 @@ func (a *App) handleApplyMailbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	displayName := strings.TrimSpace(req.DisplayName)
+	if err := validateDisplayText(displayName, 0, false); err != nil {
+		badRequest(w, errors.New("displayName contains disallowed characters"))
+		return
+	}
 	if len([]rune(displayName)) > 80 {
 		badRequest(w, errors.New("displayName must be at most 80 characters"))
 		return
@@ -204,8 +208,8 @@ func (a *App) handleCreateContact(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
-	email := normalizeEmail(req.Email)
-	if email == "" || !validRecipientAddress(email) {
+	email, emailErr := normalizeEmailStrict(req.Email)
+	if emailErr != nil || email == "" || !validRecipientAddress(email) {
 		badRequest(w, errors.New("invalid email"))
 		return
 	}
@@ -725,10 +729,10 @@ func (a *App) handleCreateBlockedSender(w http.ResponseWriter, r *http.Request) 
 		respondError(w, http.StatusNotFound, "mailbox not found")
 		return
 	}
-	email := normalizeEmail(req.Email)
+	email, emailErr := normalizeEmailStrict(req.Email)
 	// 以前只查「含 @」，`a@b@c`、`x@` 这类能存进名单；匹配用的是
 	// normalizeEmail(from) 精确比较，这种条目永远命中不了。
-	if !validRecipientAddress(email) {
+	if emailErr != nil || !validRecipientAddress(email) {
 		badRequest(w, errors.New("invalid email"))
 		return
 	}
@@ -815,10 +819,10 @@ func (a *App) handleCreateAllowedSender(w http.ResponseWriter, r *http.Request) 
 		respondError(w, http.StatusNotFound, "mailbox not found")
 		return
 	}
-	email := normalizeEmail(req.Email)
+	email, emailErr := normalizeEmailStrict(req.Email)
 	// 以前只查「含 @」，`a@b@c`、`x@` 这类能存进名单；匹配用的是
 	// normalizeEmail(from) 精确比较，这种条目永远命中不了。
-	if !validRecipientAddress(email) {
+	if emailErr != nil || !validRecipientAddress(email) {
 		badRequest(w, errors.New("invalid email"))
 		return
 	}
@@ -1179,6 +1183,10 @@ func (a *App) normalizeSignatureInput(w http.ResponseWriter, r *http.Request, us
 		badRequest(w, errors.New("signature name is required"))
 		return "", "", "", false
 	}
+	if err := validateDisplayText(name, 0, false); err != nil {
+		badRequest(w, errors.New("signature name contains disallowed characters"))
+		return "", "", "", false
+	}
 	if len([]rune(name)) > 80 {
 		badRequest(w, errors.New("signature name is too long"))
 		return "", "", "", false
@@ -1186,6 +1194,10 @@ func (a *App) normalizeSignatureInput(w http.ResponseWriter, r *http.Request, us
 	content := strings.TrimSpace(rawContent)
 	if content == "" {
 		badRequest(w, errors.New("signature content is required"))
+		return "", "", "", false
+	}
+	if err := validateDisplayText(content, 0, true); err != nil {
+		badRequest(w, errors.New("signature content contains disallowed characters"))
 		return "", "", "", false
 	}
 	if len([]rune(content)) > 5000 {

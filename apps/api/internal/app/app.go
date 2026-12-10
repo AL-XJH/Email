@@ -1056,6 +1056,10 @@ func (a *App) migrate(ctx context.Context) error {
 	if err := a.ensureTableColumn(ctx, "telegram_notification_settings", "webhook_secret", `ALTER TABLE telegram_notification_settings ADD COLUMN webhook_secret TEXT NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
+	// 决策2：明文 webhook_secret 就地哈希。失败不阻断启动，读路径仍兼容明文并记 Warn。
+	if err := a.migrateTelegramWebhookSecrets(ctx); err != nil {
+		a.log.Warn("telegram webhook secret migration failed", "error", err)
+	}
 	if err := a.ensureTableColumn(ctx, "telegram_notification_outbox", "telegram_message_id", `ALTER TABLE telegram_notification_outbox ADD COLUMN telegram_message_id INTEGER NOT NULL DEFAULT 0`); err != nil {
 		return err
 	}
@@ -2454,7 +2458,7 @@ func (a *App) createDomainTx(ctx context.Context, tx *sql.Tx, name string) (stri
 	// 只检查「有没有点」是不够的：`../x`、`a/b.c` 都能过，随后
 	// filepath.Join(MaildirRoot, domain, localPart, "Maildir") 会把邮件目录
 	// 写到预期根之外，甚至别名到别的邮箱目录。
-	if name == "" || !domainRe.MatchString(name) || !strings.Contains(name, ".") {
+	if !validDomainName(name) || !strings.Contains(name, ".") {
 		return "", errInvalidDomain
 	}
 	selector := "lanqin"

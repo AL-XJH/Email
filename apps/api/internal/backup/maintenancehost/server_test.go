@@ -54,7 +54,7 @@ func hostFixture(t *testing.T) Config {
 		h := sha256.Sum256([]byte(content))
 		return maintenance.PathDigest{Path: p, SHA256: hex.EncodeToString(h[:])}
 	}
-	executable, err := os.Executable()
+	executable, err := privateTestExecutable(root)
 	if err != nil {
 		t.Fatal(err)
 	}

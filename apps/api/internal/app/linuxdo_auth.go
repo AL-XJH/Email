@@ -458,6 +458,10 @@ func (a *App) handleLinuxDoRegister(w http.ResponseWriter, r *http.Request) {
 	if displayName == "" {
 		displayName = challenge.DisplayName
 	}
+	if err := validateDisplayText(displayName, 0, false); err != nil {
+		badRequest(w, errors.New("显示名称包含不允许的字符"))
+		return
+	}
 	if len([]rune(displayName)) > 80 {
 		badRequest(w, errors.New("显示名称不能超过 80 个字符"))
 		return

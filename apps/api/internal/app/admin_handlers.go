@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -157,6 +158,10 @@ func (a *App) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if displayName == "" {
 		displayName = email
 	}
+	if err := validateDisplayText(displayName, 80, false); err != nil {
+		badRequest(w, fmt.Errorf("displayName: %w", err))
+		return
+	}
 	role := strings.TrimSpace(req.Role)
 	if role == "" {
 		role = "user"
@@ -240,6 +245,10 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		trimmed := strings.TrimSpace(*req.DisplayName)
 		if trimmed == "" {
 			badRequest(w, errors.New("displayName is required"))
+			return
+		}
+		if err := validateDisplayText(trimmed, 80, false); err != nil {
+			badRequest(w, fmt.Errorf("displayName: %w", err))
 			return
 		}
 		displayNameOverride = &trimmed
@@ -1042,6 +1051,14 @@ func (a *App) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 	if !a.adminTargetGuard(w, r, userID) {
 		return
 	}
+	displayName := strings.TrimSpace(req.DisplayName)
+	if displayName == "" {
+		displayName = address
+	}
+	if err := validateDisplayText(displayName, 80, false); err != nil {
+		badRequest(w, fmt.Errorf("displayName: %w", err))
+		return
+	}
 
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -1050,10 +1067,6 @@ func (a *App) handleCreateMailbox(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	var passwordHash string
-	displayName := req.DisplayName
-	if displayName == "" {
-		displayName = address
-	}
 	var disabled int
 	if err := tx.QueryRowContext(r.Context(), `SELECT disabled,password_hash FROM users WHERE id=?`, userID).Scan(&disabled, &passwordHash); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1119,6 +1132,10 @@ func (a *App) handleUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 		displayName = strings.TrimSpace(*req.DisplayName)
 		if displayName == "" {
 			badRequest(w, errors.New("displayName is required"))
+			return
+		}
+		if err := validateDisplayText(displayName, 80, false); err != nil {
+			badRequest(w, fmt.Errorf("displayName: %w", err))
 			return
 		}
 	}
@@ -1659,9 +1676,18 @@ func (a *App) handleCreateAlias(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "domain not found")
 		return
 	}
-	source := normalizeEmail(req.Source)
+	source, sourceErr := normalizeEmailStrict(req.Source)
+	if sourceErr != nil {
+		badRequest(w, errors.New("invalid alias"))
+		return
+	}
 	if !strings.Contains(source, "@") {
-		source = normalizeLocalPart(source) + "@" + domain.Name
+		local := normalizeLocalPart(source)
+		if local != source {
+			badRequest(w, errors.New("invalid alias"))
+			return
+		}
+		source = local + "@" + domain.Name
 	}
 	destination := normalizeEmail(req.Destination)
 	if source == "" || !strings.HasSuffix(source, "@"+domain.Name) || destination == "" || !strings.Contains(destination, "@") {
