@@ -702,16 +702,20 @@ export function MailPage() {
       sendQueueTo,
     ],
     initialPageParam: "",
-    queryFn: ({ pageParam }) =>
-      api.sendQueue({
-        mailboxId: activeMailboxId,
-        status: sendQueueStatus,
-        cursor: typeof pageParam === "string" ? pageParam : "",
-        messageId: sendQueueMessageIdFilter.trim(),
-        recipient: sendQueueRecipientFilter.trim(),
-        from: datetimeLocalToISO(sendQueueFrom),
-        to: datetimeLocalToISO(sendQueueTo),
-      }),
+    // 透传 signal：改筛选或切走时 React Query 能中止旧页请求。
+    queryFn: ({ pageParam, signal }) =>
+      api.sendQueue(
+        {
+          mailboxId: activeMailboxId,
+          status: sendQueueStatus,
+          cursor: typeof pageParam === "string" ? pageParam : "",
+          messageId: sendQueueMessageIdFilter.trim(),
+          recipient: sendQueueRecipientFilter.trim(),
+          from: datetimeLocalToISO(sendQueueFrom),
+          to: datetimeLocalToISO(sendQueueTo),
+        },
+        { signal }
+      ),
     getNextPageParam: (lastPage) => lastPage.nextCursor || undefined,
     enabled: !!activeMailboxId && canViewSendQueue,
     refetchInterval: mailView === "sendQueue" ? 15000 : false,
@@ -905,10 +909,12 @@ export function MailPage() {
   ])
   const detail = useQuery({
     queryKey: [MESSAGE_DETAIL_QUERY_KEY, selectedId, mailView, selectedExternalAccountId],
-    queryFn: () =>
+    // 透传 signal：markRead.onMutate 的 cancelQueries 才能真正中止旧的详情请求，
+    // 避免 isRead=false 的旧响应晚到覆盖乐观更新。
+    queryFn: ({ signal }) =>
       mailView === "external"
         ? api.externalMessage(selectedExternalAccountId, selectedId!)
-        : api.message(selectedId!, { markRead: false }),
+        : api.message(selectedId!, { markRead: false, signal }),
     enabled:
       !!selectedId &&
       canReadMail &&
@@ -1108,6 +1114,8 @@ export function MailPage() {
       // 乐观点已经把这封信的 isRead 写进列表缓存。这里不要再立刻重拉列表：
       // 详情自动补标的 effect 会把刚标出来的未读又打回已读；onMutate 已把 id
       // 记进 autoReadMessageRef 抑制那次补标。计数仍即时失效。
+      // 服务端已确认：再写一次 isRead，防止在途的旧详情响应把乐观值覆盖回去。
+      updateCachedMessage(variables.id, { isRead: variables.read })
       await qc.invalidateQueries({ queryKey: ["message", variables.id] })
       await qc.invalidateQueries({ queryKey: ["folders"] })
       await qc.invalidateQueries({ queryKey: ["mail-stats"] })

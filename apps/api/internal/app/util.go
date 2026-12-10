@@ -629,6 +629,9 @@ func decodeJSONWithLimit(r *http.Request, dst any, limit int64) error {
 			return errors.New("invalid request body")
 		case errors.As(err, &syntaxErr), err.Error() == "unexpected EOF":
 			return errors.New("invalid request body")
+		case strings.HasPrefix(err.Error(), "json: unknown field "):
+			// 与类型错误统一成固定格式，不透传解码器原文（r10 BUG-001）。
+			return fmt.Errorf("invalid request body: unknown field %s", strings.Trim(strings.TrimPrefix(err.Error(), "json: unknown field "), `"`))
 		}
 		return err
 	}

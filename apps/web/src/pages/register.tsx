@@ -89,6 +89,9 @@ export function RegisterPage() {
   const submittingRef = React.useRef(false)
   // 注册成功后 fetchQuery(["me"]) 会触发重渲染，下方 Navigate to="/" 会抢在 navigate("/profile") 前生效。
   const justRegisteredRef = React.useRef(false)
+  // 输入框靠 maxLength 截断，达到上限时明确提示，避免用户以为整串都提交了。
+  const LOCAL_PART_MAX_LENGTH = 64
+  const [localPartAtLimit, setLocalPartAtLimit] = React.useState(false)
   const register = useMutation({
     mutationFn: (form: FormData) => {
       const password = String(form.get("password") || "")
@@ -96,8 +99,10 @@ export function RegisterPage() {
       // 按表单从上到下的顺序校验：密码放在邮箱前缀、域名、邀请码之后。
       const checkPassword = () => {
         if (password.length < 8) throw new RegisterValidationError(uiText("密码至少需要 8 个字符"))
+        // 与后端规则一致，避免白白消耗一次 Turnstile token 和限流额度。
+        if (/^\d+$/.test(password)) throw new RegisterValidationError(uiText("密码不能全部是数字"))
         try {
-          validatePasswordConfirm(password, confirmPassword)
+          validatePasswordConfirm(password, confirmPassword, uiText("两次输入的密码不一致"))
         } catch (e) {
           throw new RegisterValidationError(e instanceof Error ? e.message : String(e))
         }
@@ -273,7 +278,11 @@ export function RegisterPage() {
                   name="localPart"
                   className="h-11 text-base"
                   placeholder={uiText("邮箱前缀")}
-                  maxLength={64}
+                  maxLength={LOCAL_PART_MAX_LENGTH}
+                  aria-describedby={localPartAtLimit ? "localPart-limit" : undefined}
+                  onChange={(event) =>
+                    setLocalPartAtLimit(event.currentTarget.value.length >= LOCAL_PART_MAX_LENGTH)
+                  }
                   required
                 />
                 <Select value={domainId} onValueChange={setDomainId} required>
@@ -289,6 +298,15 @@ export function RegisterPage() {
                   </SelectContent>
                 </Select>
               </div>
+              {localPartAtLimit ? (
+                <p
+                  id="localPart-limit"
+                  aria-live="polite"
+                  className="text-xs text-muted-foreground"
+                >
+                  {uiText("邮箱前缀最多 {0} 个字符，超出部分不会保存", [LOCAL_PART_MAX_LENGTH])}
+                </p>
+              ) : null}
             </div>
           ) : (
             <div className="space-y-2">

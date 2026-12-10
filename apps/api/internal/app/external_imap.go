@@ -1256,11 +1256,8 @@ func (a *App) handleExternalIMAPAttachment(w http.ResponseWriter, r *http.Reques
 			}
 			// 数据库里的路径必须先证明落在附件目录里再打开：写脏一行就是任意
 			// 文件读取。常规附件接口一直有这道检查，外部导入件这边漏了。
-			if ok, err := pathIsUnderRoot(filepath.Join(a.config().DataDir, "attachments"), path); err != nil || !ok {
-				respondError(w, http.StatusNotFound, "attachment not found")
-				return
-			}
-			f, err := os.Open(path)
+			// 经 os.Root 打开：校验与打开之间被换成根外符号链接也无法逃逸（r10 BUG-002）。
+			f, err := openAttachmentUnderRoot(filepath.Join(a.config().DataDir, "attachments"), path)
 			if err != nil {
 				respondError(w, http.StatusNotFound, "attachment file missing")
 				return
@@ -1299,11 +1296,8 @@ func (a *App) handleExternalIMAPAttachment(w http.ResponseWriter, r *http.Reques
 			respondError(w, http.StatusNotFound, "message not found")
 			return
 		}
-		if ok, err := a.pathIsUnderMaildirRoot(rawPath); err != nil || !ok {
-			respondError(w, http.StatusNotFound, "message not found")
-			return
-		}
-		f, err := os.Open(rawPath)
+		// 原文同样经 os.Root（Maildir 根）打开，消除校验与打开之间的符号链接 TOCTOU（r10 BUG-002）。
+		f, err := openAttachmentUnderRoot(strings.TrimSpace(a.config().MaildirRoot), rawPath)
 		if err != nil {
 			respondError(w, http.StatusNotFound, "message not found")
 			return

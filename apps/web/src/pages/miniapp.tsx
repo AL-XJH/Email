@@ -3,7 +3,7 @@ import { useMinSpin } from "@/lib/use-min-spin"
 import { ArrowLeft, Inbox, Paperclip, PenLine, RefreshCw, Send, Star } from "lucide-react"
 import { api, type MailMessage, type Mailbox } from "@/lib/api"
 import { MailHtmlFrame } from "@/components/mail-html-frame"
-import { inlineImageSources } from "@/lib/mail-format"
+import { attachmentHref, inlineImageSources } from "@/lib/mail-format"
 import { ApiError, errorMessage as safeErrorMessage } from "@/lib/ui-errors"
 import { uiText, useLanguage } from "@/lib/language"
 import { Button } from "@/components/ui/button"
@@ -147,7 +147,8 @@ export function MiniAppPage() {
         // 避免一次网络抖动把入口直接判死。
         const publicSettings = await api.publicSettings().catch(() => null)
         if (publicSettings?.telegramMiniAppEnabled === false) {
-          throw new Error(uiText("Telegram Mini App 已被管理员关闭。"))
+          // 只存源文案，渲染时（uiText(error)）再翻译。
+          throw new Error("Telegram Mini App 已被管理员关闭。")
         }
         const initData = readTelegramInitData()
         let sessionError = ""
@@ -164,7 +165,7 @@ export function MiniAppPage() {
         } catch (err) {
           // 没有 initData 时 401 只说明没从 Telegram 打开，不是「会话失效」。
           if (!initData && err instanceof ApiError && err.status === 401) {
-            throw new Error(uiText("没有拿到 Telegram 登录信息，请从机器人菜单重新打开。"), {
+            throw new Error("没有拿到 Telegram 登录信息，请从机器人菜单重新打开。", {
               cause: err,
             })
           }
@@ -173,8 +174,8 @@ export function MiniAppPage() {
               errorMessage(
                 err,
                 initData
-                  ? uiText("无法读取邮箱列表")
-                  : uiText("没有拿到 Telegram 登录信息，请从机器人菜单重新打开。")
+                  ? "无法读取邮箱列表"
+                  : "没有拿到 Telegram 登录信息，请从机器人菜单重新打开。"
               ),
             { cause: err }
           )
@@ -585,13 +586,19 @@ export function MiniAppPage() {
               {open.attachments?.length ? (
                 <div className="space-y-1 border-t border-border/60 px-3 py-2.5">
                   {open.attachments.map((item) => (
-                    <p
+                    // 复用主站附件下载接口（服务端授权），Mini App 内只提供下载。
+                    <Button
+                      asChild
                       key={item.id}
-                      className="flex items-center gap-1.5 text-[11px] text-muted-foreground"
+                      variant="ghost"
+                      size="sm"
+                      className="h-auto w-full justify-start gap-1.5 px-1 py-1 text-[11px] font-normal text-muted-foreground"
                     >
-                      <Paperclip className="size-3 shrink-0" />
-                      <span className="truncate">{item.filename}</span>
-                    </p>
+                      <a href={attachmentHref(open, item.id)} download={item.filename}>
+                        <Paperclip className="size-3 shrink-0" />
+                        <span className="truncate">{item.filename}</span>
+                      </a>
+                    </Button>
                   ))}
                 </div>
               ) : null}

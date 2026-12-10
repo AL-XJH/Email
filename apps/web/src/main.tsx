@@ -68,8 +68,10 @@ const queryClient = new QueryClient({
       staleTime: 10_000,
       // 4xx 是确定性失败（如无效搜索），重试只会让旧的 placeholder 列表多挂几秒。
       retry: (failureCount, error) =>
-        !(error instanceof ApiError && error.status >= 400 && error.status < 500) &&
-        failureCount < 3,
+        !(
+          error instanceof ApiError &&
+          (error.status === 0 || (error.status >= 400 && error.status < 500))
+        ) && failureCount < 3,
     },
   },
 })

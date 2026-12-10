@@ -91,8 +91,11 @@ func (a *App) processDueStatusWebhooks(ctx context.Context) error {
 	if _, err := a.validatedStatusWebhookURL(ctx); err != nil {
 		return fmt.Errorf("status webhook target is invalid: %w", err)
 	}
-	_, _ = a.db.ExecContext(ctx, `DELETE FROM status_webhook_outbox
-		WHERE updated_at<? AND (delivered_at IS NOT NULL OR attempt_count>=?)`, queueTimestamp(a.now().UTC().Add(-30*24*time.Hour)), statusWebhookMaxAttempts)
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM status_webhook_outbox
+		WHERE updated_at<? AND (delivered_at IS NOT NULL OR attempt_count>=?)`, queueTimestamp(a.now().UTC().Add(-30*24*time.Hour)), statusWebhookMaxAttempts); err != nil {
+		// 清理失败不影响投递，但必须可见，否则 outbox 无声膨胀（r10 BUG-006）。
+		a.log.Warn("status webhook outbox cleanup failed", "error", err)
+	}
 	nowText := queueTimestamp(a.now().UTC())
 	rows, err := a.db.QueryContext(ctx, `SELECT id FROM status_webhook_outbox
 		WHERE delivered_at IS NULL AND attempt_count<? AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) ORDER BY next_attempt_at,created_at LIMIT 20`, statusWebhookMaxAttempts, nowText, nowText)

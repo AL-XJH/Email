@@ -9,18 +9,19 @@ import {
   FileText,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { translateUiText, useLanguage } from "@/lib/language"
+import { uiText, useLanguage } from "@/lib/language"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 
 const MAX_PREVIEW_BYTES = 25 * 1024 * 1024
 const MAX_PREVIEW_MB = MAX_PREVIEW_BYTES / (1024 * 1024)
-const PREVIEW_TOO_LARGE_ERROR = `附件超过 ${MAX_PREVIEW_MB} MB，请下载后查看。`
+// 只存带 {0} 的源文案，渲染时再插值，保证翻译词条能命中。
+const PREVIEW_TOO_LARGE_ERROR = "附件超过 {0} MB，请下载后查看。"
 
 class AttachmentPreviewError extends Error {}
 
 function previewStatusText(allowed: boolean, tooLarge: boolean, previewable: boolean) {
   if (!allowed) return "无附件访问权限"
-  if (tooLarge) return `超过 ${MAX_PREVIEW_MB} MB，请下载查看`
+  if (tooLarge) return "超过 {0} MB，请下载查看"
   if (!previewable) return "此格式暂不支持在线预览"
   return "支持预览"
 }
@@ -112,7 +113,8 @@ export function MailAttachment({
   allowed: boolean
 }) {
   const [language] = useLanguage()
-  const t = (value: string) => translateUiText(value, language)
+  // 统一以 MAX_PREVIEW_MB 作为 {0} 参数；不含占位符的文案不受影响。
+  const t = (value: string) => uiText(value, [MAX_PREVIEW_MB], language)
   const [open, setOpen] = React.useState(false)
   const [url, setUrl] = React.useState("")
   const [error, setError] = React.useState("")

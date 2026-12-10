@@ -7,6 +7,12 @@ import {
 } from "@/lib/language"
 import { ApiError, errorMessage } from "@/lib/ui-errors"
 import { safeExternalRedirectUrl } from "@/lib/safe-redirect"
+
+const EXTERNAL_IMAP_OAUTH_HOSTS: Record<"gmail" | "outlook", readonly string[]> = {
+  gmail: ["accounts.google.com"],
+  outlook: ["login.microsoftonline.com"],
+}
+const LINUXDO_OAUTH_HOSTS: readonly string[] = ["connect.linux.do"]
 import { SELECTED_MAILBOX_STORAGE_KEY } from "@/lib/mail-storage"
 import { copyToClipboard } from "@/lib/clipboard"
 import { MailStatistics } from "@/components/mail-statistics"
@@ -479,7 +485,7 @@ export function ProfilePage() {
       validatePasswordConfirm(
         newPassword,
         String(form.get("confirmPassword") || ""),
-        "两次输入的新密码不一致"
+        uiText("两次输入的新密码不一致")
       )
       // 后端 bcrypt 上限 72 字节（UTF-8），提交前本地校验，避免提交后才报错。
       if (new TextEncoder().encode(newPassword).length > 72)
@@ -865,8 +871,9 @@ export function ProfilePage() {
         syncReadState: true,
         enabled: true,
       }),
-    onSuccess: (res) => {
-      const target = safeExternalRedirectUrl(res.url)
+    onSuccess: (res, variables) => {
+      // 只放行后端实际使用的授权主机（external_imap.go 中的 AuthURL）。
+      const target = safeExternalRedirectUrl(res.url, EXTERNAL_IMAP_OAUTH_HOSTS[variables.provider])
       if (!target) {
         toast({ title: uiText("授权失败"), description: uiText("授权地址无效，请联系管理员") })
         return
@@ -1830,7 +1837,7 @@ function LinuxDoAuthSection({ twoFactorEnabled }: { twoFactorEnabled: boolean })
         twoFactorCode: String(form.get("twoFactorCode") || ""),
       }),
     onSuccess: (data) => {
-      const target = safeExternalRedirectUrl(data.url)
+      const target = safeExternalRedirectUrl(data.url, LINUXDO_OAUTH_HOSTS)
       if (!target) {
         toast({ title: uiText("无法开始绑定"), description: uiText("授权地址无效，请联系管理员") })
         return

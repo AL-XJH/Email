@@ -237,6 +237,8 @@ export function ComposeDialog({
     "idle" | "saving" | "saved" | "error" | "conflict"
   >("idle")
   const [lastSavedAt, setLastSavedAt] = React.useState<Date | null>(null)
+  // 自动保存过滤掉了格式不完整的收件人时提示用户，避免静默丢失。
+  const [draftDroppedRecipients, setDraftDroppedRecipients] = React.useState(false)
   const [scheduleDialogOpen, setScheduleDialogOpen] = React.useState(false)
   const [sendIntent, setSendIntent] = React.useState<ComposeSendIntent | null>(null)
   const sendStartedRef = React.useRef(false)
@@ -401,6 +403,15 @@ export function ComposeDialog({
         if (draftIdRef.current && draftBaseModSeqRef.current !== undefined) {
           basePayload.baseModseq = draftBaseModSeqRef.current
         }
+        const recipientCount = (list?: string[]) => (list || []).length
+        setDraftDroppedRecipients(
+          recipientCount(basePayload.to) +
+            recipientCount(basePayload.cc) +
+            recipientCount(basePayload.bcc) <
+            recipientCount(latest.payload.to) +
+              recipientCount(latest.payload.cc) +
+              recipientCount(latest.payload.bcc)
+        )
         let payload = basePayload
         let attachmentFilesSaved = true
         if (latest.attachmentFiles) {
@@ -1081,12 +1092,16 @@ export function ComposeDialog({
                 {draftStatus === "saving" ? (
                   uiText("正在保存草稿...")
                 ) : draftStatus === "saved" && lastSavedAt ? (
-                  uiText("草稿已保存 {0}", [
-                    lastSavedAt.toLocaleTimeString(getInitialLanguage(), {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    }),
-                  ])
+                  draftDroppedRecipients ? (
+                    uiText("草稿已保存，格式不完整的收件人未保存")
+                  ) : (
+                    uiText("草稿已保存 {0}", [
+                      lastSavedAt.toLocaleTimeString(getInitialLanguage(), {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      }),
+                    ])
+                  )
                 ) : draftStatus === "error" ? (
                   uiText("草稿保存失败")
                 ) : draftStatus === "conflict" ? (

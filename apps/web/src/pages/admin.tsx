@@ -2982,6 +2982,7 @@ function SystemSettingsSection({
             key={tab.key}
             type="button"
             variant={settingsTab === tab.key ? "default" : "ghost"}
+            aria-pressed={settingsTab === tab.key}
             size="sm"
             onClick={(event) => {
               // 每个标签是独立挂载的：切走会卸载输入框，保存时回退成旧值。
@@ -4726,16 +4727,22 @@ function AdminMessageDialog({
                 <div className="mb-3 font-medium">{uiText("附件")}</div>
                 <div className="space-y-2">
                   {message.attachments.map((attachment) => (
-                    <a
-                      className="flex items-center justify-between rounded-lg bg-card p-3 text-sm transition-colors hover:bg-accent/70"
-                      href={`/api/admin/attachments/${encodeURIComponent(attachment.id)}`}
+                    <Button
+                      asChild
+                      variant="ghost"
+                      className="h-auto w-full justify-between bg-card p-3 text-sm font-normal"
                       key={attachment.id}
                     >
-                      <span className="truncate">{attachment.filename}</span>
-                      <span className="text-muted-foreground">
-                        {formatBytes(attachment.sizeBytes)}
-                      </span>
-                    </a>
+                      <a
+                        href={`/api/admin/attachments/${encodeURIComponent(attachment.id)}`}
+                        download={attachment.filename}
+                      >
+                        <span className="truncate">{attachment.filename}</span>
+                        <span className="text-muted-foreground">
+                          {formatBytes(attachment.sizeBytes)}
+                        </span>
+                      </a>
+                    </Button>
                   ))}
                 </div>
               </div>

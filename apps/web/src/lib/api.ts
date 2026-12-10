@@ -150,7 +150,9 @@ async function request<T>(
       try {
         data = JSON.parse(text) as T
       } catch {
-        throw new ApiError(res.status, "响应内容格式错误")
+        // 2xx 却不是 JSON（如反代 SPA fallback 命中 /api/*）：不能沿用成功状态码，
+        // 用 0 表示「响应格式错误」，重试逻辑据此不重试。
+        throw new ApiError(0, "响应内容格式错误")
       }
     }
     if (generation !== authSessionGeneration() && !path.startsWith("/api/auth/")) {
@@ -1043,9 +1045,10 @@ export const api = {
       signal,
     })
   },
-  message: (id: string, options: { markRead?: boolean } = {}) =>
+  message: (id: string, options: { markRead?: boolean; signal?: AbortSignal } = {}) =>
     request<MailMessage>(
-      `/api/mail/messages/${id}${options.markRead === false ? "?markRead=0" : ""}`
+      `/api/mail/messages/${id}${options.markRead === false ? "?markRead=0" : ""}`,
+      { signal: options.signal }
     ),
   translateMessage: (id: string, targetLanguage: string) =>
     request<MailTranslation>(`/api/mail/messages/${id}/translate`, {
@@ -1089,7 +1092,8 @@ export const api = {
       recipient?: string
       from?: string
       to?: string
-    } = {}
+    } = {},
+    options: { signal?: AbortSignal } = {}
   ) => {
     const query = new URLSearchParams()
     if (params.mailboxId) query.set("mailboxId", params.mailboxId)
@@ -1101,7 +1105,8 @@ export const api = {
     if (params.to) query.set("to", params.to)
     const suffix = query.toString()
     return request<ListResponse<SendQueueItem> & { activeCount?: number; total?: number }>(
-      `/api/mail/send-queue${suffix ? `?${suffix}` : ""}`
+      `/api/mail/send-queue${suffix ? `?${suffix}` : ""}`,
+      { signal: options.signal }
     )
   },
   sendQueueAudit: (id: string) =>

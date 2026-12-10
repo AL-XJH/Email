@@ -1240,12 +1240,18 @@ func (a *App) handleMailMessage(w http.ResponseWriter, r *http.Request) {
 			respondJSON(w, http.StatusOK, msg)
 			return
 		}
+		var dbErr error
 		if modSeq, err := a.updateMessageModSeq(r.Context(), msg.ID, msg.FolderID); err == nil && modSeq > 0 {
-			_, _ = a.db.ExecContext(r.Context(), `UPDATE messages SET is_read=1, imap_modseq=?, updated_at=? WHERE id=?`, modSeq, a.now().UTC().Format(time.RFC3339Nano), msg.ID)
+			_, dbErr = a.db.ExecContext(r.Context(), `UPDATE messages SET is_read=1, imap_modseq=?, updated_at=? WHERE id=?`, modSeq, a.now().UTC().Format(time.RFC3339Nano), msg.ID)
 		} else {
-			_, _ = a.db.ExecContext(r.Context(), `UPDATE messages SET is_read=1, updated_at=? WHERE id=?`, a.now().UTC().Format(time.RFC3339Nano), msg.ID)
+			_, dbErr = a.db.ExecContext(r.Context(), `UPDATE messages SET is_read=1, updated_at=? WHERE id=?`, a.now().UTC().Format(time.RFC3339Nano), msg.ID)
 		}
-		msg.IsRead = true
+		// 库写失败时不能对客户端谎报已读（r10 BUG-005）。
+		if dbErr != nil {
+			a.log.Warn("failed to persist read flag", "message_id", msg.ID, "error", dbErr)
+		} else {
+			msg.IsRead = true
+		}
 	}
 	respondJSON(w, http.StatusOK, msg)
 }
