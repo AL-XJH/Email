@@ -98,7 +98,8 @@ export function RegisterPage() {
       const confirmPassword = String(form.get("confirmPassword") || "")
       // 按表单从上到下的顺序校验：密码放在邮箱前缀、域名、邀请码之后。
       const checkPassword = () => {
-        if (password.length < 8) throw new RegisterValidationError(uiText("密码至少需要 8 个字符"))
+        if (password.length < 10)
+          throw new RegisterValidationError(uiText("密码至少需要 10 个字符"))
         // 与后端规则一致，避免白白消耗一次 Turnstile token 和限流额度。
         if (/^\d+$/.test(password)) throw new RegisterValidationError(uiText("密码不能全部是数字"))
         try {
@@ -159,7 +160,10 @@ export function RegisterPage() {
     onSuccess: async () => {
       justRegisteredRef.current = true
       startAuthSession(qc)
-      await qc.fetchQuery({ queryKey: ["me"], queryFn: api.me, staleTime: 0 })
+      // #22：账号已创建，/me 瞬时失败不能落到 onError 报「注册失败」。
+      await qc
+        .fetchQuery({ queryKey: ["me"], queryFn: api.me, staleTime: 0 })
+        .catch(() => undefined)
       toast({ title: uiText(linuxDoRegistration ? "Linux.do 账号注册成功" : "注册成功") })
       navigate("/profile", { replace: true })
     },
@@ -362,7 +366,7 @@ export function RegisterPage() {
               id="password"
               name="password"
               autoComplete="new-password"
-              minLength={8}
+              minLength={10}
               maxLength={256}
               required
               className="h-11 text-base"
@@ -376,7 +380,7 @@ export function RegisterPage() {
               id="confirmPassword"
               name="confirmPassword"
               autoComplete="new-password"
-              minLength={8}
+              minLength={10}
               maxLength={256}
               required
               className="h-11 text-base"

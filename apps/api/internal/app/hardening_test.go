@@ -68,12 +68,13 @@ func TestValidatePasswordLengthBounds(t *testing.T) {
 }
 
 func TestValidatePasswordStrength(t *testing.T) {
-	for _, weak := range []string{"12345678", "00000000", "aaaaaaaa", "Password", "QWERTY123", "abcd1234"} {
+	// 决策2：缺数字或缺字母的样本（如 "synthetic password"、"密码强度够了吧"）现在应被拒绝。
+	for _, weak := range []string{"12345678", "00000000", "aaaaaaaa", "Password", "QWERTY123", "abcd1234", "synthetic password", "密码强度够了吧"} {
 		if err := validatePasswordLength(weak); err == nil {
 			t.Errorf("weak password %q was accepted", weak)
 		}
 	}
-	for _, ok := range []string{"Password123!", "ChangeMe123!", "synthetic password", "密码强度够了吧"} {
+	for _, ok := range []string{"Password123!", "ChangeMe123!", "synthetic password 7", "密码强度够了吧9"} {
 		if err := validatePasswordLength(ok); err != nil {
 			t.Errorf("password %q was rejected: %v", ok, err)
 		}

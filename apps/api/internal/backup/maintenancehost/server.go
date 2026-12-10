@@ -385,7 +385,8 @@ func (s *service) evictTerminal() (bool, error) {
 	}
 	name := filepath.Join(s.cfg.StateDir, victim+".json")
 	if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		// #54：删除失败是持久化故障，不能与「无可淘汰项」混为 (false,nil)。
+		return false, ErrUnavailable
 	}
 	// unlink 已成功后磁盘记录不复存在；即使目录 fsync 失败也必须同步删除内存
 	// 条目，否则重启后记录静默消失。fsync 失败属于持久化故障，交由调用方停用宿主。

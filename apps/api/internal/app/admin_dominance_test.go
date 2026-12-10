@@ -145,11 +145,11 @@ func TestOpenAPIMailboxPasswordResetRequiresDedicatedScope(t *testing.T) {
 	}
 	resetToken := createTestAPITokenWithScopes(t, deskClient, "password-reset", []string{"users:reset-password"})
 	resetClient := &testClient{t: t, server: ts, bearer: resetToken}
-	if code := resetClient.do("POST", "/api/open/mailboxes/"+target.ID+"/password", map[string]string{"password": "Reset123!"}, &body); code != http.StatusOK {
+	if code := resetClient.do("POST", "/api/open/mailboxes/"+target.ID+"/password", map[string]string{"password": "Reset12345!"}, &body); code != http.StatusOK {
 		t.Fatalf("users:reset-password reset=%d body=%v", code, body)
 	}
 	loginClient := &testClient{t: t, server: ts}
-	if code := loginClient.do("POST", "/api/auth/login", map[string]string{"email": "reset-target@lanqin.local", "password": "Reset123!"}, &login); code != http.StatusOK {
+	if code := loginClient.do("POST", "/api/auth/login", map[string]string{"email": "reset-target@lanqin.local", "password": "Reset12345!"}, &login); code != http.StatusOK {
 		t.Fatalf("target login with new password=%d", code)
 	}
 }

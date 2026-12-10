@@ -9,7 +9,10 @@ import (
 
 func TestSettingSecretsSealAndOpenLegacyValues(t *testing.T) {
 	a := newTestAppWithConfigValue(Config{NotificationSecretKey: "test-notification-key"})
-	sealed := a.sealSettingSecret("smtp-password")
+	sealed, err := a.sealSettingSecret("smtp-password")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if sealed == "smtp-password" || len(sealed) < len("enc:v1:") || sealed[:7] != "enc:v1:" {
 		t.Fatalf("secret was not sealed: %q", sealed)
 	}
@@ -19,7 +22,7 @@ func TestSettingSecretsSealAndOpenLegacyValues(t *testing.T) {
 	if got := a.openSettingSecret("legacy-plaintext"); got != "legacy-plaintext" {
 		t.Fatalf("legacy value changed: %q", got)
 	}
-	if got := a.sealSettingSecret(sealed); got != sealed {
+	if got, err := a.sealSettingSecret(sealed); err != nil || got != sealed {
 		t.Fatal("sealing an already sealed value must be a no-op")
 	}
 }

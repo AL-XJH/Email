@@ -1792,7 +1792,7 @@ function ProfileOverview({
                 <PasswordInput
                   name="newPassword"
                   autoComplete="new-password"
-                  minLength={8}
+                  minLength={10}
                   maxLength={72}
                   required
                 />
@@ -1801,7 +1801,7 @@ function ProfileOverview({
                 <PasswordInput
                   name="confirmPassword"
                   autoComplete="new-password"
-                  minLength={8}
+                  minLength={10}
                   maxLength={72}
                   required
                 />

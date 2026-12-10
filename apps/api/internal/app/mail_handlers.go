@@ -1609,7 +1609,17 @@ func (a *App) sendMailWithSource(ctx context.Context, user *User, mb *Mailbox, r
 	cleanupCtx := context.WithoutCancel(ctx)
 	// 先入队再发 send.accepted：反过来的话 enqueue 失败时，外部消费者已经
 	// 收到「已接受」却永远等不到终态事件。
-	queueID, err := a.enqueueSend(ctx, sendQueueInput{UserID: user.ID, MailboxID: mb.ID, SentMessageID: sentID, MessageID: messageID, Source: source, MailFrom: fromAddress, HeaderFrom: fromAddress, Recipients: allRecipients, MIMEBytes: mimeBytes, Now: now})
+	// 决策5：按域拆分，本站地址本地投递，其余地址整封入队走 SMTP。
+	localRcpts, externalRcpts, err := a.splitRecipientsByLocalDomain(ctx, allRecipients)
+	if err != nil {
+		a.releaseSMTPRateCharge(cleanupCtx, chargeID)
+		a.deleteMessage(cleanupCtx, sentID)
+		return nil, err
+	}
+	var queueID string
+	if len(externalRcpts) > 0 {
+		queueID, err = a.enqueueSend(ctx, sendQueueInput{UserID: user.ID, MailboxID: mb.ID, SentMessageID: sentID, MessageID: messageID, Source: source, MailFrom: fromAddress, HeaderFrom: fromAddress, Recipients: externalRcpts, MIMEBytes: mimeBytes, Now: now})
+	}
 	if err != nil {
 		// 信根本没进队列，这次额度也退回去，否则重试几次就把当天额度烧光。
 		a.releaseSMTPRateCharge(cleanupCtx, chargeID)
@@ -1619,8 +1629,8 @@ func (a *App) sendMailWithSource(ctx context.Context, user *User, mb *Mailbox, r
 	}
 	a.recordSendAudit(ctx, sendAuditAccepted, sendQueueStatusQueued, sendAuditInput{QueueID: queueID, UserID: user.ID, MailboxID: mb.ID, SentMessageID: sentID, Source: source, MailFrom: fromAddress, HeaderFrom: fromAddress, Recipients: allRecipients})
 
-	if strings.TrimSpace(a.config().SMTPHost) == "" {
-		if err := a.deliverLocalRecipients(ctx, sentID, allRecipients, base, req.Attachments); err != nil {
+	if len(localRcpts) > 0 {
+		if err := a.deliverLocalRecipients(ctx, sentID, localRcpts, base, req.Attachments); err != nil {
 			// 这时 Sent 副本和队列行都已经落库了，再返回 500 会让客户端重发，
 			// 结果是第二份 Sent 副本 + 第二次投递。失败交给 local_delivery_jobs 重试。
 			a.log.Warn("local delivery failed, left to retry worker", "message", sentID, "error", err)

@@ -205,6 +205,7 @@ func (a *App) deliverLocalRecipients(ctx context.Context, sourceID string, recip
 		query := `INSERT INTO local_delivery_jobs(id,source_id,target_mailbox_id,payload,status,next_attempt_at,created_at,updated_at)
 			VALUES(?,?,?,?,'queued',?,?,?)
 			ON CONFLICT(source_id,target_mailbox_id) DO UPDATE SET
+				message_id=CASE WHEN local_delivery_jobs.status IN ('failed','canceled') AND local_delivery_jobs.payload<>excluded.payload THEN '' ELSE local_delivery_jobs.message_id END,
 				status=CASE WHEN local_delivery_jobs.status IN ('failed','canceled') THEN 'queued' ELSE local_delivery_jobs.status END,
 				payload=CASE WHEN local_delivery_jobs.status IN ('failed','canceled') THEN excluded.payload ELSE local_delivery_jobs.payload END,
 				attempts=CASE WHEN local_delivery_jobs.status IN ('failed','canceled') THEN 0 ELSE local_delivery_jobs.attempts END,
@@ -316,6 +317,7 @@ func (a *App) processLocalDelivery(ctx context.Context, id string) {
 	}
 	err = a.completeLocalDelivery(ctx, id, token)
 	if err == nil {
+		a.recordLocalDeliveryEvent(ctx, id, "delivered", "")
 		return
 	}
 	// Never persist raw errors containing addresses, message bodies, or file paths.
@@ -325,6 +327,12 @@ func (a *App) processLocalDelivery(ctx context.Context, id string) {
 	}
 	var attempts int
 	if e := a.db.QueryRowContext(ctx, "SELECT attempts FROM local_delivery_jobs WHERE id=? AND lease_token=?", id, token).Scan(&attempts); e != nil {
+		// #37：不能静默返回让作业卡在 sending 直到租约过期；记日志并尽力释放租约。
+		a.log.Warn("failed to read local delivery attempts", "job_id", id, "error", e)
+		retryAt := a.now().UTC().Add(30 * time.Second)
+		if _, ue := a.db.ExecContext(ctx, "UPDATE local_delivery_jobs SET status='queued',next_attempt_at=?,last_error=?,lease_token='',lease_until='',updated_at=? WHERE id=? AND lease_token=?", localDeliveryTimestamp(retryAt), code, localDeliveryTimestamp(a.now().UTC()), id, token); ue != nil {
+			a.log.Warn("failed to release local delivery lease", "job_id", id, "error", ue)
+		}
 		return
 	}
 	status := "queued"
@@ -345,6 +353,9 @@ func (a *App) processLocalDelivery(ctx context.Context, id string) {
 	if n, _ := res.RowsAffected(); n != 1 {
 		a.log.Warn("failed to update local delivery job", "job_id", id, "reason", "lease_mismatch")
 		return
+	}
+	if status == "failed" {
+		a.recordLocalDeliveryEvent(ctx, id, "failed", code)
 	}
 	a.log.Warn("local delivery deferred", "job_id", id, "status", status, "reason", code)
 }
@@ -404,6 +415,16 @@ func (a *App) completeLocalDelivery(ctx context.Context, id, token string) error
 	}
 	if err = tx.QueryRowContext(ctx, "SELECT message_id FROM local_delivery_jobs WHERE id=? AND lease_token=?", id, token).Scan(&messageID); err != nil {
 		return err
+	}
+	// #14：先前插入的行若已被删除，沿用旧 id 会让 Maildir 与库分叉、后续引用反复失败。
+	if messageID != "" {
+		var exists int
+		qerr := tx.QueryRowContext(ctx, "SELECT 1 FROM messages WHERE id=?", messageID).Scan(&exists)
+		if errors.Is(qerr, sql.ErrNoRows) {
+			messageID = ""
+		} else if qerr != nil {
+			return qerr
+		}
 	}
 	if messageID == "" {
 		messageID, err = a.insertMessageWithDB(ctx, tx, msg, nil)

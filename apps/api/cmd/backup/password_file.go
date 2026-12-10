@@ -56,5 +56,7 @@ func readBackupPasswordFile(name string) ([]byte, error) {
 func validNewBackupPassword(password []byte) bool {
 	value := string(password)
 	characters := utf8.RuneCount(password)
-	return utf8.Valid(password) && characters >= 8 && characters <= 128 && strings.TrimSpace(value) != "" && strings.IndexFunc(value, unicode.IsControl) < 0
+	// #35：必须含至少一个可见字符；纯 U+200B 等零宽/格式字符（Cf）不算口令，与前端一致。
+	hasVisible := strings.IndexFunc(value, func(r rune) bool { return !unicode.IsSpace(r) && !unicode.Is(unicode.Cf, r) }) >= 0
+	return utf8.Valid(password) && characters >= 8 && characters <= 128 && hasVisible && strings.IndexFunc(value, unicode.IsControl) < 0
 }

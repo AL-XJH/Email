@@ -266,6 +266,17 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if !a.config().OpenRegistration {
 		if err := a.validateRegistrationInvite(r.Context(), req.InviteCode); err != nil {
 			if errors.Is(err, errRegistrationInviteInvalid) {
+				// 邀请码失败必须计入 IP 维度限流，否则只查不记，短码可在线枚举。
+				retryAfter, recordErr := a.recordLoginFailure(r.Context(), "", r.RemoteAddr)
+				if recordErr != nil {
+					a.log.Warn("failed to record registration invite failure", "error", recordErr)
+					respondError(w, http.StatusInternalServerError, "注册失败，请稍后重试")
+					return
+				}
+				if retryAfter > 0 {
+					respondLoginRateLimited(w, retryAfter)
+					return
+				}
 				respondError(w, http.StatusForbidden, "邀请码无效或可用次数已耗尽")
 			} else {
 				respondError(w, http.StatusInternalServerError, "注册失败，请稍后重试")
@@ -278,7 +289,7 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("邮箱地址无效"))
 		return
 	}
-	if err := validatePasswordLength(req.Password); err != nil {
+	if err := validatePasswordForAccount(req.Password, email); err != nil {
 		badRequest(w, err)
 		return
 	}
@@ -560,7 +571,7 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
-	if err := validatePasswordLength(req.NewPassword); err != nil {
+	if err := validatePasswordForAccount(req.NewPassword, user.Email); err != nil {
 		badRequest(w, err)
 		return
 	}

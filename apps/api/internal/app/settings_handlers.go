@@ -265,6 +265,26 @@ func (a *App) handleUpdateSystemSettings(w http.ResponseWriter, r *http.Request)
 		badRequest(w, err)
 		return
 	}
+	// 决策3 fail-closed：未配置 LANQIN_NOTIFICATION_SECRET_KEY 时拒绝写入任何新的敏感密钥，
+	// 避免 sealSettingSecret 原样落明文。未提交的字段沿用旧值（含历史明文）不受影响。
+	if strings.TrimSpace(a.config().NotificationSecretKey) == "" {
+		submitted := map[string]string{
+			"smtpPassword":                    req.SMTPPassword,
+			"turnstileSecretKey":              req.TurnstileSecretKey,
+			"linuxDoClientSecret":             req.LinuxDoClientSecret,
+			"externalImapSecretKey":           req.ExternalIMAPSecretKey,
+			"externalImapGmailClientSecret":   req.ExternalIMAPGmailClientSecret,
+			"externalImapOutlookClientSecret": req.ExternalIMAPOutlookClientSecret,
+			"translateAiKey":                  req.TranslateAIKey,
+			"summaryAiKey":                    req.SummaryAIKey,
+		}
+		for _, key := range settingSecretKeys {
+			if req.has(key) && strings.TrimSpace(submitted[key]) != "" && !strings.HasPrefix(submitted[key], "enc:v1:") {
+				badRequest(w, errors.New("未配置加密密钥，拒绝保存敏感信息"))
+				return
+			}
+		}
+	}
 	// 保存是「读整份配置快照 → 校验 → upsert 全部键 → 发布新快照」的读改写：
 	// 两个管理员同时保存时，后到的请求若仍以自己开始时读到的旧配置为底稿，
 	// 就会把前一次刚写入的字段整份覆盖回去。这里串行化整段读写，并让下面的
@@ -1147,19 +1167,21 @@ func maskSettingSecret(value string) string {
 	return string(runes[:4]) + "******" + string(runes[len(runes)-4:])
 }
 
-func (a *App) sealSettingSecret(value string) string {
+// sealSettingSecret 加密设置密钥。决策3 fail-closed：加密失败返回错误，绝不回退成明文。
+// 未配置 LANQIN_NOTIFICATION_SECRET_KEY 时原样返回：此时能走到这里的明文只可能是
+// 未改动的历史值（新提交的明文已在 handleUpdateSystemSettings 入口被 400 拒绝）。
+func (a *App) sealSettingSecret(value string) (string, error) {
 	if strings.TrimSpace(value) == "" || strings.HasPrefix(value, "enc:v1:") {
-		return value
+		return value, nil
 	}
 	if strings.TrimSpace(a.config().NotificationSecretKey) == "" {
-		return value
+		return value, nil
 	}
 	sealed, err := a.encryptNotificationSecret(value)
 	if err != nil {
-		a.log.Warn("failed to encrypt setting secret", "error", err)
-		return value
+		return "", fmt.Errorf("加密敏感设置失败，拒绝保存: %w", err)
 	}
-	return "enc:v1:" + sealed
+	return "enc:v1:" + sealed, nil
 }
 
 func (a *App) openSettingSecret(value string) string {
@@ -1189,7 +1211,11 @@ func (a *App) sealPersistedSettingSecrets(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		sealed := a.sealSettingSecret(value)
+		sealed, sealErr := a.sealSettingSecret(value)
+		if sealErr != nil {
+			a.log.Warn("failed to encrypt persisted setting secret; leaving it unchanged", "key", key, "error", sealErr)
+			continue
+		}
 		if sealed == value {
 			if strings.TrimSpace(value) != "" && !strings.HasPrefix(value, "enc:v1:") {
 				a.log.Warn("setting secret stored in plaintext; configure LANQIN_NOTIFICATION_SECRET_KEY to encrypt it", "key", key)
@@ -1258,6 +1284,14 @@ func applySettingSecretClears(cfg *Config, names []string) ([]string, error) {
 }
 
 func (a *App) saveSystemSettings(ctx context.Context, cfg Config) error {
+	var sealErr error
+	seal := func(v string) string {
+		sealed, err := a.sealSettingSecret(v)
+		if err != nil && sealErr == nil {
+			sealErr = err
+		}
+		return sealed
+	}
 	values := map[string]string{
 		"publicHostname":                  cfg.PublicHostname,
 		"publicBaseUrl":                   cfg.PublicBaseURL,
@@ -1265,7 +1299,7 @@ func (a *App) saveSystemSettings(ctx context.Context, cfg Config) error {
 		"smtpHost":                        cfg.SMTPHost,
 		"smtpPort":                        cfg.SMTPPort,
 		"smtpUsername":                    cfg.SMTPUsername,
-		"smtpPassword":                    a.sealSettingSecret(cfg.SMTPPassword),
+		"smtpPassword":                    seal(cfg.SMTPPassword),
 		"smtpRequireTls":                  strconv.FormatBool(cfg.SMTPRequireTLS),
 		"maildirRoot":                     cfg.MaildirRoot,
 		"maildirScanSeconds":              strconv.Itoa(cfg.MaildirScanSeconds),
@@ -1276,12 +1310,12 @@ func (a *App) saveSystemSettings(ctx context.Context, cfg Config) error {
 		"twoFactorEnabled":                strconv.FormatBool(cfg.TwoFactorEnabled),
 		"turnstileEnabled":                strconv.FormatBool(cfg.TurnstileEnabled),
 		"turnstileSiteKey":                cfg.TurnstileSiteKey,
-		"turnstileSecretKey":              a.sealSettingSecret(cfg.TurnstileSecretKey),
+		"turnstileSecretKey":              seal(cfg.TurnstileSecretKey),
 		"linuxDoSSOEnabled":               strconv.FormatBool(cfg.LinuxDoSSOEnabled),
 		"linuxDoRegistrationEnabled":      strconv.FormatBool(cfg.LinuxDoRegistrationEnabled),
 		"linuxDoRegistrationGroupIds":     strings.Join(cleanIDList(strings.Split(cfg.LinuxDoRegistrationGroupIDs, ",")), ","),
 		"linuxDoClientId":                 cfg.LinuxDoClientID,
-		"linuxDoClientSecret":             a.sealSettingSecret(cfg.LinuxDoClientSecret),
+		"linuxDoClientSecret":             seal(cfg.LinuxDoClientSecret),
 		"catchAllEnabled":                 strconv.FormatBool(cfg.CatchAllEnabled),
 		"mailAutoRefresh":                 strconv.FormatBool(cfg.MailAutoRefresh),
 		"mailRefreshSeconds":              strconv.Itoa(cfg.MailRefreshSeconds),
@@ -1289,26 +1323,29 @@ func (a *App) saveSystemSettings(ctx context.Context, cfg Config) error {
 		"userMailboxDomainIds":            strings.Join(cleanIDList(strings.Split(cfg.UserMailboxDomainIDs, ",")), ","),
 		"reservedMailboxPrefixes":         strings.Join(parseReservedPrefixes(cfg.ReservedMailboxPrefixes), ","),
 		"externalImapEnabled":             strconv.FormatBool(cfg.ExternalIMAPEnabled),
-		"externalImapSecretKey":           a.sealSettingSecret(cfg.ExternalIMAPSecretKey),
+		"externalImapSecretKey":           seal(cfg.ExternalIMAPSecretKey),
 		"externalImapSyncSeconds":         strconv.Itoa(cfg.ExternalIMAPSyncSeconds),
 		"externalImapAllowPrivateHosts":   strconv.FormatBool(cfg.ExternalIMAPAllowPrivateHosts),
 		"externalImapGmailClientId":       cfg.ExternalIMAPGmailClientID,
-		"externalImapGmailClientSecret":   a.sealSettingSecret(cfg.ExternalIMAPGmailClientSecret),
+		"externalImapGmailClientSecret":   seal(cfg.ExternalIMAPGmailClientSecret),
 		"externalImapOutlookClientId":     cfg.ExternalIMAPOutlookClientID,
-		"externalImapOutlookClientSecret": a.sealSettingSecret(cfg.ExternalIMAPOutlookClientSecret),
+		"externalImapOutlookClientSecret": seal(cfg.ExternalIMAPOutlookClientSecret),
 		"mailTranslateEnabled":            strconv.FormatBool(cfg.MailTranslateEnabled),
 		"telegramTranslateEnabled":        strconv.FormatBool(cfg.TelegramTranslateEnabled),
 		"translateProvider":               normalizeTranslateProvider(cfg.TranslateProvider),
 		"translateAiBaseUrl":              cfg.TranslateAIBaseURL,
-		"translateAiKey":                  a.sealSettingSecret(cfg.TranslateAIKey),
+		"translateAiKey":                  seal(cfg.TranslateAIKey),
 		"translateAiModel":                cfg.TranslateAIModel,
 		"translateAiPrompt":               cfg.TranslateAIPrompt,
 		"translateAiThinking":             normalizeTranslateAIThinking(cfg.TranslateAIThinking),
 		"telegramMiniAppEnabled":          strconv.FormatBool(cfg.TelegramMiniAppEnabled),
 		"telegramSummaryEnabled":          strconv.FormatBool(cfg.TelegramSummaryEnabled),
 		"summaryAiBaseUrl":                cfg.SummaryAIBaseURL,
-		"summaryAiKey":                    a.sealSettingSecret(cfg.SummaryAIKey),
+		"summaryAiKey":                    seal(cfg.SummaryAIKey),
 		"summaryAiModel":                  cfg.SummaryAIModel,
+	}
+	if sealErr != nil {
+		return sealErr
 	}
 	now := a.now().UTC().Format(time.RFC3339Nano)
 	keyColumn := keyColumnSQL(databaseDriverSQLite)

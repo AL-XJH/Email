@@ -2663,7 +2663,7 @@ func (a *App) consumeMailboxQuotaTx(ctx context.Context, tx *sql.Tx, userID, now
 	if dailyLimit > 0 {
 		// The event for this creation is inserted after this statement, so the
 		// subquery only ever counts prior creations.
-		query += fmt.Sprintf(` AND (SELECT COUNT(*) FROM mailbox_creation_events WHERE user_id=? AND created_at>=?)<%d`, dailyLimit)
+		query += fmt.Sprintf(` AND (SELECT COUNT(*) FROM mailbox_creation_events WHERE user_id=? AND julianday(created_at)>=julianday(?))<%d`, dailyLimit)
 		args = append(args, userID, windowStart)
 	}
 
@@ -2692,7 +2692,7 @@ func (a *App) classifyMailboxQuotaFailureTx(ctx context.Context, tx *sql.Tx, use
 	if dailyLimit > 0 {
 		var used int
 		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM mailbox_creation_events WHERE user_id=? AND created_at>=?`,
+			`SELECT COUNT(*) FROM mailbox_creation_events WHERE user_id=? AND julianday(created_at)>=julianday(?)`,
 			userID, windowStart).Scan(&used); err != nil {
 			return err
 		}

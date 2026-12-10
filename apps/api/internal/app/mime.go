@@ -220,7 +220,8 @@ func writeFoldedMIMEHeader(buf *bytes.Buffer, name, value string) {
 			return
 		}
 		buf.WriteString(prefix)
-		buf.WriteString(strings.TrimRight(value[:foldAt], " \t"))
+		// #49：不能 TrimRight，否则折行点前的连续空格在解折后丢失；续行前缀只补回 foldAt 那一个空白。
+		buf.WriteString(value[:foldAt])
 		buf.WriteString("\r\n")
 		value = value[foldAt+1:]
 		prefix = " "
@@ -459,7 +460,22 @@ func sendSMTPPlain(addr, host string, auth smtp.Auth, from string, recipients []
 	return sendSMTPMessage(client, auth, from, recipients, mimeBytes)
 }
 
+// implicitTLSAuth 告诉 net/smtp 连接已经是 TLS：idleConn 嵌入 *tls.Conn 后，
+// smtp.NewClient 的 conn.(*tls.Conn) 断言失败，PlainAuth 会以
+// "unencrypted connection" 拒绝认证。只在 tls.DialWithDialer 建立的 465
+// 会话上使用，握手已完成并校验了 ServerName，并不放宽明文路径的保护。
+type implicitTLSAuth struct{ smtp.Auth }
+
+func (a implicitTLSAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
+	info := *server
+	info.TLS = true
+	return a.Auth.Start(&info)
+}
+
 func sendSMTPImplicitTLS(addr, host string, auth smtp.Auth, from string, recipients []string, mimeBytes []byte) (smtpSendResult, error) {
+	if auth != nil {
+		auth = implicitTLSAuth{Auth: auth}
+	}
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	conn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
 	if err != nil {

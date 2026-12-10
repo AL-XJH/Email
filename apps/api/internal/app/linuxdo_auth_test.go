@@ -437,7 +437,8 @@ func TestLinuxDoSettingsHideAndPreserveClientSecret(t *testing.T) {
 		t.Fatal("blank Client Secret did not preserve the configured value")
 	}
 	var stored string
-	if err := a.db.QueryRow("SELECT value FROM system_settings WHERE key=?", "linuxDoClientSecret").Scan(&stored); err != nil || stored != "top-secret" {
+	// 配置了加密密钥时，库里只能存 enc:v1: 密文，不能落明文。
+	if err := a.db.QueryRow("SELECT value FROM system_settings WHERE key=?", "linuxDoClientSecret").Scan(&stored); err != nil || stored == "top-secret" || !strings.HasPrefix(stored, "enc:v1:") {
 		t.Fatalf("stored secret=%q err=%v", stored, err)
 	}
 	var public PublicSettings

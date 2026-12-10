@@ -226,6 +226,8 @@ func TestTelegramRuleOutboxIsIdempotentAndRetriesRateLimit(t *testing.T) {
 
 func TestTelegramSettingsUnavailableWithoutEncryptionKey(t *testing.T) {
 	a := newTestApp(t)
+	// 夹具默认带密钥；本用例验证的是无密钥路径，显式置空。
+	a.updateConfig(func(cfg *Config) { cfg.NotificationSecretKey = "" })
 	stopTestWorkers(a)
 	_, client := loginTelegramTestAdmin(t, a)
 	var settings TelegramSettings

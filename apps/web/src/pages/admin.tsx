@@ -4524,6 +4524,7 @@ function MailTemplatesPanel({
   const { toast } = useToast()
   const [selectedKey, setSelectedKey] = React.useState("")
   const [confirmReset, setConfirmReset] = React.useState(false)
+  const [pendingTemplateKey, setPendingTemplateKey] = React.useState<string | null>(null)
   const selected = templates.find((template) => template.key === selectedKey) || templates[0]
   const [subject, setSubject] = React.useState("")
   const [bodyText, setBodyText] = React.useState("")
@@ -4594,8 +4595,31 @@ function MailTemplatesPanel({
         <SelectField
           label={uiText("模板")}
           value={selected.key}
-          onValueChange={setSelectedKey}
+          onValueChange={(key) => {
+            // #24：有未保存修改时先确认，避免静默丢弃编辑内容。
+            const dirty =
+              subject !== selected.subject ||
+              bodyText !== selected.bodyText ||
+              bodyHtml !== selected.bodyHtml
+            if (dirty && key !== selected.key) setPendingTemplateKey(key)
+            else setSelectedKey(key)
+          }}
           items={templates.map((template) => [template.key, template.name])}
+        />
+        <ConfirmDialog
+          open={pendingTemplateKey !== null}
+          title={uiText("放弃未保存的修改？")}
+          description={uiText("切换模板会丢弃当前未保存的编辑内容。")}
+          confirmText="放弃修改"
+          destructive
+          pending={false}
+          onOpenChange={(next) => {
+            if (!next) setPendingTemplateKey(null)
+          }}
+          onConfirm={() => {
+            if (pendingTemplateKey) setSelectedKey(pendingTemplateKey)
+            setPendingTemplateKey(null)
+          }}
         />
         <div className="space-y-2">
           <Label>{uiText("主题")}</Label>
@@ -5891,6 +5915,8 @@ function EditMailboxDialog({
           if (!next && !mut.isPending) setPendingSave(null)
         }}
         onConfirm={() => {
+          // #23：看不到影响范围（加载中/失败）时不允许执行不可逆转移。
+          if (!transferImpact.data || transferImpact.isError) return
           if (pendingSave && !mut.isPending) mut.mutate(pendingSave)
         }}
       />

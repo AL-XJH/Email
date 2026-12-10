@@ -766,9 +766,13 @@ const maxPasswordBytes = 72
 //
 // The lower bound counts bytes rather than runes to stay consistent with what bcrypt
 // consumes; the message says characters because that is what a user can act on.
+//
+// 决策2：长度 10..72 字节（清单写的上限是 128，但 bcrypt 只接受 72 字节，取更严的 72），
+// 至少 1 个字母和 1 个数字，拒绝常见弱口令。与账户 localpart 的相似度检查见
+// validatePasswordForAccount。
 func validatePasswordLength(password string) error {
-	if len(password) < 8 {
-		return errors.New("密码至少需要 8 个字符")
+	if len(password) < minPasswordBytes {
+		return fmt.Errorf("密码至少需要 %d 个字符", minPasswordBytes)
 	}
 	if len(password) > maxPasswordBytes {
 		return fmt.Errorf("密码过长，最多 %d 字节（一个中文字符约占 3 字节）", maxPasswordBytes)
@@ -776,11 +780,85 @@ func validatePasswordLength(password string) error {
 	return validatePasswordStrength(password)
 }
 
-// commonWeakPasswords 只收录满足长度下限、但极易被撞库的常见口令（小写比较）。
-var commonWeakPasswords = map[string]struct{}{
-	"password": {}, "password1": {}, "password123": {}, "passw0rd": {}, "qwertyuiop": {},
-	"qwerty123": {}, "iloveyou": {}, "abcdefgh": {}, "abcd1234": {}, "1qaz2wsx": {},
-	"qwer1234": {}, "asdfghjkl": {}, "admin123": {}, "letmein1": {}, "welcome1": {},
+const minPasswordBytes = 10
+
+// validatePasswordForAccount 是所有设置/修改密码入口的统一校验：基础规则之外，
+// 还拒绝与邮箱 localpart 相同或高度相似的密码（大小写不敏感、只比较字母数字）。
+func validatePasswordForAccount(password, email string) error {
+	if err := validatePasswordLength(password); err != nil {
+		return err
+	}
+	local := email
+	if at := strings.LastIndex(local, "@"); at >= 0 {
+		local = local[:at]
+	}
+	if passwordResemblesLocalPart(password, local) {
+		return errors.New("密码不能与邮箱前缀相同或过于相似")
+	}
+	return nil
+}
+
+func alnumLower(value string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(value) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// passwordResemblesLocalPart：规范化后相等、互相包含（localpart ≥4 时），
+// 或去掉 localpart 后只剩纯数字/很短的后缀（如 alice2024!!）都视为高度相似。
+func passwordResemblesLocalPart(password, localPart string) bool {
+	p, l := alnumLower(password), alnumLower(localPart)
+	if l == "" || p == "" {
+		return false
+	}
+	if p == l {
+		return true
+	}
+	if len(l) >= 4 && (strings.Contains(p, l) || strings.Contains(l, p)) {
+		rest := strings.Replace(p, l, "", 1)
+		if rest == p || len(rest) <= 4 || strings.Trim(rest, "0123456789") == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// commonWeakPasswords：常见口令（小写比较）。基础表 + 常见词根 × 常见后缀生成，
+// 总数 ≥200（见 TestCommonWeakPasswordsSize）。
+var commonWeakPasswords = buildCommonWeakPasswords()
+
+func buildCommonWeakPasswords() map[string]struct{} {
+	set := map[string]struct{}{}
+	for _, p := range []string{
+		"password", "password1", "password123", "passw0rd", "qwertyuiop",
+		"qwerty123", "iloveyou", "abcdefgh", "abcd1234", "1qaz2wsx",
+		"qwer1234", "asdfghjkl", "admin123", "letmein1", "welcome1",
+		"1q2w3e4r5t", "1qaz2wsx3edc", "qazwsxedc", "zxcvbnm123", "q1w2e3r4t5",
+		"a1b2c3d4e5", "abc123456", "abc1234567", "aa123456", "aa12345678",
+		"qwe123456", "asd123456", "zxc123456", "woaini1314", "woaini520",
+		"5201314abc", "p@ssw0rd", "p@ssword1", "passw0rd1", "1234qwer",
+		"123456abc", "123456qwe", "12345678a", "123456789a", "a123456789",
+	} {
+		set[p] = struct{}{}
+	}
+	roots := []string{
+		"password", "admin", "administrator", "root", "qwerty", "welcome", "letmein",
+		"iloveyou", "monkey", "dragon", "master", "sunshine", "princess", "football",
+		"baseball", "superman", "batman", "trustno1", "shadow", "michael", "login",
+		"changeme", "default", "secret", "email", "mail", "woaini", "test", "guest", "user",
+	}
+	suffixes := []string{"1", "12", "123", "1234", "12345", "123456", "2024", "2025", "2026", "!", "@123", "666", "888"}
+	for _, root := range roots {
+		set[root] = struct{}{}
+		for _, s := range suffixes {
+			set[root+s] = struct{}{}
+		}
+	}
+	return set
 }
 
 // validatePasswordStrength 是最小强度规则：拒绝纯数字、单一字符重复和常见弱口令。
@@ -800,6 +878,18 @@ func validatePasswordStrength(password string) error {
 	}
 	if allDigits {
 		return errors.New("密码不能全部是数字")
+	}
+	hasLetter, hasDigit := false, false
+	for _, r := range password {
+		switch {
+		case r >= '0' && r <= '9':
+			hasDigit = true
+		case unicode.IsLetter(r):
+			hasLetter = true
+		}
+	}
+	if !hasLetter || !hasDigit {
+		return errors.New("密码至少需要包含 1 个字母和 1 个数字")
 	}
 	if allSame {
 		return errors.New("密码不能由同一个字符重复组成")

@@ -51,6 +51,8 @@ type parsedMail struct {
 	Text        string
 	HTML        string
 	Attachments []AttachmentInput
+	// DroppedParts 记录因超长或解码失败被丢弃的部件数（#47），调用方据此记日志。
+	DroppedParts int
 }
 
 const maildirFullScanEvery = 20
@@ -1333,8 +1335,9 @@ func (a *App) cleanupMissingMaildirMessages(ctx context.Context, seenFiles, scan
 			}
 			missing = append(missing, it)
 		} else if err != nil {
-			rows.Close()
-			return 0, nil, err
+			// #45：单个文件 EACCES/EIO 不能中断整轮清理，否则每轮都卡在同一个文件上。
+			a.log.Warn("failed to stat maildir message during cleanup", "message", it.ID, "error", err)
+			continue
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -1451,6 +1454,9 @@ func (a *App) parseMaildirMessage(raw []byte, fallbackTo string) (storedMessage,
 	if err := parseMailPart(textproto.MIMEHeader(m.Header), m.Body, parsed); err != nil {
 		return storedMessage{}, nil, err
 	}
+	if parsed.DroppedParts > 0 && a.log != nil {
+		a.log.Warn("dropped oversized or undecodable MIME parts", "count", parsed.DroppedParts, "limit_bytes", maxMIMEPartBytes)
+	}
 	bodyHTML := a.policy.Sanitize(parsed.HTML)
 	bodyText := parsed.Text
 	if strings.TrimSpace(bodyHTML) != "" && looksLikeStyleSheet(bodyText) {
@@ -1534,8 +1540,9 @@ func parseMailPartDepth(header textproto.MIMEHeader, body io.Reader, parsed *par
 		return nil
 	}
 	decoded, decodeErr := io.ReadAll(io.LimitReader(transferReader(header.Get("Content-Transfer-Encoding"), body), maxMIMEPartBytes+1))
-	if len(decoded) > maxMIMEPartBytes {
-		// 超长部件不进入正文或附件列表；继续解析同一封邮件的其它部件。
+	if len(decoded) > maxMIMEPartBytes || (decodeErr != nil && len(decoded) == 0) {
+		// 超长/无法解码的部件不进入正文或附件列表；继续解析其它部件，但要计数留痕。
+		parsed.DroppedParts++
 		return nil
 	}
 	contentID := normalizeContentID(header.Get("Content-ID"))

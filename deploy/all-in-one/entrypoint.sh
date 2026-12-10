@@ -67,6 +67,13 @@ case "$AUTH_POLICY_URL" in
 *\?*) AUTH_POLICY_SEP='&' ;;
 *) AUTH_POLICY_SEP='?' ;;
 esac
+# #8：同 dovecot 入口，只接受 URL 安全字符。
+case "$AUTH_POLICY_SECRET" in
+*[!A-Za-z0-9._~-]*)
+	echo "error: LANQIN_AUTH_POLICY_SECRET may only contain [A-Za-z0-9._~-]" >&2
+	exit 1
+	;;
+esac
 AUTH_POLICY_SECRET_SED="$(printf '%s' "$AUTH_POLICY_SECRET" | sed 's/[&#]/\\&/g')"
 
 /usr/local/bin/lanqin-postfix-configure-db

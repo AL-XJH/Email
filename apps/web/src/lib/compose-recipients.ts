@@ -75,12 +75,15 @@ function separatedClientToken(clientToken: string, address: string): string {
   const normalized = recipientKey(address).replace(/[\r\n]/g, "")
   const readable = `${clientToken}:${normalized}`
   if (utf8ByteLength(readable) <= 128) return readable
+  // #59：两路不同种子的 FNV-1a 拼成 64 位，降低超长地址的键碰撞概率。
   let hash = 0x811c9dc5
+  let hash2 = 0x01000193 ^ 0x9e3779b9
   for (let i = 0; i < normalized.length; i += 1) {
-    hash ^= normalized.charCodeAt(i)
-    hash = Math.imul(hash, 0x01000193) >>> 0
+    const code = normalized.charCodeAt(i)
+    hash = Math.imul(hash ^ code, 0x01000193) >>> 0
+    hash2 = Math.imul(hash2 ^ code, 0x01000193) >>> 0
   }
-  return `${clientToken}:${hash.toString(16).padStart(8, "0")}`
+  return `${clientToken}:${hash.toString(16).padStart(8, "0")}${hash2.toString(16).padStart(8, "0")}`
 }
 
 function utf8ByteLength(value: string): number {

@@ -149,7 +149,8 @@ export function MailAttachment({
           throw new AttachmentPreviewError("附件加载失败，请检查访问权限或稍后重试。")
         }
         const blob = await readPreviewBlob(response)
-        if (isPdf && (await blob.slice(0, 5).text()) !== "%PDF-") {
+        // #56：PDF 规范允许文件头出现在前 1024 字节内（可带前导字节）。
+        if (isPdf && !(await blob.slice(0, 1024).text()).includes("%PDF-")) {
           throw new AttachmentPreviewError("文件不是有效的 PDF，请下载后检查。")
         }
         if (controller.signal.aborted) return

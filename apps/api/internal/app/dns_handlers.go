@@ -73,6 +73,9 @@ func (a *App) dmarcReportAddressContext(ctx context.Context, d *Domain) string {
 		if err := rows.Err(); err != nil && a.log != nil {
 			a.log.Warn("failed to scan dmarc report address", "domain", d.ID, "error", err)
 		}
+	} else if a.log != nil {
+		// #43：查询失败不能无痕回退，至少留下日志供排查。
+		a.log.Warn("failed to query dmarc report address", "domain", d.ID, "error", err)
 	}
 	return "postmaster@" + name
 }
@@ -95,7 +98,7 @@ func (a *App) checkDNS(ctx context.Context, d *Domain) DNSCheckResult {
 	case err != nil && !dnsNotFound(err):
 		// 解析器超时／SERVFAIL 与「没有记录」是两回事：报成后者会让人去改一条
 		// 本来正确的配置，还把 error 状态写进 dns_status。
-		checks["mx"] = DNSCheckStatus{OK: false, Uncertain: true, Message: "MX 查询失败，未能判定（" + err.Error() + "），请稍后重试"}
+		checks["mx"] = DNSCheckStatus{OK: false, Uncertain: true, Message: "MX 查询失败，未能判定，请稍后重试"}
 	case err != nil || len(mx) == 0:
 		checks["mx"] = DNSCheckStatus{OK: false, Message: "未找到 MX 记录"}
 	default:
@@ -120,18 +123,18 @@ func (a *App) checkDNS(ctx context.Context, d *Domain) DNSCheckResult {
 	if hostIPsUncertain {
 		// 地址查询失败时不能把空结果交给 SPF 判定：否则瞬时故障会被报成
 		// 「发信主机不可解析」，并同时污染域名 SPF 与 HELO SPF。
-		hostIPsMessage = "发信主机 " + heloName + " 的 A/AAAA 查询失败，未能判定（" + hostIPsErr.Error() + "），请稍后重试"
+		hostIPsMessage = "发信主机 " + heloName + " 的 A/AAAA 查询失败，未能判定，请稍后重试"
 	}
 
 	// 域名 SPF 与 HELO SPF 各用一份查询预算：SPF 的 10 次上限是每次求值独立的，
 	// 共用一份会让第二次检查带着第一次的消耗，正确的 HELO 记录被判 unresolved。
 	rootTXT, rootErr := resolver.LookupTXT(ctx, d.Name)
 	if rootErr != nil && !dnsNotFound(rootErr) {
-		checks["spf"] = DNSCheckStatus{OK: false, Uncertain: true, Message: "域名 SPF 查询失败，未能判定（" + rootErr.Error() + "），请稍后重试"}
+		checks["spf"] = DNSCheckStatus{OK: false, Uncertain: true, Message: "域名 SPF 查询失败，未能判定，请稍后重试"}
 	} else if hostIPsUncertain && hasSPFRecord(rootTXT) {
 		checks["spf"] = DNSCheckStatus{OK: false, Uncertain: true, Message: hostIPsMessage, Found: append([]string{}, rootTXT...)}
 	} else {
-		checks["spf"] = spfCheckStatus(ctx, resolve(ctx), rootTXT, "域名 SPF", heloName, hostIPs)
+		checks["spf"] = spfCheckStatus(ctx, resolve(ctx), rootTXT, "域名 SPF", d.Name, heloName, hostIPs)
 	}
 
 	heloTXT := rootTXT
@@ -141,26 +144,26 @@ func (a *App) checkDNS(ctx context.Context, d *Domain) DNSCheckResult {
 	}
 	switch {
 	case heloErr != nil && !dnsNotFound(heloErr):
-		checks["helo_spf"] = DNSCheckStatus{OK: false, Uncertain: true, Message: "HELO 主机 " + heloName + " 的 SPF 查询失败，未能判定（" + heloErr.Error() + "），请稍后重试"}
+		checks["helo_spf"] = DNSCheckStatus{OK: false, Uncertain: true, Message: "HELO 主机 " + heloName + " 的 SPF 查询失败，未能判定，请稍后重试"}
 	case heloErr != nil:
 		checks["helo_spf"] = DNSCheckStatus{OK: false, Message: "未找到 HELO 主机 " + heloName + " 的 SPF 记录"}
 	case hostIPsUncertain && hasSPFRecord(heloTXT):
 		checks["helo_spf"] = DNSCheckStatus{OK: false, Uncertain: true, Message: hostIPsMessage, Found: append([]string{}, heloTXT...)}
 	default:
-		checks["helo_spf"] = spfCheckStatus(ctx, resolve(ctx), heloTXT, "HELO 主机 "+heloName+" 的 SPF", heloName, hostIPs)
+		checks["helo_spf"] = spfCheckStatus(ctx, resolve(ctx), heloTXT, "HELO 主机 "+heloName+" 的 SPF", heloName, heloName, hostIPs)
 	}
 
 	dkimName := d.DKIMSelector + "._domainkey." + d.Name
 	dkimTXT, dkimErr := resolver.LookupTXT(ctx, dkimName)
 	if dkimErr != nil && !dnsNotFound(dkimErr) {
-		checks["dkim"] = DNSCheckStatus{OK: false, Uncertain: true, Message: "DKIM 查询失败，未能判定（" + dkimErr.Error() + "），请稍后重试"}
+		checks["dkim"] = DNSCheckStatus{OK: false, Uncertain: true, Message: "DKIM 查询失败，未能判定，请稍后重试"}
 	} else {
 		checks["dkim"] = dkimCheckStatus(dkimTXT, d.DKIMPublicKey)
 	}
 
 	dmarcTXT, dmarcErr := resolver.LookupTXT(ctx, "_dmarc."+d.Name)
 	if dmarcErr != nil && !dnsNotFound(dmarcErr) {
-		checks["dmarc"] = DNSCheckStatus{OK: false, Uncertain: true, Message: "DMARC 查询失败，未能判定（" + dmarcErr.Error() + "），请稍后重试"}
+		checks["dmarc"] = DNSCheckStatus{OK: false, Uncertain: true, Message: "DMARC 查询失败，未能判定，请稍后重试"}
 	} else {
 		checks["dmarc"] = dmarcCheckStatus(dmarcTXT)
 	}
@@ -225,7 +228,9 @@ func (s *spfLookup) spend() bool {
 	return true
 }
 
-func spfCheckStatus(ctx context.Context, lookups *spfLookup, records []string, label, heloName string, localIPs []net.IP) DNSCheckStatus {
+// domain 是该 SPF 记录所属的域：裸 a/mx 必须按它展开（RFC 7208 §5.3/5.4），
+// heloName 只用于提示文案。
+func spfCheckStatus(ctx context.Context, lookups *spfLookup, records []string, label, domain, heloName string, localIPs []net.IP) DNSCheckStatus {
 	found := append([]string{}, records...)
 	spfRecords := make([]string, 0, 1)
 	for _, item := range records {
@@ -242,7 +247,7 @@ func spfCheckStatus(ctx context.Context, lookups *spfLookup, records []string, l
 	if len(localIPs) == 0 {
 		return DNSCheckStatus{OK: false, Message: label + "记录存在，但无法解析发信主机 " + heloName + " 的地址，无法确认是否授权本机", Found: found}
 	}
-	authorized, unresolved := spfAuthorizes(ctx, lookups, spfRecords[0], heloName, localIPs)
+	authorized, unresolved := spfAuthorizes(ctx, lookups, spfRecords[0], strings.TrimSuffix(domain, "."), localIPs)
 	if authorized {
 		return DNSCheckStatus{OK: true, Message: label + "记录有效，已授权本机发信", Found: found}
 	}
@@ -440,8 +445,8 @@ func spfAuthorizes(ctx context.Context, lookups *spfLookup, record, domain strin
 			// 非法掩码），整条记录仍是 permError，不能给出确定结论。
 			return false, unresolved
 		default:
-			// ~ softfail / ? neutral 命中也不是 pass，结论确定：未授权。
-			continue
+			// ~ softfail / ? neutral：首个命中即定论（RFC 7208 §4.6.2），不能继续看后续机制。
+			return false, unresolved
 		}
 	}
 	return false, unresolved
@@ -528,7 +533,9 @@ func spfIPsMatchMask(ips, localIPs []net.IP, mask int) (bool, bool) {
 	if mask < 0 {
 		return spfIPsIntersect(ips, localIPs), false
 	}
-	if mask > 32 && len(ips) == 0 {
+	// 单个 /N 只是 ip4-cidr-length（RFC 7208 §5.6），>32 即 permerror；
+	// IPv6 需用 //N 指定，单掩码时 IPv6 地址按 /128 精确比对。
+	if mask > 32 {
 		return false, true
 	}
 	unresolved := false
@@ -551,15 +558,11 @@ func spfIPsMatchMask(ips, localIPs []net.IP, mask int) (bool, bool) {
 			}
 			continue
 		}
-		if mask > 128 {
-			unresolved = true
-			continue
-		}
 		for _, right := range localIPs {
 			if right.To4() != nil {
 				continue
 			}
-			if (&net.IPNet{IP: left.Mask(net.CIDRMask(mask, 128)), Mask: net.CIDRMask(mask, 128)}).Contains(right) {
+			if left.Equal(right) {
 				matched = true
 			}
 		}

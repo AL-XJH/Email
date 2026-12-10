@@ -34,6 +34,25 @@ def probe(value):
         sock.connect((host, port))
         sock.send(packet)
         data = sock.recv(16384)
+    if len(data) >= 4 and struct.unpack("!H", data[2:4])[0] & 0x0200:
+        # TC set: the UDP answer was truncated; retry the same query over TCP.
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
+            sock.settimeout(1.25)
+            sock.connect((host, port))
+            sock.sendall(struct.pack("!H", len(packet)) + packet)
+            header = b""
+            while len(header) < 2:
+                chunk = sock.recv(2 - len(header))
+                if not chunk:
+                    raise ValueError("truncated DNS reply")
+                header += chunk
+            length = struct.unpack("!H", header)[0]
+            data = b""
+            while len(data) < length:
+                chunk = sock.recv(length - len(data))
+                if not chunk:
+                    raise ValueError("truncated DNS reply")
+                data += chunk
     if len(data) < 12 + len(question):
         raise ValueError("truncated DNS reply")
     reply_id, flags, questions, answers, _, _ = struct.unpack("!6H", data[:12])

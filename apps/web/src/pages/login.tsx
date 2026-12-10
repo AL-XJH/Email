@@ -49,7 +49,10 @@ export function LoginPage() {
       }
       // 换账号登录：先把上一个人留下的缓存快照和内存数据清掉
       startAuthSession(qc)
-      await qc.fetchQuery({ queryKey: ["me"], queryFn: api.me, staleTime: 0 })
+      // #60：会话已建立，/me 瞬时失败不应报「登录失败」。
+      await qc
+        .fetchQuery({ queryKey: ["me"], queryFn: api.me, staleTime: 0 })
+        .catch(() => undefined)
     },
     onError: (e) => {
       // token 已被后端消费/拒绝；换一个 widget，清掉旧 token，下一次提交才可能过。
@@ -66,7 +69,10 @@ export function LoginPage() {
     onSuccess: async () => {
       setParams({}, { replace: true })
       startAuthSession(qc)
-      await qc.fetchQuery({ queryKey: ["me"], queryFn: api.me, staleTime: 0 })
+      // #60：会话已建立，/me 瞬时失败不应报「登录失败」。
+      await qc
+        .fetchQuery({ queryKey: ["me"], queryFn: api.me, staleTime: 0 })
+        .catch(() => undefined)
     },
     onError: (e) => toast({ title: uiText("验证失败"), description: errorMessage(e) }),
   })
@@ -228,12 +234,16 @@ export function LoginPage() {
               : uiText("登录")}
           {!login.isPending && !linuxDoTwoFactor.isPending && <ArrowRight className="h-4 w-4" />}
         </Button>
-        {challengeToken && (
+        {(challengeToken || linuxDoTwoFactorRequired) && (
           <Button
             type="button"
             variant="ghost"
             className="w-full"
-            onClick={() => setChallengeToken("")}
+            onClick={() => {
+              // #61：LinuxDo 2FA（?linuxdo=2fa）同样需要退出入口。
+              setChallengeToken("")
+              if (linuxDoTwoFactorRequired) setParams({}, { replace: true })
+            }}
           >
             {uiText("返回登录")}
           </Button>

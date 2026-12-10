@@ -105,7 +105,13 @@ func (a *App) reauthenticateForToken(w http.ResponseWriter, r *http.Request, use
 		respondError(w, http.StatusInternalServerError, "failed to load user")
 		return false
 	}
-	if current.TwoFactorEnabled && strings.TrimSpace(secret) != "" {
+	// #28：已开启两步验证却读不到种子（解密失败/数据异常）必须失败封闭，不能跳过二次验证。
+	if current.TwoFactorEnabled && strings.TrimSpace(secret) == "" {
+		a.log.Warn("two-factor enabled but secret unavailable", "stage", "api_token")
+		respondError(w, http.StatusInternalServerError, "验证失败，请稍后重试")
+		return false
+	}
+	if current.TwoFactorEnabled {
 		if strings.TrimSpace(code) == "" {
 			respondError(w, http.StatusUnauthorized, "该账号已开启两步验证，请填写动态验证码")
 			return false
@@ -186,7 +192,6 @@ func (a *App) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusForbidden, err.Error())
 		return
 	}
-	scopes = narrowWildcardScopesForUser(user, scopes)
 	id := newID("apt")
 	token := "lq_" + randomToken()
 	nowTime := a.now().UTC()
@@ -286,7 +291,6 @@ func (a *App) handleUpdateAPIToken(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusForbidden, err.Error())
 			return
 		}
-		scopes = narrowWildcardScopesForUser(user, scopes)
 	}
 	// 改权限、延长有效期、重新启用都是把一枚已存在的 token 变得更强；
 	// 只凭会话就能做等于绕过 .171 给创建路径加的再认证：被盗会话可以把
@@ -306,7 +310,8 @@ func (a *App) handleUpdateAPIToken(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	needsReauth := expiryExtended
-	if req.Scopes != nil && !sameAPITokenScopeSet(scopes, current.Scopes) {
+	// #27：只有扩权（出现当前没有的 scope）才要求再认证；收窄是收敛操作。
+	if req.Scopes != nil && !apiTokenScopesSubset(scopes, current.Scopes) {
 		needsReauth = true
 	}
 	if req.Disabled != nil && current.Disabled && !disabled {
@@ -466,8 +471,10 @@ func authorizeAPITokenScopes(user *User, scopes []string) error {
 	for _, scope := range scopes {
 		switch {
 		case scope == "*":
-			// "*" 不按角色拒绝：管理类 Open API 仍由 requireAdminAccess 按当前权限实时拦截，
-			// 现有客户端与测试依赖普通用户可签发 "*"。
+			// 决策4：只有具备管理权限的用户可以签发 "*"；普通用户直接 403，不再静默收窄。
+			if !userHasAdminAccess(user) {
+				return fmt.Errorf("insufficient permission for scope: %s", scope)
+			}
 		case scope == "users:reset-password":
 			if !userHasPermission(user, PermissionUsersResetPassword) {
 				return fmt.Errorf("insufficient permission for scope: %s", scope)
@@ -482,17 +489,22 @@ func authorizeAPITokenScopes(user *User, scopes []string) error {
 	return nil
 }
 
-// nonAdminWildcardScopes 是普通用户签发 "*" 时实际落库的作用域：只覆盖普通用户
-// 本来就能签发的 messages:* 。若原样存 "*"，日后用户被授予管理权限时，这枚旧
-// token 会自动获得管理类 Open API 访问权，绕过 BUG-023 的签发期校验（r08 BUG-001）。
-var nonAdminWildcardScopes = []string{"messages:read", "messages:send", "messages:manage"}
-
-// narrowWildcardScopesForUser 在用户没有管理权限时把 "*" 收窄为 nonAdminWildcardScopes。
-func narrowWildcardScopesForUser(user *User, scopes []string) []string {
-	if len(scopes) == 1 && scopes[0] == "*" && !userHasAdminAccess(user) {
-		return append([]string(nil), nonAdminWildcardScopes...)
+// apiTokenScopesSubset 判断 next 是否不超出 current 的权限范围。current 含 "*" 时
+// 任意集合都是子集；next 含 "*" 而 current 没有即为扩权。
+func apiTokenScopesSubset(next, current []string) bool {
+	have := make(map[string]bool, len(current))
+	for _, scope := range current {
+		have[scope] = true
 	}
-	return scopes
+	if have["*"] {
+		return true
+	}
+	for _, scope := range next {
+		if !have[scope] {
+			return false
+		}
+	}
+	return true
 }
 
 func sameAPITokenScopeSet(a, b []string) bool {

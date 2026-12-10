@@ -17,7 +17,11 @@ func submissionEnvelopeSession(t *testing.T, a *App) *submissionSession {
 	if err != nil {
 		t.Fatalf("authenticateSubmission: %v", err)
 	}
-	return &submissionSession{app: a, user: user, mailbox: mb, remoteIP: "127.0.0.1"}
+	hash, err := a.submissionMailboxAuthState(context.Background(), mb.ID)
+	if err != nil {
+		t.Fatalf("submissionMailboxAuthState: %v", err)
+	}
+	return &submissionSession{app: a, user: user, mailbox: mb, remoteIP: "127.0.0.1", authHash: hash}
 }
 
 func submissionRaw(from, to, messageID string, extra ...string) string {

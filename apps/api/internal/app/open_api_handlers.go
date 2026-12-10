@@ -254,6 +254,10 @@ func (a *App) handleOpenAPICreateMailbox(w http.ResponseWriter, r *http.Request)
 		quotaMB = *req.QuotaMB
 	}
 	address := localPart + "@" + domain.Name
+	if err := validatePasswordForAccount(req.Password, address); err != nil {
+		badRequest(w, err)
+		return
+	}
 	displayName := strings.TrimSpace(req.DisplayName)
 	if displayName == "" {
 		displayName = address
@@ -386,6 +390,17 @@ func (a *App) handleOpenAPIGetMailbox(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleOpenAPIUpdateMailbox(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	// #15：请求体必须在拿全局锁之前读完，慢速上传不能占住 collectionMu。
+	var req struct {
+		DisplayName string `json:"displayName"`
+		QuotaMB     *int   `json:"quotaMb"`
+		Status      string `json:"status"`
+		UserID      string `json:"userId"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		badRequest(w, err)
+		return
+	}
 	a.collectionMu.Lock()
 	collectionLocked := true
 	defer func() {
@@ -401,16 +416,6 @@ func (a *App) handleOpenAPIUpdateMailbox(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		respondError(w, http.StatusNotFound, "mailbox not found")
-		return
-	}
-	var req struct {
-		DisplayName string `json:"displayName"`
-		QuotaMB     *int   `json:"quotaMb"`
-		Status      string `json:"status"`
-		UserID      string `json:"userId"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		badRequest(w, err)
 		return
 	}
 	displayName := strings.TrimSpace(req.DisplayName)
@@ -438,9 +443,12 @@ func (a *App) handleOpenAPIUpdateMailbox(w http.ResponseWriter, r *http.Request)
 	if userID == "" {
 		userID = current.UserID
 	}
-	if err := a.ensureActiveUserExists(r.Context(), userID); err != nil {
-		respondMailboxOwnerError(w, err)
-		return
+	// #16：只有换主人时才要求新主人启用；原主人停用时仍需能改名/配额/停用邮箱（与管理端一致）。
+	if userID != current.UserID {
+		if err := a.ensureActiveUserExists(r.Context(), userID); err != nil {
+			respondMailboxOwnerError(w, err)
+			return
+		}
 	}
 	if !a.adminTargetGuard(w, r, current.UserID) {
 		return
@@ -613,6 +621,15 @@ func (a *App) handleOpenAPIResetMailboxPassword(w http.ResponseWriter, r *http.R
 	if !a.adminTargetGuard(w, r, userID) {
 		return
 	}
+	var targetEmail string
+	if err := a.db.QueryRowContext(r.Context(), `SELECT email FROM users WHERE id=?`, userID).Scan(&targetEmail); err != nil {
+		respondError(w, http.StatusNotFound, "mailbox not found")
+		return
+	}
+	if err := validatePasswordForAccount(req.Password, targetEmail); err != nil {
+		badRequest(w, err)
+		return
+	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "failed to hash password")
@@ -765,7 +782,13 @@ func (a *App) handleOpenAPISendStatus(w http.ResponseWriter, r *http.Request) {
 	if mb, mbErr := a.mailboxByID(r.Context(), msg.MailboxID); mbErr == nil {
 		mailboxAddress = mb.Address
 	}
-	respondJSON(w, http.StatusOK, openAPISendStatusFromMessage(msg, mailboxAddress))
+	// 决策5：纯本站收件人没有队列行，状态取自 local 投递回执。
+	status := openAPISendStatusFromMessage(msg, mailboxAddress)
+	if err := a.applyDeliveryStatus(r.Context(), &status); err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to load delivery status")
+		return
+	}
+	respondJSON(w, http.StatusOK, status)
 }
 
 func (a *App) handleOpenAPIMailboxMessages(w http.ResponseWriter, r *http.Request) {
@@ -1028,6 +1051,8 @@ func (a *App) applyDeliveryStatus(ctx context.Context, status *openAPISendStatus
 	defer rows.Close()
 	seen := map[string]bool{}
 	counts := map[string]int{}
+	localCounts := map[string]int{}
+	nonLocal := 0
 	statuses := make([]openAPIRecipientStatus, 0, len(status.Recipients))
 	for rows.Next() {
 		var item openAPIRecipientStatus
@@ -1041,16 +1066,30 @@ func (a *App) applyDeliveryStatus(ctx context.Context, status *openAPISendStatus
 		seen[item.Recipient] = true
 		item.OccurredAt = parseTime(occurredAt)
 		statuses = append(statuses, item)
-		counts[item.Status]++
+		if item.Provider == "local" {
+			localCounts[item.Status]++
+		} else {
+			counts[item.Status]++
+			nonLocal++
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	status.RecipientStatuses = append(status.RecipientStatuses, statuses...)
-	if len(status.RecipientStatuses) == 0 {
+	// 决策5：local 与 smtp 任一部分终态失败，整封标记 failed。
+	if counts["failed"] > 0 || localCounts["failed"] > 0 || (status.Status == sendQueueStatusFailed && status.MaxAttempts > 0 && status.AttemptCount >= status.MaxAttempts) {
+		status.Status = sendQueueStatusFailed
 		return nil
 	}
-	if len(status.RecipientStatuses) < len(status.Recipients) || len(counts) > 1 {
+	// 决策5：local 回执不代表 SMTP 部分；有队列行时由 smtp/webhook 回执决定整体状态。
+	if nonLocal == 0 {
+		if status.QueueID == "" && localCounts["delivered"] > 0 {
+			status.Status = "delivered"
+		}
+		return nil
+	}
+	if nonLocal < len(status.Recipients) || len(counts) > 1 {
 		status.Status = "partial"
 		return nil
 	}
@@ -1143,9 +1182,14 @@ func (a *App) resolveMailboxOwnerTx(ctx context.Context, tx *sql.Tx, userID, own
 	if !strings.Contains(email, "@") {
 		return "", errMailboxOwnerEmailInvalid
 	}
+	// #52：停用用户仍占着 users.email UNIQUE，不能落到 INSERT 撞约束返回 500。
 	var existing string
-	err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE email=? AND disabled=0`, email).Scan(&existing)
+	var existingDisabled int
+	err := tx.QueryRowContext(ctx, `SELECT id,disabled FROM users WHERE email=?`, email).Scan(&existing, &existingDisabled)
 	if err == nil {
+		if intBool(existingDisabled) {
+			return "", errMailboxOwnerDisabled
+		}
 		return existing, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {

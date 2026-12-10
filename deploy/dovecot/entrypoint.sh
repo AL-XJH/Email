@@ -34,6 +34,13 @@ case "$AUTH_POLICY_URL" in
 	*\?*) AUTH_POLICY_SEP='&' ;;
 	*) AUTH_POLICY_SEP='?' ;;
 esac
+# #7：密钥要写进 sed 替换串与 URL，只接受 URL 安全字符，否则拒绝启动而不是写坏配置。
+case "$AUTH_POLICY_SECRET" in
+	*[!A-Za-z0-9._~-]*)
+		echo "error: LANQIN_AUTH_POLICY_SECRET may only contain [A-Za-z0-9._~-]" >&2
+		exit 1
+		;;
+esac
 AUTH_POLICY_SECRET_SED="$(printf '%s' "$AUTH_POLICY_SECRET" | sed 's/[&#]/\\&/g')"
 TLS_CERT=/etc/ssl/certs/ssl-cert-snakeoil.pem
 TLS_KEY=/etc/ssl/private/ssl-cert-snakeoil.key

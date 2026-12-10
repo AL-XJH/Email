@@ -450,7 +450,7 @@ func (a *App) handleLinuxDoRegister(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := validatePasswordLength(req.Password); err != nil {
+	if err := validatePasswordForAccount(req.Password, localPart); err != nil {
 		badRequest(w, err)
 		return
 	}
@@ -598,7 +598,10 @@ func (a *App) handleLinuxDoTwoFactor(w http.ResponseWriter, r *http.Request) {
 	if !totpOK {
 		retryAfter, recordErr := a.recordLoginFailure(r.Context(), user.Email, clientIP)
 		if recordErr != nil {
+			// #30：计数失败不能 fail-open（与密码分支一致），否则 DB 故障期间 TOTP 可无限猜。
 			a.log.Warn("failed to record authentication failure", "stage", "linuxdo_totp", "error", recordErr)
+			respondError(w, http.StatusInternalServerError, "登录失败，请稍后重试")
+			return
 		}
 		a.auditLoginAttempt("linuxdo_totp", "failed", user.Email, clientIP)
 		if retryAfter > 0 {

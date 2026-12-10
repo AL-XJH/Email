@@ -26,15 +26,24 @@ sync_keys() {
 	fi
 	sqlite3 -separator '|' "$LANQIN_DB_PATH" "SELECT name,dkim_selector,dkim_private_key FROM domains WHERE status='active';" >"$rows_file"
 
+	keep_file="$(mktemp)"
 	while IFS='|' read -r domain selector private_key; do
 		[ -n "$domain" ] || continue
 		[ -n "$selector" ] || selector="lanqin"
 		keyfile="$LANQIN_RSPAMD_DKIM_DIR/${domain}.${selector}.key"
+		printf '%s\n' "$keyfile" >>"$keep_file"
 		tmpfile="${keyfile}.tmp"
 		printf '%s' "$private_key" | base64 -d >"$tmpfile"
 		chmod 0640 "$tmpfile"
 		mv "$tmpfile" "$keyfile"
 	done <"$rows_file"
+
+	# #19：删除已停用/已删除/改名域残留的旧私钥，避免 rspamd 继续用它签名。
+	for existing in "$LANQIN_RSPAMD_DKIM_DIR"/*.key; do
+		[ -f "$existing" ] || continue
+		grep -qxF "$existing" "$keep_file" || rm -f "$existing"
+	done
+	rm -f "$keep_file"
 
 	rm -f "$rows_file"
 	trap - EXIT HUP INT TERM

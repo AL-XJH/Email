@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -173,6 +174,52 @@ type submissionSession struct {
 	mailbox    *Mailbox
 	mailFrom   string
 	recipients []string
+	// authHash 是 AUTH 成功时邮箱的口令哈希；后续命令复查时对比，改密即失效。
+	authHash string
+}
+
+// errSubmissionSessionRevoked 表示 AUTH 之后账号/邮箱/域状态或口令已变化。
+var errSubmissionSessionRevoked = errors.New("submission session revoked")
+
+// submissionMailboxAuthState 读取邮箱当前口令哈希；邮箱或域已停用时返回 errSubmissionSessionRevoked。
+func (a *App) submissionMailboxAuthState(ctx context.Context, mailboxID string) (string, error) {
+	var hash string
+	err := a.db.QueryRowContext(ctx, `SELECT password_hash FROM mailboxes WHERE id=? AND status='active' AND EXISTS (SELECT 1 FROM domains d WHERE d.id=mailboxes.domain_id AND d.status='active')`, mailboxID).Scan(&hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", errSubmissionSessionRevoked
+	}
+	return hash, err
+}
+
+// recheckSubmissionSession 在每条事务命令前复查 AUTH 时的前提是否仍然成立：
+// 管理员禁用用户、收回发信权限、停用邮箱或域、修改口令后，已建立的会话不能继续发信。
+func (s *submissionSession) recheck(ctx context.Context) error {
+	if s.user == nil || s.mailbox == nil {
+		return smtpserver.ErrAuthRequired
+	}
+	hash, err := s.app.submissionMailboxAuthState(ctx, s.mailbox.ID)
+	if err == nil && (s.authHash == "" || hash != s.authHash) {
+		err = errSubmissionSessionRevoked
+	}
+	if err == nil {
+		var user *User
+		user, err = s.app.userByID(ctx, s.user.ID)
+		if errors.Is(err, errNotFound) || (err == nil && (user.Disabled || !userHasPermission(user, PermissionMailSend))) {
+			err = errSubmissionSessionRevoked
+		}
+		if err == nil {
+			s.user = user
+		}
+	}
+	if errors.Is(err, errSubmissionSessionRevoked) {
+		s.Reset()
+		s.user, s.mailbox, s.authHash = nil, nil, ""
+		return smtpError(535, smtpserver.EnhancedCode{5, 7, 8}, "authentication no longer valid")
+	}
+	if err != nil {
+		return smtpError(451, smtpserver.EnhancedCode{4, 3, 0}, "session check failed")
+	}
+	return nil
 }
 
 // go-smtp 只在读命令行时设置一次 ReadTimeout（45s），DATA 期间逐字节读取不再续期。
@@ -238,9 +285,13 @@ func (s *submissionSession) Auth(mech string) (sasl.Server, error) {
 			}
 			return smtpserver.ErrAuthFailed
 		}
+		hash, err := s.app.submissionMailboxAuthState(ctx, mailbox.ID)
+		if err != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
+			return smtpserver.ErrAuthFailed
+		}
 		_ = s.app.clearLoginAccountFailures(ctx, account)
 		s.app.auditLoginAttempt("smtp", "success", account, s.remoteIP)
-		s.user, s.mailbox = user, mailbox
+		s.user, s.mailbox, s.authHash = user, mailbox, hash
 		return nil
 	}), nil
 }
@@ -255,6 +306,9 @@ func (s *submissionSession) Mail(from string, _ *smtpserver.MailOptions) error {
 	from = normalizeEmail(from)
 	ctx, cancel := submissionContext()
 	defer cancel()
+	if err := s.recheck(ctx); err != nil {
+		return err
+	}
 	authorized, _, err := s.app.authorizedSender(ctx, s.mailbox, from)
 	if err != nil {
 		// 只有「这个身份没被授权」是永久错误；数据库/上下文故障重试可能成功，
@@ -289,6 +343,14 @@ func (s *submissionSession) Rcpt(to string, _ *smtpserver.RcptOptions) error {
 		// go-smtp 自己的 MaxRecipients 上限（452）在 200，永远轮不到它。
 		return smtpError(552, smtpserver.EnhancedCode{5, 5, 3}, fmt.Sprintf("too many recipients: max %d", maxRecipientsPerMessage))
 	}
+	{
+		ctx, cancel := submissionContext()
+		err := s.recheck(ctx)
+		cancel()
+		if err != nil {
+			return err
+		}
+	}
 	if strings.TrimSpace(s.app.config().SMTPHost) == "" {
 		ctx, cancel := submissionContext()
 		defer cancel()
@@ -299,6 +361,15 @@ func (s *submissionSession) Rcpt(to string, _ *smtpserver.RcptOptions) error {
 		if !local {
 			// 没配中继时不能假装接受外域收件人：以前会回 250，然后静默丢掉。
 			return smtpError(550, smtpserver.EnhancedCode{5, 7, 1}, "relay not configured for this domain")
+		}
+		// #12：本域地址也必须真的有去处（邮箱/别名/收件目标/catch-all），
+		// 否则 250 收下后投递阶段找不到目标，信被静默丢弃。
+		targets, unknown, err := s.app.localRecipientTargets(ctx, []string{to})
+		if err != nil {
+			return smtpError(451, smtpserver.EnhancedCode{4, 3, 0}, "recipient lookup failed")
+		}
+		if len(targets) == 0 && len(unknown) == 0 {
+			return smtpError(550, smtpserver.EnhancedCode{5, 1, 1}, "no such recipient")
 		}
 	}
 	s.recipients = append(s.recipients, to)
@@ -352,6 +423,14 @@ func (s *submissionSession) Data(r io.Reader) error {
 	if s.mailFrom == "" || len(s.recipients) == 0 {
 		return smtpError(503, smtpserver.EnhancedCode{5, 5, 1}, "missing sender or recipients")
 	}
+	{
+		ctx, cancel := submissionContext()
+		err := s.recheck(ctx)
+		cancel()
+		if err != nil {
+			return err
+		}
+	}
 	if !acquireSubmissionSlot(s.user.ID) {
 		return smtpError(452, smtpserver.EnhancedCode{4, 7, 0}, "too many concurrent submissions, retry later")
 	}
@@ -404,6 +483,8 @@ func (a *App) authenticateSubmission(ctx context.Context, username, password str
 	row := a.db.QueryRowContext(ctx, `SELECT id,user_id,domain_id,local_part,address,display_name,password_hash,quota_mb,status,created_at
 		FROM mailboxes WHERE address=? AND status='active' AND EXISTS (SELECT 1 FROM domains d WHERE d.id=mailboxes.domain_id AND d.status='active')`, address)
 	if err := row.Scan(&mb.ID, &mb.UserID, &mb.DomainID, &mb.LocalPart, &mb.Address, &mb.DisplayName, &passwordHash, &mb.QuotaMB, &mb.Status, &created); err != nil {
+		// #32：不存在的邮箱也做一次 bcrypt，消除按响应时间枚举有效邮箱的时序差。
+		_ = bcrypt.CompareHashAndPassword(dummyLoginPasswordHash, []byte(password))
 		return nil, nil, err
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(password)); err != nil {
@@ -490,6 +571,23 @@ func (a *App) submitSMTPMessage(ctx context.Context, user *User, mb *Mailbox, ma
 			duplicateSubmission = handled
 		}
 	}
+	// #13/#38：同一 Message-ID 的重投只能是「同一封信」。新增收件人时，本地侧会
+	// 绕过额度投递、外部侧会被静默丢弃却回 250；两者都不可接受，直接 554 让
+	// 客户端换新的 Message-ID。只在按去重处理（上一轮已投递/仍在队列）时检查：
+	// 上一轮失败/取消后改收件人重发会刷新 Sent 副本并重新入队、重新计费，属合法路径。
+	if duplicateSubmission && msg.MessageID != "" {
+		prior, found, perr := a.priorSubmissionRecipients(ctx, mb.ID, msg.MessageID)
+		if perr != nil {
+			return perr
+		}
+		if found {
+			for _, rcpt := range recipients {
+				if !prior[strings.ToLower(normalizeRecipientAddress(rcpt))] {
+					return smtpError(554, smtpserver.EnhancedCode{5, 6, 0}, "Message-ID reused with different recipients; use a new Message-ID")
+				}
+			}
+		}
+	}
 	// 配额只在内容真的可发送之后才扣：以前先扣再解析，From 不匹配/超限的
 	// 反复重试会把一天额度烧光，正常发信全被 452。
 	chargeID := ""
@@ -545,8 +643,13 @@ func (a *App) submitSMTPMessage(ctx context.Context, user *User, mb *Mailbox, ma
 			return err
 		}
 	}
-	if sentID != "" && requeue {
-		if _, err := a.enqueueSend(ctx, sendQueueInput{UserID: user.ID, MailboxID: mb.ID, SentMessageID: sentID, MessageID: msg.MessageID, Source: sendSourceSubmission, MailFrom: mailFrom, HeaderFrom: msg.From, Recipients: recipients, MIMEBytes: prepared, Now: a.now().UTC()}); err != nil {
+	// 决策5：按域拆分投递。
+	localRcpts, externalRcpts, err := a.splitRecipientsByLocalDomain(ctx, recipients)
+	if err != nil {
+		return err
+	}
+	if sentID != "" && requeue && len(externalRcpts) > 0 {
+		if _, err := a.enqueueSend(ctx, sendQueueInput{UserID: user.ID, MailboxID: mb.ID, SentMessageID: sentID, MessageID: msg.MessageID, Source: sendSourceSubmission, MailFrom: mailFrom, HeaderFrom: msg.From, Recipients: externalRcpts, MIMEBytes: prepared, Now: a.now().UTC()}); err != nil {
 			if insertedSent {
 				a.deleteMessage(ctx, sentID)
 				if sentFolderID, ferr := a.ensureFolder(ctx, mb.ID, "Sent"); ferr == nil {
@@ -559,9 +662,9 @@ func (a *App) submitSMTPMessage(ctx context.Context, user *User, mb *Mailbox, ma
 		// 从未进过队列的 accepted 记录，重复提交还会重复计数。
 		a.recordSendAudit(ctx, sendAuditAccepted, sendQueueStatusQueued, sendAuditInput{UserID: user.ID, MailboxID: mb.ID, SentMessageID: sentID, Source: sendSourceSubmission, MailFrom: mailFrom, HeaderFrom: msg.From, Recipients: recipients})
 	}
-	if sentID != "" && strings.TrimSpace(a.config().SMTPHost) == "" {
+	if sentID != "" && len(localRcpts) > 0 {
 		chargeKept = true
-		if err := a.deliverLocalRecipients(ctx, sentID, recipients, msg, attachments); err != nil {
+		if err := a.deliverLocalRecipients(ctx, sentID, localRcpts, msg, attachments); err != nil {
 			chargeKept = false
 			return err
 		}
@@ -889,6 +992,66 @@ func (a *App) insertSentDedupeKeyWithDB(ctx context.Context, db dbExecutor, mail
 		return errSentDedupeExists
 	}
 	return nil
+}
+
+// priorSubmissionRecipients 汇总该信箱里同一 Message-ID 之前提交过的收件人
+// （任意文件夹里的副本 to/cc/bcc + send_queue.recipients_json）。found=false
+// 表示没有任何先前记录，调用方按新邮件处理。
+func (a *App) priorSubmissionRecipients(ctx context.Context, mailboxID, messageID string) (map[string]bool, bool, error) {
+	set := map[string]bool{}
+	found := false
+	add := func(raw string) {
+		var items []any
+		if json.Unmarshal([]byte(raw), &items) != nil {
+			return
+		}
+		for _, item := range items {
+			switch v := item.(type) {
+			case string:
+				set[strings.ToLower(normalizeRecipientAddress(v))] = true
+			case map[string]any:
+				for _, key := range []string{"address", "Address", "email", "Email"} {
+					if s, ok := v[key].(string); ok {
+						set[strings.ToLower(normalizeRecipientAddress(s))] = true
+					}
+				}
+			}
+		}
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT to_addrs,cc_addrs,bcc_addrs FROM messages WHERE mailbox_id=? AND message_id=? AND message_id<>''`, mailboxID, messageID)
+	if err != nil {
+		return nil, false, err
+	}
+	for rows.Next() {
+		var to, cc, bcc string
+		if err := rows.Scan(&to, &cc, &bcc); err != nil {
+			rows.Close()
+			return nil, false, err
+		}
+		found = true
+		add(to)
+		add(cc)
+		add(bcc)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, false, err
+	}
+	rows.Close()
+	qrows, err := a.db.QueryContext(ctx, `SELECT recipients_json FROM send_queue WHERE mailbox_id=? AND message_id=? AND message_id<>''`, mailboxID, messageID)
+	if err != nil {
+		return nil, false, err
+	}
+	defer qrows.Close()
+	for qrows.Next() {
+		var raw string
+		if err := qrows.Scan(&raw); err != nil {
+			return nil, false, err
+		}
+		found = true
+		add(raw)
+	}
+	return set, found, qrows.Err()
 }
 
 func sentMessageIDByMessageID(ctx context.Context, db dbQueryer, mailboxID, folderID, messageID string) (string, error) {

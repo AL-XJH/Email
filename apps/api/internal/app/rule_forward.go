@@ -202,6 +202,10 @@ func (a *App) handleRequestForwardAddressVerification(w http.ResponseWriter, r *
 		ID: id, Email: email, CodeHash: string(codeHash), ExpiresAt: now.Add(forwardVerificationTTL).Format(time.RFC3339Nano),
 		LastSentAt: now.Format(time.RFC3339Nano), CreatedAt: createdAt, UpdatedAt: now.Format(time.RFC3339Nano),
 	}
+	// #31：重发不能重置已用尝试次数，否则每分钟重发一次即可无限猜码。
+	if previous != nil {
+		state.Attempts = previous.Attempts
+	}
 	saved, err := a.saveForwardAddressState(r.Context(), user.ID, previousRaw, state)
 	if errors.Is(err, errForwardAddressLimit) {
 		badRequest(w, fmt.Errorf("at most %d forward addresses are allowed", maxForwardAddresses))

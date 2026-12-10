@@ -71,6 +71,9 @@ func newTestApp(t *testing.T) *App {
 		AuthPolicySecret:  "test-auth-policy-secret",
 		// 单测不联网：建号探活默认关掉，单独有测试打开验证失败路径。
 		ExternalIMAPVerifyOnCreate: false,
+		// 决策3：未配置加密密钥时设置接口拒绝写入敏感字段；夹具默认提供密钥，
+		// 需要验证无密钥路径的用例自行置空。
+		NotificationSecretKey: "test-fixture-notification-key",
 	}
 	return newTestAppWithConfig(t, cfg)
 }
@@ -465,7 +468,12 @@ func createTestAPITokenWithScopes(t *testing.T, client *testClient, name string,
 	// 签发 token 现在要求当前密码。测试里只有两个口令：管理员 ChangeMe123!、
 	// 邮箱用户 Password123!；命中后失败计数会被清掉，不会累积到限速。
 	for _, password := range []string{"ChangeMe123!", "Password123!"} {
-		payload := map[string]any{"name": name, "scopes": []string{"*"}, "currentPassword": password}
+		// 决策4：普通用户不能签发 "*"，默认改签普通用户可用的 messages:* 。
+		defaultScopes := []string{"*"}
+		if password != "ChangeMe123!" {
+			defaultScopes = []string{"messages:read", "messages:send", "messages:manage"}
+		}
+		payload := map[string]any{"name": name, "scopes": defaultScopes, "currentPassword": password}
 		if scopes != nil {
 			payload["scopes"] = scopes
 		}
@@ -1029,6 +1037,15 @@ func TestExternalIMAPDisabledByDefaultAndAdminSettings(t *testing.T) {
 	update["externalImapGmailClientSecret"] = "gmail-secret"
 	update["externalImapOutlookClientId"] = "outlook-client"
 	update["externalImapOutlookClientSecret"] = "outlook-secret"
+	// 决策3 fail-closed：未配置 LANQIN_NOTIFICATION_SECRET_KEY 时拒绝保存敏感密钥。
+	a.updateConfig(func(c *Config) { c.NotificationSecretKey = "" })
+	if code := admin.do("POST", "/api/admin/settings", update, &body); code != http.StatusBadRequest {
+		t.Fatalf("saving secrets without notification key should be 400, got code=%d body=%v", code, body)
+	}
+	if a.config().ExternalIMAPSecretKey != "" {
+		t.Fatalf("rejected save still persisted the secret in config")
+	}
+	a.updateConfig(func(c *Config) { c.NotificationSecretKey = "test-notification-key" })
 	if code := admin.do("POST", "/api/admin/settings", update, &settings); code != http.StatusOK || !settings.ExternalIMAPEnabled || !settings.ExternalIMAPSecretSet || settings.ExternalIMAPSyncSeconds != 120 || !settings.ExternalIMAPAllowPrivateHosts || !settings.ExternalIMAPGmailClientSecretSet || !settings.ExternalIMAPOutlookClientSecretSet {
 		t.Fatalf("enable external imap code=%d settings=%+v", code, settings)
 	}
@@ -2556,7 +2573,7 @@ func TestOpenAPISendStatusAndMailboxMessages(t *testing.T) {
 	}
 	if code := senderOpen.do("POST", "/api/open/send", map[string]any{
 		"mailboxId": sender.ID,
-		"to":        []string{recipient.Address},
+		"to":        []string{recipient.Address, "open-external@example.com"},
 		"subject":   "open api send",
 		"text":      "hello from open api",
 	}, &sent); code != http.StatusCreated {
@@ -2596,11 +2613,15 @@ func TestOpenAPISendStatusAndMailboxMessages(t *testing.T) {
 		t.Fatalf("status=%+v sent=%+v", status, sent)
 	}
 
-	var premature int
-	if err := a.db.QueryRow("SELECT COUNT(*) FROM messages WHERE mailbox_id=?", recipient.ID).Scan(&premature); err != nil || premature != 0 {
-		t.Fatalf("SMTP must not eagerly deliver: %d %v", premature, err)
+	// 决策5：本站收件人走本地投递（立即可见），只有外部地址进入 send_queue。
+	var queuedRcpts string
+	if err := a.db.QueryRow(`SELECT recipients_json FROM send_queue WHERE id=?`, sent.QueueID).Scan(&queuedRcpts); err != nil || strings.Contains(queuedRcpts, recipient.Address) || !strings.Contains(queuedRcpts, "open-external@example.com") {
+		t.Fatalf("queue recipients=%s err=%v, want only external", queuedRcpts, err)
 	}
-	importSyntheticSMTPMessage(t, a, recipient, sent.MessageID)
+	var localCount int
+	if err := a.db.QueryRow("SELECT COUNT(*) FROM messages WHERE mailbox_id=?", recipient.ID).Scan(&localCount); err != nil || localCount != 1 {
+		t.Fatalf("local recipient must be delivered locally: %d %v", localCount, err)
+	}
 
 	recipientClient := &testClient{t: t, server: ts}
 	if code := recipientClient.do("POST", "/api/auth/login", map[string]string{"email": recipient.Address, "password": "Password123!"}, &login); code != http.StatusOK {
@@ -2659,7 +2680,7 @@ func TestOpenAPIV1ScopesIdempotencyAndDeliveryEvents(t *testing.T) {
 	}
 	sendToken := createTestAPITokenWithScopes(t, senderClient, "send-only", []string{"messages:send"})
 	sendClient := &testClient{t: t, server: ts, bearer: sendToken}
-	payload := map[string]any{"mailboxId": sender.ID, "to": []string{recipient.Address}, "subject": "idempotent send", "text": "one delivery"}
+	payload := map[string]any{"mailboxId": sender.ID, "to": []string{recipient.Address, "v1-external@example.com"}, "subject": "idempotent send", "text": "one delivery"}
 	headers := map[string]string{"Idempotency-Key": "invoice-42"}
 	var first openAPISendStatus
 	if code := sendClient.doWithHeaders("POST", "/api/open/v1/send", payload, headers, &first); code != http.StatusCreated {
@@ -2710,7 +2731,7 @@ func TestOpenAPIV1ScopesIdempotencyAndDeliveryEvents(t *testing.T) {
 
 	eventPayload := struct {
 		Events []deliveryWebhookEvent `json:"events"`
-	}{Events: []deliveryWebhookEvent{{ID: "provider-event-1", Provider: "test-provider", MessageID: first.MessageID, Recipient: recipient.Address, Status: "bounced", Reason: "550 mailbox unavailable", OccurredAt: a.now().UTC().Format(time.RFC3339Nano)}}}
+	}{Events: []deliveryWebhookEvent{{ID: "provider-event-1", Provider: "test-provider", MessageID: first.MessageID, Recipient: "v1-external@example.com", Status: "bounced", Reason: "550 mailbox unavailable", OccurredAt: a.now().UTC().Format(time.RFC3339Nano)}}}
 	body, _ := json.Marshal(eventPayload)
 	timestamp := strconv.FormatInt(a.now().UTC().Unix(), 10)
 	mac := hmac.New(sha256.New, []byte(a.config().DeliveryWebhookSecret))
@@ -2740,13 +2761,13 @@ func TestOpenAPIV1ScopesIdempotencyAndDeliveryEvents(t *testing.T) {
 		t.Fatalf("delivery webhook duplicate code=%d body=%+v", code, webhookResult)
 	}
 	var bounced openAPISendStatus
-	if code := readClient.do("GET", "/api/open/v1/send/"+first.ID, nil, &bounced); code != http.StatusOK || bounced.Status != "bounced" || len(bounced.RecipientStatuses) != 1 {
+	if code := readClient.do("GET", "/api/open/v1/send/"+first.ID, nil, &bounced); code != http.StatusOK || bounced.Status != "bounced" || len(bounced.RecipientStatuses) != 2 || !hasRecipientStatus(bounced.RecipientStatuses, "v1-external@example.com", "bounced") || !hasRecipientStatus(bounced.RecipientStatuses, recipient.Address, "delivered") {
 		t.Fatalf("bounced status code=%d body=%+v", code, bounced)
 	}
 	var events struct {
 		DeliveryEvents []DeliveryEvent `json:"deliveryEvents"`
 	}
-	if code := readClient.do("GET", "/api/open/v1/send/"+first.ID+"/events", nil, &events); code != http.StatusOK || len(events.DeliveryEvents) != 1 {
+	if code := readClient.do("GET", "/api/open/v1/send/"+first.ID+"/events", nil, &events); code != http.StatusOK || len(events.DeliveryEvents) != 2 {
 		t.Fatalf("delivery events code=%d body=%+v", code, events)
 	}
 
@@ -4409,10 +4430,10 @@ func TestDNSRecordValidation(t *testing.T) {
 			ips: func(context.Context, string) ([]net.IP, error) { return localIPs, nil },
 		}
 	}
-	if status := spfCheckStatus(ctx, authorizingLookups(), []string{"google-site-verification=test", "v=spf1 mx -all"}, "域名 SPF", "mail.lanqin.local", localIPs); !status.OK {
+	if status := spfCheckStatus(ctx, authorizingLookups(), []string{"google-site-verification=test", "v=spf1 mx -all"}, "域名 SPF", "mail.lanqin.local", "mail.lanqin.local", localIPs); !status.OK {
 		t.Fatalf("valid SPF status=%+v", status)
 	}
-	if status := spfCheckStatus(ctx, authorizingLookups(), []string{"v=spf1 mx -all", "v=spf1 a -all"}, "域名 SPF", "mail.lanqin.local", localIPs); status.OK || !strings.Contains(status.Message, "多条") {
+	if status := spfCheckStatus(ctx, authorizingLookups(), []string{"v=spf1 mx -all", "v=spf1 a -all"}, "域名 SPF", "mail.lanqin.local", "mail.lanqin.local", localIPs); status.OK || !strings.Contains(status.Message, "多条") {
 		t.Fatalf("duplicate SPF status=%+v", status)
 	}
 	if status := dkimCheckStatus([]string{"v=DKIM1; k=rsa; p=abc123"}, "abc123"); !status.OK {
@@ -5975,4 +5996,14 @@ func cloneTestApp(a *App) *App {
 	n.log = a.log
 	n.setNow(a.now)
 	return n
+}
+
+// hasRecipientStatus 判断回执列表里是否有指定地址的指定状态（决策5 拆分后 local 与 smtp 回执并存）。
+func hasRecipientStatus(items []openAPIRecipientStatus, recipient, status string) bool {
+	for _, item := range items {
+		if item.Recipient == recipient && item.Status == status {
+			return true
+		}
+	}
+	return false
 }

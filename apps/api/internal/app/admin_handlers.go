@@ -169,7 +169,7 @@ func (a *App) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusForbidden, "only administrators can create administrator users")
 		return
 	}
-	if err := validatePasswordLength(req.Password); err != nil {
+	if err := validatePasswordForAccount(req.Password, email); err != nil {
 		badRequest(w, err)
 		return
 	}
@@ -428,7 +428,12 @@ func (a *App) handleResetUserPassword(w http.ResponseWriter, r *http.Request) {
 	if !a.requireAdminReauth(w, r, req.CurrentPassword) {
 		return
 	}
-	if err := validatePasswordLength(req.Password); err != nil {
+	var targetEmail string
+	if err := a.db.QueryRowContext(r.Context(), `SELECT email FROM users WHERE id=?`, id).Scan(&targetEmail); err != nil {
+		respondError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if err := validatePasswordForAccount(req.Password, targetEmail); err != nil {
 		badRequest(w, err)
 		return
 	}

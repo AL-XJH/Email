@@ -244,16 +244,21 @@ export function MiniAppPage() {
   const activeMailbox = mailboxes.find((item) => item.id === mailboxId)
   const draftMailbox = sendableMailboxes.find((item) => item.id === draft.mailboxId)
 
+  // #20：打开邮件单独计代次，慢响应不能覆盖之后点开的那封。
+  const openSeq = useRef(0)
   const openMessage = async (id: string) => {
+    const seq = ++openSeq.current
     setOpen(null)
     setView({ kind: "read", id })
     try {
       const message = await api.message(id)
+      if (seq !== openSeq.current) return
       setOpen(message)
       setMessages((current) =>
         current.map((item) => (item.id === id ? { ...item, isRead: true } : item))
       )
     } catch (err) {
+      if (seq !== openSeq.current) return
       setError(errorMessage(err, "打开邮件失败"))
       setView({ kind: "list" })
     }
@@ -287,7 +292,12 @@ export function MiniAppPage() {
         sendableMailboxes.find((item) => item.id === mailboxId)?.id ||
         sendableMailboxes[0]?.id ||
         "",
-      to: message ? message.replyTo?.trim() || message.from : "",
+      // #65：在「已发送」里回复，应回给原收件人而不是自己。
+      to: message
+        ? message.folder === "Sent" || folder === "Sent"
+          ? message.to.join(", ")
+          : message.replyTo?.trim() || message.from
+        : "",
       subject: message
         ? message.subject.toLowerCase().startsWith("re:")
           ? message.subject
